@@ -136,21 +136,18 @@ void main() {
         _ => null,
       };
 
-  /// Draws until "Cloud"'s folder is listed anew, then holds `done`.
-  Future<void> untilListed(
-    WidgetTester tester,
-    ClientStore store,
-    bool Function(List<String> names) done,
-  ) => drawUntil(tester, () {
-    final names = listedNames(store);
-    return names != null && done(names);
-  });
-
   /// The labels of the folder's entries, in order.
   List<String> entries(WidgetTester tester) => [
     for (final tile in tester.widgetList<ListTile>(find.byType(ListTile)))
       ((tile.title! as Text).data!),
   ];
+
+  /// Draws until the page's entries hold `done`. They stay while their folder
+  /// or the Trash is listed again.
+  Future<void> untilEntries(
+    WidgetTester tester,
+    bool Function(List<String> names) done,
+  ) => drawUntil(tester, () => done(entries(tester)), what: "the entries");
 
   /// Picks home `name` in the app bar's picker.
   Future<void> pickHome(WidgetTester tester, String name) async {
@@ -714,7 +711,7 @@ void main() {
       await tester.tap(find.byTooltip("Upload"));
       await tester.pump();
       await untilShown(tester, find.text("Replace data.csv?"));
-      await untilListed(tester, store, (names) => names.contains("plan.txt"));
+      await untilEntries(tester, (names) => names.contains("plan.txt"));
       expect(entries(tester), contains("plan.txt"));
 
       await tester.tap(find.text("Skip"));
@@ -731,7 +728,7 @@ void main() {
           files: ["data.csv", "plan.txt"],
           folders: ["photos"],
         );
-        final store = await listed(tester);
+        await listed(tester);
         final outline = find.byWidgetPredicate(
           (widget) =>
               widget is CustomPaint &&
@@ -745,7 +742,7 @@ void main() {
             "${dir.path}/$name",
         ]);
         await untilShown(tester, find.text("Replace data.csv?"));
-        await untilListed(tester, store, (names) => names.contains("plan.txt"));
+        await untilEntries(tester, (names) => names.contains("plan.txt"));
         expect(outline, findsNothing);
         await tester.tap(find.text("Skip"));
         await tester.pumpAndSettle();
@@ -967,10 +964,10 @@ void main() {
 
     testWidgets("a delete in a folder that trashes moves the entry to the "
         "Trash unasked, and Undo puts it back", (tester) async {
-      final store = await listed(tester);
+      await listed(tester);
       await menu(tester, "data.csv", "Delete");
       expect(find.byType(AlertDialog), findsNothing);
-      await untilListed(tester, store, (names) => !names.contains("data.csv"));
+      await untilEntries(tester, (names) => !names.contains("data.csv"));
       expect(find.text("data.csv"), findsNothing);
       expect(find.text("Moved data.csv to the Trash"), findsOneWidget);
 
@@ -978,7 +975,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text("Undo"));
       await tester.pump();
-      await untilListed(tester, store, (names) => names.contains("data.csv"));
+      await untilEntries(tester, (names) => names.contains("data.csv"));
       expect(find.text("data.csv"), findsOneWidget);
 
       await menu(tester, "private", "Delete");
@@ -1006,11 +1003,11 @@ void main() {
     ) async {
       tester.view.padding = const FakeViewPadding(bottom: 34);
       tester.view.viewPadding = const FakeViewPadding(bottom: 34);
-      final store = await listed(tester);
+      await listed(tester);
       tester.view.physicalSize = const Size(390, 844);
       await tester.pump();
       await menu(tester, "data.csv", "Delete");
-      await untilListed(tester, store, (names) => !names.contains("data.csv"));
+      await untilEntries(tester, (names) => !names.contains("data.csv"));
       // Past its way in.
       await tester.pump(const Duration(seconds: 1));
       final notice = find.ancestor(
@@ -1053,14 +1050,9 @@ void main() {
     });
 
     testWidgets("downloads a file, saved for Open", (tester) async {
-      final saver = TestSaver();
-      final store = await listed(tester, saver: saver);
+      await listed(tester);
       await menu(tester, "data.csv", "Download");
-      await drawUntil(
-        tester,
-        () => store.transfers.all.firstOrNull?.state is SavedTransfer,
-      );
-      expect(find.text("Saved"), findsOneWidget);
+      await untilShown(tester, find.text("Saved"));
       expect(find.text("Open"), findsOneWidget);
     });
   });
@@ -1289,7 +1281,7 @@ void main() {
 
     testWidgets("Put back returns each entry where it was, renamed if its "
         "name is taken there, and says where", (tester) async {
-      final store = await listed(tester);
+      await listed(tester);
       // A folder in "notes" takes the name of the file trashed from there.
       await tapAndList(tester, "notes", "summary.md");
       await tester.tap(find.byTooltip("New folder"));
@@ -1300,23 +1292,22 @@ void main() {
       expect(entries(tester), ["ideas.md", "drafts-2025"]);
 
       await menu(tester, "drafts-2025", "Put back");
-      // The rows stay while the Trash lists again.
-      await untilTrash<LoadingTrashState>(tester, store);
-      expect(entries(tester), ["ideas.md", "drafts-2025"]);
-      expect(find.text("Loading"), findsNothing);
-      expect(find.text("Put back as Cloud › drafts-2025"), findsOneWidget);
-      await untilTrash<ListedTrashState>(tester, store);
+      await untilEntries(tester, (names) {
+        // The rows stay while the Trash lists again.
+        expect(find.text("Loading"), findsNothing);
+        return !names.contains("drafts-2025");
+      });
       expect(entries(tester), ["ideas.md"]);
+      expect(find.text("Put back as Cloud › drafts-2025"), findsOneWidget);
 
       await menu(tester, "ideas.md", "Put back");
-      await untilTrash<LoadingTrashState>(tester, store);
+      await untilShown(tester, find.text("The Trash is empty."));
       // The last notice leaves before the next shows.
       await tester.pumpAndSettle();
       expect(
         find.text("Put back as Cloud › notes › ideas 2.md"),
         findsOneWidget,
       );
-      await untilShown(tester, find.text("The Trash is empty."));
       expect(find.text("Empty Trash"), findsNothing);
 
       await tester.tap(find.text("Back to notes"));
@@ -1337,8 +1328,7 @@ void main() {
       await menu(tester, "drafts-2025", "Delete for good");
       await tester.tap(find.widgetWithText(FilledButton, "Delete"));
       await tester.pump();
-      await untilTrash<LoadingTrashState>(tester, store);
-      await untilTrash<ListedTrashState>(tester, store);
+      await untilEntries(tester, (names) => !names.contains("drafts-2025"));
       expect(entries(tester), ["ideas.md"]);
 
       final empty = find.widgetWithText(OutlinedButton, "Empty Trash");
@@ -1355,6 +1345,8 @@ void main() {
       await tester.pump();
       await untilTrash<LoadingTrashState>(tester, store);
       await untilTrash<ListedTrashState>(tester, store);
+      // The page looks as it did before, so draw what the store holds now.
+      await tester.pump();
       expect(entries(tester), ["ideas.md"]);
 
       await tester.tap(empty);
