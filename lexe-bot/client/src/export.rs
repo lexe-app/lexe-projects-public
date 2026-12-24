@@ -818,6 +818,7 @@ mod test {
             price: None,
             sees_images: false,
             with_plan: None,
+            efforts: Vec::new(),
             level: PrivacyLevelView::Tee,
         }];
         (log, re)

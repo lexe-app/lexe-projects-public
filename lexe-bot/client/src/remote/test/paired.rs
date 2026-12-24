@@ -62,6 +62,7 @@ fn send(chat: Option<&str>, text: &str) -> Intent {
         chat: chat.map(str::to_owned),
         text: text.to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     }
@@ -245,6 +246,10 @@ async fn asks_nothing_of_a_home_until_paired() {
         Intent::SetModel {
             chat: chat.clone(),
             model: "glm-5.3".to_owned(),
+        },
+        Intent::SetEffort {
+            chat: chat.clone(),
+            effort: Some("high".to_owned()),
         },
         Intent::Approve {
             chat: chat.clone(),

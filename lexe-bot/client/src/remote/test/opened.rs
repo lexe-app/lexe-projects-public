@@ -18,6 +18,7 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
         chat: None,
         text: "Plan a trip".to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     });

@@ -96,6 +96,7 @@ describe("the model under a reply", () => {
         price: null,
         sees_images: true,
         with_plan: null,
+        efforts: [],
         level: "tee",
       },
     ];
@@ -115,6 +116,7 @@ describe("the model under a reply", () => {
         price: null,
         sees_images: false,
         with_plan: null,
+        efforts: [],
         level: "tee",
       },
     ];

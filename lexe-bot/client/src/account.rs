@@ -24,8 +24,8 @@ use lexe_bot_core::{
     enclave::{EnclaveCheck, PrivacyLevel},
     ghost::{self, Ghost},
     ids::{
-        BlobHash, ChatId, ConnectFlowId, ConnectionId, ConnectorId, HomeId,
-        ModelId, NodeId, RoutineId, WriterId,
+        BlobHash, ChatId, ConnectFlowId, ConnectionId, ConnectorId, Effort,
+        HomeId, ModelId, NodeId, RoutineId, WriterId,
     },
     keys::AttachSecret,
     log::{
@@ -402,6 +402,9 @@ pub(crate) struct AccountState {
     /// checker, as homes on lexe.bot's models do, which it charges for. A
     /// cloud home is charged whatever it says.
     pub charged_homes: BTreeSet<HomeId>,
+    /// The homes whose last status came without `sets_effort`, kept while
+    /// their session is closed.
+    pub lacks_effort: BTreeSet<HomeId>,
     /// The last wake refused for want of credit, which focus doesn't repeat
     /// until the account may spend more.
     pub refused_wake: Option<RefusedWake>,
@@ -944,6 +947,7 @@ impl AccountState {
             model_checks: BTreeMap::new(),
             lexebots: BTreeMap::new(),
             charged_homes: BTreeSet::new(),
+            lacks_effort: BTreeSet::new(),
             deletions: BTreeMap::new(),
             deleted: BTreeSet::new(),
             models: Vec::new(),
@@ -1484,7 +1488,7 @@ impl AccountState {
                 has_trash,
                 sets_secret_uses,
                 stops_through: _,
-                sets_effort: _,
+                sets_effort,
                 no_computer: _,
                 enclaves,
             } => {
@@ -1498,6 +1502,10 @@ impl AccountState {
                 self.files_status(home, changes_files, has_trash);
                 self.watch_status(home, watches_files);
                 self.secrets_status(home, sets_secret_uses);
+                match sets_effort {
+                    true => self.lacks_effort.remove(&home),
+                    false => self.lacks_effort.insert(home),
+                };
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
                     None => self.sandboxes.remove(&home),
@@ -2799,6 +2807,11 @@ impl AccountState {
                 home: chat.home.to_string(),
                 title,
                 model: self.turn_model(chat.model.as_ref()),
+                effort: self.chat_effort(
+                    &chat.home,
+                    chat.model.as_ref(),
+                    chat.effort.as_ref(),
+                ),
                 run,
                 waiting_since,
                 model_quiet,
@@ -2810,30 +2823,37 @@ impl AccountState {
                 level: self.chat_level(chat).map(PrivacyLevelView::of),
             });
         }
-        let (title, model, level) = self.unanswered().find_map(|asked| {
-            let level = || self.asked_level(&asked.home, asked.request);
-            match asked.request {
-                Request::NewChat {
-                    chat,
-                    text,
-                    attachments,
-                    model,
-                    ..
-                } if *chat == id => {
-                    let title = helpers::pending_title(text, attachments);
-                    Some((title, model.clone(), level()))
+        let setting = self.settings().and_then(|s| s.effort.as_ref());
+        let (title, model, effort, level) =
+            self.unanswered().find_map(|asked| {
+                let level = || self.asked_level(&asked.home, asked.request);
+                match asked.request {
+                    Request::NewChat {
+                        chat,
+                        text,
+                        attachments,
+                        model,
+                        effort,
+                        ..
+                    } if *chat == id => {
+                        let title = helpers::pending_title(text, attachments);
+                        // As its home will record it.
+                        let effort = effort.as_ref().or(setting);
+                        Some((title, model.as_ref(), effort, level()))
+                    }
+                    Request::Fork { chat, .. } if *chat == id =>
+                        Some(("New chat".to_owned(), None, None, level())),
+                    _ => None,
                 }
-                Request::Fork { chat, .. } if *chat == id =>
-                    Some(("New chat".to_owned(), None, level())),
-                _ => None,
-            }
-        })?;
+            })?;
         let (title, bot) = self.titled_bot(id, title);
+        let home = self.chat_home(&id)?;
         Some(ChatView {
             id: id.to_string(),
-            home: self.chat_home(&id)?.to_string(),
+            home: home.to_string(),
             title,
-            model: self.turn_model(model.as_ref()),
+            model: self.turn_model(model),
+            effort: self.chat_effort(&home, model, effort),
             run,
             waiting_since,
             model_quiet,
@@ -2865,6 +2885,33 @@ impl AccountState {
             .map(|id| &id.0)
             .or_else(default)
             .cloned()
+    }
+
+    /// The effort a chat on `home` that names `model` and `effort` shows, as
+    /// [`Self::turn_effort`] says; none on a home from before efforts, which
+    /// asks its models for none.
+    fn chat_effort(
+        &self,
+        home: &HomeId,
+        model: Option<&ModelId>,
+        effort: Option<&Effort>,
+    ) -> Option<String> {
+        let sets = !self.lacks_effort.contains(home);
+        sets.then(|| self.turn_effort(model, effort)).flatten()
+    }
+
+    /// The effort the turns of a chat that names `model` and `effort` run
+    /// with, as its home picks it: `effort` if the model they run on
+    /// ([`Self::turn_model`]) takes it, else `None`, that model's default.
+    fn turn_effort(
+        &self,
+        model: Option<&ModelId>,
+        effort: Option<&Effort>,
+    ) -> Option<String> {
+        let effort = &effort?.0;
+        let model = self.turn_model(model)?;
+        let model = self.models.iter().find(|m| m.id == model)?;
+        model.efforts.contains(effort).then(|| effort.clone())
     }
 
     /// The one model the account's homes run, while it is on the free tier
@@ -3025,9 +3072,9 @@ impl AccountState {
     }
 
     /// The `settings` record that sets `model`, `model_fixed`, `mode`,
-    /// `send` and `memory`, and `unattended` to `true`. It is the latest
-    /// with those changed, so that the rest, and what this version doesn't
-    /// know, is written back as it was read.
+    /// `send` and `memory`, and `unattended` to `true`. It is the
+    /// latest with those changed, so that the rest, and what this version
+    /// doesn't know, is written back as it was read.
     pub fn new_settings(
         &self,
         model: Option<ModelId>,
@@ -3061,6 +3108,16 @@ impl AccountState {
             memory,
             ..latest.clone()
         }
+    }
+
+    /// The `settings` record that sets the effort for new chats, the rest as
+    /// the latest has it, or as an account starts.
+    pub fn new_chat_effort(&self, effort: Option<Effort>) -> Settings {
+        let settings = self.settings().cloned().unwrap_or_else(|| {
+            let (mode, send) = (Mode::default(), LogSendMode::default());
+            self.new_settings(None, false, mode, send, true)
+        });
+        Settings { effort, ..settings }
     }
 
     /// `home`'s memory, with this device's change that the log doesn't
@@ -3934,6 +3991,7 @@ impl AccountState {
         let (deposit, earlier_deposits) = self.deposit_views();
         let settings = self.settings();
         let model = settings.and_then(|s| s.model.as_ref());
+        let effort = settings.and_then(|s| s.effort.as_ref());
         let mode = settings.map_or(Mode::default(), |s| *s.mode);
         let mode = helpers::approval_mode(mode);
         let send = settings.map_or(LogSendMode::default(), |s| *s.send);
@@ -3942,6 +4000,8 @@ impl AccountState {
             model: model.map(|model| model.0.clone()),
             model_fixed: settings.is_some_and(|s| s.model_fixed),
             new_chat_model: self.turn_model(None),
+            effort: effort.map(|effort| effort.0.clone()),
+            new_chat_effort: self.turn_effort(None, effort),
             mode,
             send: SendView::new(helpers::send_mode(send), mode),
             memory: settings.is_none_or(|s| s.memory),
@@ -4331,6 +4391,7 @@ impl AccountState {
                     enclave: self
                         .models_check(&home.home)
                         .map(EnclaveCheckView::of),
+                    lacks_effort: self.lacks_effort.contains(&home.home),
                 })
             })
             .collect()
@@ -6073,6 +6134,7 @@ mod test {
             price: None,
             sees_images: false,
             with_plan: None,
+            efforts: Vec::new(),
             level: PrivacyLevelView::Tee,
         };
         log.state.models = vec![model("glm-5.3"), model("kimi-k3")];
@@ -6086,6 +6148,231 @@ mod test {
         assert_eq!(shown(&log), both("glm-5.3", "glm-5.3"));
         name(&mut log, "kimi-k3");
         assert_eq!(shown(&log), both("kimi-k3", "glm-5.3"));
+    }
+
+    /// A model `id` that takes `efforts`.
+    fn model_taking(id: &str, efforts: &[&str]) -> ModelView {
+        ModelView {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            default: id == "glm-5.3",
+            relative_cost: None,
+            price: None,
+            sees_images: false,
+            with_plan: None,
+            efforts: efforts.iter().map(|&e| e.to_owned()).collect(),
+            level: PrivacyLevelView::Tee,
+        }
+    }
+
+    /// The settings as `log` has them, with `effort`, from another device.
+    fn set_effort(log: &mut Log, effort: Option<&str>) {
+        let settings = log.state.new_chat_effort(effort.map(Effort::from));
+        log.write(other_device(), Body::Settings(settings));
+    }
+
+    /// A chat shows the effort its records name while the model it shows
+    /// takes it, and none on one that doesn't, or while no model is listed.
+    /// Moved back to a model that takes it, it shows it again. The settings'
+    /// effort is for new chats alone.
+    #[test]
+    fn a_chat_shows_the_effort_its_turns_run_with() {
+        let mut log = started();
+        let shown = |log: &Log| log.state.chat_view().unwrap().effort;
+        let name = |log: &mut Log, model: &str, effort: Option<&str>| {
+            let chat = Body::Chat {
+                chat: chat(),
+                home: home(),
+                title: "Hi".to_owned(),
+                model: Some(ModelId::from(model)),
+                effort: effort.map(Effort::from),
+                level: None,
+                re: None,
+            };
+            log.write(home().into(), chat);
+        };
+        let max = Some("max".to_owned());
+
+        name(&mut log, "glm-5.3", Some("max"));
+        assert_eq!(shown(&log), None);
+        log.state.models = vec![
+            model_taking("glm-5.3", &["low", "max"]),
+            model_taking("gpt", &["low", "medium"]),
+            model_taking("llama", &[]),
+        ];
+        assert_eq!(shown(&log), max);
+
+        for lacks in ["gpt", "llama"] {
+            name(&mut log, lacks, Some("max"));
+            assert_eq!(shown(&log), None, "{lacks}");
+        }
+        name(&mut log, "glm-5.3", Some("max"));
+        assert_eq!(shown(&log), max);
+        // A model no longer listed: it runs on the default, which takes it.
+        name(&mut log, "gone", Some("max"));
+        assert_eq!(shown(&log), max);
+
+        name(&mut log, "glm-5.3", None);
+        set_effort(&mut log, Some("max"));
+        assert_eq!(shown(&log), None);
+    }
+
+    /// A chat its home hasn't made yet shows the effort its request names,
+    /// else the settings', where its model takes it.
+    #[test]
+    fn a_chat_being_made_shows_its_requests_effort_or_the_settings() {
+        let cases = [
+            // (model, request's, settings', shown)
+            ("glm-5.3", Some("low"), Some("max"), Some("low")),
+            ("glm-5.3", None, Some("max"), Some("max")),
+            ("glm-5.3", None, None, None),
+            ("gpt", None, Some("max"), None),
+            ("gpt", Some("max"), Some("low"), None),
+        ];
+        for (model, asked, setting, shown) in cases {
+            let mut log = Log::new();
+            log.state.models = vec![
+                model_taking("glm-5.3", &["low", "max"]),
+                model_taking("gpt", &["low", "medium"]),
+            ];
+            set_effort(&mut log, setting);
+            let new_chat = Request::NewChat {
+                chat: chat(),
+                text: "Hey".to_owned(),
+                attachments: Vec::new(),
+                model: Some(ModelId::from(model)),
+                effort: asked.map(Effort::from),
+                tz: None,
+                opening: None,
+            };
+            log.write(other_device(), asks(None, new_chat));
+            let view = log.state.chat_view().unwrap();
+            assert!(!view.held);
+            let case = format!("{model} {asked:?} {setting:?}");
+            assert_eq!(view.effort.as_deref(), shown, "{case}");
+        }
+    }
+
+    /// A chat on a home from before efforts shows none, made or not, though
+    /// its records or its request name one, or the settings do.
+    #[test]
+    fn a_chat_on_a_home_that_lacks_efforts_shows_none() {
+        let mut log = Log::new();
+        log.state.models = vec![model_taking("glm-5.3", &["low", "max"])];
+        set_effort(&mut log, Some("max"));
+        let shown = |log: &Log| {
+            let view = log.state.chat_view().unwrap();
+            (view.held, view.effort)
+        };
+        let effort = || Some(Effort::from("low"));
+        let new_chat = Request::NewChat {
+            chat: chat(),
+            text: "Hey".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+            effort: effort(),
+            tz: None,
+            opening: None,
+        };
+        log.write(other_device(), asks(None, new_chat));
+        assert_eq!(shown(&log), (false, Some("low".to_owned())));
+        log.state.lacks_effort.insert(home());
+        assert_eq!(shown(&log), (false, None));
+
+        let made = Body::Chat {
+            chat: chat(),
+            home: home(),
+            title: "Hey".to_owned(),
+            model: None,
+            effort: effort(),
+            level: None,
+            re: None,
+        };
+        log.write(home().into(), made);
+        assert_eq!(shown(&log), (true, None));
+        log.state.lacks_effort.remove(&home());
+        assert_eq!(shown(&log), (true, Some("low".to_owned())));
+    }
+
+    /// The settings show their effort, and the one a new chat runs with: the
+    /// same where its model takes it, else none. Cleared, both are none. An
+    /// older device that changes another setting writes the effort back.
+    #[test]
+    fn the_settings_keep_an_effort_an_older_device_doesnt_know() {
+        /// The settings as an older device reads and writes them.
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Older {
+            #[serde(default)]
+            memory: bool,
+            #[serde(flatten)]
+            rest: Map<String, serde_json::Value>,
+        }
+
+        let mut log = started();
+        let shown = |log: &Log| {
+            let view = log.state.settings_view();
+            (view.effort, view.new_chat_effort)
+        };
+        log.state.models = vec![model_taking("glm-5.3", &["low", "max"])];
+        assert_eq!(shown(&log), (None, None));
+
+        let max = || Some("max".to_owned());
+        set_effort(&mut log, Some("max"));
+        assert_eq!(shown(&log), (max(), max()));
+
+        let latest = serde_json::to_value(log.state.settings()).unwrap();
+        let mut older = serde_json::from_value::<Older>(latest).unwrap();
+        assert_eq!(older.rest["effort"], "max");
+        older.memory = false;
+        let written = serde_json::to_value(older).unwrap();
+        let written = serde_json::from_value::<Settings>(written).unwrap();
+        log.write(other_device(), Body::Settings(written));
+        assert!(!log.state.settings_view().memory);
+        assert_eq!(shown(&log), (max(), max()));
+
+        log.state.models = vec![model_taking("glm-5.3", &["low"])];
+        assert_eq!(shown(&log), (max(), None));
+        set_effort(&mut log, None);
+        assert_eq!(shown(&log), (None, None));
+    }
+
+    /// A home lacks efforts once a status of its comes without
+    /// `sets_effort`, and until one comes with it, through the end of its
+    /// session. Before any status, it doesn't.
+    #[test]
+    fn a_home_lacks_effort_only_once_its_status_says_so() {
+        let mut log = started();
+        let lacks = |log: &Log| log.state.home_views()[0].lacks_effort;
+        let status = |sets_effort| ToClient::Status {
+            computer: ComputerState::Ready,
+            runs: Vec::new(),
+            sandbox: None,
+            lexebot: None,
+            update: None,
+            halted: None,
+            disk: None,
+            changes_files: false,
+            checks_writes: false,
+            watches_files: false,
+            has_trash: false,
+            sets_secret_uses: false,
+            stops_through: true,
+            sets_effort,
+            no_computer: false,
+            enclaves: None,
+        };
+
+        assert!(!lacks(&log));
+        log.state.on_message(home(), status(true), 0);
+        assert!(!lacks(&log));
+        log.state.on_message(home(), status(false), 0);
+        assert!(lacks(&log));
+        log.state.session_ended(home(), 0);
+        assert!(lacks(&log));
+        log.state.on_message(home(), status(true), 0);
+        assert!(!lacks(&log));
+        log.state.session_ended(home(), 0);
+        assert!(!lacks(&log));
     }
 
     /// On the free tier, a chat, a chat being made and a new chat show the
@@ -6220,6 +6507,7 @@ mod test {
                 price: None,
                 sees_images: false,
                 with_plan: None,
+                efforts: Vec::new(),
                 level,
             }]
         };
@@ -6311,6 +6599,7 @@ mod test {
             price: None,
             sees_images: false,
             with_plan: None,
+            efforts: Vec::new(),
             level,
         };
         let mut log = started();

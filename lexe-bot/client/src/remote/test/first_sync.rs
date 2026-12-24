@@ -354,6 +354,7 @@ async fn a_chat_made_during_a_first_sync_is_listed_at_once() {
         chat: None,
         text: "Plan a trip".to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     });

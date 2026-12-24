@@ -101,6 +101,10 @@
 //!   (`files`); "Work laptop" shows none. This device keeps copies of those it
 //!   opens, in memory, until it signs out, and "Cloud" says which of them
 //!   changed, as a real home does.
+//! - A chat's reasoning effort follows the rules a home's does. Every model but
+//!   "Qwen 3.5 Coder" takes some; [`Scenario::ModelQuiet`] starts on that one,
+//!   so its chats have no effort to pick. "Work laptop" is older than efforts
+//!   while it has an update ready, as in [`Scenario::UpdateReady`].
 //! - A file attached is sealed and kept in memory at once, and downloads again
 //!   from there. A message's files go into its node, as a home writes them.
 //! - Asking for a reset by email answers at once. The mailed links' tokens are
@@ -143,10 +147,10 @@ use lexe_bot_core::{
         AppleRenewal, CardStatus, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
         DeletedDesktop, FreePause, FreeStatus, HomeConfig, MethodPick,
-        NextWake, NwcWallet, Offer, PayMethod, PayMethods, Payment,
-        PaymentPurpose, PaymentState, Period, PlanDue, PlanFailure,
-        PlanMethodRequest, PlanState, PlanStatus, TrialDoor, TrialState,
-        TrialStatus, WalletKind, WalletStanding, WalletStatus,
+        ModelInfo, ModelsResponse, NextWake, NwcWallet, Offer, PayMethod,
+        PayMethods, Payment, PaymentPurpose, PaymentState, Period, PlanDue,
+        PlanFailure, PlanMethodRequest, PlanState, PlanStatus, TrialDoor,
+        TrialState, TrialStatus, WalletKind, WalletStanding, WalletStatus,
     },
     attach::{DeviceAttach, MachineAttach, MachineHello},
     browser::{self as agent_browser, HandOver},
@@ -154,7 +158,7 @@ use lexe_bot_core::{
     ghost::Ghost,
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId,
-        ConnectorId, HomeId, ModelId, NodeId, RoutineId, WriterId,
+        ConnectorId, Effort, HomeId, ModelId, NodeId, RoutineId, WriterId,
     },
     keys::{AttachSecret, HomeKey, RecoveryCode},
     log::{
@@ -386,7 +390,8 @@ pub enum Scenario {
     /// the mode runs commands unasked.
     SandboxOffWaiting,
     /// Signed in, with "Work laptop" paired, and a newer release of
-    /// `lexebot` ready, which it restarts into when asked.
+    /// `lexebot` ready, which it restarts into when asked. Until then, it is
+    /// from before efforts, which it says it doesn't set.
     UpdateReady,
     /// As [`Scenario::UpdateReady`], where the restart is refused, as
     /// another update of `lexebot` runs.
@@ -565,7 +570,8 @@ pub enum Scenario {
     FilesChange,
     /// Signed in, with the cloud home awake, where the model of each turn
     /// says nothing for 25 s, then answers as usual, so that its chat shows
-    /// `model_quiet` for the last 5 s.
+    /// `model_quiet` for the last 5 s. The settings name a model that takes
+    /// no effort, "Qwen 3.5 Coder".
     ModelQuiet,
     /// Signed in, with the cloud home asleep and keeping three secrets, so
     /// that a change of them wakes it, and a chat whose agent typed one
@@ -833,9 +839,12 @@ impl Client {
             Scenario::ConnectionsNone
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
-            | Scenario::FilesChange
-            | Scenario::ModelQuiet => {
+            | Scenario::FilesChange => {
                 world.wake_cloud();
+            }
+            Scenario::ModelQuiet => {
+                world.wake_cloud();
+                world.choose_model(script::EFFORTLESS_MODEL, now);
             }
             Scenario::FilesAsleep => kept = world.files_opened(now),
             Scenario::MailConnected | Scenario::SendAuto => {
@@ -1530,6 +1539,10 @@ impl Ctx {
     /// says it: its `HomeLog::SHORTER_LOG`.
     const SHORTER_LOG: &str = "lexe.bot's server sent an older copy of \
                                your chats than the copy it sent before";
+    /// Why a computer refuses a request of a kind its `lexebot` is from
+    /// before, as it says it.
+    const TOO_OLD: &str = "This computer's lexebot is too old for this request, so run \
+         `lexebot update` on this computer, then try again";
     /// Why a home with no release ready refuses `update`, as `lexebot` says
     /// it.
     const NO_UPDATE: &str = "No update is ready";
@@ -2744,9 +2757,21 @@ impl Ctx {
         });
         for home in homes {
             let pending = home.model.pending(&home.id).cloned();
+            // The chats with a `set_model` still to answer.
+            let mut moving = BTreeSet::new();
             for pending in pending.collect::<Vec<_>>() {
                 let chat = pending.chat;
-                let busy = home.busy.contains(&chat);
+                // A `set_effort` is answered during a turn too, once its
+                // chat is made, but behind a `set_model` sent before it,
+                // whose model it is judged on.
+                if matches!(pending.request, Request::SetModel { .. }) {
+                    moving.insert(chat);
+                }
+                let at_once =
+                    matches!(pending.request, Request::SetEffort { .. })
+                        && !moving.contains(&chat)
+                        && chat.is_some_and(|c| home.model.chat(&c).is_some());
+                let busy = !at_once && home.busy.contains(&chat);
                 // A `send` that is word of the user's stop waits for the
                 // request it names to end.
                 if home.taken.contains(&pending.re)
@@ -2771,7 +2796,9 @@ impl Ctx {
                     continue;
                 }
                 home.taken.insert(pending.re);
-                home.busy.insert(chat);
+                if !at_once {
+                    home.busy.insert(chat);
+                }
                 if let Some(chat) = chat
                     && pending.request.is_turn()
                     && (home.stops_begun(chat)
@@ -2779,7 +2806,7 @@ impl Ctx {
                 {
                     home.stopping.insert(chat);
                 }
-                work.push((home.id, pending));
+                work.push((home.id, at_once, pending));
             }
 
             // A move of a chat's head behind the turn it took, or word of
@@ -2799,12 +2826,14 @@ impl Ctx {
             self.end_turn(home, chat, Outcome::Stopped);
         }
 
-        for (home, pending) in work {
+        for (home, at_once, pending) in work {
             let ctx = self.clone();
             self.platform.spawn(Box::pin(async move {
                 let chat = pending.chat;
                 ctx.handle(home, pending).await;
-                ctx.lock().home(home).busy.remove(&chat);
+                if !at_once {
+                    ctx.lock().home(home).busy.remove(&chat);
+                }
                 ctx.poke();
             }));
         }
@@ -4399,20 +4428,23 @@ impl Ctx {
                 head,
                 ..
             } => {
-                let (title, level) = self.with_model(home, |model| {
-                    let from = model.chat(&from_chat);
-                    let title =
-                        from.map(|from| format!("{} (copy)", from.title));
-                    (title, from.and_then(|from| from.level))
+                let found = self.with_model(home, |model| {
+                    model.chat(&from_chat).map(|from| {
+                        let title = format!("{} (copy)", from.title);
+                        let (model, effort) =
+                            (from.model.clone(), from.effort.clone());
+                        (Some(title), model, effort, from.level)
+                    })
                 });
+                let (title, model, effort, level) = found.unwrap_or_default();
                 self.write(
                     home,
                     Body::Chat {
                         chat,
                         home,
                         title: title.unwrap_or_else(|| "New chat".to_owned()),
-                        model: None,
-                        effort: None,
+                        model,
+                        effort,
                         level: level.max(Some(self.level(home))),
                         re: Some(re),
                     },
@@ -4431,9 +4463,11 @@ impl Ctx {
             Request::Rename { title } => {
                 let chat = chat();
                 let found = self.with_model(home, |m| {
-                    m.chat(&chat).map(|chat| (chat.model.clone(), chat.level))
+                    m.chat(&chat).map(|chat| {
+                        (chat.model.clone(), chat.effort.clone(), chat.level)
+                    })
                 });
-                let (model, level) = found.unwrap_or_default();
+                let (model, effort, level) = found.unwrap_or_default();
                 self.write(
                     home,
                     Body::Chat {
@@ -4441,7 +4475,7 @@ impl Ctx {
                         home,
                         title,
                         model,
-                        effort: None,
+                        effort,
                         level,
                         re: Some(re),
                     },
@@ -4450,9 +4484,11 @@ impl Ctx {
             Request::SetModel { model } => {
                 let chat = chat();
                 let found = self.with_model(home, |m| {
-                    m.chat(&chat).map(|chat| (chat.title.clone(), chat.level))
+                    m.chat(&chat).map(|chat| {
+                        (chat.title.clone(), chat.effort.clone(), chat.level)
+                    })
                 });
-                let (title, level) = found.unwrap_or_default();
+                let (title, effort, level) = found.unwrap_or_default();
                 self.write(
                     home,
                     Body::Chat {
@@ -4460,7 +4496,7 @@ impl Ctx {
                         home,
                         title,
                         model: Some(model),
-                        effort: None,
+                        effort,
                         level,
                         re: Some(re),
                     },
@@ -4480,8 +4516,9 @@ impl Ctx {
                 self.set_bot(home, re, chat(), name, ghost, pin),
             Request::RemoveConnector { connector } =>
                 self.remove_connector(home, re, connector),
-            // TODO(ai): Remove `SetEffort` once the home sets efforts.
-            Request::SetEffort { .. } | Request::Unknown => (),
+            Request::SetEffort { effort } =>
+                self.set_effort(home, re, chat(), effort),
+            Request::Unknown => (),
         }
     }
 
@@ -4525,6 +4562,52 @@ impl Ctx {
         self.write_all_locked(&mut world, home.into(), bodies);
     }
 
+    /// Answers `set_effort` `re`, as a home does: the chat's record with
+    /// `effort`, the rest as it was, then the ack; or a refusal, if the
+    /// model its next turn would run on doesn't take `effort`, or if the
+    /// home is from before efforts.
+    fn set_effort(
+        &self,
+        home: HomeId,
+        re: RecordRef,
+        chat: ChatId,
+        effort: Option<Effort>,
+    ) {
+        let mut world = self.lock();
+        let named = world.home(home).model.chat(&chat);
+        let named = named.and_then(|chat| chat.model.clone());
+        let model = world.turn_model(home, named);
+        let takes = effort.as_ref().is_none_or(|e| model.efforts.contains(e));
+        let fake = world.home(home);
+        let refusal = match (fake.sets_effort(), takes) {
+            (false, _) => Some(Self::TOO_OLD),
+            (true, false) => Some("This model doesn't take that effort."),
+            (true, true) => None,
+        };
+        let mut bodies = Vec::new();
+        if refusal.is_none()
+            && let Some(found) = fake.model.chat(&chat)
+        {
+            bodies.push(Body::Chat {
+                chat,
+                home,
+                title: found.title.clone(),
+                model: found.model.clone(),
+                effort,
+                level: found.level,
+                re: None,
+            });
+        }
+        let outcome = match refusal {
+            Some(why) => Outcome::Failed {
+                message: why.to_owned(),
+            },
+            None => Outcome::Done,
+        };
+        bodies.push(Body::Ack { re, outcome });
+        self.write_all_locked(&mut world, home.into(), bodies);
+    }
+
     /// Answers `set_bot` `re`, as a home does: the chat's new title, then,
     /// as a bot ends, its routines deleted, then its `bot` record, each if
     /// it changes anything, and the ack last.
@@ -4549,7 +4632,7 @@ impl Ctx {
                     home,
                     title,
                     model: found.model.clone(),
-                    effort: None,
+                    effort: found.effort.clone(),
                     level: found.level,
                     re: None,
                 });
@@ -4593,9 +4676,15 @@ impl Ctx {
                 text,
                 attachments,
                 model,
+                effort,
                 tz,
                 ..
             } => {
+                let effort = self.new_chat_effort(home, effort);
+                // Recorded, so that a later change of the settings' model
+                // leaves the chat where it is.
+                let picked = || self.lock().turn_model(home, None).id;
+                let model = Some(model.unwrap_or_else(picked));
                 self.write(
                     home,
                     Body::Chat {
@@ -4603,12 +4692,14 @@ impl Ctx {
                         home,
                         title: helpers::title(&text),
                         model,
-                        effort: None,
+                        effort,
                         level: Some(self.level(home)),
                         re: None,
                     },
                 );
                 self.user_node(home, chat, re, &text, attachments, tz);
+                // For a `set_effort` that waited for the chat.
+                self.poke();
                 text
             }
             Request::Send {
@@ -4666,6 +4757,22 @@ impl Ctx {
             // The turn goes on once the call is answered.
             None => self.run(home, chat, RunState::WaitingApproval),
         }
+    }
+
+    /// The effort `home` records for a new chat that asks for `effort`: that
+    /// one, else the settings', whether or not the chat's model takes it. A
+    /// home from before efforts records none.
+    fn new_chat_effort(
+        &self,
+        home: HomeId,
+        effort: Option<Effort>,
+    ) -> Option<Effort> {
+        let mut world = self.lock();
+        let fake = world.home(home);
+        let setting = || fake.model.settings()?.effort.clone();
+        fake.sets_effort()
+            .then(|| effort.or_else(setting))
+            .flatten()
     }
 
     /// Ends `chat`'s turn: answers the turn requests it took with `outcome`.
@@ -7189,6 +7296,17 @@ impl World {
         cloud.id
     }
 
+    /// Has the settings name `model` for chats, written on this device at
+    /// `at` in unix milliseconds.
+    fn choose_model(&mut self, model: &str, at: u64) {
+        let latest = self.homes.values().find_map(|home| home.model.settings());
+        let settings = Settings {
+            model: Some(ModelId::from(model)),
+            ..latest.expect("Seeded").clone()
+        };
+        self.write(self.device.writer, at, Body::Settings(settings));
+    }
+
     /// Pairs this device with "Work laptop", whose session then opens.
     fn pair_laptop(&mut self) -> &mut FakeHome {
         let laptop = self
@@ -8185,6 +8303,29 @@ impl World {
         }
     }
 
+    /// The model that `home` runs a turn on, of a chat that names `named`:
+    /// on the free tier, the one model its homes run; else `named` if
+    /// listed, else the settings' if listed, else the default.
+    fn turn_model(
+        &mut self,
+        home: HomeId,
+        named: Option<ModelId>,
+    ) -> ModelInfo {
+        let ModelsResponse { models, default } = script::models();
+        let free = self.free_status().is_some();
+        let settings = self.home(home).model.settings();
+        let setting = settings.and_then(|s| s.model.clone());
+        let ids = match free {
+            true => vec![models.iter().find(|m| m.free).map(|m| m.id.clone())],
+            false => vec![named, setting, Some(default)],
+        };
+        let listed = |id| models.iter().find(|m| m.id == id).cloned();
+        ids.into_iter()
+            .flatten()
+            .find_map(listed)
+            .expect("The default")
+    }
+
     /// The free tier's day, as a read finds it: while the account has no
     /// active plan.
     fn free_status(&self) -> Option<&FreeStatus> {
@@ -8505,6 +8646,12 @@ impl FakeHome {
         self.kind == HomeKind::Cloud && !self.woke_without_computer
     }
 
+    /// Whether it sets chats' efforts: a home with a newer release of
+    /// `lexebot` to restart into is from before them.
+    fn sets_effort(&self) -> bool {
+        self.update.is_none()
+    }
+
     /// Its status, as `lexebot` says it: a cloud home woken without its
     /// computer serves no files.
     fn status(&self) -> ToClient {
@@ -8530,7 +8677,7 @@ impl FakeHome {
             has_trash: self.on_computer(),
             sets_secret_uses: self.kind == HomeKind::Cloud,
             stops_through: true,
-            sets_effort: false,
+            sets_effort: self.sets_effort(),
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.
@@ -8829,7 +8976,7 @@ mod script {
         api::{ModelInfo, ModelPrice, ModelsResponse},
         browser::HandOver,
         enclave::PrivacyLevel,
-        ids::ModelId,
+        ids::{Effort, ModelId},
         log::{Connector, ConnectorTool, Grant, Usage},
         text,
     };
@@ -10436,47 +10583,56 @@ I'll email this to the team.";
         })
     }
 
+    /// The model that takes no effort.
+    pub(super) const EFFORTLESS_MODEL: &str = "qwen3.5-coder";
+
     /// The models the fake offers, each at its provider's list price for
     /// input, cached input and output, in micro-dollars per million tokens,
     /// and priced at 1.5 times that: the default, which is the cheapest,
     /// sees images and is the one a home on the free tier runs, two that
-    /// cost about 3.4 and 9.8 times as much, and one without a price.
+    /// cost about 3.4 and 9.8 times as much, and one without a price. Each
+    /// takes the efforts its namesake does, and the last none.
     pub(super) fn models() -> ModelsResponse {
-        let model = |id: &str, name: &str, list: Option<[u64; 3]>| {
-            let price = |[input, cached, output]: [u64; 3]| ModelPrice {
-                input_micro: input,
-                output_micro: output,
-                cached_input_micro: Some(cached),
+        let model =
+            |id: &str, name: &str, list: Option<[u64; 3]>, efforts: &[&str]| {
+                let price = |[input, cached, output]: [u64; 3]| ModelPrice {
+                    input_micro: input,
+                    output_micro: output,
+                    cached_input_micro: Some(cached),
+                };
+                ModelInfo {
+                    id: ModelId::from(id),
+                    name: name.to_owned(),
+                    list_price: list.map(price),
+                    price: list
+                        .map(|list| price(list.map(|micro| micro * 3 / 2))),
+                    sees_images: id == MODEL,
+                    efforts: efforts.iter().map(|&e| Effort::from(e)).collect(),
+                    free: id == MODEL,
+                    level: PrivacyLevel::Tee,
+                }
             };
-            ModelInfo {
-                id: ModelId::from(id),
-                name: name.to_owned(),
-                list_price: list.map(price),
-                price: list.map(|list| price(list.map(|micro| micro * 3 / 2))),
-                sees_images: id == MODEL,
-                efforts: Vec::new(),
-                free: id == MODEL,
-                level: PrivacyLevel::Tee,
-            }
-        };
         ModelsResponse {
             models: vec![
                 model(
                     MODEL,
                     "DeepSeek V4.1 Flash 1214",
                     Some([600_000, 10_000, 1_450_000]),
+                    &["none", "low", "high", "xhigh", "max"],
                 ),
                 model(
                     "glm-5.3",
                     "GLM 5.3",
                     Some([1_800_000, 450_000, 5_750_000]),
+                    &["low", "high", "max"],
                 ),
                 model(
                     "kimi-k3.1-pro",
                     "Kimi K3.1 Pro",
                     Some([4_000_000, 400_000, 20_000_000]),
+                    &["low", "high", "max"],
                 ),
-                model("qwen3.5-coder", "Qwen 3.5 Coder", None),
+                model(EFFORTLESS_MODEL, "Qwen 3.5 Coder", None, &[]),
             ],
             default: ModelId::from(MODEL),
         }
@@ -10728,6 +10884,7 @@ mod test {
     mod browser;
     mod cost;
     mod desktop;
+    mod efforts;
     mod files;
     mod first_chat;
     mod methods;
@@ -12016,6 +12173,7 @@ mod test {
             grants: vec![view::Grant::Mail],
             opening: None,
             first_chat_model: None,
+            first_chat_effort: None,
         });
         let google = "https://accounts.google.invalid/";
         let open = |m: &Mirror| match flow_state(m) {
@@ -12143,6 +12301,7 @@ mod test {
                 grants: vec![view::Grant::Calendar],
                 opening: None,
                 first_chat_model: None,
+                first_chat_effort: None,
             });
         };
 
@@ -12224,6 +12383,7 @@ mod test {
             chat: None,
             text: "Find Acme's invoice in my mail".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -12236,6 +12396,7 @@ mod test {
             grants: vec![view::Grant::Mail],
             opening: None,
             first_chat_model: None,
+            first_chat_effort: None,
         });
         let address = EMAIL.to_owned();
         let on = Some(OfferState::Connected { address });
@@ -12260,6 +12421,7 @@ mod test {
             chat: Some(ui.mirror.chat.as_ref().expect("Open").id.clone()),
             text: "Never mind that".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -12284,6 +12446,7 @@ mod test {
             chat: None,
             text: "What's on my calendar tomorrow?".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -12336,6 +12499,7 @@ mod test {
                     grants: vec![view::Grant::Calendar],
                     opening: None,
                     first_chat_model: None,
+                    first_chat_effort: None,
                 });
                 let connected = Some(ConnectState::Connected);
                 ui.until("connected", |m| flow_state(m) == connected).await;
@@ -13041,6 +13205,7 @@ mod test {
                 chat: None,
                 text: "Hi".to_owned(),
                 model: None,
+                effort: None,
                 attachments: Vec::new(),
                 bot: None,
             });
@@ -13190,6 +13355,7 @@ mod test {
             chat: None,
             text: "Hi".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -13414,6 +13580,7 @@ mod test {
                 chat: None,
                 text: "A quick one".to_owned(),
                 model: None,
+                effort: None,
                 attachments: Vec::new(),
                 bot: None,
             });
@@ -13684,6 +13851,7 @@ mod test {
             chat: None,
             text: "Hi".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -14067,6 +14235,7 @@ mod test {
             chat: None,
             text: "A quick one".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -14792,6 +14961,7 @@ mod test {
             chat: Some(chat),
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -14829,6 +14999,7 @@ mod test {
             chat: None,
             text: "Look at my notes".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -15022,6 +15193,7 @@ mod test {
             chat: None,
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -15212,6 +15384,7 @@ mod test {
                     chat: chat.map(str::to_owned),
                     text: text.to_owned(),
                     model: None,
+                    effort: None,
                     attachments: files.iter().copied().cloned().collect(),
                     bot: None,
                 });
@@ -15347,6 +15520,7 @@ mod test {
                 chat: chat.clone(),
                 text: text.clone(),
                 model: None,
+                effort: None,
                 attachments: Vec::new(),
                 bot: None,
             });
@@ -15369,6 +15543,7 @@ mod test {
             chat: None,
             text: text.clone(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -15464,6 +15639,7 @@ mod test {
             chat: None,
             text: "Write something long".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -15507,6 +15683,7 @@ mod test {
             chat,
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         };
@@ -15593,6 +15770,7 @@ mod test {
             chat: None,
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         };
@@ -15648,6 +15826,7 @@ mod test {
             chat: None,
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         };
@@ -15687,6 +15866,7 @@ mod test {
             chat,
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         };
@@ -15732,6 +15912,7 @@ mod test {
             chat: None,
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         };
@@ -15791,6 +15972,8 @@ mod test {
             model: Some("glm-5.3".to_owned()),
             model_fixed: true,
             new_chat_model: Some("glm-5.3".to_owned()),
+            effort: Some("max".to_owned()),
+            new_chat_effort: Some("max".to_owned()),
             mode: ApprovalMode::Ask,
             send: SendView::new(SendMode::Ask, ApprovalMode::Ask),
             memory: false,
@@ -15809,6 +15992,9 @@ mod test {
             send: settings.send.mode,
             memory: settings.memory,
         };
+        client.dispatch(Intent::SetNewChatEffort {
+            effort: Some("max".to_owned()),
+        });
         client.dispatch(set(&asking));
         assert_eq!(Mirror::snapshot(&client).settings, Some(asking.clone()));
         let remembering = SettingsView {
@@ -15860,6 +16046,7 @@ mod test {
             chat: None,
             text: "Look at my notes".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -15911,6 +16098,7 @@ mod test {
             chat,
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         };
@@ -16027,6 +16215,7 @@ mod test {
             chat: None,
             text: quick.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -16059,6 +16248,7 @@ mod test {
             chat: Some(chat.clone()),
             text: long.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -16096,6 +16286,7 @@ mod test {
             chat: None,
             text: "Look at my notes".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });

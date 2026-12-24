@@ -181,6 +181,12 @@ pub enum Intent {
         /// A new chat's model, from `models`; none for the default. An
         /// existing chat keeps its own: `set_model` changes it.
         model: Option<String>,
+        /// A new chat's reasoning effort, from its model's `efforts`; none
+        /// for the settings'. An existing chat keeps its own: `set_effort`
+        /// changes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        effort: Option<String>,
         /// The files it carries, each as `attach` answered, or as a block
         /// or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
         /// message with files may have no text.
@@ -199,6 +205,9 @@ pub enum Intent {
         opening: DrawnOpening,
         text: String,
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        effort: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         attachments: Vec<AttachmentView>,
@@ -253,6 +262,13 @@ pub enum Intent {
     SetModel {
         chat: String,
         model: String,
+    },
+    /// Sets the chat's reasoning effort: one of its model's `efforts`, which
+    /// its home refuses if the model doesn't take it, or none for the
+    /// model's default.
+    SetEffort {
+        chat: String,
+        effort: Option<String>,
     },
     /// Makes the chat a bot, or changes its bot: `name` renames it, `color`
     /// and `shape` change its ghost, and `pin` pins or unpins it. What isn't
@@ -455,13 +471,20 @@ pub enum Intent {
     // --- Settings and routines --- //
     /// Writes the account's settings. A UI asks before it turns `send` on,
     /// as `settings.send.confirm` words it. While `model_fixed` is `false`,
-    /// a UI writes a model picked for a new chat as `model` too.
+    /// a UI writes a model picked for a new chat as `model` too. The effort
+    /// for new chats stays as it is: `set_new_chat_effort` changes it.
     SetSettings {
         model: Option<String>,
         model_fixed: bool,
         mode: ApprovalMode,
         send: SendMode,
         memory: bool,
+    },
+    /// Sets the reasoning effort that new chats start with, whichever model
+    /// they run on, or with none clears it, for each model's default. The
+    /// other settings stay as they are.
+    SetNewChatEffort {
+        effort: Option<String>,
     },
     /// Sets `home`'s memory to `text`; the empty text clears it. It holds at
     /// once, wakes nothing, and starts the home's next new chats. A text over
@@ -519,6 +542,10 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         first_chat_model: Option<String>,
+        /// The reasoning effort picked for that chat alone, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        first_chat_effort: Option<String>,
     },
     /// Forgets the flow that `home`'s `connect` shows, which stops it.
     DismissConnection {

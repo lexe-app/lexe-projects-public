@@ -880,6 +880,7 @@ describe("a model picked in the composer", () => {
     price: null,
     sees_images: true,
     with_plan: null,
+    efforts: [],
     level: "tee",
   };
   const GLM: ModelView = { ...FLASH, id: "glm-5.3", name: "GLM 5.3" };

@@ -29,7 +29,8 @@ use lexe_bot_core::{
         PlanMethodRequest, ReportRequest, SaveCardRequest, TopUpRequest,
     },
     ids::{
-        AccountNumber, BlobHash, ChatId, HomeId, ModelId, RoutineId, UploadId,
+        AccountNumber, BlobHash, ChatId, Effort, HomeId, ModelId, RoutineId,
+        UploadId,
     },
     keys::AttachSecret,
     log::{
@@ -1742,12 +1743,14 @@ impl Account {
                 chat: None,
                 text,
                 model,
+                effort,
                 attachments,
                 ..
             }
             | Intent::SendFromOpening {
                 text,
                 model,
+                effort,
                 attachments,
                 ..
             } => {
@@ -1778,7 +1781,7 @@ impl Account {
                     text,
                     attachments,
                     model: model.map(ModelId),
-                    effort: None,
+                    effort: effort.map(Effort),
                     tz: tz.map(str::to_owned),
                     opening,
                 };
@@ -1908,6 +1911,11 @@ impl Account {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let model = ModelId(model);
                 (home, Some(chat), Request::SetModel { model })
+            }
+            Intent::SetEffort { chat, effort } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                let effort = effort.map(Effort);
+                (home, Some(chat), Request::SetEffort { effort })
             }
             Intent::SetBot {
                 chat,
@@ -2205,6 +2213,12 @@ impl Account {
                     state.write(now, Body::Settings(settings), &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
+            Intent::SetNewChatEffort { effort } => {
+                let settings = state.new_chat_effort(effort.map(Effort));
+                let record =
+                    state.write(now, Body::Settings(settings), &self.keys)?;
+                return Ok(vec![Effect::Append(vec![record])]);
+            }
             // A device writes it itself, so that it holds at once, with
             // the home asleep and nothing woken. A machine home uses only a
             // paired device's.
@@ -2305,6 +2319,7 @@ impl Account {
                 grants,
                 opening,
                 first_chat_model,
+                first_chat_effort,
             } => {
                 let home = state.known_home(&home)?;
                 state.refuse_halted(&home)?;
@@ -2316,6 +2331,7 @@ impl Account {
                     .map(|opening| FirstChat {
                         opening,
                         model: first_chat_model,
+                        effort: first_chat_effort,
                     });
                 return state.connect_home(home, provider, grants, first);
             }
@@ -3020,6 +3036,7 @@ mod test {
                 opening: view.drawn(home().to_string()),
                 text: text.to_owned(),
                 model: Some("B".to_owned()),
+                effort: None,
                 attachments: Vec::new(),
             };
             let effects = account.dispatch(intent, 0, None, &mut Vec::new());
@@ -3046,6 +3063,121 @@ mod test {
         assert_eq!(send("And another"), None);
     }
 
+    /// The request that `intent` writes on an account with a chat, and
+    /// whether it wakes the home as the user's use, which makes a computer.
+    fn asked(intent: Intent) -> (Request, bool) {
+        let mut account = account(started().state);
+        let effects = account.dispatch(intent, 0, None, &mut Vec::new());
+        let effects = effects.unwrap();
+        let wakes = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Ready { make: true, .. }));
+        let request = effects.into_iter().find_map(|effect| match effect {
+            Effect::Append(records) => {
+                let record = records.into_iter().next().expect("A record");
+                match record.body {
+                    Body::Request { request, .. } => Some(request),
+                    body => panic!("A request: {body:?}"),
+                }
+            }
+            _ => None,
+        });
+        (request.expect("An append"), wakes)
+    }
+
+    /// A message to no chat names its effort in its `new_chat`, from the
+    /// opening too, and one to a chat ignores it.
+    #[test]
+    fn a_new_chat_names_its_effort() {
+        let send = |chat: Option<ChatId>| Intent::Send {
+            chat: chat.map(|chat| chat.to_string()),
+            text: "Hi".to_owned(),
+            model: None,
+            effort: Some("high".to_owned()),
+            attachments: Vec::new(),
+            bot: None,
+        };
+        let view = Log::new().state.new_chat_view(home());
+        let opening = Intent::SendFromOpening {
+            opening: view.drawn(home().to_string()),
+            text: "Hi".to_owned(),
+            model: None,
+            effort: Some("high".to_owned()),
+            attachments: Vec::new(),
+        };
+        for intent in [send(None), opening] {
+            let (request, _) = asked(intent);
+            let Request::NewChat { effort, .. } = request else {
+                panic!("A new chat: {request:?}");
+            };
+            assert_eq!(effort, Some(Effort::from("high")));
+        }
+        let (request, _) = asked(send(Some(chat())));
+        assert!(matches!(request, Request::Send { .. }), "{request:?}");
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json.get("effort"), None);
+    }
+
+    /// An effort, or none for the model's default, is asked of the chat's
+    /// home, which wakes for it as the user's use. It shows only once the
+    /// home's record has it.
+    #[test]
+    fn set_effort_asks_the_chats_home() {
+        for effort in [Some("high"), None] {
+            let (request, wakes) = asked(Intent::SetEffort {
+                chat: chat().to_string(),
+                effort: effort.map(str::to_owned),
+            });
+            let effort = effort.map(Effort::from);
+            assert_eq!(request, Request::SetEffort { effort });
+            assert!(wakes);
+        }
+
+        let mut state = started().state;
+        state.set_models(
+            serde_json::from_value(serde_json::json!({
+                "models": [{ "id": "glm", "name": "GLM", "efforts": ["high"] }],
+                "default": "glm",
+            }))
+            .unwrap(),
+        );
+        let mut account = account(state);
+        let intent = Intent::SetEffort {
+            chat: chat().to_string(),
+            effort: Some("high".to_owned()),
+        };
+        account.dispatch(intent, 0, None, &mut Vec::new()).unwrap();
+        assert_eq!(account.state.chat_view().unwrap().effort, None);
+    }
+
+    /// A change of the other settings leaves the effort for new chats as the
+    /// latest record has it, since a UI's `set_settings` doesn't name it.
+    #[test]
+    fn set_settings_keeps_the_effort_for_new_chats() {
+        let mut account = account(started().state);
+        let mut dispatch = |intent: serde_json::Value| {
+            let intent = serde_json::from_value::<Intent>(intent).unwrap();
+            account.dispatch(intent, 0, None, &mut Vec::new()).unwrap();
+            let settings = account.state.settings_view();
+            (settings.effort, settings.memory)
+        };
+        let max = || Some("max".to_owned());
+        let set = dispatch(serde_json::json!({
+            "kind": "set_new_chat_effort",
+            "effort": "max",
+        }));
+        assert_eq!(set, (max(), true));
+        let changed = dispatch(serde_json::json!({
+            "kind": "set_settings",
+            "model": null,
+            "model_fixed": false,
+            "mode": "ask",
+            "send": "ask",
+            "memory": false,
+        }));
+        assert_eq!(changed, (max(), false));
+    }
+
     #[test]
     fn a_changed_home_returns_the_message_to_the_composer() {
         let log = Log::new();
@@ -3056,6 +3188,7 @@ mod test {
             opening: view.drawn(HomeId::from_array([9; 16]).to_string()),
             text: "Keep this".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
         };
         assert!(state.dispatch(intent, 0).is_empty());
@@ -4289,6 +4422,7 @@ mod test {
                     chat: None,
                     text: "New".to_owned(),
                     model: None,
+                    effort: None,
                     attachments: Vec::new(),
                     bot: None,
                 },
@@ -4296,6 +4430,7 @@ mod test {
                     chat: Some(chat().to_string()),
                     text: "More".to_owned(),
                     model: None,
+                    effort: None,
                     attachments: Vec::new(),
                     bot: None,
                 },
@@ -4448,6 +4583,7 @@ mod test {
                 opening,
                 text: "Still send".to_owned(),
                 model: None,
+                effort: None,
                 attachments: Vec::new(),
             };
             let mut account = account(Log::new().state);
@@ -4516,6 +4652,7 @@ mod test {
             chat: None,
             text: "Hi".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot,
         };
@@ -4526,6 +4663,7 @@ mod test {
                 .drawn(home().to_string()),
             text: "Hi".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
         };
         let bot = || {
@@ -4593,6 +4731,7 @@ mod test {
             chat: None,
             text: "Find me a deal".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: Some(bot),
         };

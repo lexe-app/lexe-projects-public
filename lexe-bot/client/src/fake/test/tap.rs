@@ -19,6 +19,7 @@ async fn taps_a_turn() {
         chat: None,
         text: "A quick one: will it rain tomorrow?".to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     });

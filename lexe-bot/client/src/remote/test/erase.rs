@@ -119,6 +119,7 @@ fn send(client: &Client, chat: ChatId) {
         chat: Some(chat.to_string()),
         text: "After".to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     });
@@ -642,6 +643,7 @@ async fn a_record_erased_before_its_writer_read_it_is_found_landed() {
         chat: Some(chat.to_string()),
         text: "Bye".to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     });

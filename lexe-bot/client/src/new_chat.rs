@@ -217,6 +217,7 @@ impl AccountState {
             opening: first.opening,
             text: AFTER_CONNECT.to_owned(),
             model: first.model,
+            effort: first.effort,
             attachments: Vec::new(),
         })
     }
@@ -507,6 +508,7 @@ mod test {
                     .new_chat_view(home())
                     .drawn(home().to_string()),
                 model: Some("B".to_owned()),
+                effort: None,
             };
             let flow = ConnectFlow::new(to, Some(first));
             let id = flow.id;
@@ -549,6 +551,7 @@ mod test {
             let first = first_chat.then(|| FirstChat {
                 opening: drawn.clone(),
                 model: Some("B".to_owned()),
+                effort: Some("high".to_owned()),
             });
             let mut flow = ConnectFlow::new(to, first);
             flow.id = id;
@@ -562,6 +565,7 @@ mod test {
             opening: drawn.clone(),
             text: AFTER_CONNECT.to_owned(),
             model: Some("B".to_owned()),
+            effort: Some("high".to_owned()),
             attachments: Vec::new(),
         });
 

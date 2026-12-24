@@ -672,7 +672,13 @@ export type ChatView = { id: string, home: string, title: string,
  * the settings' while listed, else the default. `None` while the client
  * lists none.
  */
-model: string | null, run: RunView, 
+model: string | null, 
+/**
+ * The reasoning effort its turns run with: its own if `model` takes it,
+ * else `None`, the model's default. `None` too on a home that
+ * `lacks_effort`.
+ */
+effort?: string | null, run: RunView, 
 /**
  * When the wait that the chat's run shows began, in milliseconds by
  * this device's clock; none while no turn runs. While its home wakes,
@@ -1938,7 +1944,14 @@ level: PrivacyLevelView | null,
  * home's as this device kept it, a machine home's as its last status
  * said. `None` until it reports.
  */
-enclave: EnclaveCheckView | null, };
+enclave: EnclaveCheckView | null, 
+/**
+ * Its last status came without `sets_effort`: its `lexebot` is older
+ * than efforts, so a UI hides the effort menu. `false` before any
+ * status. Kept while the home sleeps, and cleared only by a later
+ * status that has `sets_effort`.
+ */
+lacks_effort?: boolean, };
 
 /**
  * This device's checks of a host.
@@ -2015,6 +2028,12 @@ code: Secret, password: Secret, } | { "kind": "resend_email_code" } | { "kind": 
  */
 model: string | null, 
 /**
+ * A new chat's reasoning effort, from its model's `efforts`; none
+ * for the settings'. An existing chat keeps its own: `set_effort`
+ * changes it.
+ */
+effort?: string | null, 
+/**
  * The files it carries, each as `attach` answered, or as a block
  * or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
  * message with files may have no text.
@@ -2024,7 +2043,7 @@ attachments?: Array<AttachmentView>,
  * The bot a new chat becomes at once; none for a chat. An existing
  * chat ignores it: `set_bot` makes it a bot.
  */
-bot?: NewBotView | null, } | { "kind": "send_from_opening", opening: DrawnOpening, text: string, model: string | null, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, 
+bot?: NewBotView | null, } | { "kind": "send_from_opening", opening: DrawnOpening, text: string, model: string | null, effort?: string | null, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, 
 /**
  * The opening whose connect line started this flow, if any.
  * Connecting mail starts a first chat only while it still matches.
@@ -2033,7 +2052,11 @@ opening?: DrawnOpening | null,
 /**
  * The model picked for that chat alone, if any.
  */
-first_chat_model?: string | null, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
+first_chat_model?: string | null, 
+/**
+ * The reasoning effort picked for that chat alone, if any.
+ */
+first_chat_effort?: string | null, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
 
 /**
  * What a mailed link does.
@@ -2283,6 +2306,12 @@ sees_images: boolean,
  * `None` for a model the account's homes run.
  */
 with_plan: string | null, 
+/**
+ * The reasoning efforts it takes, in the provider's order, e.g. `low`,
+ * `high`, `max`; empty for a model that takes none, where a UI shows no
+ * effort to pick.
+ */
+efforts: Array<string>, 
 /**
  * Who besides the user can read a chat's words on this model. A home
  * whose own level is `unchecked` ([`HomeView::level`]) sends the words
@@ -3168,7 +3197,17 @@ model_fixed: boolean,
  * free tier, the one its homes run; else `model` while the server
  * lists it, else the default. `None` while the client lists none.
  */
-new_chat_model: string | null, mode: ApprovalMode, send: SendView, 
+new_chat_model: string | null, 
+/**
+ * The reasoning effort the settings name for new chats, which `model`
+ * may not take; `None` for each model's default.
+ */
+effort?: string | null, 
+/**
+ * The effort a new chat runs with unless it picks a model or an effort:
+ * `effort` if `new_chat_model` takes it, else `None`, its default.
+ */
+new_chat_effort?: string | null, mode: ApprovalMode, send: SendView, 
 /**
  * Whether a new chat starts with its home's memory, and the agent may
  * change it. Off, each home's memory stays as it is, and the user may

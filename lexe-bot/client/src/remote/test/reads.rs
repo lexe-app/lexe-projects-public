@@ -205,6 +205,7 @@ impl Unseen {
             chat: chat.map(str::to_owned),
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });
@@ -228,6 +229,7 @@ impl Unseen {
             chat: Some(chat.to_owned()),
             text: "Again".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });

@@ -28,6 +28,7 @@ const model = (
   price,
   sees_images: false,
   with_plan: null,
+  efforts: [],
   level: "tee",
 });
 const FLASH = model("DeepSeek V4.1 Flash 1214", 1);

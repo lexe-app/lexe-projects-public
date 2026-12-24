@@ -411,6 +411,11 @@ pub struct ModelView {
     /// shows of each other model, which can't be picked: `With a plan`.
     /// `None` for a model the account's homes run.
     pub with_plan: Option<String>,
+    /// The reasoning efforts it takes, in the provider's order, e.g. `low`,
+    /// `high`, `max`; empty for a model that takes none, where a UI shows no
+    /// effort to pick.
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub efforts: Vec<String>,
     /// Who besides the user can read a chat's words on this model. A home
     /// whose own level is `unchecked` ([`HomeView::level`]) sends the words
     /// to every model unchecked.
@@ -479,6 +484,7 @@ impl ModelView {
             price: model.price.as_ref().map(ModelPriceView::of),
             sees_images: model.sees_images,
             with_plan: None,
+            efforts: model.efforts.into_iter().map(|e| e.0).collect(),
             level: PrivacyLevelView::of(model.level),
         });
         views.collect()
@@ -556,6 +562,16 @@ pub struct SettingsView {
     /// free tier, the one its homes run; else `model` while the server
     /// lists it, else the default. `None` while the client lists none.
     pub new_chat_model: Option<String>,
+    /// The reasoning effort the settings name for new chats, which `model`
+    /// may not take; `None` for each model's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub effort: Option<String>,
+    /// The effort a new chat runs with unless it picks a model or an effort:
+    /// `effort` if `new_chat_model` takes it, else `None`, its default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub new_chat_effort: Option<String>,
     pub mode: ApprovalMode,
     pub send: SendView,
     /// Whether a new chat starts with its home's memory, and the agent may
@@ -1320,6 +1336,12 @@ pub struct ChatView {
     /// the settings' while listed, else the default. `None` while the client
     /// lists none.
     pub model: Option<String>,
+    /// The reasoning effort its turns run with: its own if `model` takes it,
+    /// else `None`, the model's default. `None` too on a home that
+    /// `lacks_effort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub effort: Option<String>,
     pub run: RunView,
     /// When the wait that the chat's run shows began, in milliseconds by
     /// this device's clock; none while no turn runs. While its home wakes,
@@ -2545,6 +2567,13 @@ pub struct HomeView {
     /// home's as this device kept it, a machine home's as its last status
     /// said. `None` until it reports.
     pub enclave: Option<EnclaveCheckView>,
+    /// Its last status came without `sets_effort`: its `lexebot` is older
+    /// than efforts, so a UI hides the effort menu. `false` before any
+    /// status. Kept while the home sleeps, and cleared only by a later
+    /// status that has `sets_effort`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub lacks_effort: bool,
 }
 
 /// The part of an opening the page drew that a first chat quotes.
@@ -4272,6 +4301,29 @@ mod test {
             ..glm.clone()
         };
         assert_eq!(prices, [Some(glm), Some(uncached), None]);
+    }
+
+    /// A model's efforts show in the order the server lists them, and one
+    /// without any shows none, as does each of a server from before efforts.
+    #[test]
+    fn a_model_shows_its_efforts_in_order() {
+        let response = json!({
+            "models": [
+                {
+                    "id": "flash",
+                    "name": "Flash",
+                    "efforts": ["none", "low", "high", "xhigh", "max"],
+                },
+                { "id": "llama", "name": "Llama", "efforts": [] },
+                { "id": "older", "name": "Older" },
+            ],
+            "default": "flash",
+        });
+        let response = serde_json::from_value(response).unwrap();
+        let views = ModelView::list(response).into_iter();
+        let efforts = views.map(|view| view.efforts).collect::<Vec<_>>();
+        let flash = ["none", "low", "high", "xhigh", "max"].map(str::to_owned);
+        assert_eq!(efforts, [flash.to_vec(), Vec::new(), Vec::new()]);
     }
 
     /// A server from before list prices gives models a client shows

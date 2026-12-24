@@ -136,6 +136,7 @@ async fn signs_in_through_a_hand_over() {
         chat: Some(chat.clone()),
         text: HandOver::DONE.to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     });
@@ -196,6 +197,7 @@ async fn a_message_gets_a_hand_over() {
         chat: None,
         text: script::BROWSER_ASK.to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     });

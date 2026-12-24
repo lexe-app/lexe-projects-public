@@ -22,6 +22,7 @@ fn send(client: &Client, chat: Option<ChatId>, text: &str) {
         chat: chat.map(|chat| chat.to_string()),
         text: text.to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     });

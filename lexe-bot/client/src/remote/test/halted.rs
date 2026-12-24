@@ -84,6 +84,7 @@ fn send(chat: Option<ChatId>) -> Intent {
         chat: chat.map(|chat| chat.to_string()),
         text: "Waits".to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     }
@@ -380,6 +381,10 @@ async fn refuses_new_acts_on_a_halted_home() {
             chat: chat_id.clone(),
             model: "glm-5.3".to_owned(),
         },
+        Intent::SetEffort {
+            chat: chat_id.clone(),
+            effort: Some("high".to_owned()),
+        },
         Intent::Approve {
             chat: chat_id.clone(),
             call: call.to_string(),
@@ -406,6 +411,7 @@ async fn refuses_new_acts_on_a_halted_home() {
             grants: vec![Grant::Mail],
             opening: None,
             first_chat_model: None,
+            first_chat_effort: None,
         },
         Intent::ConnectConnector {
             home: home.clone(),

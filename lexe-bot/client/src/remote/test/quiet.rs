@@ -238,6 +238,7 @@ mod fake {
             chat: None,
             text: "A quick one".to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });

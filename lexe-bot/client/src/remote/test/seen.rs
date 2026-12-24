@@ -111,6 +111,7 @@ async fn refused_entries_never_enter_the_chain() {
             chat: None,
             text: text.to_owned(),
             model: None,
+            effort: None,
             attachments: Vec::new(),
             bot: None,
         });

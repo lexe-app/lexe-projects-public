@@ -20,6 +20,7 @@ fn from_opening(mirror: &Mirror, text: &str) -> Intent {
         opening: cloud.new_chat.drawn(cloud.id.clone()),
         text: text.to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
     }
 }
@@ -29,6 +30,7 @@ fn send(chat: Option<String>, text: &str) -> Intent {
         chat,
         text: text.to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     }
@@ -129,6 +131,7 @@ async fn the_connect_line_starts_the_first_chat() {
         provider: view::ConnectionProvider::Google,
         grants: vec![view::Grant::Mail],
         first_chat_model: None,
+        first_chat_effort: None,
     });
 
     let asked = "Look through this week's mail and tell me what you could \

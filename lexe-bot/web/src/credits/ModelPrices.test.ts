@@ -16,6 +16,7 @@ const model = (name: string, price: ModelView["price"]): ModelView => ({
   price,
   sees_images: false,
   with_plan: null,
+  efforts: [],
   level: "tee",
 });
 const MODELS = [

@@ -47,6 +47,7 @@ fn send(text: &str) -> Intent {
         chat: None,
         text: text.to_owned(),
         model: None,
+        effort: None,
         attachments: Vec::new(),
         bot: None,
     }

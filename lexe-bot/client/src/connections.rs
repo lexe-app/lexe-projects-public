@@ -67,10 +67,12 @@ pub(crate) struct ConnectFlow {
     first_chat: Option<FirstChat>,
 }
 
-/// A flow from the opening, with the model picked for its first message.
+/// A flow from the opening, with the model and the effort picked for its
+/// first message.
 pub(crate) struct FirstChat {
     pub opening: DrawnOpening,
     pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// What a flow connects.
