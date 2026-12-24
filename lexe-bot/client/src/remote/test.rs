@@ -13334,7 +13334,7 @@ async fn ignores_a_reset_while_it_loads() {
 }
 
 /// A signed-out device takes no reset, and keeps its identity.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ignores_a_reset_when_signed_out() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13362,7 +13362,7 @@ fn unreadable(w: &Watch) -> bool {
 
 /// A newer build that opens storage while an old one holds it open fails,
 /// saying so, and opens by itself once the old one lets go.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn waits_for_an_old_tab_to_let_go_of_storage() {
     let (client, platform) = client();
     platform.tabs.blocking.store(true, Ordering::SeqCst);
@@ -13382,7 +13382,7 @@ async fn waits_for_an_old_tab_to_let_go_of_storage() {
 
 /// An old build stops once a newer one opens storage in another tab, and
 /// asks for a reload; until then, it does nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stops_once_a_newer_tab_opens_storage() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13406,7 +13406,7 @@ async fn stops_once_a_newer_tab_opens_storage() {
 /// A phone restored from a backup has the database and the seed, but not
 /// the device's own secret, which stays on the old phone: it opens unlocked,
 /// as another device, with nothing the old one hadn't sent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_restored_phone_is_another_device() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13452,7 +13452,7 @@ async fn a_restored_phone_is_another_device() {
 /// restored without its keychain, opens on a new device: the records the
 /// lost one hadn't sent are dropped, before anything reads them, and the
 /// new device's are numbered as on a fresh install.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_what_a_lost_device_hadnt_sent() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13542,7 +13542,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
 /// A new device acts on the cloud home its sign-up made before the log has
 /// it back, which shows the home only then: a message sent at once starts a
 /// chat there, its request after the home's record in the log.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn chats_before_its_home_syncs() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13601,7 +13601,7 @@ async fn chats_before_its_home_syncs() {
 /// A chat this device asked for and then deleted, before its home answered,
 /// goes from the list at once, though the log doesn't have the deletion
 /// yet.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lists_no_chat_deleted_before_its_answer() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -13625,7 +13625,7 @@ async fn lists_no_chat_deleted_before_its_answer() {
 }
 
 /// Focus wakes a new device's cloud home before the log has it back.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn focus_wakes_a_home_before_it_syncs() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13646,7 +13646,7 @@ async fn focus_wakes_a_home_before_it_syncs() {
 /// Signing out ends the account's tasks before anything else happens: a
 /// sync task of one account, waiting on an append, never seals or sends
 /// what the next account writes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_accounts_tasks_end_with_it() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13718,7 +13718,7 @@ async fn an_accounts_tasks_end_with_it() {
 }
 
 /// A lock while an unlock is under way wins, and the seed isn't kept.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lock_overtakes_an_unlock() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13755,7 +13755,7 @@ async fn a_lock_overtakes_an_unlock() {
 
 /// What the user does while the client starts runs once it has: a lock
 /// while it opens the account with its kept seed locks it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn holds_intents_while_starting() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13782,7 +13782,7 @@ async fn holds_intents_while_starting() {
 /// signed up couldn't keep it, gets one from that device once it catches
 /// up, and from no other; a cloud home that only the server lists gets
 /// none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repairs_only_the_home_it_made() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13830,7 +13830,7 @@ async fn repairs_only_the_home_it_made() {
 
 /// A write that the device can't store is sent nowhere, with an error that
 /// names it, until it is stored, which is tried again meanwhile.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sends_a_write_once_stored() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13866,7 +13866,7 @@ async fn sends_a_write_once_stored() {
 
 /// A client asked for the account first stores what it wrote, so that the
 /// client that takes it sends it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stores_what_it_wrote_before_it_lets_go() {
     let (first, platform) = client();
     let mut watch = Watch::new(&first);
@@ -13915,7 +13915,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
 
 /// A log that would take the replica past the config's limit is refused,
 /// before the replica takes any of it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_log_past_the_limit() {
     let config = Config {
         max_replica_bytes: 4096,
@@ -13946,7 +13946,7 @@ async fn refuses_a_log_past_the_limit() {
 /// Of a record the server sends again, which the model rejects as a replay,
 /// the replica keeps only the hash, however often it comes, and reads it so
 /// across a restart.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_only_the_hash_of_a_replay() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13986,7 +13986,7 @@ async fn keeps_only_the_hash_of_a_replay() {
 /// Of a record its writer didn't sign, the replica keeps only the hash, and
 /// it counts as forged across a restart; past a bound of them, the log is
 /// refused.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_only_the_hash_of_what_nobody_signed() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14033,7 +14033,7 @@ async fn keeps_only_the_hash_of_what_nobody_signed() {
 }
 
 /// A server whose log changed what this device read is refused for good.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_log_that_differs() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14057,7 +14057,7 @@ async fn refuses_a_log_that_differs() {
 
 /// A home that the server lists but that the log doesn't name is neither
 /// shown nor reached.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reaches_only_the_homes_the_log_names() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14107,7 +14107,7 @@ async fn reaches_only_the_homes_the_log_names() {
 /// A sign-up whose answer was lost after it went through, its invite spent,
 /// is finished with its password, the device asking for the account it
 /// made; another password is refused; and it can be discarded.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn finishes_a_sign_up_whose_answer_was_lost() {
     let (client, platform) = client();
     platform.servers().invite = Some("Let me in".to_owned());
@@ -14179,7 +14179,7 @@ async fn finishes_a_sign_up_whose_answer_was_lost() {
 /// One client at a time has the account on a device: a second shows that
 /// it is open elsewhere, does nothing else, and takes it with `use_here`,
 /// which locks the first.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn one_client_at_a_time() {
     let (first, platform) = client();
     let mut watch = Watch::new(&first);
@@ -14218,7 +14218,7 @@ async fn one_client_at_a_time() {
 
 /// A device whose record can't be read shows that it failed, and does
 /// nothing after.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fails_to_start_on_what_it_cant_read() {
     let (client, platform) = client();
     Watch::new(&client).until("start", Watch::started).await;
@@ -14373,7 +14373,7 @@ mod merkle {
 /// With a release log pinned, a host is trusted only on a proof from that
 /// log, at or above the floor that the config pins and the device saw, and
 /// with real evidence: never a fake one, as only a dev stack's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn verifies_the_host_against_the_pinned_log() {
     let log = TestLog::new();
     let mut pinned = log.policy.clone();
@@ -14492,7 +14492,7 @@ async fn until_disk_known(platform: &TestPlatform) {
 /// A new account's first wake, provisioned before its disk is there, lets
 /// the blank disk that then attaches be formatted, and the device knows the
 /// disk only once its tenant runs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn formats_a_new_homes_disk_once_it_attaches() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14519,7 +14519,7 @@ async fn formats_a_new_homes_disk_once_it_attaches() {
 /// A tenant that fails after its claim shows why, with its host's words,
 /// over its session's end and past the time it had to start, until a new
 /// wake.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_tenant_that_failed() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14560,7 +14560,7 @@ async fn shows_a_tenant_that_failed() {
 /// doesn't know, to a wake whose answer says nothing of its host, is read
 /// all the same, and taken as not ready, though its host is: the wake goes
 /// on once it is in a state this version knows.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn waits_out_a_later_lexe_clouds_desktop_state() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14591,7 +14591,7 @@ async fn waits_out_a_later_lexe_clouds_desktop_state() {
 
 /// A later hostd's tenant status, without the fields the client doesn't
 /// use and in a state it doesn't know, is followed until the tenant runs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn follows_a_later_hostds_tenant() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14615,7 +14615,7 @@ async fn follows_a_later_hostds_tenant() {
 /// A home that has written, whose disk this device never saw open, is
 /// provisioned onto a blank disk all the same: what a home writes says
 /// nothing of its disk.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn formats_a_disk_no_device_saw_open() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14645,7 +14645,7 @@ async fn formats_a_disk_no_device_saw_open() {
 
 /// Where this device saw the home's disk open, a blank disk in its place is
 /// refused as the home's missing, by the next wake that provisions it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_blank_disk_it_knew() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14683,7 +14683,7 @@ async fn refuses_a_blank_disk_it_knew() {
 /// before ran it but its `lexebot` never connected, leaves it to start:
 /// it provisions nothing, though the host finds the disk blank, as the
 /// tenant's start formatted it. The home connects, or says it didn't.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaves_a_running_tenant_to_start() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -14722,7 +14722,7 @@ async fn leaves_a_running_tenant_to_start() {
 /// Another device's wake, while the tenant the first provisioned waits for
 /// its disk, leaves it to start: the tenant is provisioned once, and both
 /// devices know its disk once it runs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_second_devices_wake_leaves_the_start_alone() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -14772,7 +14772,7 @@ async fn delete_unread(platform: &TestPlatform) {
 /// first. lexe.cloud has a new user, instance and disk for it: the device
 /// asks it with a new token, formats the disk it never saw open, and
 /// leaves the key again for it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn makes_a_deleted_computer_before_its_wake() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -14817,7 +14817,7 @@ async fn makes_a_deleted_computer_before_its_wake() {
 /// A wake that finds the cloud home has no computer, which the status this
 /// device last read hid, reads the status again, makes the computer and
 /// wakes it once more.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn makes_a_computer_a_stale_status_hid() {
     let (client, platform, _watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -14837,7 +14837,7 @@ async fn makes_a_computer_a_stale_status_hid() {
 /// Only the user's use makes a cloud home with no computer one: an answer
 /// does, while saving a routine doesn't. A wake that finds the home has
 /// none then fails nothing, and the home shows as the server says.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn only_the_users_use_makes_a_computer() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -14885,7 +14885,7 @@ async fn only_the_users_use_makes_a_computer() {
 /// A send while the credit is read again for a routine's wake, which makes
 /// no computer, has the read make the cloud home one once it finds the
 /// account may spend.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_send_during_a_read_makes_a_computer() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -14929,7 +14929,7 @@ async fn a_send_during_a_read_makes_a_computer() {
 /// was deleted, and when it gets a new one: with the plan, or, while the
 /// plan is active, even out of credit, when next used. On the new
 /// computer, it says since when its files are gone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn says_a_home_has_no_computer() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -14974,7 +14974,7 @@ async fn says_a_home_has_no_computer() {
 
 /// A routine on a cloud home with no computer waits for a device, until one
 /// makes the home a new one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_routine_waits_for_a_new_computer() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15015,7 +15015,7 @@ async fn a_routine_waits_for_a_new_computer() {
 
 /// A make waits out another device's, asking again a few times. Past
 /// those, the wake fails, saying so, and the next asks again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn waits_out_another_devices_make() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15048,7 +15048,7 @@ async fn waits_out_another_devices_make() {
 
 /// A make refused for want of credit is a wake refused for it, which a
 /// read that finds credit again ends, making the computer then.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_make_refused_for_credit_is_a_refused_wake() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15080,7 +15080,7 @@ async fn a_make_refused_for_credit_is_a_refused_wake() {
 
 /// A make that lexe.cloud failed fails the wake, which the next tries
 /// again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_make_fails_its_wake() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15108,14 +15108,13 @@ async fn a_failed_make_fails_its_wake() {
 /// reads the desktop every 500 ms in its first 10 s, and every 2 s after;
 /// one that lexe.bot answers only after 10 s, or whose answer says its host
 /// boots, reads it every 2 s from the start.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_the_desktop_often_only_early_in_a_wake() {
     for (answered_after, old_wake, early_polls) in
         [(300, true, 20), (11_000, true, 0), (300, false, 0)]
     {
         let (client, platform, _watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        tokio::time::pause();
         {
             let mut servers = platform.servers();
             servers.place_after = Some(24);
@@ -15129,7 +15128,6 @@ async fn reads_the_desktop_often_only_early_in_a_wake() {
         platform.servers().hold_wakes = false;
         servers_hold(&platform, "provisioned", |s| !s.provisioned.is_empty())
             .await;
-        tokio::time::resume();
 
         // The wake's reads, as the home's start, once provisioned, may read
         // the desktop too.
@@ -15149,12 +15147,11 @@ async fn reads_the_desktop_often_only_early_in_a_wake() {
 /// to try a starting cloud home again tries at once when the home is up:
 /// when the server lists it connected, or when the log brings a record that
 /// it wrote.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn opens_a_starting_homes_session_once_it_is_up() {
     for by_record in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        tokio::time::pause();
         platform.servers().old_relay = true;
         client.dispatch(Intent::Wake {
             home: home.to_string(),
@@ -15186,7 +15183,6 @@ async fn opens_a_starting_homes_session_once_it_is_up() {
         }
         watch.until("online", online(home)).await;
         let waited = up.elapsed();
-        tokio::time::resume();
         assert!(
             waited < Duration::from_millis(100),
             "{by_record}: {waited:?}"
@@ -15198,11 +15194,10 @@ async fn opens_a_starting_homes_session_once_it_is_up() {
 /// On a relay that holds no session, a starting cloud home heard from
 /// during a try of its session, before the relay says that its `lexebot`
 /// isn't connected, has the session try again at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     platform.servers().old_relay = true;
     client.dispatch(Intent::Wake {
         home: home.to_string(),
@@ -15241,7 +15236,6 @@ async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
     let refused = tokio::time::Instant::now();
     watch.until("online", online(home)).await;
     let waited = refused.elapsed();
-    tokio::time::resume();
     assert!(waited < Duration::from_millis(100), "{waited:?}");
     assert_eq!(platform.servers().relayed[&home], 8);
 }
@@ -15250,11 +15244,10 @@ async fn tries_a_starting_home_heard_from_mid_try_again_at_once() {
 /// at once and tries again at the wake's last step. That try, refused as
 /// the home's `lexebot` hasn't joined yet, is soon followed by another,
 /// which reaches a `lexebot` that joined just after.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tries_a_woken_home_again_soon_after_its_first_refusal() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     platform.servers().old_relay = true;
     client.dispatch(Intent::Wake {
         home: home.to_string(),
@@ -15274,7 +15267,6 @@ async fn tries_a_woken_home_again_soon_after_its_first_refusal() {
     let refused = tokio::time::Instant::now();
     watch.until("online", online(home)).await;
     let waited = refused.elapsed();
-    tokio::time::resume();
     // Before the third retry, due 50 ms after the refusal.
     assert!(waited < Duration::from_millis(50), "{waited:?}");
     assert_eq!(platform.servers().relayed[&home], 3);
@@ -15283,11 +15275,10 @@ async fn tries_a_woken_home_again_soon_after_its_first_refusal() {
 /// A wake opens its home's session at once, which the relay holds until
 /// `lexebot` joins, and asks again at once each time the hold runs out:
 /// the session opens as `lexebot` joins, with none of the schedule's tries.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_opens_its_session_as_lexebot_joins() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
@@ -15301,7 +15292,6 @@ async fn a_wake_opens_its_session_as_lexebot_joins() {
     let up = tokio::time::Instant::now();
     watch.until("online", online(home)).await;
     let waited = up.elapsed();
-    tokio::time::resume();
     assert!(waited < Duration::from_millis(50), "{waited:?}");
     let servers = platform.servers();
     assert!(servers.waits >= 2, "{}", servers.waits);
@@ -15311,11 +15301,10 @@ async fn a_wake_opens_its_session_as_lexebot_joins() {
 /// On a relay that holds no session, the session a wake opens is refused at
 /// once, and tries again only at the wake's last step: the schedule, and
 /// its reads of the desktop, come after the wake.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_old_relay_has_a_wake_try_again_once_it_is_done() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     {
         let mut servers = platform.servers();
         servers.old_relay = true;
@@ -15343,12 +15332,11 @@ async fn an_old_relay_has_a_wake_try_again_once_it_is_done() {
     servers_hold(&platform, "the schedule's tries", tries(4)).await;
     lexebot_up(&platform, &client, home);
     watch.until("online", online(home)).await;
-    tokio::time::resume();
 }
 
 /// lexe.cloud is asked for the host's and the key host's attestations by
 /// POST, and again by GET only where it refuses the POST with 405.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_for_an_attestation_by_post() {
     for old_attest in [false, true] {
         let (client, platform, mut watch) = signed_up_to_check().await;
@@ -15378,7 +15366,7 @@ async fn asks_for_an_attestation_by_post() {
 
 /// A wake reports its steps once, as its session's first delta comes, each
 /// timed from the wake's start, in the order they came.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_reports_its_steps_once() {
     let (client, platform, _watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15418,7 +15406,7 @@ async fn a_wake_reports_its_steps_once() {
 
 /// A wake reports the steps it reached: one that fails as it fails, and one
 /// whose session opens with no delta a while after the open.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_reports_the_steps_it_reached() {
     for misattest in [true, false] {
         let (client, platform, mut watch) = signed_up().await;
@@ -15448,7 +15436,7 @@ async fn a_wake_reports_the_steps_it_reached() {
 
 /// A wake whose answer has its host ready provisions it with no read of the
 /// desktop. An older backend's answer, without the host, has it read.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_answered_with_its_host_ready_reads_no_desktop() {
     for old_wake in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
@@ -15483,7 +15471,7 @@ fn tries_a_starting_home_twice_early_then_further_apart() {
 
 /// A wake of a cloud home whose session is open changes nothing: lexe.bot
 /// isn't asked to wake it, and nothing is provisioned.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_of_an_online_home_changes_nothing() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15503,7 +15491,7 @@ async fn a_wake_of_an_online_home_changes_nothing() {
 /// A wake under way when the home's session opens, as a home up already,
 /// ends there. Once the home then sleeps, it shows asleep: not online, nor
 /// failed to start.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_that_sleeps_after_its_wake_found_it_up_shows_asleep() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15544,12 +15532,11 @@ async fn a_home_that_sleeps_after_its_wake_found_it_up_shows_asleep() {
 /// the wake knows the host boots, ends at the next read of the desktop,
 /// whether it reads asleep or going to sleep: the home shows asleep, never
 /// failed, and nothing more is asked. The next wake then runs as its own.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sleep_during_a_wake_ends_it() {
     for sleeping_reads in [0, 1] {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        tokio::time::pause();
         let wakes = platform.servers().wakes;
         {
             let mut servers = platform.servers();
@@ -15576,7 +15563,6 @@ async fn a_sleep_during_a_wake_ends_it() {
             home: home.to_string(),
         });
         provisioned(&platform, 1).await;
-        tokio::time::resume();
         assert_eq!(platform.servers().wakes, wakes + 2);
     }
 }
@@ -15584,12 +15570,11 @@ async fn a_sleep_during_a_wake_ends_it() {
 /// A wake that joined one its computer's sleep ended runs after it, as its
 /// own wake: lexe.bot is asked once more, and the home comes online. So
 /// does a routine's, which makes no computer.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_that_joined_one_a_sleep_ended_runs() {
     for routine in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        tokio::time::pause();
         let wakes = platform.servers().wakes;
         {
             let mut servers = platform.servers();
@@ -15622,7 +15607,6 @@ async fn a_wake_that_joined_one_a_sleep_ended_runs() {
         provisioned(&platform, 1).await;
         lexebot_up(&platform, &client, home);
         watch.until("online", online(home)).await;
-        tokio::time::resume();
         assert_eq!(platform.servers().wakes, wakes + 2, "{routine}");
     }
 }
@@ -15631,11 +15615,10 @@ async fn a_wake_that_joined_one_a_sleep_ended_runs() {
 /// though its host boots: the home shows asleep, not failed, and the
 /// account out of credit. A wake then fails for want of credit, as one of a
 /// home asleep all along does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hold_during_a_wake_shows_the_home_asleep() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     platform.servers().place_after = Some(u32::MAX);
     client.dispatch(Intent::Wake {
         home: home.to_string(),
@@ -15658,17 +15641,15 @@ async fn a_hold_during_a_wake_shows_the_home_asleep() {
         )
     };
     shown_until(&mut watch, home, refused).await;
-    tokio::time::resume();
 }
 
 /// A wake whose desktop stays waking without a ready host fails once it
 /// has waited 5 minutes, and shows waking until then, for a host to boot
 /// by the end.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_whose_host_never_readies_times_out() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     platform.servers().place_after = Some(u32::MAX);
     client.dispatch(Intent::Wake {
         home: home.to_string(),
@@ -15683,7 +15664,6 @@ async fn a_wake_whose_host_never_readies_times_out() {
         ),
     };
     let shown = shown_until(&mut watch, home, |s| *s == timed_out).await;
-    tokio::time::resume();
     let is_waking = |s: &HomeState| matches!(s, HomeState::Waking { .. });
     assert!(shown[..shown.len() - 1].iter().all(is_waking), "{shown:?}");
     let booting = HomeState::Waking {
@@ -15697,12 +15677,11 @@ async fn a_wake_whose_host_never_readies_times_out() {
 /// ready; else, as an older backend's answer says nothing of the host, from
 /// the first read 10 s or more after the wake was asked for that finds it
 /// not ready.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_whose_host_boots_says_so_until_it_is_ready() {
     for old_wake in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        tokio::time::pause();
         {
             let mut servers = platform.servers();
             servers.place_after = Some(30);
@@ -15724,7 +15703,6 @@ async fn a_wake_whose_host_boots_says_so_until_it_is_ready() {
             *state == STARTING
         })
         .await;
-        tokio::time::resume();
         let steps = [
             WakeStep::Placing,
             WakeStep::Booting,
@@ -15753,14 +15731,13 @@ async fn a_wake_whose_host_boots_says_so_until_it_is_ready() {
 /// that it waits for a host to boot: ready by the wake's answer, which came
 /// 3 s or 11 s after the ask, or, as an older backend's answer says nothing
 /// of the host, at a read 7 s after the ask.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_whose_host_is_ready_early_never_boots() {
     for (place_after, answer_after, old_wake) in
         [(1, 3, false), (1, 11, false), (15, 0, true)]
     {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        tokio::time::pause();
         {
             let mut servers = platform.servers();
             servers.place_after = Some(place_after);
@@ -15774,7 +15751,6 @@ async fn a_wake_whose_host_is_ready_early_never_boots() {
         platform.servers().hold_wakes = false;
 
         let shown = shown_until(&mut watch, home, |s| *s == STARTING).await;
-        tokio::time::resume();
         let steps = wake_steps(&shown);
         assert_eq!(steps, UNBOOTED, "{place_after}: {shown:?}");
     }
@@ -15785,11 +15761,10 @@ async fn a_wake_whose_host_is_ready_early_never_boots() {
 /// that it waits for a host to boot, though its first try took 1.9 s to
 /// fail, so the host was ready over 10 s after it. The answer, as an older
 /// backend's, says nothing of the host.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_tried_again_counts_from_the_try_taken() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     {
         let mut servers = platform.servers();
         servers.fail_wakes = vec![cloud_failed()];
@@ -15804,7 +15779,6 @@ async fn a_wake_tried_again_counts_from_the_try_taken() {
     platform.servers().hold_wakes = false;
 
     let shown = shown_until(&mut watch, home, |s| *s == STARTING).await;
-    tokio::time::resume();
     assert_eq!(wake_steps(&shown), UNBOOTED, "{shown:?}");
     let tries = platform.servers().wake_times.clone();
     assert_eq!(tries.len(), 2, "{tries:?}");
@@ -15815,7 +15789,7 @@ async fn a_wake_tried_again_counts_from_the_try_taken() {
 /// wake's ask, after the make: one whose host is ready 7 s after the ask
 /// never shows that it waits for a host to boot, though the make took 12 s.
 /// The answer, as an older backend's, says nothing of the host.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_that_makes_a_computer_counts_from_its_ask() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15827,7 +15801,6 @@ async fn a_wake_that_makes_a_computer_counts_from_its_ask() {
         })
     })
     .await;
-    tokio::time::pause();
     {
         let mut servers = platform.servers();
         servers.place_after = Some(15);
@@ -15841,7 +15814,6 @@ async fn a_wake_that_makes_a_computer_counts_from_its_ask() {
     platform.servers().hold_makes = false;
 
     let shown = shown_until(&mut watch, home, |s| *s == STARTING).await;
-    tokio::time::resume();
     assert_eq!(wake_steps(&shown), UNBOOTED, "{shown:?}");
     assert_eq!(platform.servers().makes, 1);
 }
@@ -15851,12 +15823,11 @@ async fn a_wake_that_makes_a_computer_counts_from_its_ask() {
 /// host boots or reads past 10 s found the host not ready. A message sent
 /// meanwhile waits on, as after any failed wake, until the user's next
 /// wake.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sleep_while_the_host_boots_fails_the_wake() {
     for old_wake in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
-        tokio::time::pause();
         {
             let mut servers = platform.servers();
             servers.place_after = Some(u32::MAX);
@@ -15894,7 +15865,6 @@ async fn a_sleep_while_the_host_boots_fails_the_wake() {
             home: home.to_string(),
         });
         provisioned(&platform, 1).await;
-        tokio::time::resume();
     }
 }
 
@@ -15903,7 +15873,7 @@ async fn a_sleep_while_the_host_boots_fails_the_wake() {
 /// host boots, and whatever the credit, which the reason makes unneeded: no
 /// host has room, or else the new host failed to start. A message sent
 /// meanwhile waits on, as after any failed wake.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_lexe_cloud_gave_up_fails_for_its_reason() {
     let cases = [
         (WakeFailure::NoCapacity, ErrorView::no_host_room()),
@@ -15914,7 +15884,6 @@ async fn a_wake_lexe_cloud_gave_up_fails_for_its_reason() {
         for old_wake in [false, true] {
             let (client, platform, mut watch) = signed_up().await;
             let home = *platform.servers().homes.keys().next().unwrap();
-            tokio::time::pause();
             {
                 let mut servers = platform.servers();
                 servers.place_after = Some(u32::MAX);
@@ -15945,7 +15914,6 @@ async fn a_wake_lexe_cloud_gave_up_fails_for_its_reason() {
             watch
                 .until(&format!("{failure:?}, {old_wake}"), waits)
                 .await;
-            tokio::time::resume();
         }
     }
 }
@@ -15954,7 +15922,7 @@ async fn a_wake_lexe_cloud_gave_up_fails_for_its_reason() {
 /// computer going to sleep places nothing, so a read may then find it asleep
 /// with the last wake's reason: the wake asks once more, which places it,
 /// and the home starts.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_earlier_wakes_reason_fails_no_new_wake() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -15977,11 +15945,10 @@ async fn an_earlier_wakes_reason_fails_no_new_wake() {
 /// A wake that lexe.bot refuses as no host has room fails at once, in
 /// words, and isn't tried again, as only waiting minutes helps. A message
 /// sent meanwhile waits on, as after any failed wake.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_with_no_host_free_fails_at_once() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     let wakes = platform.servers().wakes;
     let words = "lexe.cloud: No host is free right now. Wake it again in a \
                  few minutes.";
@@ -16009,13 +15976,12 @@ async fn a_wake_with_no_host_free_fails_at_once() {
     assert!(servers.fail_wakes.is_empty());
     assert_eq!(servers.wakes, wakes);
     drop(servers);
-    tokio::time::resume();
 }
 
 /// A wake fetches the host's attestation and its provision key while it
 /// reads whether the tenant is provisioned already, and provisions it once
 /// the read finds it isn't.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_reads_the_host_three_ways_at_once() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -16041,7 +16007,7 @@ async fn a_wake_reads_the_host_three_ways_at_once() {
 /// A wake whose host's attestation is slow sends the host nothing until
 /// the attestation is verified, though the tenant was read and the key
 /// fetched.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_sends_the_host_nothing_until_it_is_attested() {
     let (client, platform, _watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -16063,7 +16029,7 @@ async fn a_wake_sends_the_host_nothing_until_it_is_attested() {
 
 /// A host that fails its attestation, or whose provision key its attested
 /// key didn't sign, fails the wake, and is sent nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_host_that_fails_a_check_is_sent_nothing() {
     for misattest in [true, false] {
         let (client, platform, mut watch) = signed_up().await;
@@ -16091,7 +16057,7 @@ async fn a_host_that_fails_a_check_is_sent_nothing() {
 
 /// A wake that finds its tenant running already leaves it to start without
 /// waiting for the host's attestation.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_running_tenant_doesnt_wait_for_its_attestation() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -16123,11 +16089,10 @@ fn sent_the_host_secret(servers: &Servers) -> bool {
 /// A wake that finds the desktop going to sleep wakes nothing, so it asks
 /// again once the desktop is asleep, and the home comes online, never
 /// showing asleep or failed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_that_finds_its_computer_going_to_sleep_asks_again() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     let wakes = platform.servers().wakes;
     platform.servers().sleeping_reads = 3;
     client.dispatch(Intent::Wake {
@@ -16139,7 +16104,6 @@ async fn a_wake_that_finds_its_computer_going_to_sleep_asks_again() {
     lexebot_up(&platform, &client, home);
     let up = |state: &HomeState| matches!(state, HomeState::Online { .. });
     let shown = shown_until(&mut watch, home, up).await;
-    tokio::time::resume();
     assert!(!shown.iter().any(|s| failed(s) || asleep(s)), "{shown:?}");
     let servers = platform.servers();
     assert_eq!(servers.wakes, wakes + 2);
@@ -16149,11 +16113,10 @@ async fn a_wake_that_finds_its_computer_going_to_sleep_asks_again() {
 /// A cloud home whose host was ready by its wake's answer, and whose
 /// computer goes to sleep while it starts, before its session opens, shows
 /// asleep, not failed to start.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_that_sleeps_while_it_starts_shows_asleep() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
@@ -16165,7 +16128,6 @@ async fn a_home_that_sleeps_while_it_starts_shows_asleep() {
 
     platform.servers().asleep = true;
     let shown = shown_until(&mut watch, home, asleep).await;
-    tokio::time::resume();
     assert!(!shown.iter().any(failed), "{shown:?}");
 }
 
@@ -16254,7 +16216,7 @@ async fn shown_until(
 
 /// A wake asked for while another runs joins it, and runs after it when
 /// that one fails.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_asked_during_one_that_fails_runs_after_it() {
     let (client, platform, _watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -16287,11 +16249,10 @@ fn cloud_failed() -> (u16, ErrorResponse) {
 
 /// A wake that lexe.cloud fails twice is tried again until it is taken: the
 /// home that a send waits on comes up, and never shows the wake failed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_that_fails_for_a_while_is_tried_again() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     let wakes = platform.servers().wakes;
     platform.servers().fail_wakes = vec![cloud_failed(); 2];
 
@@ -16313,11 +16274,10 @@ async fn a_wake_that_fails_for_a_while_is_tried_again() {
 
 /// A wake that lexe.cloud keeps failing shows that it failed, with why,
 /// only once its tries are spent: one, and one after each of its waits.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_that_keeps_failing_shows_it_after_its_tries() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     let fails = 100;
     platform.servers().fail_wakes = vec![cloud_failed(); fails];
 
@@ -16342,11 +16302,10 @@ async fn a_wake_that_keeps_failing_shows_it_after_its_tries() {
 /// A wake whose tries are slow to fail starts none later than
 /// [`Ctx::WAKE_RETRY_FOR`] after its first, but tries once more then after
 /// a failure just before it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_slow_to_fail_tries_last_by_its_bound() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     platform.servers().fail_wakes = vec![cloud_failed(); 100];
 
     // Four tries fail at once, and the fifth just before the bound, which
@@ -16376,11 +16335,10 @@ async fn a_wake_slow_to_fail_tries_last_by_its_bound() {
 /// A wake that a host refuses as busy, `AtCapacity`, is tried again until
 /// it is taken: the home that a send waits on comes up, and never shows
 /// the wake failed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_a_busy_host_refuses_is_tried_again() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     let busy = ErrorResponse {
         code: HostdErrorKind::AtCapacity.code(),
         msg: "Busy; retry later".to_owned(),
@@ -16412,11 +16370,10 @@ async fn a_wake_a_busy_host_refuses_is_tried_again() {
 
 /// A wake that lexe.cloud refuses for the account shows that at once, and
 /// isn't tried again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_wake_shows_it_at_once() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
-    tokio::time::pause();
     let wakes = platform.servers().wakes;
     let frozen = "lexe.cloud: This account is frozen";
     platform.servers().fail_wakes =
@@ -16439,7 +16396,7 @@ async fn a_refused_wake_shows_it_at_once() {
 
 /// Focus on a cloud home that this client's wake left starting wakes it no
 /// more, and its session opens once `lexebot` is up.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn focus_leaves_a_woken_home_to_start() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -16513,7 +16470,7 @@ fn lexebot_greets(
 /// A home online hears `typing` once after each focus or send, however many
 /// keystrokes the UI reports, and nothing of a click in the composer. Neither
 /// wakes it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sends_typing_once_per_focus_or_send() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -16555,7 +16512,7 @@ async fn sends_typing_once_per_focus_or_send() {
 /// wakes it again, once however many keystrokes follow during the wake. The
 /// home's cache went cold in its sleep, so it hears `typing` once more as its
 /// session opens, though the user typed before.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_keystroke_wakes_a_home_asleep_under_focus() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -16590,7 +16547,7 @@ async fn a_keystroke_wakes_a_home_asleep_under_focus() {
 /// focus wakes it again. The home's cache went cold in its sleep, so a
 /// keystroke during the wake sends `typing` once more as its session opens,
 /// though the user typed before.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_click_wakes_a_home_asleep_under_focus() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -16614,7 +16571,7 @@ async fn a_click_wakes_a_home_asleep_under_focus() {
 
 /// A keystroke or a click in a new chat's composer wakes the home new chats
 /// go to, once it fell asleep under that composer's focus.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_new_chats_composer_wakes_the_home_new_chats_go_to() {
     for intent in [Intent::Typing { chat: None }, Intent::Tap { chat: None }] {
         let (client, platform, mut watch) = signed_up_with_credit().await;
@@ -16741,7 +16698,7 @@ async fn connect_messages(
 /// what the account says until it says, starts once the home's session
 /// opens; it opens with a link that no `Debug` shows, and ends as the home
 /// says. Dismissed while it runs, once sent, it is cancelled.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connects_a_home_by_its_own_flow() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -16861,7 +16818,7 @@ async fn connects_a_home_by_its_own_flow() {
 
 /// `disconnect` names a live connection of the home, and asks the home to
 /// disconnect it in the log.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_a_home_to_disconnect() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -16933,7 +16890,7 @@ async fn asks_a_home_to_disconnect() {
 /// password is proven: a wrong one disconnects nothing. The notice names
 /// those not revoked, by its home's word or for want of an answer, with
 /// where to take their access away.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn disconnects_before_deleting_the_account() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -17024,7 +16981,7 @@ async fn disconnects_before_deleting_the_account() {
 /// A clear that failed as an account was deleted leaves its replica and
 /// outbox on the device. The next account to sign in sees none of its
 /// chats or homes, and sends none of its records.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_and_sends_nothing_a_failed_clear_left() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -17090,7 +17047,7 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
 /// keeping nothing.
 /// Once it works, the account syncs and its chat shows, rather than being
 /// refused over the replica left.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn clears_again_before_a_sign_in() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -17120,7 +17077,7 @@ async fn clears_again_before_a_sign_in() {
 
 /// After a clear that failed as an account was deleted, a sign-up clears
 /// the device again first, so the new account syncs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn clears_again_before_a_sign_up() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
