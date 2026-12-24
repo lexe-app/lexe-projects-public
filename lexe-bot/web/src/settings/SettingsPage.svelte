@@ -231,7 +231,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
       <section aria-labelledby="account-title">
         <h2 id="account-title" tabindex="-1">Account</h2>
         <div class="cards">
-          <section class="card" aria-labelledby="number-title">
+          <section class="card number" aria-labelledby="number-title">
             <h3 id="number-title">Account number</h3>
             <p class="value mono">
               <AccountNumber number={account.number} />
@@ -965,6 +965,15 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
+  }
+
+  /* The account number, at the right of its title, or under it where they
+   * don't fit. */
+  .number {
+    flex-flow: row wrap;
+    gap: var(--gap) var(--space-4);
+    align-items: baseline;
+    justify-content: space-between;
   }
 
   /* The settings of one card, further from each other than their own parts
