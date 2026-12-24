@@ -16,7 +16,7 @@ describe("Settings' password, on the fake", () => {
   }, async () => {
     const { target, shows, fill, submit, click, flushSync } = await startApp(
       "signed_in",
-      "/settings",
+      "/settings/account",
     );
     await shows("Change password");
     const card = () =>

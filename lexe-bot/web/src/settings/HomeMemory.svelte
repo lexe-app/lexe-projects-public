@@ -15,9 +15,11 @@ import {
 /**
  * What `home`'s agent remembers, in Settings: the text, which the user may
  * edit, save or clear, and who changed it last. `on` is the account's
- * switch, off of which no new chat starts with it.
+ * switch, off of which no new chat starts with it. `shown` is whether the page
+ * shows it, or keeps it hidden.
  */
-let { home, on }: { home: HomeView; on: boolean } = $props();
+let { home, on, shown }: { home: HomeView; on: boolean; shown: boolean } =
+  $props();
 
 const id = $derived(memoryBlock(home.id));
 const kept = $derived(home.memory.text);
@@ -41,9 +43,9 @@ $effect(() => {
   if (draft === kept) draft = null;
 });
 
-// Grow with the text.
+// Grow with the text, which has a height only while it shows.
 $effect(() => {
-  if (!field) return;
+  if (!field || !shown) return;
   void value;
   field.style.height = "auto";
   const border = field.offsetHeight - field.clientHeight;

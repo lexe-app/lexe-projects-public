@@ -168,6 +168,7 @@ function back() {
     <div class="page">
       {#if route.page === "settings"}
         <SettingsPage
+          section={route.section}
           {account}
           {menuButton}
           ondelete={() => (deleting = true)}

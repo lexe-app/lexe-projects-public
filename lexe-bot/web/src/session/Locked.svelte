@@ -95,10 +95,6 @@ function unlock(e: SubmitEvent) {
     gap: var(--space-5);
   }
 
-  .locked[hidden] {
-    display: none;
-  }
-
   h1 {
     font-size: var(--fs-xl);
   }

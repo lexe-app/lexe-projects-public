@@ -35,7 +35,7 @@ afterEach(() => vi.restoreAllMocks());
  * have come: About you's card and its controls, and the intents sent
  * since.
  */
-async function start(path = "/settings") {
+async function start(path = "/settings/account") {
   const app = await startApp("signed_in", path);
   const { views, target, flushSync } = app;
   await until(() => expect(views.settings).not.toBeNull());
@@ -309,7 +309,7 @@ describe("About you, in Settings on the fake", () => {
       flushSync();
     };
     go("/");
-    go("/settings");
+    go("/settings/account");
     // Of Ontario's zone, which Canada's list doesn't name.
     await until(() => {
       flushSync();
@@ -395,7 +395,7 @@ describe("About you, in Settings on the fake", () => {
     link.click();
     await until(() => {
       flushSync();
-      expect(location.pathname).toBe("/settings");
+      expect(location.pathname).toBe("/settings/account");
       expect(document.activeElement?.id).toBe("about-title");
     });
     const section = document.activeElement!.closest("section")!;

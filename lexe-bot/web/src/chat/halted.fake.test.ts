@@ -142,7 +142,10 @@ describe("a halted home, on the fake", () => {
   it("shows its notice in Settings, by the home", {
     timeout: 30_000,
   }, async () => {
-    const { target, control } = await start(() => ({ page: "settings" }));
+    const { target, control } = await start(() => ({
+      page: "settings",
+      section: "homes",
+    }));
     const row = [...target.querySelectorAll("main .home")].find(
       (row) => words(row.querySelector("h3")) === "Cloud",
     )!;

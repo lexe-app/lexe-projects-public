@@ -410,6 +410,7 @@ describe("Settings' email dialog, handed a mailed code", () => {
   /** The dialog, awaiting the code mailed to the address sent from it. */
   function awaitingDialog() {
     const { target, click, fill, set } = render(SettingsPage, {
+      section: "account",
       account,
       ondelete: () => {},
     });

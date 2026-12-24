@@ -1,7 +1,8 @@
 <script lang="ts">
 import { onMount } from "svelte";
 import type { HomeView, PrivacyLevelView } from "../../wasm/lexe_bot_wasm.js";
-import { openVerification } from "../settings/verification";
+import { openSettings } from "../settings/open";
+import { settingsPath } from "../settings/sections";
 import Icon from "../ui/Icon.svelte";
 import { levelIcon, whoCanRead } from "./level";
 
@@ -67,8 +68,9 @@ function closeOnBackdrop(e: MouseEvent) {
     {/each}
     {#if sheet.verification}
       <a
-        href="/settings"
-        onclick={(e) => openVerification(e, () => dialog.close())}
+        href={settingsPath("verification")}
+        onclick={(e) =>
+          openSettings(e, "verification", { onfollow: () => dialog.close() })}
       >
         What was checked
       </a>

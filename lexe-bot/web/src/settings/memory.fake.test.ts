@@ -24,7 +24,7 @@ afterEach(() => vi.restoreAllMocks());
  * home's block and its controls, the dialog, and the intents sent since.
  */
 async function start() {
-  const app = await startApp("signed_in", "/settings");
+  const app = await startApp("signed_in", "/settings/homes");
   const { views, target, flushSync } = app;
   const block = (name: string) => {
     const home = views.homes.find((h) => h.name === name);

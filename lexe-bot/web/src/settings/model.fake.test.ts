@@ -41,7 +41,7 @@ async function start() {
   const target = document.body.appendChild(document.createElement("div"));
   const mountOn = (route: Route) =>
     mount(Main, { target, props: { route, account } });
-  let shown = mountOn({ page: "settings" });
+  let shown = mountOn({ page: "settings", section: "agent" });
   unmountApp = () => unmount(shown);
   flushSync();
   /** Shows the page of `route`, in place of the one shown. */
@@ -147,7 +147,7 @@ describe("Settings' model for new chats, on the fake", () => {
     });
     await until(() => expect(views.settings?.model).toBe("kimi-k3.1-pro"));
 
-    show({ page: "settings" });
+    show({ page: "settings", section: "agent" });
     expect(picker(SETTING)).toBe(`${SETTING}: Last used`);
     show({ page: "chat", chat: null });
     expect(picker("Model")).toBe("Model: Kimi K3.1 Pro");

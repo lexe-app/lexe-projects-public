@@ -1,65 +1,171 @@
 <script lang="ts">
+import { type Snippet, untrack } from "svelte";
 import { on } from "svelte/events";
 import { prefersReducedMotion } from "svelte/motion";
 import { views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
-import { type Entry, entries, inView, keepPin, type Pin } from "./sections";
+import { navbar } from "./navbar.svelte";
+import { openSettings } from "./open";
+import {
+  entries,
+  inView,
+  keepPin,
+  type Pin,
+  type Section,
+  settingsPath,
+} from "./sections";
 
 /**
- * Settings' sections, each a button that goes to it, with the one in view of
- * `scroller`, the page's scrolling box, marked. The page shows it where it
- * has the width.
+ * Settings' navbar: a link to each section, `section`'s marked, and under
+ * that one its subsections, each a button that scrolls to it, with the one in
+ * view marked while the page has room to scroll; then `foot`. The subsections
+ * are the titles, `h3`, that `box` holds. The page's style shows the navbar
+ * where it has the width, which `navbar.shows` says.
  */
-let { scroller }: { scroller: HTMLElement } = $props();
+let {
+  scroller,
+  section,
+  box,
+  foot,
+}: {
+  /** The page's scrolling box. */
+  scroller: HTMLElement;
+  section: Section | null;
+  /** The box of the section that shows, if one does. */
+  box: HTMLElement | null | undefined;
+  foot: Snippet;
+} = $props();
+
+/** A subsection: its title on the page, and the title's words. */
+type Subsection = { heading: HTMLElement; label: string };
 
 let nav: HTMLElement;
 const list = $derived(entries(!!views.settings));
-/** The entry in view, as the page last stood. */
-let seen = $state<string>();
-/** The entry the user last went to, in view until they scroll. */
-let pin = $state<Pin | null>(null);
-const current = $derived(
-  pin && list.some((entry) => entry.id === pin?.id) ? pin.id : seen,
-);
+let subsections = $state.raw<Subsection[]>([]);
+/**
+ * Which subsection is in view, as the page last stood. Null while the page has
+ * no room to scroll: all of it is in view, so none is marked.
+ */
+let seen = $state<number | null>(null);
+/** The subsection the user last went to, marked for as long as it is kept. */
+let pin = $state.raw<Pin | null>(null);
+const current = $derived.by(() => {
+  if (seen === null) return;
+  const pinned = subsections.find(({ heading }) => heading === pin?.heading);
+  return (pinned ?? subsections[seen])?.heading;
+});
 
-/** The section that `id` heads. */
-function place(id: string) {
-  return document.getElementById(id)?.closest("section");
-}
-
-/** Notes the entry in view. */
-function measure() {
-  const top = scroller.getBoundingClientRect().top;
-  const tops = list.map(
-    (entry) => (place(entry.id)?.getBoundingClientRect().top ?? Infinity) - top,
-  );
-  const view = {
-    scrolled: scroller.scrollTop,
-    height: scroller.clientHeight,
-    content: scroller.scrollHeight,
+// As the page changes size.
+$effect(() => {
+  const look = () => {
+    navbar.shows = getComputedStyle(nav).display !== "none";
   };
-  seen = list[inView(tops, view)]?.id;
+  look();
+  const resized = new ResizeObserver(look);
+  resized.observe(scroller);
+  return () => {
+    resized.disconnect();
+    navbar.shows = null;
+  };
+});
+
+/** Notes the subsections, as the page has them. */
+function find() {
+  const found = [...(box?.querySelectorAll("h3") ?? [])].map((heading) => ({
+    heading,
+    label: heading.textContent?.trim() ?? "",
+  }));
+  const same =
+    found.length === subsections.length &&
+    found.every(
+      ({ heading, label }, i) =>
+        heading === subsections[i].heading && label === subsections[i].label,
+    );
+  if (!same) subsections = found;
 }
 
-// As the entries change, with the sections that come with the account's
-// settings.
-$effect(measure);
+// As another section shows, its cards come and go, or a home is renamed.
+$effect(() => {
+  pin = null;
+  untrack(find);
+  if (!box) return;
+  const changed = new MutationObserver(find);
+  changed.observe(box, {
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  return () => changed.disconnect();
+});
 
-// As the page scrolls or changes size. A wheel or a touch is the user's own
-// scroll, even on the way to an entry, and so is one that ends elsewhere.
+/** Where a subsection begins: its card, or its title if not the card's first. */
+function place(heading: HTMLElement): HTMLElement {
+  const card = heading.closest<HTMLElement>(".card");
+  return card?.querySelector("h3") === heading ? card : heading;
+}
+
+/** Notes the subsection in view, if the page has room to scroll. */
+function measure() {
+  const { scrollTop, clientHeight, scrollHeight } = scroller;
+  // The two heights are rounded.
+  if (scrollHeight - clientHeight <= 1) {
+    seen = null;
+    pin = null;
+    return;
+  }
+  const top = scroller.getBoundingClientRect().top;
+  const tops = subsections.map(
+    ({ heading }) => place(heading).getBoundingClientRect().top - top,
+  );
+  seen = inView(tops, {
+    scrolled: scrollTop,
+    height: clientHeight,
+    content: scrollHeight,
+  });
+}
+
+/** `held`, if it is kept as the page last stood. */
+function kept(held: Pin): Pin | null {
+  if (seen === null) return null;
+  return keepPin(held, {
+    scrolled: scroller.scrollTop,
+    seen,
+    headings: subsections.map(({ heading }) => heading),
+  });
+}
+
+/**
+ * Drops a pin whose scroll ended short of it. A wheel on the way has the browser
+ * say `scrollend` while the page moves on, so the next frame tells: a scroll by
+ * then has replaced the pin, as has a click.
+ */
+function ended() {
+  const held = pin;
+  if (!held || held.rest) return;
+  // The first is this frame's own.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (pin === held) pin = null;
+    }),
+  );
+}
+
+// As the subsections change, which `measure` reads only if the page has room.
+$effect(() => {
+  void subsections;
+  measure();
+});
+
+// As the page scrolls or changes size.
 $effect(() => {
   const resized = new ResizeObserver(measure);
-  for (const box of [scroller, ...scroller.children]) resized.observe(box);
+  for (const sized of [scroller, ...scroller.children]) resized.observe(sized);
   const offs = [
     on(scroller, "scroll", () => {
-      if (pin) pin = keepPin(pin, scroller.scrollTop);
       measure();
+      if (pin) pin = kept(pin);
     }),
-    on(scroller, "scrollend", () => {
-      if (!pin?.there) pin = null;
-    }),
-    on(scroller, "wheel", () => (pin = null), { passive: true }),
-    on(scroller, "touchmove", () => (pin = null), { passive: true }),
+    on(scroller, "scrollend", ended),
   ];
   return () => {
     resized.disconnect();
@@ -67,14 +173,16 @@ $effect(() => {
   };
 });
 
-/** How far the nav's cut edges fade, in pixels: `--fade`. */
+/** How far the navbar's cut edges fade, in pixels: `--fade`. */
 const FADE = 32;
 
-// As another entry is marked, where the nav is taller than its box: scrolls
-// the nav as little as shows the entry whole, clear of the fade.
+// As another entry is marked, where the navbar is taller than its box: scrolls
+// the navbar as little as shows the entry whole, clear of the fade.
 $effect(() => {
-  if (!current) return;
-  const marked = nav.querySelector<HTMLElement>("[aria-current]");
+  void [section, current];
+  const marked =
+    nav.querySelector<HTMLElement>("[aria-current=location]") ??
+    nav.querySelector<HTMLElement>("[aria-current]");
   if (!marked) return;
   const top = marked.offsetTop - FADE;
   const bottom = marked.offsetTop + marked.offsetHeight + FADE;
@@ -85,48 +193,67 @@ $effect(() => {
 });
 
 /**
- * Scrolls `entry`'s place up level with the nav, or as far as it goes, and
- * focuses its heading, for the keyboard and a screen reader to follow.
+ * Scrolls the subsection that `heading` titles up level with the navbar, or as
+ * far as it goes, and focuses the title, for the keyboard and a screen reader
+ * to follow. The first goes with the page's top, which has the section's title
+ * and what it says of the section.
  */
-function go(entry: Entry) {
-  const heading = document.getElementById(entry.id);
-  const target = place(entry.id);
-  if (!heading || !target) return;
+function go(heading: HTMLElement) {
   const stuck = Number.parseFloat(getComputedStyle(nav).top) || 0;
   const offset =
-    target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    place(heading).getBoundingClientRect().top -
+    scroller.getBoundingClientRect().top;
   const most = scroller.scrollHeight - scroller.clientHeight;
-  const scrolled = Math.min(
-    Math.max(scroller.scrollTop + offset - stuck, 0),
-    most,
-  );
+  const first = heading === subsections[0].heading;
+  const scrolled = first
+    ? 0
+    : Math.min(Math.max(scroller.scrollTop + offset - stuck, 0), most);
   // There already, if it needs no scroll.
-  pin = keepPin({ id: entry.id, scrolled, there: false }, scroller.scrollTop);
+  pin = kept({ heading, scrolled, nearest: Infinity });
   const behavior = prefersReducedMotion.current ? "instant" : "smooth";
   scroller.scrollTo({ top: scrolled, behavior });
+  // A title takes focus only from here and from links.
+  heading.tabIndex = -1;
   heading.focus({ preventScroll: true });
 }
 </script>
 
 <nav aria-label="Settings sections" bind:this={nav}>
   <ul>
-    {#each list as entry (entry.id)}
+    {#each list as entry (entry.section)}
+      {@const chosen = entry.section === section}
       <li>
-        <button
-          type="button"
-          aria-current={entry.id === current ? "location" : undefined}
-          onclick={() => go(entry)}
+        <a
+          href={settingsPath(entry.section)}
+          aria-current={chosen ? "page" : undefined}
+          onclick={(e) => openSettings(e, entry.section)}
         >
           <Icon name={entry.icon} />
           <span>{entry.label}</span>
-        </button>
+        </a>
+        {#if chosen && subsections.length}
+          <ul class="subsections">
+            {#each subsections as { heading, label } (heading)}
+              <li>
+                <button
+                  type="button"
+                  aria-current={heading === current ? "location" : undefined}
+                  onclick={() => go(heading)}
+                >
+                  <span data-label={label}>{label}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </li>
     {/each}
   </ul>
+  <div class="foot">{@render foot()}</div>
 </nav>
 
 <style>
-  /* How far each end of the nav is cut: 0 with nothing past it, rising to 1
+  /* How far each end of the navbar is cut: 0 with nothing past it, rising to 1
    * over its first `--fade`. */
   @property --cut-top {
     syntax: "<number>";
@@ -158,7 +285,7 @@ function go(entry: Entry) {
   }
 
   /* As a `.sideways` box's sides: an end with more past it fades out, and
-   * neither does while all fits. The nav has no border to keep, so the mask
+   * neither does while all fits. The navbar has no border to keep, so the mask
    * is on the box itself, and stays as its content scrolls. */
   @supports (animation-timeline: scroll()) {
     nav {
@@ -224,6 +351,11 @@ function go(entry: Entry) {
     list-style: none;
   }
 
+  .foot {
+    margin-top: var(--space-4);
+  }
+
+  a,
   button {
     display: flex;
     align-items: center;
@@ -236,10 +368,12 @@ function go(entry: Entry) {
     border-radius: var(--radius);
     background: none;
     color: var(--text-2);
+    font-size: var(--fs-sm);
     font-weight: 400;
+    text-decoration: none;
   }
 
-  button :global(svg) {
+  a :global(svg) {
     color: var(--text-muted);
   }
 
@@ -250,23 +384,63 @@ function go(entry: Entry) {
     white-space: nowrap;
   }
 
-  button:hover {
+  a:hover {
     background: var(--surface-2);
     color: var(--text-strong);
   }
 
   /* As the sidebar's chats. */
-  button[aria-current] {
+  a[aria-current] {
     background: var(--surface-3);
     color: var(--text-strong);
     font-weight: var(--fw-label);
   }
 
-  button:is(:hover, [aria-current]) :global(svg) {
+  a:is(:hover, [aria-current]) :global(svg) {
     color: inherit;
   }
 
-  button:focus-visible {
+  :is(a, button):focus-visible {
     outline-offset: -2px;
+  }
+
+  /* Under their section, from the edge of its name, past its 16px icon. */
+  .subsections {
+    gap: 0;
+    margin: var(--space-1) 0;
+  }
+
+  .subsections button {
+    height: 1.75rem;
+    /* Less than a section's, for the longest title to fit in bold. */
+    padding-right: var(--space-2);
+    padding-left: calc(var(--space-3) + 16px + var(--space-2));
+    font-size: 0.8125rem;
+  }
+
+  .subsections span {
+    line-height: 1.75rem;
+    /* In the width it has in bold, from its start in either weight. */
+    text-align: start;
+  }
+
+  /* As wide as the label is in bold, so that nothing moves as it turns bold. */
+  .subsections span::after {
+    display: block;
+    height: 0;
+    overflow: hidden;
+    font-weight: var(--fw-strong);
+    visibility: hidden;
+    content: attr(data-label);
+  }
+
+  .subsections button:is(:hover, [aria-current]) {
+    background: none;
+    color: var(--text);
+  }
+
+  /* The one in view. */
+  .subsections [aria-current] {
+    font-weight: var(--fw-strong);
   }
 </style>

@@ -61,6 +61,7 @@ const LOST = {
 /** Settings, its account's code changing as `changeTo` says. */
 function settings(noCode = false) {
   const page = render(SettingsPage, {
+    section: "account",
     account: account(null, noCode),
     ondelete: () => {},
   });

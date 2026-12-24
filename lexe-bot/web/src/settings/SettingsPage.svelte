@@ -46,28 +46,49 @@ import { fiveClicks } from "./fiveClicks";
 import HomeMemory from "./HomeMemory.svelte";
 import HomeSecrets from "./HomeSecrets.svelte";
 import NotifySetting from "./NotifySetting.svelte";
+import { navbar } from "./navbar.svelte";
 import OptionList from "./OptionList.svelte";
+import { openSettings } from "./open";
 import RemoveEmail from "./RemoveEmail.svelte";
 import RemoveHome from "./RemoveHome.svelte";
 import ReplaceRecoveryCode from "./ReplaceRecoveryCode.svelte";
 import SectionNav from "./SectionNav.svelte";
 import { sandboxLine, stillAsking } from "./sandbox";
-import { ADD_EMAIL, homeTitle } from "./sections";
+import {
+  ADD_EMAIL,
+  entries,
+  homeTitle,
+  type Section,
+  sectionTitle,
+  settingsPath,
+} from "./sections";
 import Verification from "./Verification.svelte";
 import { INTRO as VERIFICATION_INTRO } from "./verification";
 
 /**
- * The account (its number, email, password and recovery code, what the user
- * set about themselves, and deleting it, which `ondelete` asks for), its
- * agent, its homes and pairing, this device, with locking and signing out,
- * and Verification. Each section's title, with what it says of the section,
- * stands over its card, or its cards, which hold their own titles.
+ * Settings, a page for each section: the account (its number, email, password
+ * and recovery code, what the user set about themselves, and deleting it,
+ * which `ondelete` asks for), its agent, its homes and pairing, this device,
+ * with locking and signing out, or Verification. Until the account's settings
+ * come, Agent's and Verification's pages have only the navbar. A section's
+ * title, with what it says of the section, stands over its card, or its cards,
+ * which hold their own titles. The navbar beside it lists the sections; where
+ * the page hasn't the width for it, the first page is a list of them, which
+ * each section links back to.
+ *
+ * Every section stays mounted, and hidden but for the one that shows, so that
+ * a visit to another loses nothing: not what the user typed, nor how what
+ * they asked for ended. A modal dialog in a hidden box isn't drawn, yet makes
+ * the page inert, so the dialogs stand outside the sections.
  */
 let {
+  section,
   account,
   menuButton,
   ondelete,
 }: {
+  /** The section its address names: null for the first page. */
+  section: Section | null;
   account: AccountView;
   /** The drawer's button, on a phone. */
   menuButton?: Snippet;
@@ -213,8 +234,37 @@ const changingCode = $derived(
 let removal = $state<string | null>(null);
 const removalHome = $derived(views.homes.find((home) => home.id === removal));
 let homesTitle = $state<HTMLElement>();
-/** The page's scrolling box, for its nav. */
+/** The page's scrolling box, for its navbar. */
 let page = $state<HTMLElement>();
+/** Each section's box, once it is there. */
+const boxes = $state<Partial<Record<Section, HTMLElement>>>({});
+/**
+ * The box of the section that shows, if one does. Derived, so that what
+ * follows it runs only for another box, not for each change of the address.
+ */
+const box = $derived(section && boxes[section]);
+/** The list of the sections, where it shows. */
+let list = $state<HTMLElement>();
+
+// Beside the navbar, the first page is Account's, at Account's address.
+$effect(() => {
+  if (navbar.shows && !section) {
+    navigate(settingsPath("account"), { replace: true });
+  }
+});
+
+// Another section starts at its top, before a link to it moves the focus.
+$effect.pre(() => {
+  void box;
+  if (page) page.scrollTop = 0;
+});
+
+/** Goes back to the list, and focuses the section just left there. */
+async function backToList(e: MouseEvent, left: Section) {
+  if (!followLink(e, settingsPath())) return;
+  await tick();
+  list?.querySelector<HTMLElement>(`a[href="${settingsPath(left)}"]`)?.focus();
+}
 
 // Once its home is gone, the dialog closes, and focus goes to the homes.
 $effect(() => {
@@ -233,17 +283,75 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
 const versionClicked = fiveClicks(() => navigate("/debug"));
 </script>
 
+{#snippet version()}
+  {#if views.settings}
+    <!-- Five clicks open the Debug page, which stays hidden, so this is
+      no control. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <!-- biome-ignore lint/a11y/useKeyWithClickEvents: as above. -->
+    <!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
+    <div
+      class="version muted small"
+      onclick={(e) => versionClicked(e.timeStamp)}
+    >
+      {views.settings.version}
+    </div>
+  {/if}
+{/snippet}
+
 <div class="settings" bind:this={page}>
   <header class="settings-head">
     {@render menuButton?.()}
-    <h1>Settings</h1>
+    {#if section && navbar.shows === false}
+      <h1>
+        <a
+          class="back"
+          href={settingsPath()}
+          onclick={(e) => backToList(e, section)}
+        >
+          <Icon name="chevron-left" size={16} /> Settings
+        </a>
+      </h1>
+    {:else}
+      <h1>Settings</h1>
+    {/if}
   </header>
 
   <div class="body">
-    {#if page}<SectionNav scroller={page} />{/if}
+    {#if page}
+      <SectionNav
+        scroller={page}
+        {section}
+        {box}
+        foot={version}
+      />
+    {/if}
     <div class="sections">
-      <section aria-labelledby="account-title">
-        <h2 id="account-title" tabindex="-1">Account</h2>
+      {#if !section && navbar.shows === false}
+        <ul class="card list" bind:this={list}>
+          {#each entries(!!views.settings) as entry (entry.section)}
+            <li>
+              <a
+                href={settingsPath(entry.section)}
+                onclick={(e) => openSettings(e, entry.section)}
+              >
+                <Icon name={entry.icon} />
+                <span>{entry.label}</span>
+                <Icon name="chevron" size={16} />
+              </a>
+            </li>
+          {/each}
+        </ul>
+        {@render version()}
+      {/if}
+
+      <section
+        aria-labelledby={sectionTitle("account")}
+        hidden={section !== "account"}
+        bind:this={boxes.account}
+      >
+        <h2 id={sectionTitle("account")} tabindex="-1">Account</h2>
         <div class="cards">
           <section class="card number" aria-labelledby="number-title">
             <h3 id="number-title">Account number</h3>
@@ -309,15 +417,6 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
                 </p>
               {/if}
             </div>
-            {#if changingEmail}
-              <EmailDialog {account} onclose={() => (editingEmail = false)} />
-            {/if}
-            {#if confirmingRemoval}
-              <RemoveEmail
-                {account}
-                onclose={() => (confirmingRemoval = false)}
-              />
-            {/if}
           </section>
 
           <section class="card" aria-labelledby="password-title">
@@ -439,15 +538,6 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
                 </p>
               {/if}
             </div>
-            {#if changingCode}
-              <ReplaceRecoveryCode
-                {account}
-                onclose={(taken) => {
-                  replacingCode = false;
-                  codeTaken = taken;
-                }}
-              />
-            {/if}
           </section>
 
           {#if views.settings}
@@ -473,8 +563,12 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
         {@const settings = views.settings}
         {@const toWake = depositWake(settings, views.homes, views.credits)}
         {@const deposit = depositLines(settings, toWake)}
-        <section aria-labelledby="agent-title">
-          <h2 id="agent-title" tabindex="-1">Agent</h2>
+        <section
+          aria-labelledby={sectionTitle("agent")}
+          hidden={section !== "agent"}
+          bind:this={boxes.agent}
+        >
+          <h2 id={sectionTitle("agent")} tabindex="-1">Agent</h2>
           <div class="cards">
             <section class="card" aria-labelledby="model-title">
               <h3 id="model-title">Model for new chats</h3>
@@ -574,9 +668,19 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
         </section>
       {/if}
 
-      <section aria-labelledby="homes-title">
+      <section
+        aria-labelledby={sectionTitle("homes")}
+        hidden={section !== "homes"}
+        bind:this={boxes.homes}
+      >
         <div class="section-head">
-          <h2 id="homes-title" tabindex="-1" bind:this={homesTitle}>Homes</h2>
+          <h2
+            id={sectionTitle("homes")}
+            tabindex="-1"
+            bind:this={homesTitle}
+          >
+            Homes
+          </h2>
           <p class="muted small">
             A home is where the agent runs: Cloud, or your own computer with
             <code>lexebot</code>. New chats go to the home you choose.
@@ -703,7 +807,11 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
               {/if}
               {#if !removing(home)}
                 <div class="part">
-                  <HomeMemory {home} on={views.settings?.memory ?? true} />
+                  <HomeMemory
+                    {home}
+                    on={views.settings?.memory ?? true}
+                    shown={section === "homes"}
+                  />
                 </div>
                 <div class="part"><HomeSecrets {home} /></div>
               {/if}
@@ -717,18 +825,15 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
         >
           <Icon name="plus" size={16} /> Add a computer
         </a>
-        {#if removalHome?.deletion}
-          <RemoveHome
-            home={removalHome}
-            deletion={removalHome.deletion}
-            onclose={() => (removal = null)}
-          />
-        {/if}
       </section>
 
-      <section aria-labelledby="device-title">
+      <section
+        aria-labelledby={sectionTitle("device")}
+        hidden={section !== "device"}
+        bind:this={boxes.device}
+      >
         <div class="section-head">
-          <h2 id="device-title" tabindex="-1">This device</h2>
+          <h2 id={sectionTitle("device")} tabindex="-1">This device</h2>
           <ClientBadge />
           <MacApp class="muted small" />
         </div>
@@ -813,31 +918,45 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
       </section>
 
       {#if views.settings}
-        <section aria-labelledby="verification-title">
+        <section
+          aria-labelledby={sectionTitle("verification")}
+          hidden={section !== "verification"}
+          bind:this={boxes.verification}
+        >
           <div class="section-head">
-            <h2 id="verification-title" tabindex="-1">Verification</h2>
+            <h2 id={sectionTitle("verification")} tabindex="-1">Verification</h2>
             <p class="muted small">{VERIFICATION_INTRO}</p>
           </div>
           <div class="card">
             <Verification verification={views.settings.verification} />
           </div>
         </section>
-
-        <!-- Five clicks open the Debug page, which stays hidden, so this is
-             no control. -->
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <!-- biome-ignore lint/a11y/useKeyWithClickEvents: as above. -->
-        <!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
-        <div
-          class="version muted small"
-          onclick={(e) => versionClicked(e.timeStamp)}
-        >
-          {views.settings.version}
-        </div>
       {/if}
     </div>
   </div>
+
+  {#if changingEmail}
+    <EmailDialog {account} onclose={() => (editingEmail = false)} />
+  {/if}
+  {#if confirmingRemoval}
+    <RemoveEmail {account} onclose={() => (confirmingRemoval = false)} />
+  {/if}
+  {#if changingCode}
+    <ReplaceRecoveryCode
+      {account}
+      onclose={(taken) => {
+        replacingCode = false;
+        codeTaken = taken;
+      }}
+    />
+  {/if}
+  {#if removalHome?.deletion}
+    <RemoveHome
+      home={removalHome}
+      deletion={removalHome.deletion}
+      onclose={() => (removal = null)}
+    />
+  {/if}
 </div>
 
 <style>
@@ -846,6 +965,9 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     flex-direction: column;
     height: 100%;
     overflow-y: auto;
+    /* So that a section that needs no scrollbar stands where the others do,
+     * and the scrollbar can't change whether the navbar fits. */
+    scrollbar-gutter: stable;
     container: settings / inline-size;
   }
 
@@ -863,6 +985,21 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     font-weight: var(--fw-strong);
   }
 
+  /* As a bot's page's. */
+  .back {
+    display: inline-flex;
+    gap: var(--space-1);
+    align-items: center;
+    color: var(--text-strong);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-label);
+    text-decoration: none;
+  }
+
+  .back:hover {
+    text-decoration: underline;
+  }
+
   /* A card's padding, which its parts' rules reach across. */
   .sections {
     --pad-block: var(--space-6);
@@ -870,16 +1007,16 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
 
     display: flex;
     flex-direction: column;
-    gap: var(--space-12);
+    gap: var(--space-4);
     width: 100%;
     max-width: 40rem;
     margin: 0 auto;
     padding: var(--space-4) var(--gutter) var(--space-12);
   }
 
-  /* The nav, where the page has room for it, beside the sections and centred
-   * with them. The sections narrow from 37rem to 29rem for it, today's 40rem
-   * to 32rem less their gutters: 45.5rem with the nav, the gap and padding. */
+  /* The navbar, where the page has room for it, beside the section and centred
+   * with it. The section narrows from 37rem to 29rem for it, today's 40rem
+   * to 32rem less their gutters: 45.5rem with the navbar, the gap and padding. */
   .body > :global(nav) {
     display: none;
   }
@@ -890,7 +1027,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
       grid-template-columns: 12rem minmax(0, 37rem);
       gap: var(--space-8);
       justify-content: center;
-      /* The head's, so the nav's words start under its title at the least. */
+      /* The head's, so the navbar's words start under its title at the least. */
       padding: 0 var(--space-5);
     }
 
@@ -899,6 +1036,8 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     }
 
     .sections {
+      /* Its own column from the first, before the navbar is there. */
+      grid-column: 2;
       max-width: none;
       margin: 0;
       padding-inline: 0;
@@ -910,8 +1049,6 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    /* A link's section stops where the nav's would, level with the nav. */
-    scroll-margin-top: var(--space-4);
   }
 
   .sections > section > h2,
@@ -953,6 +1090,44 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     gap: var(--gap) var(--space-4);
     align-items: baseline;
     justify-content: space-between;
+  }
+
+  /* The list of the sections: a row for each, under a rule but the first. */
+  .list {
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    list-style: none;
+  }
+
+  .list li + li {
+    border-top: 1px solid var(--border);
+  }
+
+  .list a {
+    display: flex;
+    gap: var(--space-3);
+    align-items: center;
+    min-height: 3rem;
+    padding: var(--space-3) var(--pad-inline);
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-label);
+    text-decoration: none;
+  }
+
+  .list a:hover {
+    background: var(--surface-2);
+  }
+
+  .list a:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .list span {
+    flex: 1;
+    color: var(--text-strong);
   }
 
   /* The settings of one card, further from each other than their own parts
@@ -1129,9 +1304,15 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     color: var(--bad);
   }
 
-  .add,
-  .version {
+  .add {
     align-self: flex-start;
+  }
+
+  /* From the edge of the icons over it: the list's, or else the navbar's. */
+  .version {
+    width: fit-content;
+    padding-inline: var(--pad-inline, var(--space-3));
+    font-size: var(--fs-xs);
   }
 
   .choice {

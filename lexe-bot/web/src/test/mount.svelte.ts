@@ -5,6 +5,7 @@
 
 import { type Component, flushSync, mount, unmount } from "svelte";
 import { afterEach } from "vitest";
+import { inShown, shownText } from "./shown";
 
 const mounted: Record<string, unknown>[] = [];
 
@@ -15,7 +16,7 @@ afterEach(() => {
 
 /**
  * Mounts `component` with `props`, which `set` changes; the page it shows,
- * and its controls.
+ * and its controls, none of them hidden.
  */
 export function render<Props extends Record<string, unknown>>(
   component: Component<Props>,
@@ -30,14 +31,17 @@ export function render<Props extends Record<string, unknown>>(
     Object.assign(props, change);
     flushSync();
   };
-  const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
-  const text = () => words(target) ?? "";
+  const words = (e: Element) => shownText(e).replace(/\s+/g, " ").trim();
+  const text = () => words(target);
   /** Each paragraph's words, in order. */
-  const lines = () => [...target.querySelectorAll("p")].map(words);
+  const lines = () =>
+    [...target.querySelectorAll("p")].filter(inShown).map(words);
   /** The button or link named `name`, which the test fails without. */
   const control = (name: string) => {
     const all = target.querySelectorAll<HTMLElement>("button, a");
-    const found = [...all].find((e) => e.textContent?.trim() === name);
+    const found = [...all]
+      .filter(inShown)
+      .find((e) => e.textContent?.trim() === name);
     if (!found) throw new Error(`No control named ${name}: ${text()}`);
     return found;
   };
@@ -47,7 +51,8 @@ export function render<Props extends Record<string, unknown>>(
   };
   /** Types `value` into the field `selector` names, as a person would. */
   const fill = (selector: string, value: string) => {
-    const field = target.querySelector<HTMLInputElement>(selector);
+    const fields = target.querySelectorAll<HTMLInputElement>(selector);
+    const field = [...fields].find(inShown);
     if (!field) throw new Error(`No field ${selector}: ${text()}`);
     field.value = value;
     field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -55,9 +60,8 @@ export function render<Props extends Record<string, unknown>>(
   };
   /** Sends the form that shows. */
   const submit = () => {
-    target
-      .querySelector<HTMLFormElement>("form:not([hidden])")
-      ?.requestSubmit();
+    const forms = target.querySelectorAll<HTMLFormElement>("form");
+    [...forms].find(inShown)?.requestSubmit();
     flushSync();
   };
   /** Unmounts the component, as leaving its page does. */

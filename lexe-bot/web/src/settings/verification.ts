@@ -5,7 +5,6 @@
  * check passed, the release log this build pins, or the cloud home's report.
  */
 
-import { tick } from "svelte";
 import type {
   EnclaveCheckView,
   EnclaveReportView,
@@ -19,7 +18,6 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { pageUrl } from "../chat/markdown";
 import { dayAndTime, listed, sentence } from "../lib/format";
-import { followLink } from "../lib/router.svelte";
 
 export const INTRO =
   "Cloud runs on lexe.cloud inside a confidential VM, whose hardware keeps " +
@@ -191,23 +189,6 @@ export function unreported(since: string): string {
 /** What `name`'s checker of the models reports, in this page's words. */
 export function modelsState(check: Unverified, name: string): string {
   return checkState(check, modelsFailed(name), name);
-}
-
-/**
- * Follows a link to Settings, calling `onfollow`, and brings Settings'
- * Verification to the top of the page, as its nav does. A focus alone would
- * scroll only its heading into view.
- */
-export async function openVerification(
-  e: MouseEvent,
-  onfollow?: () => void,
-): Promise<void> {
-  if (!followLink(e, "/settings")) return;
-  onfollow?.();
-  await tick();
-  const heading = document.getElementById("verification-title");
-  heading?.closest("section")?.scrollIntoView();
-  heading?.focus({ preventScroll: true });
 }
 
 /**

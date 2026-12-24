@@ -31,7 +31,11 @@ const words = (e: Element | null | undefined) =>
 
 describe("Settings' Account number", () => {
   it("is the first card under Account, with the email's after it", () => {
-    const { target } = render(SettingsPage, { account, ondelete: () => {} });
+    const { target } = render(SettingsPage, {
+      section: "account",
+      account,
+      ondelete: () => {},
+    });
     const card = target.querySelector("[aria-labelledby=number-title]")!;
     const section = card.closest("section:not(.card)");
     expect(section?.querySelector("h2")?.id).toBe("account-title");
@@ -47,7 +51,11 @@ describe("Settings' Account number", () => {
 
   it("leaves the credits to the sidebar", () => {
     views.credits = {} as CreditsView;
-    const { target } = render(SettingsPage, { account, ondelete: () => {} });
+    const { target } = render(SettingsPage, {
+      section: "account",
+      account,
+      ondelete: () => {},
+    });
     expect(target.querySelector("a[href='/credits']")).toBeNull();
   });
 });

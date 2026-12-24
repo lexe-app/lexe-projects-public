@@ -3,10 +3,13 @@
  * the current entry was opened from, routes and `navigate`.
  */
 
+import { type Section, sectionAt } from "../settings/sections";
+
 export type Route =
   /** A chat, or a new one. */
   | { page: "chat"; chat: string | null }
-  | { page: "settings" }
+  /** Settings' page of `section`, or its first page. */
+  | { page: "settings"; section: Section | null }
   | { page: "routines" }
   /** Every bot, with its routines, and the routines in no bot. */
   | { page: "bots" }
@@ -65,7 +68,7 @@ export type Route =
 
 const PAGES: Record<string, Route> = {
   "/": { page: "chat", chat: null },
-  "/settings": { page: "settings" },
+  "/settings": { page: "settings", section: null },
   "/routines": { page: "routines" },
   "/bots": { page: "bots" },
   "/credits": { page: "credits" },
@@ -97,6 +100,8 @@ export function parseRoute(path: string, search = ""): Route {
   if (chat) return { page: "chat", chat: chat[1] };
   const bot = /^\/bot\/([0-9a-f]+)$/.exec(trimmed);
   if (bot) return { page: "bot", chat: bot[1] };
+  const section = sectionAt(trimmed);
+  if (section) return { page: "settings", section };
   const files = /^\/files(?:\/([0-9a-f]+))?$/.exec(trimmed);
   if (files) {
     const query = new URLSearchParams(search);

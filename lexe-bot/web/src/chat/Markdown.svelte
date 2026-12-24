@@ -347,10 +347,6 @@ onDestroy(() => {
     color: var(--text-strong);
   }
 
-  .md :global(.code-bar .wrap[hidden]) {
-    display: none;
-  }
-
   /* Scrolls sideways: see `.sideways`. */
   .md :global(pre) {
     --sideways-bg: var(--surface-2);

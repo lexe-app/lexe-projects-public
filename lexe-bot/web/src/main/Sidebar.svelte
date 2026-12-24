@@ -24,7 +24,9 @@ import {
 } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
-import { homeTitle } from "../settings/sections";
+import { navbar } from "../settings/navbar.svelte";
+import { openSettings } from "../settings/open";
+import { homeTitle, settingsPath } from "../settings/sections";
 import { hostFailed } from "../settings/verification";
 import AccountNumber from "../ui/AccountNumber.svelte";
 import BotGhost from "../ui/BotGhost.svelte";
@@ -144,12 +146,9 @@ async function renamed(chat: string) {
   root.querySelector<HTMLElement>(`[data-chat="${chat}"]`)?.focus();
 }
 
-/** Follows the link to Settings, and focuses the element `id` there. */
-async function showInSettings(e: MouseEvent, id: string) {
-  if (!followLink(e, "/settings")) return;
-  onnavigate();
-  await tick();
-  document.getElementById(id)?.focus();
+/** Follows the link to Settings' Homes, and focuses the element `id` there. */
+function showHome(e: MouseEvent, id: string) {
+  return openSettings(e, "homes", { id, onfollow: onnavigate });
 }
 
 /** Focuses bot `chat`'s row, or the row at its `place`, once `shown`. */
@@ -527,8 +526,8 @@ function wake(home: HomeView, button: HTMLElement) {
         <li class="home line">
           <a
             class="button home-row"
-            href="/settings"
-            onclick={(e) => showInSettings(e, homeTitle(home))}
+            href={settingsPath("homes")}
+            onclick={(e) => showHome(e, homeTitle(home))}
           >
             <Icon name={homeIcon(home)} size={18} />
             <span class="home-text">
@@ -642,8 +641,8 @@ function wake(home: HomeView, button: HTMLElement) {
             <div class="under notice">
               <a
                 class="callout warn disk"
-                href="/settings"
-                onclick={(e) => showInSettings(e, diskRow(home))}
+                href={settingsPath("homes")}
+                onclick={(e) => showHome(e, diskRow(home))}
               >
                 {home.disk.warning.title}
               </a>
@@ -717,7 +716,13 @@ function wake(home: HomeView, button: HTMLElement) {
         </span>
         <Icon name="more" size={18} />
       {/snippet}
-      <button type="button" role="menuitem" onclick={() => go("/settings")}>
+      <!-- With the navbar showing, /settings opens Account, so this goes
+           straight there, and Back has no step in between. -->
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => go(settingsPath(navbar.shows ? "account" : undefined))}
+      >
         <Icon name="settings" size={16} /> Settings
       </button>
       <button

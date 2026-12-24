@@ -201,6 +201,12 @@
   box-sizing: border-box;
 }
 
+/* A component's own `display` beats the browser's rule for the attribute, and
+ * would draw what it hides. */
+[hidden] {
+  display: none !important;
+}
+
 html {
   -webkit-text-size-adjust: 100%;
 }

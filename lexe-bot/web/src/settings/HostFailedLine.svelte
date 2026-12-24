@@ -1,5 +1,7 @@
 <script lang="ts">
-import { HOST_FAILED, openVerification } from "./verification";
+import { openSettings } from "./open";
+import { settingsPath } from "./sections";
+import { HOST_FAILED } from "./verification";
 
 /**
  * The line that says Cloud's server failed this device's last check: a link
@@ -15,8 +17,8 @@ let {
 
 <a
   class="host-failed"
-  href="/settings"
-  onclick={(e) => openVerification(e, onnavigate)}
+  href={settingsPath("verification")}
+  onclick={(e) => openSettings(e, "verification", { onfollow: onnavigate })}
 >
   <span class="mark" aria-hidden="true">✗</span>
   <span>{HOST_FAILED}. <span class="why">See why</span></span>

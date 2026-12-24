@@ -40,7 +40,7 @@ function deleteAccount(target: HTMLElement) {
 describe("deleting the account, from Settings", () => {
   it("starts at the foot of Account, apart from its cards", () => {
     const { target, text } = render(Main, {
-      route: { page: "settings" },
+      route: { page: "settings", section: "account" },
       account: account(),
     });
     const title = target.querySelector("#account-title");
@@ -56,7 +56,7 @@ describe("deleting the account, from Settings", () => {
 
   it("stays on another page while it works, until left", () => {
     const { target, click, set } = render(Main, {
-      route: { page: "settings" },
+      route: { page: "settings", section: "account" },
       account: account(),
     });
     deleteAccount(target);

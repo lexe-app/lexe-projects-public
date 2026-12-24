@@ -62,7 +62,7 @@ describe("a memory tool's call in a chat", () => {
       for (const status of ["done", "failed"] as const) {
         const shown = link(name, status);
         expect(words(shown)).toBe("What your agent remembers");
-        expect(shown?.getAttribute("href")).toBe("/settings");
+        expect(shown?.getAttribute("href")).toBe("/settings/homes");
       }
       expect(link(name, "running")).toBeNull();
     }

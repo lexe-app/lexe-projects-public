@@ -43,15 +43,15 @@ async function tasksShownBy(entry: string, scenario?: FakeScenario) {
 }
 
 describe("the Debug page, on the fake", () => {
-  it("opens with five clicks on the version line at Settings' foot", {
+  it("opens with five clicks on the version line at the foot of Settings' navbar", {
     timeout: 30_000,
   }, async () => {
-    const { target, views, flushSync } = await start("/settings");
-    const line = target.querySelector<HTMLElement>(".version");
+    const { target, views, flushSync } = await start("/settings/device");
+    const line = target.querySelector<HTMLElement>("nav .version");
     expect(words(line)).toBe(views.settings?.version);
     expect(words(line)).toMatch(/^lexe\.bot \d+\.\d+\.\d+/);
     for (let i = 0; i < 4; i++) line?.click();
-    expect(location.pathname).toBe("/settings");
+    expect(location.pathname).toBe("/settings/device");
     line?.click();
     flushSync();
     expect(location.pathname).toBe("/debug");

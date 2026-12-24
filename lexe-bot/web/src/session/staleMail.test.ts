@@ -136,7 +136,11 @@ describe("the mail box of Settings' email dialog", () => {
     error: null,
   });
   const settings = () =>
-    render(SettingsPage, { account: account(null), ondelete: () => {} });
+    render(SettingsPage, {
+      section: "account",
+      account: account(null),
+      ondelete: () => {},
+    });
 
   it("starts over once a new code is asked for", async () => {
     const page = settings();

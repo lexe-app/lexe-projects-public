@@ -36,7 +36,7 @@ describe("a memory tool's call, on the fake", () => {
     link.click();
     await until(() => {
       flushSync();
-      expect(location.pathname).toBe("/settings");
+      expect(location.pathname).toBe("/settings/homes");
       expect(document.activeElement?.id).toBe(`memory-${cloud}`);
     });
     const field = document.activeElement!.querySelector("textarea")!;

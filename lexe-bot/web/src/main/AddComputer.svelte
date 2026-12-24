@@ -3,6 +3,7 @@ import type { Snippet } from "svelte";
 import type { AccountView } from "../../wasm/lexe_bot_wasm.js";
 import { navigate } from "../lib/router.svelte";
 import { dispatch } from "../lib/views.svelte";
+import { settingsPath } from "../settings/sections";
 import Spinner from "../ui/Spinner.svelte";
 import { computerCommands } from "./addComputer";
 import { addLink, openAddLink } from "./addLink.svelte";
@@ -36,7 +37,7 @@ function paste(e: SubmitEvent) {
 function done() {
   const added = attach?.kind === "added";
   dispatch({ kind: "cancel_attach" });
-  if (added) navigate("/settings");
+  if (added) navigate(settingsPath("homes"));
 }
 </script>
 

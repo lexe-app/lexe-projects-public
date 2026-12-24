@@ -11,6 +11,7 @@ import { connect } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import { turns } from "../test/turns";
 import SettingsPage from "./SettingsPage.svelte";
+import type { Section } from "./sections";
 
 vi.mock("../lib/client", async (actual) => ({
   ...(await actual<object>()),
@@ -73,8 +74,13 @@ const TOO_MANY = {
 const HINT = "Spaces, dashes and case don't matter.";
 const RESENT = "A new code is on its way.";
 
-function settings(email: string | null, change: EmailChange | null = null) {
+function settings(
+  email: string | null,
+  change: EmailChange | null = null,
+  section: Section = "account",
+) {
   const page = render(SettingsPage, {
+    section,
     account: account(email, change),
     ondelete: () => {},
   });
@@ -443,7 +449,7 @@ describe("signing out", () => {
   /** What the sign-out's dialog says, signed in with `email`. */
   async function signOutWords(email: string | null) {
     confirmDialog.mockResolvedValueOnce(false);
-    const { click } = settings(email);
+    const { click } = settings(email, null, "device");
     click("Sign out");
     await turns();
     return confirmDialog.mock.lastCall?.[0].body;

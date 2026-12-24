@@ -15,7 +15,7 @@ beforeEach(() => {
 describe("keeping this browser unlocked", () => {
   it("is switched in Settings, beside Lock, and the unlock form follows the core", async () => {
     const { target, text, shows, click, fill, submit, flushSync } =
-      await startApp("signed_in", "/settings");
+      await startApp("signed_in", "/settings/device");
     await shows("Keep this browser unlocked");
     expect(text()).toContain(
       "Otherwise, you enter your password each time this page loads.",

@@ -49,7 +49,8 @@ import {
   wakeNote,
 } from "../main/homes";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
-import { ADD_EMAIL } from "../settings/sections";
+import { openSettings } from "../settings/open";
+import { ADD_EMAIL, settingsPath } from "../settings/sections";
 import { hostFailed } from "../settings/verification";
 import BotGhost from "../ui/BotGhost.svelte";
 import Ghost from "../ui/Ghost.svelte";
@@ -214,13 +215,6 @@ const stoppable = $derived(!!chat && canStop(chat, home));
 function startPlan(e: MouseEvent) {
   places.open.add("plan");
   followLink(e, "/credits");
-}
-
-/** Opens Settings, and focuses its button that adds an email. */
-async function addEmail(e: MouseEvent) {
-  if (!followLink(e, "/settings")) return;
-  await tick();
-  document.getElementById(ADD_EMAIL)?.focus();
 }
 
 /**
@@ -495,8 +489,8 @@ $effect.pre(() => {
       {#if out.email}
         <a
           class={["button", !solid && "secondary"]}
-          href="/settings"
-          onclick={addEmail}
+          href={settingsPath("account")}
+          onclick={(e) => openSettings(e, "account", { id: ADD_EMAIL })}
         >
           Add an email address
         </a>

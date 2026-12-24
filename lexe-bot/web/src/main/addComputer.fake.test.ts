@@ -29,6 +29,9 @@ describe("adding a computer, on the fake", () => {
     click("Add this computer");
     await shows("Now look at the computer, which shows your account number,");
     await shows("Added Studio desktop.");
+
+    click("Done");
+    expect(location.pathname).toBe("/settings/homes");
   });
 
   it("says to open the link again after a reload", async () => {

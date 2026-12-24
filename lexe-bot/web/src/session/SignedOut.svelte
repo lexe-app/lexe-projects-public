@@ -656,10 +656,6 @@ async function send() {
     gap: var(--space-5);
   }
 
-  .auth-form[hidden] {
-    display: none;
-  }
-
   h1 {
     font-size: var(--fs-xl);
   }

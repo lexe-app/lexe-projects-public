@@ -57,7 +57,7 @@ describe("a cloud home's disk, on the fake", () => {
   }, async () => {
     const { target, flushSync, cloud, card } = await start(
       "disk_third_used",
-      "/settings",
+      "/settings/homes",
     );
     await until(() => {
       flushSync();
@@ -87,7 +87,10 @@ describe("a cloud home's disk, on the fake", () => {
   it("warns beside the row once almost full, in a warning's tone", {
     timeout: 30_000,
   }, async () => {
-    const { flushSync, card } = await start("disk_almost_full", "/settings");
+    const { flushSync, card } = await start(
+      "disk_almost_full",
+      "/settings/homes",
+    );
     await until(() => {
       flushSync();
       expect(card("Cloud").querySelector(".disk")).not.toBeNull();
@@ -145,7 +148,7 @@ describe("a cloud home's disk, on the fake", () => {
     link.click();
     await until(() => {
       flushSync();
-      expect(location.pathname).toBe("/settings");
+      expect(location.pathname).toBe("/settings/homes");
       expect(document.activeElement?.id).toBe(`disk-${cloud().id}`);
     });
     expect(words(document.activeElement?.querySelector(".usage"))).toBe(
@@ -154,7 +157,10 @@ describe("a cloud home's disk, on the fake", () => {
   });
 
   it("draws nothing until it is measured", { timeout: 30_000 }, async () => {
-    const { views, target, flushSync } = await start("signed_in", "/settings");
+    const { views, target, flushSync } = await start(
+      "signed_in",
+      "/settings/homes",
+    );
     await until(() => {
       flushSync();
       expect(target.querySelectorAll("main .home")).toHaveLength(2);

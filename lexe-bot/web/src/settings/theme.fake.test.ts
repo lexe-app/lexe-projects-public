@@ -80,7 +80,7 @@ describe("the theme", () => {
     loadTheme();
     const { target, shows, flushSync } = await startApp(
       "signed_in",
-      "/settings",
+      "/settings/device",
     );
     await shows("Appearance");
     const choice = (name: string) =>

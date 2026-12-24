@@ -19,7 +19,10 @@ describe("parseRoute", () => {
       page: "chat",
       chat: "0a1b2c",
     });
-    expect(parseRoute("/settings")).toEqual({ page: "settings" });
+    expect(parseRoute("/settings")).toEqual({
+      page: "settings",
+      section: null,
+    });
     expect(parseRoute("/routines")).toEqual({ page: "routines" });
     expect(parseRoute("/bots")).toEqual({ page: "bots" });
     expect(parseRoute("/bot/0a1b2c")).toEqual({ page: "bot", chat: "0a1b2c" });
@@ -44,8 +47,28 @@ describe("parseRoute", () => {
     expect(parseRoute("/debug")).toEqual({ page: "debug" });
   });
 
+  it("reads each section of Settings, and no other", () => {
+    for (const section of [
+      "account",
+      "agent",
+      "homes",
+      "device",
+      "verification",
+    ]) {
+      const route = { page: "settings", section };
+      expect(parseRoute(`/settings/${section}`)).toEqual(route);
+      expect(parseRoute(`/settings/${section}/`)).toEqual(route);
+    }
+    for (const path of ["nope", "Account", "account/email", "account-title"]) {
+      expect(parseRoute(`/settings/${path}`)).toEqual({ page: "not_found" });
+    }
+  });
+
   it("ignores a trailing slash", () => {
-    expect(parseRoute("/settings/")).toEqual({ page: "settings" });
+    expect(parseRoute("/settings/")).toEqual({
+      page: "settings",
+      section: null,
+    });
     expect(parseRoute("/chat/ab/")).toEqual({ page: "chat", chat: "ab" });
   });
 

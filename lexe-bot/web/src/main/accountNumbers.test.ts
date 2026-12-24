@@ -39,7 +39,7 @@ function numbers(target: HTMLElement) {
 describe("an account number, signed in", () => {
   it("leaves the sidebar, Settings and the deletion bare", () => {
     const { target } = render(Main, {
-      route: { page: "settings" },
+      route: { page: "settings", section: "account" },
       account,
     });
     // The sidebar's, then Settings'.

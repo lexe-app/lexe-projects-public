@@ -57,7 +57,7 @@ describe("coming back to the app", () => {
       ],
       ["unread", null, false],
     ] as const;
-    render(Main, { route: { page: "settings" }, account });
+    render(Main, { route: { page: "settings", section: null }, account });
     for (const [what, credits, checks] of cases) {
       views.credits = credits;
       sent.length = 0;

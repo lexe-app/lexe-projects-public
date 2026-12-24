@@ -83,7 +83,7 @@ describe("a machine home's ready update, on the fake", () => {
   it("shows in full in the home's card in Settings", {
     timeout: 30_000,
   }, async () => {
-    const { card, control } = await start("update_ready", "/settings");
+    const { card, control } = await start("update_ready", "/settings/homes");
     const laptop = card("Work laptop");
     expect([...laptop.querySelectorAll(".update p")].map(words)).toEqual([
       "Update ready",
@@ -99,7 +99,7 @@ describe("a machine home's ready update, on the fake", () => {
   }, async () => {
     const { target, flushSync, card, control } = await start(
       "update_refused",
-      "/settings",
+      "/settings/homes",
     );
     const laptop = card("Work laptop");
     control(laptop, "Restart to update")?.click();

@@ -107,7 +107,7 @@ describe("the sidebar's drawer, in a narrow window", () => {
 
     lines()[1].querySelector("a")!.click();
     await until(() => expect(drawer()).toBeNull());
-    expect(location.pathname).toBe("/settings");
+    expect(location.pathname).toBe("/settings/homes");
     await until(() =>
       expect(words(document.activeElement)).toBe("Work laptop"),
     );

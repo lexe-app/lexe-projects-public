@@ -468,7 +468,7 @@ describe("a model picked on a new chat's page, on the fake", () => {
     await until(() => expect(views.settings?.model).toBe("glm-5.3"));
 
     // Settings goes on following the last pick.
-    show({ page: "settings" });
+    show({ page: "settings", section: "agent" });
     expect(picker("Model for new chats")).toBe(
       "Model for new chats: Last used",
     );

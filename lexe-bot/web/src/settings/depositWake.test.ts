@@ -98,7 +98,11 @@ function settings(state: HomeView["state"]) {
   views.settings = neverOpened;
   views.homes = [cloud(state)];
   views.credits = creditsView(null);
-  const page = render(SettingsPage, { account, ondelete: () => {} });
+  const page = render(SettingsPage, {
+    section: "agent",
+    account,
+    ondelete: () => {},
+  });
   const deposit = page.target.querySelector(".deposit")!;
   return { ...page, deposit };
 }

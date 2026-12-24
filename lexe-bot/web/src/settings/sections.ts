@@ -1,36 +1,58 @@
-/** The sections of Settings, as its nav lists them, and which is in view. */
+/**
+ * The sections of Settings, their addresses, and how its navbar lists them
+ * and tells which subsection is in view.
+ */
 
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import type { IconName } from "../ui/icons";
 
-/** An entry of the nav: its section's heading's id, its icon and words. */
-export type Entry = { id: string; icon: IconName; label: string };
+/** A section, as its address names it. */
+export type Section = "account" | "agent" | "homes" | "device" | "verification";
+
+/** An entry of the navbar: a section, its icon and words. */
+export type Entry = { section: Section; icon: IconName; label: string };
+
+/** Every section, in order. */
+const ENTRIES: Entry[] = [
+  { section: "account", icon: "user", label: "Account" },
+  { section: "agent", icon: "bot", label: "Agent" },
+  { section: "homes", icon: "house", label: "Homes" },
+  { section: "device", icon: "monitor", label: "This device" },
+  { section: "verification", icon: "shield-check", label: "Verification" },
+];
 
 /** The id of Settings' button that adds an email, which a link focuses. */
 export const ADD_EMAIL = "add-email";
+
+/** The id of `section`'s title. */
+export function sectionTitle(section: Section): string {
+  return `${section}-title`;
+}
 
 /** The id of `home`'s name in Settings, for the sidebar's link to it. */
 export function homeTitle(home: HomeView): string {
   return `home-${home.id}-title`;
 }
 
+/** The path of `section`'s page, or of Settings itself. */
+export function settingsPath(section?: Section): string {
+  return section ? `/settings/${section}` : "/settings";
+}
+
+/** The section whose page is at `path`, if one is. */
+export function sectionAt(path: string): Section | undefined {
+  return ENTRIES.find(({ section }) => settingsPath(section) === path)?.section;
+}
+
 /**
- * The nav's entries, in the page's order. Agent and Verification come once
- * the account's `settings` do.
+ * The sections there are, in order. Agent and Verification come once the
+ * account's `settings` do.
  */
 export function entries(settings: boolean): Entry[] {
-  const only = (when: boolean, entry: Entry) => (when ? [entry] : []);
-  return [
-    { id: "account-title", icon: "user", label: "Account" },
-    ...only(settings, { id: "agent-title", icon: "bot", label: "Agent" }),
-    { id: "homes-title", icon: "house", label: "Homes" },
-    { id: "device-title", icon: "monitor", label: "This device" },
-    ...only(settings, {
-      id: "verification-title",
-      icon: "shield-check",
-      label: "Verification",
-    }),
-  ];
+  return ENTRIES.filter(
+    ({ section }) =>
+      settings || (section !== "agent" && section !== "verification"),
+  );
 }
 
 /** A scrolling box: how far down it is, its height, and its content's. */
@@ -61,18 +83,54 @@ export function inView(tops: number[], view: View): number {
   );
 }
 
-/**
- * An entry the user went to, which is in view until they scroll: the view
- * `scrolled` that far for it, and whether it got `there`.
- */
-export type Pin = { id: string; scrolled: number; there: boolean };
+/** How far a scroll may move the view, in pixels, and say nothing yet. */
+const NUDGE = 24;
 
 /**
- * `pin`, once the view is `scrolled` so far: kept on the way to where it went
- * and once there, and dropped when the view moves on.
+ * A subsection the user went to, by its `heading`: the view is to be `scrolled`
+ * that far for it, and has been as `nearest` to there as that, in pixels. Once
+ * it gets there, `rest` is the heading that `inView` has in view there.
  */
-export function keepPin(pin: Pin, scrolled: number): Pin | null {
-  const there = Math.abs(scrolled - pin.scrolled) <= 1;
-  if (pin.there) return there ? pin : null;
-  return there ? { ...pin, there } : pin;
+export type Pin = {
+  heading: HTMLElement;
+  scrolled: number;
+  nearest: number;
+  rest?: HTMLElement;
+};
+
+/**
+ * `pin`, if it stays marked with the view `scrolled` that far, and with the one
+ * at `seen` of the page's `headings` in view by `inView`.
+ *
+ * On its way, it holds until the view is more than a nudge farther from where
+ * it goes than it has been: the user has taken the page elsewhere. A smaller
+ * scroll, such as the last of a trackpad's, doesn't stop it.
+ *
+ * Once there, it holds until the page, scrolled past a nudge, comes to mark that
+ * heading by itself or leaves it behind: while `seen` is between `rest` and the
+ * heading, short of the heading. So the mark never moves against the scroll.
+ */
+export function keepPin(
+  pin: Pin,
+  {
+    scrolled,
+    seen,
+    headings,
+  }: { scrolled: number; seen: number; headings: HTMLElement[] },
+): Pin | null {
+  const left = Math.abs(scrolled - pin.scrolled);
+  if (!pin.rest) {
+    if (left <= 1) return { ...pin, nearest: left, rest: headings[seen] };
+    if (left > pin.nearest + NUDGE) return null;
+    // A new one for each scroll, by which a stop on the way is told.
+    return { ...pin, nearest: Math.min(left, pin.nearest) };
+  }
+  if (left <= NUDGE) return pin;
+  const row = headings.indexOf(pin.heading);
+  const rest = headings.indexOf(pin.rest);
+  const coming =
+    seen !== row &&
+    Math.sign(seen - row) === Math.sign(rest - row) &&
+    Math.abs(seen - row) <= Math.abs(rest - row);
+  return coming ? pin : null;
 }

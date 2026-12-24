@@ -35,7 +35,7 @@ sizeMessageList();
  * since.
  */
 async function start(scenario: FakeScenario = "secrets_kept") {
-  const app = await startApp(scenario, "/settings");
+  const app = await startApp(scenario, "/settings/homes");
   const { views, target, flushSync } = app;
   const block = (name: string) => {
     const home = views.homes.find((h) => h.name === name);

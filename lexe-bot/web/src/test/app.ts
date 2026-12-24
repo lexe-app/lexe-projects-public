@@ -1,13 +1,14 @@
 /**
  * The whole app on the fake client in a test, at an address, and its
- * controls. For tests in happy-dom that mock `makeClient` never to resolve,
- * so that the fake is the client, and that call `vi.resetModules()` before
- * each, so that Svelte and the app come afresh.
+ * controls, none of them hidden. For tests in happy-dom that mock `makeClient`
+ * never to resolve, so that the fake is the client, and that call
+ * `vi.resetModules()` before each, so that Svelte and the app come afresh.
  */
 
 import { afterEach, expect, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "./fake";
+import { inShown, shownText } from "./shown";
 
 let unmountApp = () => {};
 afterEach(() => {
@@ -29,7 +30,7 @@ export async function startApp(scenario: FakeScenario, path = "/") {
   unmountApp = () => unmount(mounted);
   flushSync();
 
-  const text = () => target.textContent?.replace(/\s+/g, " ") ?? "";
+  const text = () => shownText(target).replace(/\s+/g, " ");
   const shows = (words: string) =>
     until(() => {
       flushSync();
@@ -37,7 +38,8 @@ export async function startApp(scenario: FakeScenario, path = "/") {
     });
   /** Types `value` in each field `selector` names. */
   const fill = (selector: string, value: string) => {
-    const fields = target.querySelectorAll<HTMLInputElement>(selector);
+    const all = target.querySelectorAll<HTMLInputElement>(selector);
+    const fields = [...all].filter(inShown);
     expect(fields.length).toBeGreaterThan(0);
     for (const field of fields) {
       field.value = value;
@@ -46,14 +48,16 @@ export async function startApp(scenario: FakeScenario, path = "/") {
     flushSync();
   };
   const submit = () => {
-    target
-      .querySelector<HTMLFormElement>("form:not([hidden])")
-      ?.requestSubmit();
+    const forms = target.querySelectorAll<HTMLFormElement>("form");
+    [...forms].find(inShown)?.requestSubmit();
     flushSync();
   };
   const click = (name: string) => {
     const buttons = target.querySelectorAll<HTMLElement>("button");
-    [...buttons].find((b) => b.textContent?.trim() === name)?.click();
+    [...buttons]
+      .filter(inShown)
+      .find((b) => b.textContent?.trim() === name)
+      ?.click();
     flushSync();
   };
   /** Unmounts the app, as a reload of its tab does, before it loads again. */

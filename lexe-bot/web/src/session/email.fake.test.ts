@@ -63,7 +63,7 @@ describe("email sign-in, on the fake", () => {
   it("adds an email in Settings", { timeout: 30_000 }, async () => {
     const { target, click, fill, submit, shows, flushSync } = await startApp(
       "email_none",
-      "/settings",
+      "/settings/account",
     );
     await shows("Account number");
     click("Add");

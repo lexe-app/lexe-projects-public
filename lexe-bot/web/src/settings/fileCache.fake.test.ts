@@ -16,7 +16,7 @@ describe("the copies of files", () => {
   it("are sized in Settings, among the device's, as the core keeps them", async () => {
     const { target, text, shows, views, flushSync } = await startApp(
       "signed_in",
-      "/settings",
+      "/settings/device",
     );
     await shows("Copies of files");
     expect(text()).toContain(

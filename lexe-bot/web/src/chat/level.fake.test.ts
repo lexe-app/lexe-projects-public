@@ -126,7 +126,7 @@ describe("a chat's lock, on the fake", () => {
     [...dialog.querySelectorAll<HTMLElement>("a")]
       .find((link) => link.textContent?.trim() === "What was checked")
       ?.click();
-    await until(() => expect(location.pathname).toBe("/settings"));
+    await until(() => expect(location.pathname).toBe("/settings/verification"));
     app.flushSync();
     expect(document.querySelector("dialog")).toBeNull();
     await until(() =>

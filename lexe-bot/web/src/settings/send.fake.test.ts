@@ -6,7 +6,7 @@ import type {
   SendMode,
 } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "../test/fake";
-import { entries } from "./sections";
+import { entries, sectionTitle } from "./sections";
 
 // The fake, which the test starts itself, rather than the app's own.
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -48,7 +48,7 @@ afterEach(() => {
  */
 async function start(scenario: FakeScenario, send: SendMode) {
   vi.resetModules();
-  history.replaceState(null, "", "/settings");
+  history.replaceState(null, "", "/settings/agent");
   const { views, dispatch } = await startFake(scenario);
   const { Client } = await import("../../wasm/lexe_bot_wasm.js");
   // The app, after the fake, so that both use the same Svelte and views.
@@ -146,8 +146,8 @@ describe("sending without asking, in Settings on the fake", () => {
     const { mail } = views.settings!.send;
     const name = /under "(.+)" in Settings\.$/.exec(mail)?.[1];
     const entry = entries(true).find(({ label }) => label === name);
-    expect(entry, `The nav's "${name}"`).toBeDefined();
-    const heading = target.querySelector(`#${entry!.id}`)!;
+    expect(entry, `The navbar's "${name}"`).toBeDefined();
+    const heading = target.querySelector(`#${sectionTitle(entry!.section)}`)!;
     expect(words(heading)).toBe(name);
     expect(heading.closest("section")!.contains(group())).toBe(true);
   });

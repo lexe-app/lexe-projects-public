@@ -1,5 +1,4 @@
 <script lang="ts">
-import { tick } from "svelte";
 import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { parentPath, shownAs, writtenFile } from "../files/files";
 import { viewPage } from "../files/openPage";
@@ -10,6 +9,8 @@ import { chatPath, filesPath, followLink } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import { ABOUT_TITLE } from "../settings/about";
 import { memoryBlock } from "../settings/memory";
+import { openSettings } from "../settings/open";
+import { settingsPath } from "../settings/sections";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import Branches from "./Branches.svelte";
@@ -152,20 +153,6 @@ function watchWidth(code: Element) {
   const observer = new ResizeObserver(() => (wide = tooWide(code)));
   observer.observe(code);
   return () => observer.disconnect();
-}
-
-/** Follows the link to Settings, and focuses `home`'s memory there. */
-async function showMemory(e: MouseEvent, home: string) {
-  if (!followLink(e, "/settings")) return;
-  await tick();
-  document.getElementById(memoryBlock(home))?.focus();
-}
-
-/** Follows the link to Settings, and focuses its About you there. */
-async function showAbout(e: MouseEvent) {
-  if (!followLink(e, "/settings")) return;
-  await tick();
-  document.getElementById(ABOUT_TITLE)?.focus();
 }
 </script>
 
@@ -326,12 +313,20 @@ async function showAbout(e: MouseEvent) {
   {/if}
   {#if memoryHome}
     {@const home = memoryHome}
-    <a class="open" href="/settings" onclick={(e) => showMemory(e, home)}>
+    <a
+      class="open"
+      href={settingsPath("homes")}
+      onclick={(e) => openSettings(e, "homes", { id: memoryBlock(home) })}
+    >
       <Icon name="bookmark" size={14} /> What your agent remembers
     </a>
   {/if}
   {#if aboutChanged}
-    <a class="open" href="/settings" onclick={showAbout}>
+    <a
+      class="open"
+      href={settingsPath("account")}
+      onclick={(e) => openSettings(e, "account", { id: ABOUT_TITLE })}
+    >
       <Icon name="user" size={14} /> About you
     </a>
   {/if}
