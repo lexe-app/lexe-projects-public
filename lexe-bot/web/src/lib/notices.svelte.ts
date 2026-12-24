@@ -12,7 +12,7 @@ import type {
   RunView,
   TurnOutcome,
 } from "../../wasm/lexe_bot_wasm.js";
-import { NO_ANSWER } from "../chat/run";
+import { CUT_OFF, NO_ANSWER } from "../chat/run";
 import type { BlockList } from "./blocks";
 import { device } from "./device.svelte";
 import { chatPath, navigate } from "./router.svelte";
@@ -42,6 +42,8 @@ export function noticeBody(
       return `Stopped after ${outcome.steps} steps.`;
     case "no_answer":
       return NO_ANSWER;
+    case "cut":
+      return CUT_OFF;
     default:
       return outcome.message;
   }

@@ -59,6 +59,11 @@ const STEPS: BlockContent = {
   outcome: { kind: "steps", steps: 40 },
   branches: null,
 };
+const CUT: BlockContent = {
+  kind: "turn_end",
+  outcome: { kind: "cut" },
+  branches: null,
+};
 const NO_ANSWER: BlockContent = {
   kind: "turn_end",
   outcome: { kind: "no_answer" },
@@ -89,8 +94,10 @@ describe("a chat's blocks, while no message may be sent", () => {
 
   it("disable Continue and a question's answers, and offer no retry", () => {
     for (const sends of [true, false]) {
-      const go = block(STEPS, sends).control("Continue") as HTMLButtonElement;
-      expect(go.disabled).toBe(!sends);
+      for (const end of [STEPS, CUT]) {
+        const go = block(end, sends).control("Continue") as HTMLButtonElement;
+        expect(go.disabled).toBe(!sends);
+      }
       const retry = block(NO_ANSWER, sends).target.querySelector("button");
       expect(retry?.textContent?.trim()).toBe(sends ? "Try again" : undefined);
       const answers = block(QUESTION, sends).target.querySelectorAll("button");

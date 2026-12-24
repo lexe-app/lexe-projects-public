@@ -501,8 +501,8 @@ mod helpers {
         }
     }
 
-    /// The line of how a turn ended, unless it ended done, as one with no
-    /// answer did.
+    /// The line of how a turn ended, unless it ended done and not cut off, as
+    /// one with no answer did.
     pub(super) fn ended(outcome: &TurnOutcome) -> Option<String> {
         let ended = match outcome {
             TurnOutcome::Stopped => "Turn ended: stopped.".to_owned(),
@@ -514,6 +514,10 @@ mod helpers {
             TurnOutcome::Steps { steps } =>
                 format!("Turn ended: after {steps} steps."),
             TurnOutcome::NoAnswer => return None,
+            TurnOutcome::Cut =>
+                "Turn ended: cut off at the reply limit. The model gets its \
+                 last thinking again when the chat goes on from here."
+                    .to_owned(),
         };
         Some(ended)
     }
@@ -1779,6 +1783,23 @@ Thanks!
 Turn ended: no credit.
 ";
         assert_eq!(eventful().export(parts).text, expected);
+
+        // A turn cut off in a thought, which this file leaves out.
+        let mut log = created("Launch plan");
+        let turn = log.sent(id(1), MONDAY, "Write the page.", Vec::new());
+        let thought = reply("", Some("Let me draft it."), None);
+        log.node_at(id(2), MONDAY + 5 * SEC, thought, None);
+        let ack = Body::Ack {
+            re: turn,
+            outcome: Outcome::Done,
+            cut: true,
+        };
+        log.write(home().into(), ack);
+        let text = log.export(parts).text;
+        let ended = "\n\nTurn ended: cut off at the reply limit. The model \
+                     gets its last thinking again when the chat goes on from \
+                     here.\n";
+        assert!(text.ends_with(ended), "{text}");
     }
 
     /// Thinking and tool use together hold each part's own, in the chat's

@@ -12,6 +12,12 @@ import { waitedFor, waitsForCredit } from "../main/homes";
 /** A turn's end's notice, when the turn ended but showed nothing. */
 export const NO_ANSWER = "No answer came back.";
 
+/** How a turn ended whose last response stopped at the model's limit. */
+export const CUT_OFF = "The model reached its reply limit before it finished.";
+
+/** The note under such a turn. */
+export const CUT_OFF_NOTE = `${CUT_OFF} Its thinking counts toward that limit.`;
+
 /**
  * The marker by a chat: waiting for its home to take it, waiting for the
  * user at a gated call or to start its halted home over, or working.

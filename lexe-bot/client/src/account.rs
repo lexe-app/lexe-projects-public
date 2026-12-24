@@ -1141,7 +1141,7 @@ impl AccountState {
                 seqs.turn_ended = Some(seq);
             }
         }
-        if let (Body::Ack { outcome, .. }, Some(answered)) =
+        if let (Body::Ack { outcome, cut, .. }, Some(answered)) =
             (&record.body, answered)
         {
             if let Some(chat) = answered.chat
@@ -1151,7 +1151,7 @@ impl AccountState {
                 self.page_turn_ended(answered.home, chat);
                 self.answer_live(chat, &answered, outcome);
             }
-            self.note_ack(answered, outcome);
+            self.note_ack(answered, outcome, *cut);
         }
         if let Body::Node(node) = &record.body {
             self.live.retain(|live| live.id != node.id);
@@ -1324,14 +1324,23 @@ impl AccountState {
         })
     }
 
-    /// Notes a turn that ended early or with no answer, or a request of
-    /// this device's that was refused, from the ack that answered it.
-    fn note_ack(&mut self, answered: PendingRequest, outcome: &Outcome) {
+    /// Notes a turn that ended early, `cut` off or with no answer, or a
+    /// request of this device's that was refused, from the ack that answered
+    /// it.
+    fn note_ack(
+        &mut self,
+        answered: PendingRequest,
+        outcome: &Outcome,
+        cut: bool,
+    ) {
         let PendingRequest {
             re, chat, request, ..
         } = answered;
         let head = chat.and_then(|c| self.model.chat(&c)).map(|c| c.head);
         let outcome = match outcome {
+            // Whatever its outcome: a failure's "Try again" would start over
+            // without the thinking that the next message gives back.
+            _ if cut && request.is_turn() => TurnOutcome::Cut,
             Outcome::Stopped => TurnOutcome::Stopped,
             Outcome::Failed { message } => TurnOutcome::Failed {
                 message: message.clone(),
@@ -1366,7 +1375,7 @@ impl AccountState {
                     TurnOutcome::Stopped | TurnOutcome::Steps { .. } =>
                         helpers::request_failed(&request, "Try again."),
                     // Only a turn's, noted above.
-                    TurnOutcome::NoAnswer => return,
+                    TurnOutcome::NoAnswer | TurnOutcome::Cut => return,
                 };
                 self.once.push(Update::Error { error });
             }

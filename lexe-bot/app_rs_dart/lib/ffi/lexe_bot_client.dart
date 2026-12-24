@@ -34757,6 +34757,12 @@ class FfiConverterTurnOutcome {
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
+      case 6:
+        final lifted = CutTurnOutcome.read(subview);
+        return LiftRetVal<TurnOutcome>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
       default:
         throw UniffiInternalError(
           UniffiInternalError.unexpectedEnumCase,
@@ -34975,6 +34981,39 @@ class NoAnswerTurnOutcome extends TurnOutcome {
 
   @override
   operator ==(other) => identical(this, other) || other is NoAnswerTurnOutcome;
+  @override
+  get hashCode => 0;
+}
+
+class CutTurnOutcome extends TurnOutcome {
+  const CutTurnOutcome();
+  CutTurnOutcome._();
+  static LiftRetVal<CutTurnOutcome> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(CutTurnOutcome._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 6);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is CutTurnOutcome;
   @override
   get hashCode => 0;
 }

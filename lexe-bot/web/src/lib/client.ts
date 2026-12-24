@@ -163,6 +163,10 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "Signed in, at a hand-over, with another device holding the browser",
   paying_press_waiting:
     "Signed in, with a chat waiting at a press that pays in the browser",
+  cut_thinking: "Signed in, with a chat whose turn was cut off in a thought",
+  cut_answer: "Signed in, with a chat whose turn was cut off in its reply",
+  cut_after_calls:
+    "Signed in, with a chat whose turn was cut off in a thought after a call",
   desktop_shown: "Signed in, with Cloud's desktop showing a recorded screen",
   methods_no_plan: "Signed in, with no plan, an Alby Hub and a Visa",
   methods:

@@ -336,7 +336,9 @@ function onsend() {
   list?.scrollToEnd();
 }
 
-/** Sends "Continue", as if typed, after a turn stopped at its bound. */
+/**
+ * Sends "Continue", as if typed, after a turn stopped at its bound or cut off.
+ */
 function sendContinue() {
   if (!chat) return;
   dispatch({ kind: "send", chat: chat.id, text: "Continue", model: null });

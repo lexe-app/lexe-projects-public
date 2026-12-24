@@ -25,7 +25,7 @@ import ProductsCard from "./ProductsCard.svelte";
 import { confirmPastEffects } from "./past";
 import QuestionCard from "./QuestionCard.svelte";
 import Reply from "./Reply.svelte";
-import { NO_ANSWER, SENDING, type SendWait } from "./run";
+import { CUT_OFF_NOTE, NO_ANSWER, SENDING, type SendWait } from "./run";
 import Thought from "./Thought.svelte";
 import ToolCall from "./ToolCall.svelte";
 import ToolInput from "./ToolInput.svelte";
@@ -70,7 +70,10 @@ let {
   answer?: Answer;
   /** For a turn's end that ends the chat: the message to run it again from. */
   turnMessage?: string | null;
-  /** For a turn stopped at its bound that ends the chat: goes on from it. */
+  /**
+   * For a turn stopped at its bound, or cut off, that ends the chat: goes on
+   * from it.
+   */
   oncontinue?: (() => void) | null;
   /**
    * A message may be sent: not while the free tier's limit stands in the
@@ -209,9 +212,13 @@ function goOn() {
   {:else if content.kind === "turn_end"}
     {#if content.outcome.kind === "stopped"}
       <p class="stopped">Stopped</p>
-    {:else if content.outcome.kind === "steps"}
+    {:else if content.outcome.kind === "steps" || content.outcome.kind === "cut"}
       <div class="steps">
-        <p class="stopped">Stopped after {content.outcome.steps} steps.</p>
+        <p class="stopped">
+          {content.outcome.kind === "steps"
+            ? `Stopped after ${content.outcome.steps} steps.`
+            : CUT_OFF_NOTE}
+        </p>
         {#if oncontinue}
           <button
             type="button"

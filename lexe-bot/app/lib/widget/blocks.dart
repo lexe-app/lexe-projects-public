@@ -23,6 +23,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ConnectedOfferState,
         ConnectorOfferBlockContent,
         CostView,
+        CutTurnOutcome,
         DeclinedOfferState,
         EffectBlockContent,
         FailedTurnOutcome,
@@ -2316,12 +2317,16 @@ class _IconLabel extends StatelessWidget {
     required this.label,
     this.color,
     this.busy = false,
+    this.wraps = false,
   });
 
   final IconData icon;
   final String label;
   final Color? color;
   final bool busy;
+
+  /// Whether a label too long for one line goes on to more, not cut short.
+  final bool wraps;
 
   @override
   Widget build(BuildContext context) {
@@ -2342,7 +2347,7 @@ class _IconLabel extends StatelessWidget {
         Flexible(
           child: Text(
             this.label,
-            overflow: TextOverflow.ellipsis,
+            overflow: this.wraps ? null : TextOverflow.ellipsis,
             style: Fonts.fontUI.copyWith(
               color: color,
               fontSize: Fonts.size200,
@@ -4426,9 +4431,15 @@ class _Summary extends StatelessWidget {
 /// A turn's end's notice, when the turn ended but showed nothing.
 const String noAnswer = "No answer came back.";
 
+/// The note under a turn whose last response stopped at the model's limit.
+const String cutOff =
+    "The model reached its reply limit before it finished. "
+    "Its thinking counts toward that limit.";
+
 /// A turn that ended early: stopped; failed, or done with nothing to show,
 /// with the way to run it again; out of credit, with the way to the credit
-/// page; or stopped at its bound, with the way on.
+/// page; stopped at its bound, with the way on; or cut off at the model's
+/// limit.
 class _TurnEnd extends StatelessWidget {
   const _TurnEnd({
     required this.outcome,
@@ -4473,6 +4484,14 @@ class _TurnEnd extends StatelessWidget {
             if (this.onContinue case final onContinue?)
               _ContinueButton(onPressed: onContinue),
           ],
+        ),
+      ),
+      CutTurnOutcome() => Center(
+        child: _IconLabel(
+          icon: LxIcons.stop,
+          label: cutOff,
+          color: p.fgTertiary,
+          wraps: true,
         ),
       ),
       FailedTurnOutcome(:final message) => this.failure(context, message),

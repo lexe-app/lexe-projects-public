@@ -1780,7 +1780,7 @@ pub enum BlockContent {
         /// JSON text.
         detail: String,
     },
-    /// A turn that ended early, or with no answer.
+    /// A turn that ended early, cut off or with no answer.
     TurnEnd {
         outcome: TurnOutcome,
         /// Its turn's versions, when the turn shows no reply or call.
@@ -2268,7 +2268,7 @@ pub enum QuestionState {
     Answered { picked: Option<u32> },
 }
 
-/// How a turn ended early, or with no answer, tagged by its `kind`.
+/// How a turn ended early, cut off or with no answer, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -2288,6 +2288,11 @@ pub enum TurnOutcome {
     /// says "No answer came back." with the way to run it again that a
     /// failure has.
     NoAnswer,
+    /// Its last response stopped at the model's limit on output tokens, in
+    /// a thought or in the middle of its answer, so what the turn shows is
+    /// cut off. The next message goes on from it, with that thinking given
+    /// back to the model. A UI says so, and offers to send "Continue".
+    Cut,
 }
 
 /// A chat as a Markdown file, which `export_chat` makes.

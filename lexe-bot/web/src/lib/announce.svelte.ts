@@ -7,7 +7,7 @@
 
 import type { Block } from "../../wasm/lexe_bot_wasm.js";
 import { markdownText } from "../chat/markdown";
-import { NO_ANSWER } from "../chat/run";
+import { CUT_OFF, NO_ANSWER } from "../chat/run";
 import { titleText } from "../chat/tool";
 import type { BlockList, BlocksUpdate } from "./blocks";
 import { sentence } from "./format";
@@ -116,6 +116,7 @@ function announcement(prior: Block | undefined, block: Block): string | null {
         return `The agent stopped. ${outcome.message}`;
       }
       if (outcome.kind === "no_answer") return NO_ANSWER;
+      if (outcome.kind === "cut") return CUT_OFF;
       return `The agent couldn't finish. ${outcome.message}`;
     }
     default:

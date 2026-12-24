@@ -152,6 +152,10 @@ describe("the notices of a turn's end", () => {
       ],
       [{ kind: "steps", steps: 200 }, "Stopped after 200 steps."],
       [{ kind: "no_answer" }, "No answer came back."],
+      [
+        { kind: "cut" },
+        "The model reached its reply limit before it finished.",
+      ],
     ];
     for (const [outcome, body] of outcomes) {
       FakeNotification.made = [];

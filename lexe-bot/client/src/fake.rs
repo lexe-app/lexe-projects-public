@@ -605,6 +605,14 @@ pub enum Scenario {
     /// agent's press that places an order in its browser, whose approval
     /// says that it pays and what it settles.
     PayingPressWaiting,
+    /// Signed in, with the cloud home awake and a chat on it whose turn was
+    /// cut off at the model's limit on output tokens, in its first thought.
+    CutThinking,
+    /// As [`Scenario::CutThinking`], but cut off in the middle of its reply.
+    CutAnswer,
+    /// As [`Scenario::CutThinking`], but cut off in a thought after a
+    /// command it ran.
+    CutAfterCalls,
     /// Signed in, where the cloud home's desktop shows a screen recorded
     /// from a real one, still once drawn.
     DesktopShown,
@@ -986,6 +994,12 @@ impl Client {
             Scenario::PayingPressWaiting => {
                 let cloud = world.wake_cloud();
                 world.paying_press_waits(cloud, now);
+            }
+            Scenario::CutThinking
+            | Scenario::CutAnswer
+            | Scenario::CutAfterCalls => {
+                let cloud = world.wake_cloud();
+                world.turn_cut(cloud, now, scenario);
             }
             Scenario::HomeHalted => {
                 let cloud = world.wake_cloud();
@@ -2528,6 +2542,9 @@ impl Ctx {
             | Scenario::BrowserHandOver
             | Scenario::BrowserElsewhere
             | Scenario::PayingPressWaiting
+            | Scenario::CutThinking
+            | Scenario::CutAnswer
+            | Scenario::CutAfterCalls
             | Scenario::DesktopShown
             | Scenario::MethodsNoPlan
             | Scenario::Methods
@@ -2725,6 +2742,9 @@ impl Ctx {
             | Scenario::BrowserHandOver
             | Scenario::BrowserElsewhere
             | Scenario::PayingPressWaiting
+            | Scenario::CutThinking
+            | Scenario::CutAnswer
+            | Scenario::CutAfterCalls
             | Scenario::DesktopShown
             | Scenario::MethodsNoPlan
             | Scenario::Methods
@@ -7719,6 +7739,58 @@ impl World {
         });
     }
 
+    /// A chat on `home` from a few minutes before `now` whose turn was cut
+    /// off at the model's limit on output tokens, as `scenario` has it:
+    /// [`Scenario::CutThinking`] or one of those like it.
+    fn turn_cut(&mut self, home: HomeId, now: u64, scenario: Scenario) {
+        let (title, ask, thought, reply) = match scenario {
+            Scenario::CutAnswer => (
+                "Launch plan summary",
+                script::CUT_ANSWER_ASK,
+                script::CUT_ANSWER_THOUGHT,
+                script::CUT_ANSWER_REPLY,
+            ),
+            Scenario::CutAfterCalls => (
+                "Launch notes",
+                script::CUT_NOTES_ASK,
+                script::CUT_NOTES_THOUGHT,
+                "",
+            ),
+            _ => (
+                "Launch plan page",
+                script::CUT_PAGE_ASK,
+                script::CUT_PAGE_THOUGHT,
+                "",
+            ),
+        };
+        let device = self.device.writer;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, ask, title);
+        if scenario == Scenario::CutAfterCalls {
+            seed.assistant_using(None, "", script::CUT_CALL_USAGE);
+            let input = script::shell(script::CUT_NOTES_COMMAND);
+            let read = seed.tool_call("shell", &input, None, None);
+            seed.tool_result(&read, script::CUT_NOTES, false);
+        }
+        seed.assistant_using(Some(thought), reply, script::CUT_USAGE);
+
+        // A home says that a turn whose first response is a thought alone
+        // failed.
+        let outcome = match scenario {
+            Scenario::CutThinking => Outcome::Failed {
+                message: script::CUT_UNANSWERED.to_owned(),
+            },
+            _ => Outcome::Done,
+        };
+        let re = seed.turn.take().expect("A turn to end");
+        let ack = Body::Ack {
+            re,
+            outcome,
+            cut: true,
+        };
+        seed.write(home.into(), ack);
+    }
+
     /// A chat on the cloud home from an hour before `now` whose agent typed
     /// the user's `shop-password` into the shop's sign-in page.
     fn secret_typed(&mut self, now: u64) {
@@ -9082,6 +9154,21 @@ impl<'a> Seeder<'a> {
             reasoning: reasoning.map(str::to_owned),
             model: ModelId::from(script::MODEL),
             usage: None,
+        });
+    }
+
+    /// Likewise, as a response that used `usage`.
+    fn assistant_using(
+        &mut self,
+        reasoning: Option<&str>,
+        text: &str,
+        usage: Usage,
+    ) {
+        self.node(Payload::Assistant {
+            text: text.to_owned(),
+            reasoning: reasoning.map(str::to_owned),
+            model: ModelId::from(script::MODEL),
+            usage: Some(usage),
         });
     }
 
@@ -10675,6 +10762,90 @@ In colour, \(\textcolor{red}{x + y}\) is drawn without it, and with a link, \(\h
         cached_tokens: 3_000,
     };
 
+    /// What a response cut off at the model's limit used, all of the limit.
+    pub(super) const CUT_USAGE: Usage = Usage {
+        input_tokens: 4_000,
+        output_tokens: 32_768,
+        cached_tokens: 3_000,
+    };
+
+    /// What the response before it used, which made a call.
+    pub(super) const CUT_CALL_USAGE: Usage = Usage {
+        input_tokens: 3_500,
+        output_tokens: 80,
+        cached_tokens: 3_000,
+    };
+
+    /// Why a home's turn failed whose first response was cut off in its
+    /// thought, as the home says it.
+    pub(super) const CUT_UNANSWERED: &str = "\
+The model reached its reply limit while thinking, so no answer came back. \
+Try again.";
+
+    pub(super) const CUT_PAGE_ASK: &str = "\
+Write the launch plan for our candle shop as one long web page, with a \
+section for each week";
+
+    pub(super) const CUT_PAGE_THOUGHT: &str = "\
+They want the whole plan on one page, a section for each week. I'll draft \
+the text in full first, then turn it into the page.
+
+Week 1, supplies: order the wax, the wicks and 200 jars, and book the \
+photographer for the week after.
+
+Week 2, pictures: photograph the six candles by the window in the morning, \
+and write two lines for each. For Fig: \"Green and a little sweet, like the \
+tree and not the jam.\" For Cedar: \"A dry wood, for the evening.\"
+
+Week 3, the shop's page: it opens with the picture of all six, and under it \
+the date, then a line that says";
+
+    pub(super) const CUT_ANSWER_ASK: &str = "\
+Sum up the launch plan for our candle shop, so that I can share it with the \
+team";
+
+    pub(super) const CUT_ANSWER_THOUGHT: &str =
+        "The team needs the date, what happens before it, and who does what.";
+
+    pub(super) const CUT_ANSWER_REPLY: &str = "\
+## The launch in short
+
+The shop opens on **Saturday, March 14**, with six candles and free delivery \
+in town for the first week.
+
+### Before the day
+
+- **Ana** orders the wax and the jars by the end of January.
+- **Ben** takes the pictures and writes two lines for each candle.
+- **Everyone** tests the checkout on their own phone.
+
+### On the day
+
+The page goes live at nine. Ana packs the first orders as they come, and Ben \
+answers the questions. If a candle sells out, we take it off the page and";
+
+    pub(super) const CUT_NOTES_ASK: &str = "\
+Read ~/launch/notes.md and write out what is still to do, step by step";
+
+    pub(super) const CUT_NOTES_COMMAND: &str = "cat ~/launch/notes.md";
+
+    pub(super) const CUT_NOTES: &str = "\
+Opening: March 14
+Wax and wicks: ordered
+Jars: 120 of 200 here
+Pictures: Fig and Cedar done, four to go
+Checkout: not tested";
+
+    pub(super) const CUT_NOTES_THOUGHT: &str = "\
+Three things are open: the jars, the pictures and the checkout. I'll write \
+each out in steps before I answer.
+
+The jars: 80 are missing. Ask the supplier for a date, and if it is after \
+March 7, open with four candles and not six.
+
+The pictures: four to go, at two each morning, so two mornings. Clear the \
+table by the window the evening before, set out the first two candles, and";
+
     pub(super) const RESEARCH_REPLY: &str = "Lisbon is mild in March, with \
                                              some rain, and Alfama is the \
                                              place to eat.";
@@ -11121,6 +11292,7 @@ mod test {
 
     mod browser;
     mod cost;
+    mod cut;
     mod demo;
     mod desktop;
     mod efforts;
@@ -13296,6 +13468,9 @@ mod test {
             ("browser_hand_over", Scenario::BrowserHandOver),
             ("browser_elsewhere", Scenario::BrowserElsewhere),
             ("paying_press_waiting", Scenario::PayingPressWaiting),
+            ("cut_thinking", Scenario::CutThinking),
+            ("cut_answer", Scenario::CutAnswer),
+            ("cut_after_calls", Scenario::CutAfterCalls),
             ("desktop_shown", Scenario::DesktopShown),
             ("methods_no_plan", Scenario::MethodsNoPlan),
             ("methods", Scenario::Methods),

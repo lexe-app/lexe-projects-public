@@ -234,9 +234,9 @@ impl AccountState {
         true
     }
 
-    /// The latest turn of `chat` to end early, or with no answer, when the
-    /// chat's head was `head`: it shows after node `head`, or before the
-    /// path's first node for `None`.
+    /// The latest turn of `chat` to end early, cut off or with no answer,
+    /// when the chat's head was `head`: it shows after node `head`, or before
+    /// the path's first node for `None`.
     pub(crate) fn turn_end(
         &self,
         chat: ChatId,
@@ -925,13 +925,14 @@ impl Renderer<'_> {
             .collect()
     }
 
-    /// The latest turn to end early, or with no answer, when the chat's head
-    /// was `head`, which the path goes on from with `rest`. A notice of a
-    /// failure or of want of credit offers a way on, so it shows only while
-    /// nothing follows its head. A stop stays, as a record of why its reply
-    /// is short or why a "Continue" follows. A notice of no answer stays too,
-    /// under any thought of its turn, while nothing else of the turn shows
-    /// and no other version of the turn follows its message.
+    /// The latest turn to end early, cut off or with no answer, when the
+    /// chat's head was `head`, which the path goes on from with `rest`. A
+    /// notice of a failure or of want of credit offers a way on, so it shows
+    /// only while nothing follows its head. A stop's and a cut-off turn's
+    /// stay, as a record of why the reply is short or why a "Continue"
+    /// follows. A notice of no answer stays too, under any thought of its
+    /// turn, while nothing else of the turn shows and no other version of the
+    /// turn follows its message.
     fn turn_end(&mut self, head: Option<NodeId>, rest: &[&Node]) {
         let Some(end) = self.state.turn_end(self.chat, head) else {
             return;
@@ -955,7 +956,8 @@ impl Renderer<'_> {
             TurnOutcome::NoAnswer if other_version || showed() => return,
             TurnOutcome::Stopped
             | TurnOutcome::Steps { .. }
-            | TurnOutcome::NoAnswer => end.outcome.clone(),
+            | TurnOutcome::NoAnswer
+            | TurnOutcome::Cut => end.outcome.clone(),
             _ if !rest.is_empty() => return,
             TurnOutcome::Failed { .. } => end.outcome.clone(),
             TurnOutcome::NoCredit { .. } => TurnOutcome::NoCredit {
@@ -5462,6 +5464,18 @@ pub(crate) mod test {
         );
     }
 
+    /// Ends turn `re` as its home, cut off at the model's token limit.
+    fn ack_cut(log: &mut Log, re: RecordRef, outcome: Outcome) {
+        log.write(
+            home().into(),
+            Body::Ack {
+                re,
+                outcome,
+                cut: true,
+            },
+        );
+    }
+
     fn failed(message: &str) -> Outcome {
         Outcome::Failed {
             message: message.to_owned(),
@@ -5712,6 +5726,108 @@ pub(crate) mod test {
         };
         let branches = None;
         assert_eq!(last, BlockContent::TurnEnd { outcome, branches });
+    }
+
+    /// A cut-off turn says so under what it showed: a reply, a call and a
+    /// thought, or a thought alone, where its notice takes the place of its
+    /// failure's or of no answer's. It stays once the chat goes on. A turn
+    /// whose ack isn't `cut` ends as its outcome says.
+    #[test]
+    fn a_cut_turn_says_so_and_stays() {
+        let node = |n: u8| id(n).to_string();
+        let why = "The model reached its reply limit";
+        let failure = TurnOutcome::Failed {
+            message: why.to_owned(),
+        };
+        // Whether the turn made a call, the text of its last response, its
+        // ack's outcome, and the notices it has if that isn't `cut`.
+        let cases = [
+            (false, "Half a", Outcome::Done, vec![]),
+            (true, "", Outcome::Done, vec![]),
+            (false, "", failed(why), vec![failure]),
+            (false, "", Outcome::Done, vec![TurnOutcome::NoAnswer]),
+        ];
+        for (called, text, outcome, uncut) in cases {
+            let case = format!("{called} {text:?} {outcome:?}");
+            let turn = || {
+                let mut log = started();
+                let sent = ask_turn(&mut log, message("Go"));
+                log.user(id(3), "Go", sent);
+                if called {
+                    call(&mut log, 4, true);
+                }
+                log.assistant(id(6), text, "Hmm");
+                (log, sent)
+            };
+            let (mut log, sent) = turn();
+            ack(&mut log, sent, outcome.clone());
+            assert_eq!(ends(&mut log), uncut, "{case}");
+
+            let (mut log, sent) = turn();
+            ack_cut(&mut log, sent, outcome);
+            let mut shown = vec![node(3)];
+            shown.extend(called.then(|| node(4)));
+            shown.push(reasoning_key(id(6)));
+            shown.extend((!text.is_empty()).then(|| node(6)));
+            shown.push(request_key("end", sent));
+            assert_eq!(log.keys()[2..], shown, "{case}");
+            assert_eq!(ends(&mut log), [TurnOutcome::Cut], "{case}");
+
+            let next = ask_turn(&mut log, message("Continue"));
+            log.user(id(7), "Continue", next);
+            log.assistant(id(8), "Done", "");
+            ack(&mut log, next, Outcome::Done);
+            shown.extend([node(7), node(8)]);
+            assert_eq!(log.keys()[2..], shown, "{case}");
+            assert_eq!(ends(&mut log), [TurnOutcome::Cut], "{case}");
+            let mut reloaded = log.reload();
+            assert_eq!(reloaded.blocks(chat(), 0), log.blocks(), "{case}");
+        }
+    }
+
+    /// A cut-off turn run again and cut off again shows its versions on its
+    /// notice, and its other version, once shown, shows its own. A reload
+    /// shows the same.
+    #[test]
+    fn a_cut_turns_versions_show_on_its_notice() {
+        let node = |n: u8| id(n).to_string();
+        let end = |re| request_key("end", re);
+        let mut log = started();
+        let sent = ask_turn(&mut log, message("Go"));
+        log.user(id(3), "Go", sent);
+        log.assistant(id(4), "", "Hmm");
+        ack_cut(&mut log, sent, failed("At its limit"));
+        assert!(versions(&mut log).is_empty());
+
+        let again = ask_turn(&mut log, Request::Regenerate { node: id(3) });
+        show_head(&mut log, id(3));
+        log.assistant(id(5), "", "Hmm, again");
+        ack_cut(&mut log, again, Outcome::Done);
+        let shown = [node(3), reasoning_key(id(5)), end(again)];
+        assert_eq!(log.keys()[2..], shown);
+        assert_eq!(ends(&mut log), [TurnOutcome::Cut]);
+        let second = of(1, 2, Some(4), None);
+        assert_eq!(versions(&mut log), [(end(again), second)]);
+
+        show_head(&mut log, id(4));
+        let shown = [node(3), reasoning_key(id(4)), end(sent)];
+        assert_eq!(log.keys()[2..], shown);
+        assert_eq!(ends(&mut log), [TurnOutcome::Cut]);
+        let first = of(0, 2, None, Some(5));
+        assert_eq!(versions(&mut log), [(end(sent), first)]);
+
+        let mut reloaded = log.reload();
+        assert_eq!(reloaded.blocks(chat(), 0), log.blocks());
+    }
+
+    /// How the turns shown ended, by their notices.
+    fn ends(log: &mut Log) -> Vec<TurnOutcome> {
+        let blocks = log.blocks().into_iter();
+        let ends = blocks.filter_map(|block| match block.content {
+            BlockContent::TurnEnd { outcome, .. } => Some(outcome),
+            _ => None,
+        });
+        ends.collect()
     }
 
     /// The notices of no answer, by key, with the versions they carry.

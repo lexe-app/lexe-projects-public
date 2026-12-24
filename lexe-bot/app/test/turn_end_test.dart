@@ -2,12 +2,14 @@
 // with a message of "Continue", as the composer sends a message. A failed
 // turn's notice, or one of no answer, runs the turn again from its message
 // while it ends the chat. A turn that ends on a thought alone has no answer.
+// One cut off at the model's limit is a quiet note with no button.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         Block,
         ChatUpdate,
         ChatView,
+        CutTurnOutcome,
         FailedTurnOutcome,
         NoAnswerTurnOutcome,
         RegenerateIntent,
@@ -16,9 +18,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StepsTurnOutcome,
         TurnEndBlockContent;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show ErrorCallout;
 
 import 'fake.dart' show startFake, until, untilShown;
@@ -38,6 +41,13 @@ const Block unanswered = Block(
   key: "end",
   at: 3,
   content: TurnEndBlockContent(outcome: NoAnswerTurnOutcome()),
+);
+
+/// The end of a turn cut off at the model's limit.
+const Block cut = Block(
+  key: "end",
+  at: 3,
+  content: TurnEndBlockContent(outcome: CutTurnOutcome()),
 );
 
 /// The end of a turn that failed.
@@ -118,6 +128,32 @@ void main() {
     ]);
     expect(find.text(note), findsOne);
     expect(buttons(), findsNothing);
+  });
+
+  testWidgets("a turn cut off says so whole on a phone, with no button", (
+    tester,
+  ) async {
+    tester.view.physicalSize =
+        const Size(390, 844) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
+    await pumpChat(tester, [userBlock("u", "Tidy up"), cut]);
+    expect(tester.takeException(), isNull);
+    final words = find.text(
+      "The model reached its reply limit before it finished. "
+      "Its thinking counts toward that limit.",
+    );
+    expect(words, findsOne);
+    expect(find.byType(ErrorCallout), findsNothing);
+    expect(find.text("Continue"), findsNothing);
+    expect(find.text("Try again"), findsNothing);
+
+    // Over several lines, none of them cut short.
+    final shown = tester.renderObject<RenderParagraph>(
+      find.descendant(of: words, matching: find.byType(RichText)),
+    );
+    expect(shown.didExceedMaxLines, isFalse);
+    const twoLines = 2 * Fonts.size200;
+    expect(tester.getSize(words).height, greaterThanOrEqualTo(twoLines));
   });
 
   testWidgets("a failure says why, and tries its message again", (
