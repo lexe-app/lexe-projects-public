@@ -188,12 +188,18 @@ impl ShowPlaces {
         which were shown and why any failed. The cards still show \
         without pictures.";
     const GUIDELINES: &[&str] = &[
-        "Use show_places when the user asks for places to go. Read a page \
-         for each place before you show it. Write your reply first so it \
-         stands without the cards. Say which places you recommend and why.",
-        "Take every value from a page read in this chat, never from \
-         memory. Leave out any value no page showed. For each rating, \
-         name the site or guide that gave it.",
+        "When the user asks for places to go, including local options \
+         without a booking, recommend places and say why in a standalone \
+         reply. Then call show_places for the supported choices even \
+         without ratings or pictures.",
+        "Read a public page for each place. Use search snippets only to \
+         find pages to read. Prefer the venue's own page or an official \
+         schedule. Verify hours and exceptions for the exact venue on \
+         the requested date. Apply a schedule only to venues it lists. \
+         Use only facts from pages read in this chat.",
+        "Give a rating and name its source only if a page you read \
+         supports both for that place. Use a relevant photo of the place \
+         or omit the picture.",
     ];
 }
 
