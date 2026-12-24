@@ -212,7 +212,9 @@ pub enum ToHome {
     /// time, the first at 0 and each where the one before ended. The home
     /// gathers them in a file beside `path`, which takes `path`'s name as the
     /// `last` is written, so that no file is seen half written. A file at
-    /// `path` fails the upload, unless `replace`. An upload that fails, that
+    /// `path` fails the upload, unless `replace` or `base`. An upload that
+    /// saves a file its client read names its `base` on every piece, and is
+    /// checked against it at the `last`. An upload that fails, that
     /// `write_cancel` cancels, or whose client goes, leaves nothing. The
     /// answer, `file_written`, echoes `request`.
     WriteFile {
@@ -225,6 +227,15 @@ pub enum ToHome {
         data: Vec<u8>,
         last: bool,
         replace: bool,
+        /// What the file at `path` held as the client read it. The upload
+        /// takes that file's place, whatever its `replace`, and keeps its
+        /// permission bits, or fails as `changed` if the file holds anything
+        /// else or is gone. A link at `path` fails it. Sent only to a home
+        /// whose status says `checks_writes`.
+        // compat: Absent from a client older than the field. A home older
+        // than it goes by `replace` alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<FileHash>,
     },
     /// Cancel upload `upload`, unanswered.
     WriteCancel { upload: UploadId },
@@ -393,6 +404,11 @@ pub enum ToClient {
         // ignores them.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         changes_files: bool,
+        /// The home takes a `base` in a `write_file`. Absent when false.
+        // compat: Absent from a home older than the field, which ignores a
+        // `base` and goes by `replace` alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        checks_writes: bool,
         /// The home takes `watch_files`, and `refresh` in a
         /// `read_file_range`. Only a cloud home does. Absent when false.
         // compat: Absent from a home older than these, which ignores them.
@@ -881,6 +897,10 @@ pub enum FileWrittenOutcome {
     /// The upload holds `taken` bytes. After its last piece, they are the
     /// file at its path.
     Written { taken: u64 },
+    /// The file at its path isn't the upload's `base`: it holds something
+    /// else, or is gone. `why` says so, for the user. The upload is gone.
+    // compat: A client older than the kind sends no `base`.
+    Changed { why: String },
     /// As `why` says, for the user. The upload is gone.
     Failed { why: String },
     /// An outcome this version doesn't know.
@@ -2455,6 +2475,7 @@ mod test {
                 used_bytes: 12 << 30,
             }),
             changes_files: true,
+            checks_writes: true,
             watches_files: true,
             has_trash: true,
             sets_secret_uses: true,
@@ -3206,6 +3227,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    checks_writes: false,
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
@@ -3278,6 +3300,7 @@ mod test {
             halted: None,
             disk: None,
             changes_files: false,
+            checks_writes: false,
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
@@ -3688,6 +3711,7 @@ mod test {
                     data: b"hi".to_vec(),
                     last: true,
                     replace: false,
+                    base: None,
                 },
                 json!({
                     "kind": "write_file",
@@ -3698,6 +3722,29 @@ mod test {
                     "data": "aGk=",
                     "last": true,
                     "replace": false,
+                }),
+            ),
+            (
+                ToHome::WriteFile {
+                    request: 12,
+                    path: "notes/report.md".to_owned(),
+                    upload: UploadId::from_array([8; 16]),
+                    offset: 0,
+                    data: b"hi".to_vec(),
+                    last: true,
+                    replace: true,
+                    base: Some(FileHash::from_array([0xab; 32])),
+                },
+                json!({
+                    "kind": "write_file",
+                    "request": 12,
+                    "path": "notes/report.md",
+                    "upload": "08".repeat(16),
+                    "offset": 0,
+                    "data": "aGk=",
+                    "last": true,
+                    "replace": true,
+                    "base": "ab".repeat(32),
                 }),
             ),
             (
@@ -3983,6 +4030,7 @@ mod test {
                         "used_bytes": 12u64 << 30,
                     },
                     "changes_files": true,
+                    "checks_writes": true,
                     "watches_files": true,
                     "has_trash": true,
                     "sets_secret_uses": true,
@@ -4004,6 +4052,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    checks_writes: false,
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
@@ -4033,6 +4082,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    checks_writes: false,
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
@@ -4465,6 +4515,23 @@ mod test {
                     "kind": "file_written",
                     "request": 12,
                     "outcome": { "kind": "written", "taken": 2 },
+                }),
+            ),
+            (
+                ToClient::FileWritten {
+                    request: 12,
+                    outcome: FileWrittenOutcome::Changed {
+                        why: "This file changed since you opened it."
+                            .to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "file_written",
+                    "request": 12,
+                    "outcome": {
+                        "kind": "changed",
+                        "why": "This file changed since you opened it.",
+                    },
                 }),
             ),
             (
@@ -5106,6 +5173,7 @@ mod test {
             data,
             last: false,
             replace: false,
+            base: Some(FileHash::from_array([0xff; 32])),
         };
         let (mut client, mut home) = open(&mut FastRng::from_u64(1), None, 1);
         // The relay's queue for a home, and for a client.

@@ -8524,6 +8524,8 @@ impl FakeHome {
             halted: self.halted.clone(),
             disk: self.disk,
             changes_files: !no_computer,
+            // TODO(ai): Remove once the client saves files.
+            checks_writes: false,
             watches_files: self.on_computer(),
             has_trash: self.on_computer(),
             sets_secret_uses: self.kind == HomeKind::Cloud,

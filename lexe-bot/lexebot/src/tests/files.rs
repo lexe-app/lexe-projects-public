@@ -3,11 +3,15 @@
 //! computer shares.
 
 use std::{
-    collections::BTreeSet, fs, os::unix::fs::symlink, path::Path, time::Instant,
+    collections::BTreeSet,
+    fs::{self, Permissions},
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    time::Instant,
 };
 
 use lexe_bot_core::{
-    ids::UploadId,
+    ids::{FileHash, UploadId},
     log::HomeKind,
     session::{
         ClientEvent, FileAfter, FileChangedOutcome, FileEntry, FileKind,
@@ -143,6 +147,7 @@ impl RelayClient {
             data,
             last,
             replace,
+            base,
         } = piece;
         let write = ToHome::WriteFile {
             request,
@@ -152,6 +157,7 @@ impl RelayClient {
             data,
             last,
             replace,
+            base,
         };
         self.send(write).await;
         self.message(|message| match message {
@@ -231,6 +237,15 @@ fn piece(
         data: data.to_vec(),
         last,
         replace: false,
+        base: None,
+    }
+}
+
+/// The whole of upload `upload`, `data`, in place of `base` at `path`.
+fn save(upload: u8, path: &str, data: &[u8], base: &[u8]) -> Piece {
+    Piece {
+        base: Some(FileHash::of(base)),
+        ..piece(upload, path, 0, data, true)
     }
 }
 
@@ -287,6 +302,13 @@ fn remove(request: u64, path: &str, recursive: bool) -> ToHome {
 pub(super) fn failed(why: &str) -> FileChangedOutcome {
     FileChangedOutcome::Failed {
         why: why.to_owned(),
+    }
+}
+
+/// What a write whose base isn't the file at its path comes to.
+fn changed() -> FileWrittenOutcome {
+    FileWrittenOutcome::Changed {
+        why: "This file changed since you opened it.".to_owned(),
     }
 }
 
@@ -1212,6 +1234,267 @@ async fn an_upload_replaces_only_if_asked() {
     running.stop().await;
 }
 
+/// A write with a base replaces the file that is still its base, whatever
+/// its `replace`, and answers as any upload does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_replaces_its_base() {
+    let world = World::new(HomeKind::Cloud).await;
+    write(&world, &[("docs/a.md", b"old")]).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+
+    let written = FileWrittenOutcome::Written { taken: 3 };
+    let first = save(1, "~/docs/a.md", b"new", b"old");
+    assert_eq!(client.write(1, first).await, written);
+    let again = Piece {
+        replace: true,
+        ..save(2, "docs/a.md", b"end", b"new")
+    };
+    assert_eq!(client.write(2, again).await, written);
+    let docs = listed("docs", vec![file("a.md", 3)]);
+    assert_eq!(client.list(3, "docs").await, docs);
+    let read = world.computer.read(Path::new("docs/a.md"), None).await;
+    assert_eq!(read.unwrap().data, b"end");
+    assert_eq!(gathering(&world, "docs").await, Vec::<String>::new());
+    running.stop().await;
+}
+
+/// A write whose base isn't what is at its path, or with nothing there,
+/// fails as changed, though it says `replace`, and leaves the folder as it
+/// was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_fails_if_its_base_changed() {
+    let world = World::new(HomeKind::Cloud).await;
+    write(&world, &[("docs/a.md", b"theirs")]).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+
+    for (request, path) in [(1, "docs/a.md"), (2, "docs/gone.md")] {
+        for replace in [false, true] {
+            let piece = Piece {
+                replace,
+                ..save(1, path, b"mine", b"old")
+            };
+            assert_eq!(client.write(request, piece).await, changed(), "{path}");
+        }
+    }
+    let entries = world.computer.list(Path::new("docs")).await.unwrap();
+    let names = entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["a.md"]);
+    let read = world.computer.read(Path::new("docs/a.md"), None).await;
+    assert_eq!(read.unwrap().data, b"theirs");
+    running.stop().await;
+}
+
+/// A write's base is checked at its last piece, so a change to the file
+/// since the first is caught; without a base on the last, the write isn't
+/// checked, and replaces what is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_checks_its_base_at_its_last_piece() {
+    let world = World::new(HomeKind::Cloud).await;
+    write(&world, &[("a.md", b"old")]).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+    // A piece of an upload that may replace, with the first text as base.
+    let piece = |upload, offset, data: &[u8], last| Piece {
+        replace: true,
+        base: Some(FileHash::of(b"old")),
+        ..piece(upload, "a.md", offset, data, last)
+    };
+
+    let written = FileWrittenOutcome::Written { taken: 2 };
+    assert_eq!(client.write(1, piece(1, 0, b"mi", false)).await, written);
+    write(&world, &[("a.md", b"theirs")]).await;
+    assert_eq!(client.write(2, piece(1, 2, b"ne", true)).await, changed());
+    assert_eq!(gathering(&world, "").await, Vec::<String>::new());
+    let read = world.computer.read(Path::new("a.md"), None).await;
+    assert_eq!(read.unwrap().data, b"theirs");
+
+    assert_eq!(client.write(3, piece(2, 0, b"mi", false)).await, written);
+    let last = Piece {
+        base: None,
+        ..piece(2, 2, b"ne", true)
+    };
+    let written = FileWrittenOutcome::Written { taken: 4 };
+    assert_eq!(client.write(4, last).await, written);
+    let read = world.computer.read(Path::new("a.md"), None).await;
+    assert_eq!(read.unwrap().data, b"mine");
+    running.stop().await;
+}
+
+/// A save in several pieces, each with its base, lands over the file though
+/// none says `replace`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_in_pieces_lands_without_replace() {
+    let world = World::new(HomeKind::Cloud).await;
+    write(&world, &[("a.md", b"old")]).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+    let pieces: [(u64, &[u8], bool); 3] =
+        [(0, b"mi", false), (2, b"n", false), (3, b"e", true)];
+    for (request, (offset, data, last)) in (1..).zip(pieces) {
+        let piece = Piece {
+            base: Some(FileHash::of(b"old")),
+            ..piece(1, "a.md", offset, data, last)
+        };
+        let taken = offset + data.len() as u64;
+        let written = FileWrittenOutcome::Written { taken };
+        assert_eq!(client.write(request, piece).await, written);
+    }
+    let read = world.computer.read(Path::new("a.md"), None).await;
+    assert_eq!(read.unwrap().data, b"mine");
+    running.stop().await;
+}
+
+/// A save whose folder is gone fails as changed, in one piece and at the
+/// first of several; an upload without a base says the folder is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_whose_folder_is_gone_is_changed() {
+    let world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+    let whole = save(1, "docs/a.md", b"mine", b"old");
+    assert_eq!(client.write(1, whole).await, changed());
+    let first = Piece {
+        last: false,
+        ..save(2, "docs/a.md", b"mi", b"old")
+    };
+    assert_eq!(client.write(2, first).await, changed());
+    let upload = piece(3, "docs/a.md", 0, b"mine", true);
+    let no_folder = not_written("This folder doesn't exist.");
+    assert_eq!(client.write(3, upload).await, no_folder);
+    running.stop().await;
+}
+
+/// An empty file is a base like any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_file_is_a_base() {
+    let world = World::new(HomeKind::Cloud).await;
+    write(&world, &[("a.md", b"")]).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+    let written = FileWrittenOutcome::Written { taken: 3 };
+    let first = save(1, "a.md", b"new", b"");
+    assert_eq!(client.write(1, first).await, written);
+    let again = save(2, "a.md", b"end", b"");
+    assert_eq!(client.write(2, again).await, changed());
+    let read = world.computer.read(Path::new("a.md"), None).await;
+    assert_eq!(read.unwrap().data, b"new");
+    running.stop().await;
+}
+
+/// A save to a link is refused, whether or not it leads anywhere, and the
+/// link and its target stay as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_to_a_link_is_refused() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (machine, mut client) = sharing(&world, &endpoint).await;
+    let code = machine.home.join("code");
+    let (main, none) = (code.join("main.rs"), code.join("none"));
+    symlink(&main, code.join("link")).unwrap();
+    symlink(&none, code.join("dangling")).unwrap();
+
+    let why = "This is a link to another file, so it can't be saved here.";
+    let old = b"fn main() {}";
+    for (request, name) in [(1, "link"), (2, "dangling")] {
+        let path = format!("~/code/{name}");
+        let written = client.write(request, save(1, &path, b"x", old)).await;
+        assert_eq!(written, not_written(why), "{name}");
+    }
+    assert_eq!(fs::read_link(code.join("link")).unwrap(), main);
+    assert_eq!(fs::read_link(code.join("dangling")).unwrap(), none);
+    assert_eq!(fs::read(&main).unwrap(), old);
+    assert!(!none.exists());
+    assert_eq!(fs::read_dir(&code).unwrap().count(), 3);
+    machine.running.stop().await;
+}
+
+/// While a save is in flight, only the file's owner can read what it
+/// gathered; an upload without a base gathers in a file like any new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_gathers_in_a_private_file() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (machine, mut client) = sharing(&world, &endpoint).await;
+    let code = machine.home.join("code");
+    fs::write(code.join("new"), "new").unwrap();
+    let mode = |name: &str| {
+        let stat = fs::metadata(code.join(name)).unwrap();
+        stat.permissions().mode() & 0o777
+    };
+
+    let written = FileWrittenOutcome::Written { taken: 1 };
+    let first = Piece {
+        last: false,
+        ..save(1, "~/code/main.rs", b"x", b"fn main() {}")
+    };
+    assert_eq!(client.write(1, first).await, written);
+    assert_eq!(mode(&gathered(1)), 0o600);
+    let first = piece(2, "~/code/other.rs", 0, b"x", false);
+    assert_eq!(client.write(2, first).await, written);
+    assert_eq!(mode(&gathered(2)), mode("new"));
+    machine.running.stop().await;
+}
+
+/// A write with a base to what no `read_file` gives whole, a folder or a
+/// file over the limit, fails in words of its own, and not as changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_to_what_no_read_gives_whole_fails() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (machine, mut client) = sharing(&world, &endpoint).await;
+    let code = machine.home.join("code");
+    fs::create_dir(code.join("src")).unwrap();
+    let big = vec![b'x'; MAX_FILE_LEN as usize + 1];
+    fs::write(code.join("big.txt"), &big).unwrap();
+
+    let refusals = [
+        ("src", "Couldn't read this file."),
+        ("big.txt", "This file is too large to save here."),
+    ];
+    for (request, (name, why)) in (1..).zip(refusals) {
+        let path = format!("~/code/{name}");
+        let written = client.write(request, save(1, &path, b"x", b"")).await;
+        assert_eq!(written, not_written(why), "{name}");
+    }
+    let mut names = fs::read_dir(&code)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["big.txt", "main.rs", "src"]);
+    machine.running.stop().await;
+}
+
+/// A write with a base keeps the file's permission bits, so a script still
+/// runs; one without makes a new file, with a new file's bits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_with_a_base_keeps_the_files_mode() {
+    let world = World::new(HomeKind::Machine).await;
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let (machine, mut client) = sharing(&world, &endpoint).await;
+    let script = machine.home.join("code/run.sh");
+    fs::write(&script, "old").unwrap();
+    fs::set_permissions(&script, Permissions::from_mode(0o755)).unwrap();
+    let mode = || fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+
+    let written = FileWrittenOutcome::Written { taken: 3 };
+    let saved = save(1, "~/code/run.sh", b"new", b"old");
+    assert_eq!(client.write(1, saved).await, written);
+    assert_eq!(fs::read(&script).unwrap(), b"new");
+    assert_eq!(mode(), 0o755);
+
+    let replace = Piece {
+        replace: true,
+        ..piece(2, "~/code/run.sh", 0, b"end", true)
+    };
+    assert_eq!(client.write(2, replace).await, written);
+    assert_eq!(fs::read(&script).unwrap(), b"end");
+    assert_eq!(mode() & 0o111, 0);
+    machine.running.stop().await;
+}
+
 /// A client makes, renames and removes folders and files, never over what
 /// is there, and never the home folder or the home's own.
 #[tokio::test(flavor = "multi_thread")]
@@ -1327,18 +1610,22 @@ async fn an_idle_upload_stops() {
     running.stop().await;
 }
 
-/// The status says the home changes files.
+/// The status says the home changes files, and checks a write's base.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_status_says_files_change() {
     let world = World::new(HomeKind::Cloud).await;
     let (running, _) = world.start(Vec::new()).await;
     let mut client = RelayClient::admitted(&world).await;
-    let changes_files = client
+    let (changes_files, checks_writes) = client
         .message(|message| match message {
-            ToClient::Status { changes_files, .. } => Some(*changes_files),
+            ToClient::Status {
+                changes_files,
+                checks_writes,
+                ..
+            } => Some((*changes_files, *checks_writes)),
             _ => None,
         })
         .await;
-    assert!(changes_files);
+    assert!(changes_files && checks_writes);
     running.stop().await;
 }

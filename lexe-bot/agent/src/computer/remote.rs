@@ -183,10 +183,12 @@ impl Computer for RemoteComputer {
         &self,
         path: &Path,
         data: &[u8],
+        private: bool,
     ) -> Result<(), ComputerError> {
         let call = Call::Append {
             path: self.expand_home(path),
             data: data.to_vec(),
+            private,
         };
         self.call_once(&call).await.and_then(helpers::ok)
     }
@@ -219,6 +221,21 @@ impl Computer for RemoteComputer {
             from: self.expand_home(from),
             to: self.expand_home(to),
             replace,
+            keep_mode: false,
+        };
+        self.call_once(&call).await.and_then(helpers::ok)
+    }
+
+    async fn replace(
+        &self,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), ComputerError> {
+        let call = Call::Rename {
+            from: self.expand_home(from),
+            to: self.expand_home(to),
+            replace: true,
+            keep_mode: true,
         };
         self.call_once(&call).await.and_then(helpers::ok)
     }
@@ -477,6 +494,7 @@ mod test {
             &self,
             _: &Path,
             _: &[u8],
+            _: bool,
         ) -> Result<(), ComputerError> {
             Err(ComputerError::Unavailable)
         }
@@ -494,6 +512,14 @@ mod test {
             _: &Path,
             _: &Path,
             _: bool,
+        ) -> Result<(), ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
+        async fn replace(
+            &self,
+            _: &Path,
+            _: &Path,
         ) -> Result<(), ComputerError> {
             Err(ComputerError::Unavailable)
         }

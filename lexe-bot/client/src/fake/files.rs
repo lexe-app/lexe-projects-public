@@ -681,6 +681,8 @@ impl Tree {
                 data,
                 last,
                 replace,
+                // TODO(ai): Remove once the client saves files.
+                base: _,
             } => ToClient::FileWritten {
                 request,
                 outcome: {

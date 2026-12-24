@@ -4,13 +4,14 @@
 use std::{path::Path, time::Instant};
 
 use lexe_bot_core::{
-    ids::FileHash,
+    ids::{FileHash, UploadId},
     log::HomeKind,
     session::{
         FileChange, FileRangeOutcome, MAX_WATCHED_FILES, ToClient, ToHome,
         WatchedFile,
     },
 };
+use lexe_byte_array::ByteArray;
 
 use super::{files::write, sessions::RelayClient, *};
 use crate::files::watch::CHECK_EVERY;
@@ -114,6 +115,33 @@ async fn a_client_hears_of_its_copies_changes() {
     let (offset, size, data) = (0, 3, b"two".to_vec());
     assert_eq!(read, FileRangeOutcome::Read { offset, size, data });
     assert!(!running.home.in_use.at(Instant::now()));
+    running.stop().await;
+}
+
+/// A write with a base is a change like any other to a client that watches
+/// the file, the one that wrote it included, until it names the new hash.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_hears_of_a_write_with_a_base() {
+    let world = World::new(HomeKind::Cloud).await;
+    write(&world, &[("a.md", b"old")]).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+    client.watch_files(&[("a.md", b"old")]).await;
+
+    let save = ToHome::WriteFile {
+        request: 1,
+        path: "a.md".to_owned(),
+        upload: UploadId::from_array([1; 16]),
+        offset: 0,
+        data: b"new".to_vec(),
+        last: true,
+        replace: true,
+        base: Some(FileHash::of(b"old")),
+    };
+    client.send(save).await;
+    assert_eq!(client.differs().await, changed("a.md"));
+    client.watch_files(&[("a.md", b"new")]).await;
+    client.nothing_differs().await;
     running.stop().await;
 }
 

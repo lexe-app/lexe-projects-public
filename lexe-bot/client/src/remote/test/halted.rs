@@ -25,6 +25,7 @@ fn status(why: Option<&str>) -> ToClient {
         halted: why.map(str::to_owned),
         disk: None,
         changes_files: false,
+        checks_writes: false,
         watches_files: false,
         has_trash: false,
         sets_secret_uses: false,

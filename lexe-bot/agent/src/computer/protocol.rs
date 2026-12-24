@@ -100,6 +100,11 @@ pub(super) enum Call {
         path: PathBuf,
         #[serde(with = "lexe_serde::base64_or_bytes")]
         data: Vec<u8>,
+        /// A file it creates is its owner's alone. Absent when false.
+        // compat: A server older than the field ignores it, so the file has
+        // a new file's bits.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
     },
     List {
         path: PathBuf,
@@ -111,6 +116,13 @@ pub(super) enum Call {
         from: PathBuf,
         to: PathBuf,
         replace: bool,
+        /// It replaces a file, never a link, and takes that file's
+        /// permission bits. Absent when false.
+        // compat: A server older than the field ignores it, so the file has
+        // a new file's bits, and a link at `to` would be replaced: only the
+        // home's own look at the folder's listing refuses one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_mode: bool,
     },
     Remove {
         path: PathBuf,
@@ -433,10 +445,27 @@ mod test {
         );
         assert_eq!(serde_json::from_value::<Call>(json).unwrap(), call);
 
+        for private in [false, true] {
+            let call = Call::Append {
+                path: PathBuf::from("a.txt"),
+                data: b"hi".to_vec(),
+                private,
+            };
+            let mut expected =
+                json!({ "kind": "append", "path": "a.txt", "data": "aGk=" });
+            if private {
+                expected["private"] = json!(true);
+            }
+            let json = serde_json::to_value(&call).unwrap();
+            assert_eq!(json, expected);
+            assert_eq!(serde_json::from_value::<Call>(json).unwrap(), call);
+        }
+
         let call = Call::Rename {
             from: PathBuf::from("a.txt"),
             to: PathBuf::from("b/a.txt"),
             replace: false,
+            keep_mode: false,
         };
         let json = serde_json::to_value(&call).unwrap();
         assert_eq!(
@@ -446,6 +475,25 @@ mod test {
                 "from": "a.txt",
                 "to": "b/a.txt",
                 "replace": false,
+            })
+        );
+        assert_eq!(serde_json::from_value::<Call>(json).unwrap(), call);
+
+        let call = Call::Rename {
+            from: PathBuf::from("a.txt"),
+            to: PathBuf::from("b.txt"),
+            replace: true,
+            keep_mode: true,
+        };
+        let json = serde_json::to_value(&call).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "kind": "rename",
+                "from": "a.txt",
+                "to": "b.txt",
+                "replace": true,
+                "keep_mode": true,
             })
         );
         assert_eq!(serde_json::from_value::<Call>(json).unwrap(), call);

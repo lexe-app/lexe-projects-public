@@ -23,7 +23,7 @@ use lexe_bot_agent::{
     tools,
 };
 use lexe_bot_core::{
-    ids::UploadId,
+    ids::{FileHash, UploadId},
     session::{
         FileAfter, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
         FileRangeOutcome, FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN,
@@ -135,10 +135,8 @@ pub(crate) fn write(
 ) {
     let message = move |written: Result<_, String>| ToClient::FileWritten {
         request,
-        outcome: match written {
-            Ok(taken) => FileWrittenOutcome::Written { taken },
-            Err(why) => FileWrittenOutcome::Failed { why },
-        },
+        outcome: written
+            .unwrap_or_else(|why| FileWrittenOutcome::Failed { why }),
     };
     // A piece is matched to its upload as it comes, so that one taken after
     // a cancel finds the upload gone.
@@ -171,7 +169,7 @@ pub(crate) fn write(
             .await
             .unwrap_or_else(|_| {
                 home.end_if_poisoned();
-                Err(PANICKED.to_owned())
+                Err(PANICKED.into())
             });
         if written.is_err() || piece.last {
             home.uploads.forget(key, &upload);
@@ -181,7 +179,14 @@ pub(crate) fn write(
             *taken = None;
         }
         upload.stirred.notify_one();
-        written
+        match written {
+            Ok(taken) => Ok(FileWrittenOutcome::Written { taken }),
+            Err(Unwritten::Changed) => {
+                let why = Unwritten::CHANGED.to_owned();
+                Ok(FileWrittenOutcome::Changed { why })
+            }
+            Err(Unwritten::Failed(why)) => Err(why),
+        }
     });
     if !served {
         stop(home, home.uploads.remove(key));
@@ -401,11 +406,8 @@ async fn listing(
 /// The file at `path`, or its size if a message can't carry it.
 async fn reading(home: &Home, path: &str) -> Result<FileOutcome, String> {
     let target = Target::ready(home, path).await?;
-    let FileRead { data, size } = target
-        .computer
-        .read(&target.path, Some(0..MAX_FILE_LEN))
-        .await
-        .map_err(|e| target.why(Act::Read, e))?;
+    let read = target.read().await;
+    let FileRead { data, size } = read.map_err(|e| target.why(Act::Read, e))?;
     if size > MAX_FILE_LEN {
         let limit = MAX_FILE_LEN;
         return Ok(FileOutcome::TooLarge { size, limit });
@@ -510,6 +512,52 @@ impl Target {
             return Err(Self::SHARE.to_owned());
         }
         Ok(target)
+    }
+
+    /// The file at the path, or as much of it as a message carries, with its
+    /// size.
+    async fn read(&self) -> Result<FileRead, ComputerError> {
+        self.computer.read(&self.path, Some(0..MAX_FILE_LEN)).await
+    }
+
+    /// Whether the path itself is a link, even to nothing, as its folder
+    /// lists it.
+    async fn is_link(&self) -> bool {
+        let (Some(dir), Some(name)) =
+            (self.path.parent(), self.path.file_name())
+        else {
+            return false;
+        };
+        let listed = self.computer.list(dir).await;
+        listed.is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|e| e.kind == EntryKind::Symlink && *name == *e.name)
+        })
+    }
+
+    /// Fails unless the file at the path is still `base`. One that no
+    /// `read_file` gives whole fails as its read does, as no client has a
+    /// base for it, and so does a link, whose place the upload would take
+    /// while what it leads to kept its text.
+    async fn check_base(&self, base: FileHash) -> Result<(), Unwritten> {
+        if self.is_link().await {
+            let why =
+                "This is a link to another file, so it can't be saved here.";
+            return Err(why.into());
+        }
+        let FileRead { data, size } = match self.read().await {
+            Ok(read) => read,
+            Err(ComputerError::NotFound(_)) => return Err(Unwritten::Changed),
+            Err(error) => return Err(self.why(Act::Read, error).into()),
+        };
+        if size > MAX_FILE_LEN {
+            return Err("This file is too large to save here.".into());
+        }
+        match FileHash::of(&data) == base {
+            true => Ok(()),
+            false => Err(Unwritten::Changed),
+        }
     }
 
     /// The path as an answer gives it: on a machine home, from `~` in the
@@ -617,6 +665,32 @@ pub(crate) struct Piece {
     pub data: Vec<u8>,
     pub last: bool,
     pub replace: bool,
+    pub base: Option<FileHash>,
+}
+
+/// Why a piece of an upload wasn't written.
+enum Unwritten {
+    /// The file it replaces isn't its base.
+    Changed,
+    /// As it says, for the user.
+    Failed(String),
+}
+
+impl Unwritten {
+    /// What the user reads of [`Self::Changed`].
+    const CHANGED: &str = "This file changed since you opened it.";
+}
+
+impl From<String> for Unwritten {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+impl From<&str> for Unwritten {
+    fn from(why: &str) -> Self {
+        Self::Failed(why.to_owned())
+    }
 }
 
 /// The uploads under way, by their clients and ids.
@@ -785,39 +859,59 @@ impl Upload {
         target: &Target,
         taken: &mut Option<u64>,
         piece: &Piece,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, Unwritten> {
         helpers::wait(home).await?;
         let len = piece.data.len() as u64;
         let at = taken
             .filter(|at| *at == piece.offset && len <= MAX_FILE_CHUNK_LEN)
             .ok_or(Self::BROKE)?;
-        // A file there fails the upload at once, unless it may be replaced,
-        // and again as the last piece lands.
-        if at == 0 && !piece.replace {
+        // A file there fails the upload at once, unless it may be replaced
+        // or is the upload's base, and again as the last piece lands.
+        if at == 0 && !piece.replace && piece.base.is_none() {
             let there = target.computer.read(&self.path, Some(0..0)).await;
             if there.is_ok() {
-                return Err("Something is already there.".to_owned());
+                return Err("Something is already there.".into());
             }
         }
 
         let computer = &target.computer;
-        if let Err(error) = computer.append(&self.gathering, &piece.data).await
-        {
+        // Other accounts may have no right to read the file it replaces.
+        let private = piece.base.is_some();
+        let appended =
+            computer.append(&self.gathering, &piece.data, private).await;
+        if let Err(error) = appended {
+            // The folder is gone, and the file with it.
+            if piece.base.is_some()
+                && matches!(error, ComputerError::NotFound(_))
+            {
+                return Err(Unwritten::Changed);
+            }
             // The computer's error doesn't say that its disk is full, but
             // what is free on the disk does.
             let disk = computer.disk().await;
             if disk.is_ok_and(|disk| disk.free_bytes < len) {
-                return Err("The disk is full.".to_owned());
+                return Err("The disk is full.".into());
             }
-            return Err(target.why(Act::Upload, error));
+            return Err(target.why(Act::Upload, error).into());
         }
         let at = at + len;
         *taken = Some(at);
 
         if piece.last {
-            let renamed =
-                computer.rename(&self.gathering, &self.path, piece.replace);
-            renamed.await.map_err(|e| target.why(Act::Upload, e))?;
+            let (from, to) = (&self.gathering, &self.path);
+            let landed = match piece.base {
+                Some(base) => {
+                    target.check_base(base).await?;
+                    // What another writer puts there from here on is lost.
+                    match computer.replace(from, to).await {
+                        Err(ComputerError::NotFound(_)) =>
+                            return Err(Unwritten::Changed),
+                        landed => landed,
+                    }
+                }
+                None => computer.rename(from, to, piece.replace).await,
+            };
+            landed.map_err(|e| target.why(Act::Upload, e))?;
         }
         Ok(at)
     }

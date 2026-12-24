@@ -82,10 +82,13 @@ async fn answer(
             beating(&mut stream, computer.write(&path, &data))
                 .await?
                 .map(|()| Reply::Ok),
-        Call::Append { path, data } =>
-            beating(&mut stream, computer.append(&path, &data))
-                .await?
-                .map(|()| Reply::Ok),
+        Call::Append {
+            path,
+            data,
+            private,
+        } => beating(&mut stream, computer.append(&path, &data, private))
+            .await?
+            .map(|()| Reply::Ok),
         Call::List { path } => beating(&mut stream, computer.list(&path))
             .await?
             .map(Reply::entries),
@@ -93,10 +96,22 @@ async fn answer(
             beating(&mut stream, computer.create_dir(&path))
                 .await?
                 .map(|()| Reply::Ok),
-        Call::Rename { from, to, replace } =>
-            beating(&mut stream, computer.rename(&from, &to, replace))
-                .await?
-                .map(|()| Reply::Ok),
+        Call::Rename {
+            from,
+            to,
+            replace: _,
+            keep_mode: true,
+        } => beating(&mut stream, computer.replace(&from, &to))
+            .await?
+            .map(|()| Reply::Ok),
+        Call::Rename {
+            from,
+            to,
+            replace,
+            keep_mode: false,
+        } => beating(&mut stream, computer.rename(&from, &to, replace))
+            .await?
+            .map(|()| Reply::Ok),
         Call::Remove { path, recursive } =>
             beating(&mut stream, computer.remove(&path, recursive))
                 .await?

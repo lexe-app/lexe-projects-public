@@ -1478,6 +1478,8 @@ impl AccountState {
                 halted,
                 disk,
                 changes_files,
+                // TODO(ai): Remove once the client saves files.
+                checks_writes: _,
                 watches_files,
                 has_trash,
                 sets_secret_uses,
@@ -6243,6 +6245,7 @@ mod test {
             halted: None,
             disk: None,
             changes_files: false,
+            checks_writes: false,
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,

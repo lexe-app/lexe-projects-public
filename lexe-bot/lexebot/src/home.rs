@@ -616,6 +616,7 @@ impl Home {
                 data,
                 last,
                 replace,
+                base,
             } => {
                 let piece = Piece {
                     path,
@@ -624,6 +625,7 @@ impl Home {
                     data,
                     last,
                     replace,
+                    base,
                 };
                 files::write(self, client, request, piece);
             }

@@ -1,6 +1,8 @@
 //! The checks every computer passes, run on this crate's and on `lexebot`'s.
 
 use std::{
+    fs::Permissions,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -170,13 +172,16 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     // Appended to, in a directory that exists.
     let path = Path::new;
     computer
-        .append(path("docs/a.txt"), b" there")
+        .append(path("docs/a.txt"), b" there", false)
         .await
         .unwrap();
-    computer.append(path("docs/b.txt"), b"b").await.unwrap();
+    computer
+        .append(path("docs/b.txt"), b"b", false)
+        .await
+        .unwrap();
     let read = computer.read(path("docs/a.txt"), None).await.unwrap();
     assert_eq!(read.data, b"hello there");
-    let appended = computer.append(path("none/a.txt"), b"x").await;
+    let appended = computer.append(path("none/a.txt"), b"x", false).await;
     assert!(matches!(appended, Err(ComputerError::NotFound(_))));
 
     // A directory made where nothing is, in one that exists.
@@ -198,6 +203,38 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
         .unwrap();
     let read = computer.read(moved, None).await.unwrap();
     assert_eq!(read.data, b"c");
+
+    // Over a file whose permission bits it takes, and only over one.
+    let mode = |path: &Path| {
+        let stat = std::fs::metadata(home.join(path)).unwrap();
+        stat.permissions().mode() & 0o777
+    };
+    let new = path("docs/new.sh");
+    for bits in [0o755, 0o600, 0o444] {
+        let kept = Permissions::from_mode(bits);
+        std::fs::set_permissions(home.join(moved), kept).unwrap();
+        computer.append(new, b"new", false).await.unwrap();
+        computer.replace(new, moved).await.unwrap();
+        assert_eq!(mode(moved), bits);
+        let read = computer.read(moved, None).await.unwrap();
+        assert_eq!(read.data, b"new");
+    }
+    // One created private is its owner's alone, and stays so.
+    for data in [b"n", b"w"] {
+        computer.append(new, data, true).await.unwrap();
+        assert_eq!(mode(new), 0o600);
+    }
+    // Never over a link, which stays, as does what it leads to.
+    let link = home.join("docs/link");
+    std::os::unix::fs::symlink(home.join(moved), &link).unwrap();
+    assert!(computer.replace(new, &link).await.is_err());
+    assert_eq!(std::fs::read_link(&link).unwrap(), home.join(moved));
+    assert_eq!(std::fs::read(&link).unwrap(), b"new");
+    std::fs::remove_file(&link).unwrap();
+    let replaced = computer.replace(new, path("docs/none")).await;
+    let missing = ComputerError::NotFound(home.join("docs/none"));
+    assert_eq!(replaced, Err(missing));
+    computer.remove(new, false).await.unwrap();
 
     // A directory removed only empty, unless with what is in it, and never
     // the home.

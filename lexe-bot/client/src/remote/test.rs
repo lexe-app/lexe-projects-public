@@ -615,6 +615,7 @@ impl FakeLexebot {
             halted: None,
             disk: None,
             changes_files: false,
+            checks_writes: false,
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,

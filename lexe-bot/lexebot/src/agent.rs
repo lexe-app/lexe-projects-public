@@ -747,8 +747,9 @@ impl Computer for Excluding<'_> {
         &self,
         path: &Path,
         data: &[u8],
+        private: bool,
     ) -> Result<(), ComputerError> {
-        self.computer.append(path, data).await
+        self.computer.append(path, data, private).await
     }
 
     async fn list(&self, path: &Path) -> Result<Vec<DirEntry>, ComputerError> {
@@ -766,6 +767,14 @@ impl Computer for Excluding<'_> {
         replace: bool,
     ) -> Result<(), ComputerError> {
         self.computer.rename(from, to, replace).await
+    }
+
+    async fn replace(
+        &self,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), ComputerError> {
+        self.computer.replace(from, to).await
     }
 
     async fn remove(

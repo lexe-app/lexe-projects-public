@@ -678,6 +678,8 @@ impl Client {
             data,
             last,
             replace,
+            // TODO(ai): Remove once the client saves files.
+            base: None,
         };
         self.call_files(|state, answer| {
             state.call_files(&home, message, Call::Write { upload, answer })

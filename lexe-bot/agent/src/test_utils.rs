@@ -846,10 +846,12 @@ impl Computer for MemoryComputer {
         Ok(())
     }
 
+    /// Its files have no permission bits, so `private` says nothing.
     async fn append(
         &self,
         path: &Path,
         data: &[u8],
+        _: bool,
     ) -> Result<(), ComputerError> {
         let path = &self.expand_home(path);
         self.ready().await?;
@@ -967,6 +969,16 @@ impl Computer for MemoryComputer {
         let dirs = mem::take(&mut memory.dirs);
         memory.dirs = dirs.into_iter().map(moved).collect();
         Ok(())
+    }
+
+    /// Its files have no permission bits to keep.
+    async fn replace(
+        &self,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), ComputerError> {
+        self.stat(to).await?;
+        self.rename(from, to, true).await
     }
 
     async fn remove(
@@ -1581,7 +1593,10 @@ mod test {
 
         // Appended to, made, renamed and removed, never over what is there.
         block_on(async {
-            computer.append(path("/home/a.txt"), b"!").await.unwrap();
+            computer
+                .append(path("/home/a.txt"), b"!", false)
+                .await
+                .unwrap();
             computer.create_dir(path("/home/made")).await.unwrap();
             assert!(
                 computer.list(path("/home/made")).await.unwrap().is_empty()
@@ -1591,7 +1606,8 @@ mod test {
             };
             let made = computer.create_dir(path("/home/docs")).await;
             assert_eq!(made, exists("/home/docs"));
-            let appended = computer.append(path("/none/a.txt"), b"").await;
+            let appended =
+                computer.append(path("/none/a.txt"), b"", false).await;
             assert!(matches!(appended, Err(ComputerError::NotFound(_))));
 
             let (docs, moved) = (path("/home/docs"), path("/home/made/docs"));

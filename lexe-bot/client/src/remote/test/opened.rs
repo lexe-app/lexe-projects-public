@@ -44,6 +44,7 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
         halted: None,
         disk: None,
         changes_files: false,
+        checks_writes: false,
         watches_files: false,
         has_trash: false,
         sets_secret_uses: false,

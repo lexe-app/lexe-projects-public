@@ -4,14 +4,14 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fmt,
-    fs::File,
+    fs::{File, Permissions},
     future,
     io::{self, Read, Seek, Write},
     net::{Ipv4Addr, SocketAddr},
     ops::Range,
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
-        unix::fs::MetadataExt,
+        unix::fs::{MetadataExt, PermissionsExt},
     },
     path::{Component, Path, PathBuf},
     pin::Pin,
@@ -311,10 +311,11 @@ impl Computer for LocalComputer {
         &self,
         path: &Path,
         data: &[u8],
+        private: bool,
     ) -> Result<(), ComputerError> {
         let (fence, data) = (self.fence.clone(), data.to_vec());
         helpers::blocking(self.path(path), move |path| {
-            fence.append(path)?.write_all(&data)
+            fence.append(path, private)?.write_all(&data)
         })
         .await
     }
@@ -347,6 +348,19 @@ impl Computer for LocalComputer {
             Err(ComputerError::Exists(_)) => Err(ComputerError::Exists(to)),
             renamed => renamed,
         }
+    }
+
+    async fn replace(
+        &self,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), ComputerError> {
+        let (fence, home, from) =
+            (self.fence.clone(), self.home.clone(), self.path(from));
+        helpers::blocking(self.path(to), move |to| {
+            fence.replace(&home, &from, to)
+        })
+        .await
     }
 
     async fn remove(
@@ -454,26 +468,32 @@ impl Fence {
         };
         let dir = self.dir(parent)?;
         // Emptied only once it is checked.
-        let file = self.writable(&dir, name, OFlags::empty())?;
+        let file =
+            self.writable(&dir, name, OFlags::empty(), helpers::MODE_FILE)?;
         file.set_len(0)?;
         Ok(file)
     }
 
     /// The file at `path`, opened to append to: created, but not its
-    /// directory, if missing.
-    fn append(&self, path: &Path) -> io::Result<File> {
+    /// directory, if missing, as its owner's alone if `private`.
+    fn append(&self, path: &Path, private: bool) -> io::Result<File> {
         let (dir, name) = self.parent(path)?;
-        self.writable(&dir, name, OFlags::APPEND)
+        let mode = match private {
+            true => helpers::MODE_PRIVATE,
+            false => helpers::MODE_FILE,
+        };
+        self.writable(&dir, name, OFlags::APPEND, mode)
     }
 
     /// The file `name` in `dir`, opened to write, with `flags` besides. A
     /// file that is there is opened, and checked. One that isn't is created
-    /// in the checked directory, never through a link.
+    /// in the checked directory with `mode`, never through a link.
     fn writable(
         &self,
         dir: &OwnedFd,
         name: &OsStr,
         flags: OFlags,
+        mode: Mode,
     ) -> io::Result<File> {
         // Another process may create it in between, so twice.
         let flags = flags | OFlags::WRONLY | OFlags::CLOEXEC;
@@ -489,7 +509,7 @@ impl Fence {
             self.check(dir, Some(name), true)?;
             let flags =
                 flags | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW;
-            match rustix::fs::openat(dir, name, flags, helpers::MODE_FILE) {
+            match rustix::fs::openat(dir, name, flags, mode) {
                 Ok(fd) => return Ok(File::from(fd)),
                 Err(Errno::EXIST) => (),
                 Err(e) => return Err(e.into()),
@@ -527,6 +547,28 @@ impl Fence {
             &from_dir, from_name, &to_dir, to_name, flags,
         )?;
         Ok(())
+    }
+
+    /// Renames the file `from` over the one at `to`, whose permission bits it
+    /// takes first, so that it is never at `to` with others. Fails on a link
+    /// at `to`, which it would replace, and not what the link leads to.
+    fn replace(&self, home: &Path, from: &Path, to: &Path) -> io::Result<()> {
+        // Without the set-id bits, which a write clears too.
+        let bits = |file: &File| file.metadata().map(|m| m.mode() & 0o777);
+        let flags = OFlags::RDONLY
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC;
+        let old = rustix::fs::openat(CWD, to, flags, Mode::empty())
+            .map_err(|e| self.missing(to, e.into()))?;
+        self.check(&old, None, false)?;
+        let kept = bits(&File::from(old))?;
+        let file = self.open(from)?;
+        if bits(&file)? != kept {
+            self.check(&file, None, true)?;
+            file.set_permissions(Permissions::from_mode(kept))?;
+        }
+        self.rename(home, from, to, true)
     }
 
     /// Removes what is at `path`: a directory only if empty, unless
@@ -758,6 +800,8 @@ mod helpers {
     /// A created file's and directory's modes, before the umask.
     pub(super) const MODE_FILE: Mode = Mode::from_raw_mode(0o666);
     pub(super) const MODE_DIR: Mode = Mode::from_raw_mode(0o777);
+    /// The mode of a file created for its owner alone.
+    pub(super) const MODE_PRIVATE: Mode = Mode::from_raw_mode(0o600);
 
     pub(super) fn error(path: &Path, e: io::Error) -> ComputerError {
         let refusal = e.get_ref().and_then(|e| e.downcast_ref());
@@ -1271,7 +1315,7 @@ mod test {
 
         let files = ["box/hidden/key", "to-hidden/key", "to-hidden/new"];
         for file in files.into_iter().chain(["ro/plist", "to-ro/new"]) {
-            let appended = computer.append(path(file), b"x").await;
+            let appended = computer.append(path(file), b"x", false).await;
             assert!(denied(appended), "{file}");
         }
         for dir in ["box/hidden/made", "to-hidden/made", "ro/made", "to-ro/m"] {
@@ -1315,7 +1359,7 @@ mod test {
         computer.remove(path("ro-link"), false).await.unwrap();
         assert!(read_only.join("plist").exists());
 
-        computer.append(path("plain"), b"!").await.unwrap();
+        computer.append(path("plain"), b"!", false).await.unwrap();
         computer.create_dir(path("made")).await.unwrap();
         let moved = path("made/plain");
         computer.rename(path("plain"), moved, false).await.unwrap();
@@ -1468,7 +1512,9 @@ mod test {
         );
         assert_eq!(refused.unwrap_err().to_string(), words);
         assert_eq!(computer.list(path("docs")).await.unwrap().len(), 1);
-        assert!(read_only(computer.append(path("docs/new"), b"x").await));
+        assert!(read_only(
+            computer.append(path("docs/new"), b"x", false).await
+        ));
         assert!(read_only(computer.create_dir(path("docs/made")).await));
         assert!(read_only(computer.remove(path("docs/a"), false).await));
 

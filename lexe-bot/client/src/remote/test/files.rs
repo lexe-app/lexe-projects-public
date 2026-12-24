@@ -602,6 +602,7 @@ impl Disk {
                 data,
                 last,
                 replace,
+                base: _,
             } => {
                 let upload = upload.to_string();
                 let written = self.write(&path, &upload, offset, data, replace);
@@ -781,6 +782,7 @@ pub(super) async fn serving(
         halted: None,
         disk: None,
         changes_files: takes_calls,
+        checks_writes: false,
         watches_files: takes_calls,
         has_trash: takes_calls && !disk.lock().unwrap().no_trash,
         sets_secret_uses: false,

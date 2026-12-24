@@ -65,11 +65,13 @@ pub trait Computer: Send + Sync {
     ) -> Result<(), ComputerError>;
 
     /// Appends `data`, at most [`MAX_WRITE`] bytes, to the file at `path`,
-    /// creating the file, but not its directory, if missing.
+    /// creating the file, but not its directory, if missing: if `private`,
+    /// as one that only its owner reads and writes.
     async fn append(
         &self,
         path: &Path,
         data: &[u8],
+        private: bool,
     ) -> Result<(), ComputerError>;
 
     /// What the directory at `path` holds.
@@ -88,6 +90,15 @@ pub trait Computer: Send + Sync {
         from: &Path,
         to: &Path,
         replace: bool,
+    ) -> Result<(), ComputerError>;
+
+    /// Renames the file at `from` over the one at `to`, as [`Self::rename`]
+    /// does, with the permission bits of the one it replaces. Fails if
+    /// nothing is at `to`, or a link.
+    async fn replace(
+        &self,
+        from: &Path,
+        to: &Path,
     ) -> Result<(), ComputerError>;
 
     /// Removes the file at `path`, or the directory: with what is in it if
@@ -155,7 +166,12 @@ impl Computer for NoComputer {
         Self::error()
     }
 
-    async fn append(&self, _: &Path, _: &[u8]) -> Result<(), ComputerError> {
+    async fn append(
+        &self,
+        _: &Path,
+        _: &[u8],
+        _: bool,
+    ) -> Result<(), ComputerError> {
         Self::error()
     }
 
@@ -173,6 +189,10 @@ impl Computer for NoComputer {
         _: &Path,
         _: bool,
     ) -> Result<(), ComputerError> {
+        Self::error()
+    }
+
+    async fn replace(&self, _: &Path, _: &Path) -> Result<(), ComputerError> {
         Self::error()
     }
 
