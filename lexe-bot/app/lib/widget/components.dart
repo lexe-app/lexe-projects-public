@@ -12,7 +12,8 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/semantics.dart' show SemanticsService;
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, HardwareKeyboard, LogicalKeyboardKey;
 import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/date_format.dart' show formatWaited;
 import 'package:lexe_bot/style.dart'
@@ -1586,26 +1587,206 @@ class _RenderBalanced extends RenderProxyBox {
   );
 }
 
-/// A choice's row among others, which on Apple's platforms is checked in the
-/// palette's foreground, where Flutter's radio would be system blue.
-class LxRadioTile<T> extends StatelessWidget {
-  const LxRadioTile({
+/// The options of a setting of which one is chosen, as radios without their
+/// circles: a box of rows, where the chosen one is on the surface, with a
+/// check, and the others recede; and `hints` under it. With the space
+/// Settings has around it, under its [PartHeading].
+class OptionList<T extends Object> extends StatelessWidget {
+  const OptionList({
     super.key,
+    required this.options,
     required this.value,
-    required this.title,
-    this.subtitle,
+    required this.onPick,
+    this.hints = const [],
+  });
+
+  /// Each option's value and its words.
+  final List<(T, String)> options;
+
+  /// The option chosen, which a pick alone doesn't change.
+  final T value;
+
+  final ValueChanged<T> onPick;
+
+  /// What the options do.
+  final List<String> hints;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    // The box's corners, inside its outline.
+    const corner = Radius.circular(LxRadius.r300 - 1);
+    final last = this.options.length - 1;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Space.s400,
+        Space.s200,
+        Space.s400,
+        Space.s300,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Space.s200,
+        children: [
+          RadioGroup<T>(
+            groupValue: this.value,
+            onChanged: (option) {
+              if (option != null) this.onPick(option);
+            },
+            child: Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: p.border),
+                borderRadius: BorderRadius.circular(LxRadius.r300),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final (i, (option, label)) in this.options.indexed) ...[
+                    if (i > 0) Divider(height: 1, color: p.optionLine),
+                    _Option(
+                      value: option,
+                      label: label,
+                      corners: BorderRadius.vertical(
+                        top: i == 0 ? corner : Radius.zero,
+                        bottom: i == last ? corner : Radius.zero,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          for (final hint in this.hints) Description(hint),
+        ],
+      ),
+    );
+  }
+}
+
+/// A row of an [OptionList]: a radio of its group.
+class _Option<T> extends StatefulWidget {
+  const _Option({
+    required this.value,
+    required this.label,
+    required this.corners,
   });
 
   final T value;
-  final Widget title;
-  final Widget? subtitle;
+  final String label;
+  final BorderRadius corners;
 
   @override
-  Widget build(BuildContext context) => RadioListTile<T>.adaptive(
-    value: this.value,
-    title: this.title,
-    subtitle: this.subtitle,
-    activeColor: LxPalette.of(context).foreground,
-    useCupertinoCheckmarkStyle: true,
+  State<_Option<T>> createState() => _OptionState<T>();
+}
+
+class _OptionState<T> extends State<_Option<T>> {
+  /// The keys that move a [RadioGroup]'s choice and focus.
+  static final Set<LogicalKeyboardKey> arrows = {
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+  };
+
+  final FocusNode focusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    this.focusNode.addListener(this.scrollIntoView);
+  }
+
+  @override
+  void dispose() {
+    this.focusNode.dispose();
+    super.dispose();
+  }
+
+  /// Shows all of the row that an arrow key moves the focus to, which
+  /// [RadioGroup], unlike Tab, doesn't scroll to. Focus that comes back with
+  /// the app's window leaves the page where the user scrolled it.
+  void scrollIntoView() {
+    final pressed = HardwareKeyboard.instance.logicalKeysPressed;
+    if (!this.focusNode.hasFocus || !pressed.any(arrows.contains)) return;
+    // Each scrolls only if the row is past its edge.
+    for (final edge in const [
+      ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+    ]) {
+      unawaited(Scrollable.ensureVisible(this.context, alignmentPolicy: edge));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: RawRadio<T>(
+      value: this.widget.value,
+      groupRegistry: RadioGroup.maybeOf<T>(context),
+      focusNode: this.focusNode,
+      autofocus: false,
+      toggleable: false,
+      enabled: true,
+      mouseCursor: WidgetStateMouseCursor.clickable,
+      builder: (context, radio) =>
+          this.row(context, radio.states, pressed: radio.downPosition != null),
+    ),
   );
+
+  Widget row(
+    BuildContext context,
+    Set<WidgetState> states, {
+    required bool pressed,
+  }) {
+    final p = LxPalette.of(context);
+    final chosen = states.contains(WidgetState.selected);
+    final hovered = states.contains(WidgetState.hovered);
+    // A finger needs more room than a pointer, on a wide tablet too.
+    final compact =
+        isDesktop && MediaQuery.sizeOf(context).width >= LxBreakpoints.wide;
+    final foreground = chosen ? p.foreground : p.fgOption;
+
+    return Container(
+      constraints: BoxConstraints(minHeight: compact ? 40 : 44),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.s400,
+        vertical: Space.s100,
+      ),
+      decoration: BoxDecoration(
+        color: chosen
+            ? p.surface
+            : hovered || pressed
+            ? p.optionHover
+            : p.option,
+        borderRadius: this.widget.corners,
+      ),
+      // The keyboard's focus, as a text field shows it, inside the row.
+      foregroundDecoration: states.contains(WidgetState.focused)
+          ? BoxDecoration(
+              border: Border.all(color: p.fgSecondary, width: 1.5),
+              borderRadius: this.widget.corners,
+            )
+          : null,
+      child: Row(
+        spacing: Space.s300,
+        children: [
+          Expanded(
+            child: Text(
+              this.widget.label,
+              style: Fonts.fontUI.copyWith(
+                color: foreground,
+                fontSize: Fonts.size200,
+                letterSpacing: 0,
+              ),
+            ),
+          ),
+          // An option that isn't chosen keeps the check's room.
+          Visibility.maintain(
+            visible: chosen,
+            child: Icon(LxIcons.check, size: 16, color: foreground),
+          ),
+        ],
+      ),
+    );
+  }
 }

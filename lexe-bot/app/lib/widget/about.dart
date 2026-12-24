@@ -27,7 +27,7 @@ import 'package:lexe_bot/widget/components.dart'
     show
         Description,
         DoneNote,
-        LxRadioTile,
+        OptionList,
         PartHeading,
         SectionLabel,
         announce,
@@ -273,10 +273,19 @@ class _AboutYouState extends State<AboutYou> {
         // As much room as the page's other parts end in.
         const SizedBox(height: Space.s300),
         const PartHeading("Time zone"),
-        RadioGroup<bool>(
-          groupValue: chosen,
-          onChanged: (fixed) {
-            if (fixed != true) {
+        OptionList(
+          options: [
+            (
+              false,
+              device == null
+                  ? "Same as my device"
+                  : "Same as my device (${city(device)} now)",
+            ),
+            (true, "A time zone I choose"),
+          ],
+          value: chosen,
+          onPick: (fixed) {
+            if (!fixed) {
               this.setTz(null);
             } else if (device != null) {
               this.setTz(device);
@@ -284,29 +293,11 @@ class _AboutYouState extends State<AboutYou> {
               unawaited(this.openCountries(null));
             }
           },
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              LxRadioTile(
-                value: false,
-                title: Text(
-                  device == null
-                      ? "Same as my device"
-                      : "Same as my device (${city(device)} now)",
-                ),
-              ),
-              const LxRadioTile(
-                value: true,
-                title: Text("A time zone I choose"),
-              ),
-            ],
-          ),
         ),
         if (chosen)
-          // Under its choice's words, past the button.
           Padding(
             padding: const EdgeInsets.fromLTRB(
-              72,
+              Space.s400,
               Space.s100,
               Space.s400,
               Space.s300,

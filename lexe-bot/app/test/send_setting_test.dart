@@ -14,7 +14,6 @@ import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
-import 'package:lexe_bot/widget/components.dart' show LxRadioTile;
 
 import 'fake.dart';
 
@@ -79,7 +78,7 @@ final Finder choice = find.byType(RadioGroup<SendMode>);
 /// The choice's row that says `words`, as the approval mode's do too.
 Finder row(String words) => find.descendant(
   of: choice,
-  matching: find.widgetWithText(LxRadioTile<SendMode>, words),
+  matching: find.widgetWithText(RawRadio<SendMode>, words),
 );
 
 /// The row chosen, as drawn.
@@ -104,10 +103,7 @@ void main() {
       expect(send.mode, mode);
       expect(shown(tester), mode);
       expect(
-        find.descendant(
-          of: choice,
-          matching: find.byType(LxRadioTile<SendMode>),
-        ),
+        find.descendant(of: choice, matching: find.byType(RawRadio<SendMode>)),
         findsNWidgets(2),
       );
 
@@ -277,7 +273,7 @@ void main() {
       final (mode, words) = before.mode == ApprovalMode.auto
           ? (ApprovalMode.ask, askFirst)
           : (ApprovalMode.auto, goAhead);
-      await tester.tap(find.widgetWithText(LxRadioTile<ApprovalMode>, words));
+      await tester.tap(find.widgetWithText(RawRadio<ApprovalMode>, words));
       await tester.pump();
       expect(sets(sent), [
         SetSettingsIntent(
@@ -333,12 +329,39 @@ void main() {
     tester,
   ) async {
     final (:store, sent: _) = await pumpOn(tester, "mail_connected");
-    await tester.tap(find.widgetWithText(LxRadioTile<ApprovalMode>, askFirst));
+    await tester.tap(find.widgetWithText(RawRadio<ApprovalMode>, askFirst));
     await waitFor(tester, () => store.settings.value!.mode == ApprovalMode.ask);
 
     await tester.tap(row(goAhead));
     await tester.pumpAndSettle();
     expect(find.text(sendOf(store).confirm.title), findsOne);
+  });
+
+  testWidgets("what still asks while the agent goes ahead stands under the "
+      "approval mode's box, not in it, and goes with the choice", (
+    tester,
+  ) async {
+    final (:store, sent: _) = await pumpOn(tester, "sandbox_off");
+    final line = find.textContaining("so it still asks before each use");
+    final box = find.byType(RadioGroup<ApprovalMode>);
+    Finder option(String words) =>
+        find.descendant(of: box, matching: find.text(words));
+    if (store.settings.value!.mode != ApprovalMode.auto) {
+      await tester.tap(option(goAhead));
+    }
+    await drawUntil(tester, () => line.evaluate().isNotEmpty, what: "the line");
+    expect(find.descendant(of: box, matching: line), findsNothing);
+    expect(
+      tester.getTopLeft(line).dy,
+      greaterThan(tester.getBottomLeft(box).dy),
+    );
+    expect(
+      tester.getBottomLeft(line).dy,
+      lessThan(tester.getTopLeft(find.text(sendOf(store).label)).dy),
+    );
+
+    await tester.tap(option(askFirst));
+    await drawUntil(tester, () => line.evaluate().isEmpty, what: "no line");
   });
 
   testWidgets("from the keyboard, Space on a row chooses it", (tester) async {

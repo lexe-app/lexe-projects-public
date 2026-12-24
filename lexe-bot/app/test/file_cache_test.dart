@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/components.dart' show OptionList;
 
 import 'fake.dart';
 
@@ -42,17 +43,16 @@ void main() {
       ),
       findsOneWidget,
     );
-    final choices = find.byType(RadioListTile<FileCache>);
+    final list = tester.widget<OptionList<FileCache>>(
+      find.byType(OptionList<FileCache>),
+    );
     expect(
-      [
-        for (final tile in tester.widgetList<RadioListTile<FileCache>>(choices))
-          (tile.title! as Text).data,
-      ],
+      [for (final (_, words) in list.options) words],
       ["Off", "100 MB", "500 MB", "1 GB"],
     );
     expect(cache(), FileCache.mb100);
 
-    final off = find.widgetWithText(RadioListTile<FileCache>, "Off");
+    final off = find.widgetWithText(RawRadio<FileCache>, "Off");
     await tester.ensureVisible(off);
     await tester.pump();
     await tester.tap(off);

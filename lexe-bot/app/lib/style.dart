@@ -75,6 +75,10 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     required this.foreground,
     required this.fgSecondary,
     required this.fgTertiary,
+    required this.option,
+    required this.optionHover,
+    required this.fgOption,
+    required this.optionLine,
     required this.border,
     required this.link,
     required this.error,
@@ -99,6 +103,16 @@ final class LxPalette extends ThemeExtension<LxPalette> {
   final Color foreground;
   final Color fgSecondary;
   final Color fgTertiary;
+
+  /// A setting's options that aren't chosen, darker than the chosen one,
+  /// which is on the [surface]: their fill, the fill under a pointer or a
+  /// press, and their words, the web's `--option-*`; and the line between two
+  /// options.
+  final Color option;
+  final Color optionHover;
+  final Color fgOption;
+  final Color optionLine;
+
   final Color border;
   final Color link;
   final Color error;
@@ -118,6 +132,11 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     foreground: LxColors.grey200,
     fgSecondary: LxColors.grey450,
     fgTertiary: LxColors.grey650,
+    option: LxColors.grey875,
+    optionHover: LxColors.grey900,
+    fgOption: LxColors.grey400,
+    // The web's, 10% black over white: [border] hardly shows on [option].
+    optionLine: Color(0xffe6e6e6),
     border: LxColors.grey850,
     link: LxColors.accent,
     error: LxColors.errorText,
@@ -135,6 +154,10 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     foreground: LxColors.grey900,
     fgSecondary: LxColors.grey650,
     fgTertiary: LxColors.grey450,
+    option: LxColors.grey100,
+    optionHover: LxColors.grey150,
+    fgOption: LxColors.grey700,
+    optionLine: LxColors.grey275,
     border: LxColors.grey275,
     // The web's dark `--accent`: 40% of the accent, in oklab, over white.
     link: Color(0xffacbec6),
@@ -163,6 +186,10 @@ final class LxPalette extends ThemeExtension<LxPalette> {
       foreground: c(this.foreground, other.foreground),
       fgSecondary: c(this.fgSecondary, other.fgSecondary),
       fgTertiary: c(this.fgTertiary, other.fgTertiary),
+      option: c(this.option, other.option),
+      optionHover: c(this.optionHover, other.optionHover),
+      fgOption: c(this.fgOption, other.fgOption),
+      optionLine: c(this.optionLine, other.optionLine),
       border: c(this.border, other.border),
       link: c(this.link, other.link),
       error: c(this.error, other.error),

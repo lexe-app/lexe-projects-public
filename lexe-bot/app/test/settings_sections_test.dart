@@ -3,6 +3,8 @@
 // focuses it, as a page on a phone and in a dialog on a desktop, by touch and
 // by keyboard; and Settings opened at a home, or at About you.
 
+import 'dart:ui' show CheckedState;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show ApprovalMode, CheckingDepositView, SettingsUpdate, SettingsView;
 import 'package:flutter/material.dart';
@@ -12,7 +14,8 @@ import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage, openSettings;
 import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
-import 'package:lexe_bot/widget/components.dart' show AccountNumber, PartTitle;
+import 'package:lexe_bot/widget/components.dart'
+    show AccountNumber, OptionList, PartTitle;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 
 import 'fixtures.dart' show TestStore, aboutNothing, sendAsk, unverified;
@@ -235,11 +238,21 @@ void main() {
       "Verification",
     ];
     final tops = [for (final name in sections) top(find.text(name))];
+    // The lines between a setting's options aside.
+    final options = find
+        .descendant(
+          of: find.byWidgetPredicate((widget) => widget is OptionList),
+          matching: find.byType(Divider),
+        )
+        .evaluate()
+        .toSet();
+    final dividers = find.byElementPredicate(
+      (element) => element.widget is Divider && !options.contains(element),
+    );
+    expect(dividers, findsExactly(sections.length - 1));
     final rules = [
-      for (var i = 0; i < sections.length - 1; i++)
-        top(find.byType(Divider).at(i)),
+      for (var i = 0; i < sections.length - 1; i++) top(dividers.at(i)),
     ];
-    expect(find.byType(Divider), findsExactly(rules.length));
     for (final (i, rule) in rules.indexed) {
       expect(rule, greaterThan(tops[i]), reason: sections[i + 1]);
       expect(rule, lessThan(tops[i + 1]), reason: sections[i + 1]);
@@ -311,6 +324,40 @@ void main() {
     );
     expect(settings, greaterThan(choices + 4));
     expect(routines, greaterThan(0));
+  });
+
+  testWidgets("each setting that is one of several options is a list with one "
+      "chosen, to a screen reader too", (tester) async {
+    final semantics = tester.ensureSemantics();
+    await pumpSettings(tester);
+    final chosen = <String>[];
+    for (final list
+        in find.byWidgetPredicate((w) => w is OptionList).evaluate()) {
+      final radios = find.descendant(
+        of: find.byWidget(list.widget),
+        matching: find.byWidgetPredicate((w) => w is RawRadio),
+      );
+      final said = [
+        for (var i = 0; i < radios.evaluate().length; i++)
+          tester.getSemantics(radios.at(i)).getSemanticsData(),
+      ];
+      chosen.add(
+        said
+            .where(
+              (data) => data.flagsCollection.isChecked == CheckedState.isTrue,
+            )
+            .map((data) => data.label)
+            .join(", "),
+      );
+    }
+    expect(chosen, [
+      startsWith("Same as my device"),
+      "Ask me first",
+      "Ask me first",
+      "System",
+      "100 MB",
+    ]);
+    semantics.dispose();
   });
 
   testWidgets("Account has its number, email, password and recovery code, what "

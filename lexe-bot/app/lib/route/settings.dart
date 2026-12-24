@@ -65,7 +65,7 @@ import 'package:lexe_bot/widget/components.dart'
         ErrorLine,
         ErrorMessage,
         ErrorMessageSection,
-        LxRadioTile,
+        OptionList,
         PartHeading,
         PasswordField,
         PasswordVerdict,
@@ -505,19 +505,6 @@ const EdgeInsets _partPadding = EdgeInsets.fromLTRB(
   Space.s300,
 );
 
-/// What a part's choices do, under them, with room before what follows.
-class _PartHint extends StatelessWidget {
-  const _PartHint(this.hint);
-
-  final String hint;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s300),
-    child: Description(this.hint),
-  );
-}
-
 /// Where the page can go: to `child`, a section's heading or a home's tile.
 class _Place extends StatefulWidget {
   const _Place({this.entry, this.reveal = false, required this.child});
@@ -723,16 +710,14 @@ class _AppearanceSetting extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final appearance = Appearance.of(context);
-    return RadioGroup<ThemeMode>(
-      groupValue: appearance.value,
-      onChanged: (mode) => appearance.choose(mode ?? ThemeMode.system),
-      child: const Column(
-        children: [
-          LxRadioTile(value: ThemeMode.system, title: Text("System")),
-          LxRadioTile(value: ThemeMode.light, title: Text("Light")),
-          LxRadioTile(value: ThemeMode.dark, title: Text("Dark")),
-        ],
-      ),
+    return OptionList(
+      options: const [
+        (ThemeMode.system, "System"),
+        (ThemeMode.light, "Light"),
+        (ThemeMode.dark, "Dark"),
+      ],
+      value: appearance.value,
+      onPick: appearance.choose,
     );
   }
 }
@@ -746,32 +731,21 @@ class _FileCacheSetting extends StatelessWidget {
   final ValueChanged<rs.Intent> dispatch;
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        RadioGroup<rs.FileCache>(
-          groupValue: this.cache,
-          onChanged: (size) {
-            if (size != null) this.dispatch(rs.SetFileCacheIntent(size: size));
-          },
-          child: const Column(
-            children: [
-              LxRadioTile(value: rs.FileCache.off, title: Text("Off")),
-              LxRadioTile(value: rs.FileCache.mb100, title: Text("100 MB")),
-              LxRadioTile(value: rs.FileCache.mb500, title: Text("500 MB")),
-              LxRadioTile(value: rs.FileCache.gb1, title: Text("1 GB")),
-            ],
-          ),
-        ),
-        const _PartHint(
-          "Files you open on Cloud stay on this device, so that they open "
+  Widget build(BuildContext context) => OptionList(
+    options: const [
+      (rs.FileCache.off, "Off"),
+      (rs.FileCache.mb100, "100 MB"),
+      (rs.FileCache.mb500, "500 MB"),
+      (rs.FileCache.gb1, "1 GB"),
+    ],
+    value: this.cache,
+    onPick: (size) => this.dispatch(rs.SetFileCacheIntent(size: size)),
+    hints: const [
+      "Files you open on Cloud stay on this device, so that they open "
           "while Cloud sleeps. When the copies run out of room, the files "
           "opened longest ago are removed first.",
-        ),
-      ],
-    );
-  }
+    ],
+  );
 }
 
 /// The account's email: the address with "Change" and "Remove", and a warning
@@ -1422,40 +1396,24 @@ class _AgentSettings extends StatelessWidget {
             // Before the agent changes things, it asks or goes ahead, but a
             // machine home without a sandbox still asks for some tools.
             const PartHeading("Before the agent changes things"),
-            RadioGroup<ApprovalMode>(
-              groupValue: settings.mode,
-              onChanged: (mode) => store.setSettings(mode: mode),
-              child: Column(
-                children: [
-                  const LxRadioTile(
-                    value: ApprovalMode.ask,
-                    title: Text("Ask me first"),
-                  ),
-                  LxRadioTile(
-                    value: ApprovalMode.auto,
-                    title: const Text("Go ahead without asking"),
-                    subtitle: switch (settings.mode) {
-                      ApprovalMode.auto when asking.isNotEmpty => Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          for (final line in asking)
-                            Padding(
-                              padding: const EdgeInsets.only(top: Space.s100),
-                              child: Description(line),
-                            ),
-                        ],
-                      ),
-                      _ => null,
-                    },
-                  ),
-                ],
-              ),
+            OptionList(
+              options: const [
+                (ApprovalMode.ask, "Ask me first"),
+                (ApprovalMode.auto, "Go ahead without asking"),
+              ],
+              value: settings.mode,
+              onPick: (mode) => store.setSettings(mode: mode),
+              hints: settings.mode == ApprovalMode.auto ? asking : const [],
             ),
             // A mail sent can't be taken back, so going ahead asks first.
             PartHeading(send.label),
-            RadioGroup<SendMode>(
-              groupValue: send.mode,
-              onChanged: (mode) async {
+            OptionList(
+              options: const [
+                (SendMode.ask, "Ask me first"),
+                (SendMode.auto, "Go ahead without asking"),
+              ],
+              value: send.mode,
+              onPick: (mode) async {
                 if (mode == SendMode.auto) {
                   final confirm = send.confirm;
                   final sure = await confirmForGood(
@@ -1468,17 +1426,8 @@ class _AgentSettings extends StatelessWidget {
                 }
                 store.setSettings(send: mode);
               },
-              child: const Column(
-                children: [
-                  LxRadioTile(value: SendMode.ask, title: Text("Ask me first")),
-                  LxRadioTile(
-                    value: SendMode.auto,
-                    title: Text("Go ahead without asking"),
-                  ),
-                ],
-              ),
+              hints: [send.detail],
             ),
-            _PartHint(send.detail),
             // What lexe.cloud holds of the cloud home, which nothing here
             // changes.
             if (away.isNotEmpty) ...[
