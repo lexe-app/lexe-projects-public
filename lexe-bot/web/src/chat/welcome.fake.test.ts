@@ -86,10 +86,10 @@ async function start(scenario: FakeScenario) {
     target
       .querySelector(`[aria-label^="${label}: "]`)
       ?.getAttribute("aria-label");
-  /** Picks the model named `name` in the composer's picker. */
-  const choose = async (name: string) => {
+  /** Picks `name` in the composer's picker labelled `label`. */
+  const choose = async (name: string, label = "Model") => {
     page()
-      .querySelector<HTMLElement>(".composer [aria-label^='Model: ']")!
+      .querySelector<HTMLElement>(`.composer [aria-label^="${label}: "]`)!
       .click();
     flushSync();
     const row = () =>
@@ -376,6 +376,7 @@ describe("an account's first chat, on the fake", () => {
     await until(() => expect(views.settings?.model_fixed).toBe(true));
     expect(views.settings?.new_chat_model).not.toBe("glm-5.3");
     await choose("GLM 5.3");
+    await choose("High", "Reasoning effort");
     return app;
   }
 
@@ -387,10 +388,16 @@ describe("an account's first chat, on the fake", () => {
     const task = page().querySelectorAll<HTMLElement>(".suggestions button")[1];
     task.click();
     expect(sent("send_from_opening")).toMatchObject([
-      { opening: { greeting: GREETING }, text: words(task), model: "glm-5.3" },
+      {
+        opening: { greeting: GREETING },
+        text: words(task),
+        model: "glm-5.3",
+        effort: "high",
+      },
     ]);
     await until(() => expect(views.chat?.title).toBe(words(task)));
     expect(views.chat?.model).toBe("glm-5.3");
+    expect(views.chat?.effort).toBe("high");
     // The cloud home wakes first.
     await until(
       () => expect(said(views)).toContain("Shall I connect your mail?"),
@@ -436,7 +443,11 @@ describe("an account's first chat, on the fake", () => {
     flushSync();
     control("Agree and continue")?.click();
     expect(sent("connect")).toMatchObject([
-      { opening: { greeting: GREETING }, first_chat_model: "glm-5.3" },
+      {
+        opening: { greeting: GREETING },
+        first_chat_model: "glm-5.3",
+        first_chat_effort: "high",
+      },
     ]);
 
     const asked =
@@ -445,6 +456,7 @@ describe("an account's first chat, on the fake", () => {
     await until(() => expect(said(views)).toContain(asked), 20_000);
     expect(views.chats).toHaveLength(1);
     expect(views.chat?.model).toBe("glm-5.3");
+    expect(views.chat?.effort).toBe("high");
     dispatch({ kind: "open_chat", chat: null });
     await until(() => expect(views.chat).toBeNull());
     expect(picker("Model")).not.toBe("Model: GLM 5.3");
@@ -526,6 +538,41 @@ describe("a model picked on a new chat's page, on the fake", () => {
     expect(picker("Model")).toBe("Model: GLM 5.3");
     expect(sent("set_settings")).toEqual([]);
     expect(views.settings?.model).toBe(before);
+  });
+});
+
+describe("an effort picked in the composer, on the fake", () => {
+  const EFFORT = "Reasoning effort";
+
+  it("is then the settings', and the next new chat's", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, show, picker, choose } = await start("signed_in");
+    await until(() => expect(views.settings).not.toBeNull());
+    expect(picker(EFFORT)).toBe(`${EFFORT}: Default`);
+    await choose("High", EFFORT);
+    await until(() => expect(views.settings?.effort).toBe("high"));
+    show({ page: "settings", section: "agent" });
+    show({ page: "chat", chat: null });
+    expect(picker(EFFORT)).toBe(`${EFFORT}: High`);
+    await choose("Default", EFFORT);
+    await until(() => expect(views.settings?.effort ?? null).toBeNull());
+    expect(picker(EFFORT)).toBe(`${EFFORT}: Default`);
+  });
+
+  it("is an open chat's alone", { timeout: 30_000 }, async () => {
+    const { views, dispatch, sent, picker, choose, flushSync } =
+      await start("signed_in");
+    await until(() => expect(views.settings).not.toBeNull());
+    dispatch({ kind: "send", chat: null, text: "Hi", model: null });
+    await until(() => expect(views.chat?.held).toBe(true));
+    flushSync();
+    await choose("High", EFFORT);
+    await until(() => expect(views.chat?.effort).toBe("high"));
+    flushSync();
+    expect(picker(EFFORT)).toBe(`${EFFORT}: High`);
+    expect(sent("set_new_chat_effort")).toEqual([]);
+    expect(views.settings?.effort ?? null).toBeNull();
   });
 });
 

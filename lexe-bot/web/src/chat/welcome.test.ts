@@ -882,7 +882,7 @@ describe("a plan Lexe gave", () => {
   });
 });
 
-describe("a model picked in the composer", () => {
+describe("a model or an effort picked in the composer", () => {
   const FLASH: ModelView = {
     id: "deepseek-v4-1-flash",
     name: "DeepSeek V4.1 Flash 1214",
@@ -891,10 +891,23 @@ describe("a model picked in the composer", () => {
     price: null,
     sees_images: true,
     with_plan: null,
-    efforts: [],
+    efforts: ["low", "high", "xhigh"],
     level: "tee",
   };
   const GLM: ModelView = { ...FLASH, id: "glm-5.3", name: "GLM 5.3" };
+  /** FLASH, with fewer levels, and one of its own. */
+  const KIMI: ModelView = {
+    ...FLASH,
+    id: "kimi-k3.1-pro",
+    name: "Kimi K3.1 Pro",
+    efforts: ["low", "max"],
+  };
+  const QWEN: ModelView = {
+    ...FLASH,
+    id: "qwen3.5-coder",
+    name: "Qwen 3.5 Coder",
+    efforts: [],
+  };
   /** The settings, naming `model` for new chats, with the rest they need. */
   const settings = (model: string | null) =>
     ({
@@ -931,7 +944,7 @@ describe("a model picked in the composer", () => {
     sent = (kind) => intents.filter((intent) => intent.kind === kind);
     views.homes = [cloud];
     views.credits = creditsView(null);
-    views.models = [FLASH, GLM];
+    views.models = [FLASH, GLM, KIMI, QWEN];
   });
   afterEach(() => {
     views.models = [];
@@ -942,9 +955,21 @@ describe("a model picked in the composer", () => {
   const picker = (target: HTMLElement) =>
     target.querySelector<HTMLElement>(".composer [aria-label^='Model:']")!;
 
-  /** Picks the model named `name` in the composer's picker. */
-  async function pick(target: HTMLElement, name: string) {
-    picker(target).click();
+  /** The composer's effort picker, its label naming the effort shown. */
+  const effortPicker = (target: HTMLElement) =>
+    target.querySelector<HTMLElement>(
+      ".composer [aria-label^='Reasoning effort:']",
+    );
+  const shownEffort = (target: HTMLElement) =>
+    effortPicker(target)?.getAttribute("aria-label");
+
+  /** Picks the row named `name` in the model's picker, or in `trigger`'s. */
+  async function pick(
+    target: HTMLElement,
+    name: string,
+    trigger = picker(target),
+  ) {
+    trigger.click();
     flushSync();
     const row = () =>
       [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find(
@@ -1084,5 +1109,118 @@ describe("a model picked in the composer", () => {
       { kind: "set_model", chat: chat.id, model: GLM.id },
     ]);
     expect(sent("set_settings")).toEqual([]);
+  });
+
+  const pickEffort = (target: HTMLElement, name: string) =>
+    pick(target, name, effortPicker(target)!);
+  /** Sends "Hi" from the composer. */
+  function sendHi({ target, fill }: ReturnType<typeof render>) {
+    fill(".composer textarea", "Hi");
+    target.querySelector<HTMLFormElement>(".composer")!.requestSubmit();
+  }
+
+  it("sets an effort for an open chat alone, Default as null", async () => {
+    views.settings = settings(null);
+    views.chat = { ...chat, model: FLASH.id, effort: "low" };
+    const { target } = render(ChatPage, { routed: chat.id });
+    expect(shownEffort(target)).toBe("Reasoning effort: Low");
+    await pickEffort(target, "High");
+    // It changes once the chat does.
+    expect(shownEffort(target)).toBe("Reasoning effort: Low");
+    await pickEffort(target, "Default");
+    expect(sent("set_effort")).toEqual([
+      { kind: "set_effort", chat: chat.id, effort: "high" },
+      { kind: "set_effort", chat: chat.id, effort: null },
+    ]);
+    expect(sent("set_new_chat_effort")).toEqual([]);
+  });
+
+  it("sets an effort for a new chat and the settings, whose model is fixed", async () => {
+    views.settings = { ...settings(null), model_fixed: true };
+    const page = render(ChatPage, {});
+    await pickEffort(page.target, "High");
+    expect(sent("set_new_chat_effort")).toEqual([
+      { kind: "set_new_chat_effort", effort: "high" },
+    ]);
+    // It shows at once, before the settings come back.
+    expect(shownEffort(page.target)).toBe("Reasoning effort: High");
+    sendHi(page);
+    expect(sent("send")).toMatchObject([{ text: "Hi", effort: "high" }]);
+  });
+
+  it("clears the settings' effort by Default, and sends none", async () => {
+    views.settings = { ...settings(null), effort: "high" };
+    const page = render(ChatPage, {});
+    expect(shownEffort(page.target)).toBe("Reasoning effort: High");
+    await pickEffort(page.target, "Default");
+    expect(sent("set_new_chat_effort")).toEqual([
+      { kind: "set_new_chat_effort", effort: null },
+    ]);
+    expect(shownEffort(page.target)).toBe("Reasoning effort: Default");
+    sendHi(page);
+    const [send] = sent("send");
+    expect(send).toMatchObject({ text: "Hi" });
+    expect((send as { effort?: string | null }).effort).toBeUndefined();
+  });
+
+  it("writes no effort that the settings name already", async () => {
+    views.settings = { ...settings(null), effort: "high" };
+    const { target } = render(ChatPage, {});
+    await pickEffort(target, "High");
+    expect(sent("set_new_chat_effort")).toEqual([]);
+  });
+
+  for (const [name, effort] of [
+    ["Default", null],
+    ["High", "high"],
+  ] as const) {
+    it(`writes ${name}, picked before the settings are read, once they are`, async () => {
+      const page = render(ChatPage, {});
+      // Until then only a picked model shows its efforts.
+      await pick(page.target, "GLM 5.3");
+      await pickEffort(page.target, name);
+      expect(sent("set_new_chat_effort")).toEqual([]);
+
+      const written = [{ kind: "set_new_chat_effort", effort }];
+      views.settings = { ...settings(null), effort: "low" };
+      flushSync();
+      expect(sent("set_new_chat_effort")).toEqual(written);
+      // A later change of the settings, as on another device, stands.
+      views.settings = { ...settings(null), effort: "xhigh" };
+      flushSync();
+      expect(sent("set_new_chat_effort")).toEqual(written);
+      expect(shownEffort(page.target)).toBe(`Reasoning effort: ${name}`);
+
+      sendHi(page);
+      const [send] = sent("send") as { effort?: string | null }[];
+      expect(send.effort ?? null).toBe(effort);
+    });
+  }
+
+  it("shows Default on a model that lacks the effort, until one takes it", async () => {
+    views.settings = settings(null);
+    const { target } = render(ChatPage, {});
+    await pickEffort(target, "High");
+    await pick(target, "Kimi K3.1 Pro");
+    expect(shownEffort(target)).toBe("Reasoning effort: Default");
+    await pick(target, "GLM 5.3");
+    expect(shownEffort(target)).toBe("Reasoning effort: High");
+  });
+
+  it("offers no effort on a model that takes none", async () => {
+    views.settings = settings(QWEN.id);
+    const { target } = render(ChatPage, {});
+    expect(picker(target)).not.toBeNull();
+    expect(effortPicker(target)).toBeNull();
+  });
+
+  it("offers no effort on a home that sets none", async () => {
+    views.settings = settings(null);
+    const { target } = render(ChatPage, {});
+    expect(effortPicker(target)).not.toBeNull();
+    views.homes = [{ ...cloud, lacks_effort: true }];
+    flushSync();
+    expect(picker(target)).not.toBeNull();
+    expect(effortPicker(target)).toBeNull();
   });
 });

@@ -855,7 +855,7 @@ $effect.pre(() => {
               <button
                 type="button"
                 class="secondary"
-                onclick={() => sendMessage({ chat: null, text, model: composerView?.pickedModel() ?? null }, drawn)}
+                onclick={() => sendMessage({ chat: null, text, model: null, ...composerView?.picks() }, drawn)}
               >
                 {text}
               </button>
@@ -868,7 +868,7 @@ $effect.pre(() => {
               {home}
               opening={drawn}
               line={opening.connect}
-              model={composerView?.pickedModel() ?? null}
+              picks={composerView?.picks()}
               onlost={() => welcomeTitle?.focus()}
             />
           {/key}

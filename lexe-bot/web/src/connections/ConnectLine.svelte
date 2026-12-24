@@ -6,6 +6,7 @@ import Spinner from "../ui/Spinner.svelte";
 import ConnectSteps from "./ConnectSteps.svelte";
 import { connectable, flowPanel } from "./connections";
 import HomeFlow from "./HomeFlow.svelte";
+import type { FirstChat } from "./signIn";
 
 /**
  * The opening's quiet line, `line`, which connects mail to `home`. Pressed,
@@ -14,12 +15,13 @@ import HomeFlow from "./HomeFlow.svelte";
  * the client starts the account's first chat. A flow already running on the
  * home shows in its place.
  */
-let { home, line, model, opening, onlost }: {
+let { home, line, picks, opening, onlost }: {
   home: HomeView;
   line: string | null;
   /** Focus the opening if the panel and invitation both disappear. */
   onlost: () => void;
-  model: string | null;
+  /** What the composer has picked for the first chat. */
+  picks?: Omit<FirstChat, "opening">;
   opening: DrawnOpening;
 } = $props();
 
@@ -83,7 +85,7 @@ $effect.pre(() => {
             <Spinner size={14} /> Checking what you can connect…
           </p>
         {:else}
-          <ConnectSteps home={home.id} {providers} firstChat={{ opening, model }} onstart={focus} />
+          <ConnectSteps home={home.id} {providers} firstChat={{ opening, ...picks }} onstart={focus} />
         {/if}
       {/snippet}
     </HomeFlow>

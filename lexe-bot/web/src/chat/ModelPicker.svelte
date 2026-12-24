@@ -9,9 +9,10 @@ import ModelPricesDialog from "../credits/ModelPricesDialog.svelte";
 import { relativePrice } from "../lib/format";
 import { choices, hasPrices, onFree } from "../lib/models";
 import Icon from "../ui/Icon.svelte";
-import Menu from "../ui/Menu.svelte";
 import LevelLock from "./LevelLock.svelte";
 import { turnLevel } from "./level";
+import PickMenu from "./PickMenu.svelte";
+import PickRow from "./PickRow.svelte";
 
 /**
  * Picks a model: a button naming the picked one opens a menu of `models`,
@@ -55,6 +56,10 @@ let {
   onpick: (id: string) => void;
 } = $props();
 
+const CAPTION =
+  "Where are Claude and GPT? We offer only models that run in secure " +
+  "hardware, where nobody else can read your chats.";
+
 const picked = $derived(
   lastUsed?.chosen
     ? "Last used"
@@ -87,159 +92,57 @@ const allClosed = $derived(
 let explaining = $state(false);
 </script>
 
-<div class={["picker", field && "boxed"]}>
-  <Menu
-    {label}
-    triggerLabel="{label}: {picked}"
-    triggerClass="ghost pick"
-    align="start"
-    disabled={!models.length}
-  >
-    {#snippet trigger()}
-      <span class="picked">{picked}</span>
-      <Icon name="chevron-down" size={14} />
-    {/snippet}
-    {#if allClosed}
-      <p class="caption">
-        Where are Claude and GPT? We offer only models that run in secure
-        hardware, where nobody else can read your chats.
-      </p>
-      <hr />
-    {/if}
-    {#if available}
-      <p class="caption">
-        Choose {available.name} for this chat only, even if it’s already checked.
-        Your default stays the same.
-      </p>
-    {/if}
-    {#if lastUsed}
-      <button
-        type="button"
-        role="menuitemradio"
-        aria-checked={lastUsed.chosen}
-        onclick={() => free || lastUsed?.onpick()}
-      >
-        <Icon name="check" size={16} />
-        <span class="name">Last used</span>
-      </button>
-    {/if}
-    {#each rows as { model, level, disabled } (model.id)}
-      <button
-        type="button"
-        role="menuitemradio"
-        aria-checked={!disabled && !lastUsed?.chosen && model.id === value}
-        {disabled}
-        onclick={() => (!free || !lastUsed) && onpick(model.id)}
-      >
-        <Icon name="check" size={16} />
-        <span class="name">{model.name}</span>
-        {#if level}
-          <LevelLock {level} />
-        {/if}
-        {#if model.with_plan}
-          <span class="cost">{model.with_plan}</span>
-        {:else if model.relative_cost !== null}
-          <span class="cost">{relativePrice(model.relative_cost)}</span>
-        {/if}
-      </button>
-    {/each}
-    {#if hasPrices(models)}
-      <hr />
-      <button type="button" role="menuitem" onclick={() => (explaining = true)}>
-        <Icon name="coins" size={16} />
-        How model prices work
-      </button>
-    {/if}
-  </Menu>
-</div>
+<PickMenu
+  {label}
+  {picked}
+  {field}
+  caption={allClosed ? CAPTION : null}
+  disabled={!models.length}
+>
+  {#if available}
+    <p class="caption">
+      Choose {available.name} for this chat only, even if it’s already checked.
+      Your default stays the same.
+    </p>
+  {/if}
+  {#if lastUsed}
+    <PickRow
+      name="Last used"
+      checked={lastUsed.chosen}
+      onpick={() => free || lastUsed?.onpick()}
+    />
+  {/if}
+  {#each rows as { model, level, disabled } (model.id)}
+    <PickRow
+      name={model.name}
+      checked={!disabled && !lastUsed?.chosen && model.id === value}
+      {disabled}
+      onpick={() => (!free || !lastUsed) && onpick(model.id)}
+    >
+      {#if level}
+        <LevelLock {level} />
+      {/if}
+      {#if model.with_plan}
+        <span class="cost">{model.with_plan}</span>
+      {:else if model.relative_cost !== null}
+        <span class="cost">{relativePrice(model.relative_cost)}</span>
+      {/if}
+    </PickRow>
+  {/each}
+  {#if hasPrices(models)}
+    <hr />
+    <button type="button" role="menuitem" onclick={() => (explaining = true)}>
+      <Icon name="coins" size={16} />
+      How model prices work
+    </button>
+  {/if}
+</PickMenu>
 
 {#if explaining}
   <ModelPricesDialog {models} onclose={() => (explaining = false)} />
 {/if}
 
 <style>
-  /* The composer's quiet pill, its text in line with the message's. */
-  .picker {
-    margin-left: calc(-1 * var(--space-2));
-  }
-
-  .picker :global(.pick) {
-    gap: var(--space-1);
-    height: 2rem;
-    padding: 0 var(--space-2);
-    border-radius: var(--radius);
-    color: var(--text-muted);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-label);
-  }
-
-  /* A form's field, drawn as its selects are. */
-  .boxed {
-    margin-left: 0;
-  }
-
-  .boxed :global(.pick) {
-    justify-content: space-between;
-    width: 100%;
-    height: auto;
-    min-height: 2.75rem;
-    padding: var(--space-2) var(--space-3);
-    border-color: var(--border-strong);
-    background: var(--surface);
-    color: var(--text-strong);
-    font-size: inherit;
-    font-weight: inherit;
-  }
-
-  .picked {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .picker :global(.pick > svg) {
-    flex: none;
-    color: var(--text-muted);
-  }
-
-  /* As wide as its longest row, within the screen, where a long name wraps. */
-  .picker :global(.items) {
-    width: max-content;
-    max-width: min(22rem, calc(100vw - 2rem));
-  }
-
-  /* Grows for a name on two lines. */
-  .picker :global(.items [role="menuitemradio"]) {
-    height: auto;
-    min-height: 2.25rem;
-    padding-block: var(--space-1);
-  }
-
-  /* Wraps within the rows' width, so the menu is no wider for it. */
-  .caption {
-    width: 0;
-    min-width: 100%;
-    padding: var(--space-2) var(--space-3);
-    color: var(--text-muted);
-    font-size: var(--fs-xs);
-    text-wrap: pretty;
-  }
-
-  [role^="menuitem"] > :global(svg) {
-    flex: none;
-  }
-
-  [role="menuitemradio"][aria-checked="false"] > :global(svg) {
-    visibility: hidden;
-  }
-
-  .name {
-    min-width: 0;
-    line-height: 1.25;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
   .cost {
     flex: none;
     margin-left: auto;
@@ -247,11 +150,5 @@ let explaining = $state(false);
     color: var(--text-muted);
     font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
-  }
-
-  @media (max-width: 639px) {
-    .picker :global(.items [role="menuitemradio"]) {
-      min-height: 2.75rem;
-    }
   }
 </style>

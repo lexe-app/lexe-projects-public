@@ -15,7 +15,11 @@ import { dispatch, taken, views } from "../lib/views.svelte";
 import { flowPanel } from "./connections";
 import { reserveSignIn, type SignInMode } from "./signInTabs";
 
-export type FirstChat = { opening: DrawnOpening; model: string | null };
+export type FirstChat = {
+  opening: DrawnOpening;
+  model?: string | null;
+  effort?: string;
+};
 
 // A second card can submit before Starting renders. An identical restart
 // needn't produce another Starting update, so keep the original launch.
@@ -45,6 +49,7 @@ export function connect(
     grants,
     ...(firstChat && { opening: firstChat.opening }),
     ...(firstChat?.model && { first_chat_model: firstChat.model }),
+    ...(firstChat?.effort && { first_chat_effort: firstChat.effort }),
   } as const;
   const target = { provider, grants, connector: null };
   const reject = reserveSignIn(home, mode, target, refused, taken);

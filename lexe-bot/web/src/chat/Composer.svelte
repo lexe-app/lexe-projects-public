@@ -14,6 +14,7 @@ import {
   placeholder,
 } from "./composer";
 import { type ComposerFile, draftOf, isImage } from "./drafts.svelte";
+import EffortPicker from "./EffortPicker.svelte";
 import FileChip from "./FileChip.svelte";
 import ModelPicker from "./ModelPicker.svelte";
 import { canStop } from "./run";
@@ -69,10 +70,18 @@ const bot = $derived.by(() => {
 
 /** A new chat's model, once picked. */
 let picked = $state<string | null>(null);
+/** A new chat's reasoning effort, once picked: null for the default. */
+let pickedEffort = $state<string | null>();
+/** `pickedEffort` is still to be written to the settings, once read. */
+let effortUnsaved = $state(false);
 
-/** A task and the connect line start the same chat as the composer. */
-export function pickedModel() {
-  return picked;
+/**
+ * What is picked for a new chat. A task and the connect line start the same
+ * chat as the composer. A picked default is no effort, as the settings then
+ * name none either.
+ */
+export function picks() {
+  return { model: picked, effort: pickedEffort ?? undefined };
 }
 
 /**
@@ -82,16 +91,36 @@ export function pickedModel() {
 const model = $derived(
   chat ? chat.model : (picked ?? views.settings?.new_chat_model ?? null),
 );
+const listed = $derived(views.models.find((m) => m.id === model));
 /** Whether `model` sees images. One that isn't listed doesn't. */
-const seesImages = $derived(
-  views.models.find((m) => m.id === model)?.sees_images ?? false,
-);
+const seesImages = $derived(listed?.sees_images ?? false);
+/** The efforts to pick from: `model`'s, on a home that sets them. */
+const efforts = $derived(home?.lacks_effort ? [] : (listed?.efforts ?? []));
+/** The chat's effort, or a new chat's: the one picked, else the settings'. */
+const effort = $derived.by(() => {
+  if (chat) return chat.effort ?? null;
+  if (pickedEffort !== undefined) return pickedEffort;
+  return views.settings?.effort ?? null;
+});
 
-// A pick and refusals are the chat's they were made for.
+// The picks and refusals are the chat's they were made for.
 $effect(() => {
   void id;
   picked = null;
+  pickedEffort = undefined;
+  effortUnsaved = false;
   refused = [];
+});
+
+// A picked effort is the settings' for new chats too. It waits for them to be
+// read: a send can't name the default, so they must not keep another effort.
+$effect(() => {
+  const settings = views.settings;
+  if (!effortUnsaved || !settings) return;
+  effortUnsaved = false;
+  const effort = pickedEffort ?? null;
+  if ((settings.effort ?? null) === effort) return;
+  dispatch({ kind: "set_new_chat_effort", effort });
 });
 
 /**
@@ -107,6 +136,18 @@ function pick(next: string) {
   setSettings(settings, { model: next });
 }
 
+/**
+ * Sets the open chat's reasoning effort, null for the model's default. With
+ * none open, sets the new chat's and the settings' for new chats.
+ */
+function pickEffort(next: string | null) {
+  if (chat) {
+    return dispatch({ kind: "set_effort", chat: chat.id, effort: next });
+  }
+  pickedEffort = next;
+  effortUnsaved = true;
+}
+
 /** Attaches `files`, saying why for each one refused. */
 export async function attach(files: File[]) {
   refused = await draft.attach(files);
@@ -116,7 +157,7 @@ function send() {
   if (!draft.sendable) return;
   const text = draft.text.trim();
   const attachments = draft.attachments;
-  sendMessage({ chat: id, text, model: picked, attachments }, opening);
+  sendMessage({ chat: id, text, ...picks(), attachments }, opening);
   draft.clear();
   refused = [];
   onsend?.();
@@ -313,6 +354,7 @@ $effect(() => {
         chatLevel={chat?.level ?? null}
         onpick={pick}
       />
+      <EffortPicker {efforts} value={effort} onpick={pickEffort} />
     </div>
     {#if stoppable && draft.empty && chat}
       <StopButton {chat} />
@@ -423,6 +465,7 @@ $effect(() => {
 
   .bar {
     display: flex;
+    gap: var(--space-2);
     align-items: center;
     justify-content: space-between;
   }
@@ -431,14 +474,28 @@ $effect(() => {
     display: flex;
     gap: var(--space-1);
     align-items: center;
+    min-width: 0;
     margin-left: calc(-1 * var(--space-2));
   }
 
+  /* Closer to the paperclip, as its padding stands in for their gap. */
+  .attach ~ :global(.picker) {
+    margin-left: calc(-1 * var(--space-2));
+  }
+
+  /* The effort stays whole where the model's name is cut short. */
+  .attach ~ :global(.picker ~ .picker) {
+    flex: none;
+    margin-left: 0;
+  }
+
   .attach {
+    flex: none;
     color: var(--text-muted);
   }
 
   .send {
+    flex: none;
     width: 2.25rem;
     height: 2.25rem;
     border-radius: 50%;

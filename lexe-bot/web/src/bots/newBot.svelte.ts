@@ -28,12 +28,13 @@ export function sendMessage(
 ) {
   const bot = message.chat === null ? newBot.bot : null;
   if (message.chat === null && !bot && opening) {
-    const { text, model, attachments } = message;
+    const { text, model, effort, attachments } = message;
     return dispatch({
       kind: "send_from_opening",
       opening,
       text,
       model,
+      effort,
       attachments,
     });
   }
