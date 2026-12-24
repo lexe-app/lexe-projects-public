@@ -88,7 +88,7 @@ fn signers(
 /// its signature, also one that waited for a restart and one written after
 /// it. The key is the one it opens sessions with: a machine home paired with
 /// that key admits it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_each_record_it_writes() {
     let (client, platform, mut watch) = signed_up().await;
     let writer = Writer::of(&client);
@@ -117,7 +117,7 @@ async fn signs_each_record_it_writes() {
 
 /// A record that a version before devices signed theirs kept unsent goes as
 /// that version sealed it, and the device's next is signed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sends_what_an_older_version_kept() {
     let (client, platform, mut watch) = signed_up().await;
     let writer = Writer::of(&client);
@@ -169,7 +169,7 @@ async fn sends_what_an_older_version_kept() {
 /// each change of its memory, is refused, by the home's name, and writes
 /// nothing; a message's text goes back to its composer. Once paired, the
 /// message goes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_nothing_of_a_home_until_paired() {
     let (client, platform, mut watch) = signed_up().await;
     let writer = Writer::of(&client);
