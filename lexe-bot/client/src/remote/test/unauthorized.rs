@@ -19,7 +19,7 @@ fn bot_tokens(platform: &TestPlatform) -> BTreeSet<String> {
 
 /// A relay session closed with a 401 opens again with the token the device
 /// holds, which lexe.bot didn't end: the device mints none, and ends none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_relay_closed_with_401_opens_again_with_its_token() {
     let (client, platform, mut watch) = signed_up().await;
     watch.until("live", live).await;
@@ -44,7 +44,7 @@ async fn a_relay_closed_with_401_opens_again_with_its_token() {
 /// since, as one that ran out while the request waited, leaves the newer
 /// token alone: the device mints no other and ends none, and the sync,
 /// trying again at once, sends what was refused with the newer token.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refusal_of_an_older_token_leaves_the_newer() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -72,9 +72,7 @@ async fn a_refusal_of_an_older_token_leaves_the_newer() {
         urls.filter(|url| url.contains("/v1/credits")).count()
     };
     let read = reads();
-    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(550)).await;
-    tokio::time::resume();
     client.dispatch(Intent::OpenCredits);
     poll_until("a read with the next token", async || reads() > read).await;
     assert_eq!(token_asks(&platform), asked + 1);
@@ -98,7 +96,7 @@ async fn a_refusal_of_an_older_token_leaves_the_newer() {
 /// A socket closed with a 401 while lexe.bot can't be reached opens again
 /// as one closed otherwise does: the sync says it tries again, then goes
 /// live once lexe.bot is back, with the token the device holds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_close_with_401_while_lexe_bot_is_down_opens_again() {
     let (_client, platform, mut watch) = signed_up().await;
     watch.until("live", live).await;
