@@ -1118,6 +1118,100 @@ async fn a_reply_cut_at_its_limit_is_the_answer() {
     assert_eq!(payloads(&sink), [assistant("Half")]);
 }
 
+/// The entry of each response that stopped at its token limit says so,
+/// whatever the response holds, and that of one that ended by itself doesn't.
+#[tokio::test]
+async fn every_response_at_its_limit_is_marked() {
+    let cut = |reply| ended_for("length", reply);
+    let calls = [("c1", "read", &*read("a.txt"))];
+    // Cut off while thinking, in its text, in a call, and while thinking
+    // after a call.
+    let cases = [
+        (vec![cut(Reply::reasoned("Hmm", ""))], vec![true]),
+        (vec![cut(Reply::text("Half"))], vec![true]),
+        (
+            vec![cut(Reply::calls("", &calls)), Reply::text("Done")],
+            vec![true, false],
+        ),
+        (
+            vec![Reply::calls("", &calls), cut(Reply::reasoned("Hmm", ""))],
+            vec![false, true],
+        ),
+    ];
+    for (replies, expected) in cases {
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let harness = harness(&endpoint);
+        let computer = computer();
+        let path = asked("Go");
+        let turn = turn(&harness, path.clone(), Mode::Auto);
+        let sink = RecordingSink::default();
+        let (_, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+
+        let stored = sink.path(&path);
+        let marks = history::items(&stored, &BTreeMap::new())
+            .unwrap()
+            .into_iter()
+            .filter(|item| matches!(item.payload, Payload::Assistant { .. }))
+            .map(|item| item.entry.unwrap().cut)
+            .collect::<Vec<_>>();
+        assert_eq!(marks, expected, "{stored:?}");
+
+        // A response with calls, cut off or not, is followed by their
+        // results alone.
+        if endpoint.requests().len() == 2 {
+            let sent = messages(&endpoint, 1);
+            let roles = sent.iter().map(|message| &message["role"]);
+            let expected = ["user", "assistant", "tool"];
+            assert_eq!(roles.collect::<Vec<_>>(), expected);
+        }
+    }
+}
+
+/// After a turn cut off while thinking, a prefill from the chat's head, made
+/// while the user types, sends the model that thinking after the cut
+/// response, and the next turn sends the same messages, then the user's.
+#[tokio::test]
+async fn a_turn_after_a_cut_is_sent_the_thinking() {
+    let replies = [
+        ended_for("length", Reply::reasoned("First the layout", "")),
+        Reply::text("Filled"),
+        Reply::text("Done"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let path = asked("Build a site");
+    let first = turn(&harness, path.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert!(matches!(end, Err(HarnessError::Unanswered { cut: true })));
+
+    let head = sink.path(&path);
+    let typing = turn(&harness, head.clone(), Mode::Ask);
+    let prefill = harness.request(&typing, &computer).await.unwrap();
+    let provider = OpenAi::new(endpoint.url(), None);
+    let response = provider.stream(prefill).await.unwrap();
+    response.response().await.unwrap();
+    let filled = messages(&endpoint, 1);
+    assert_eq!(filled.len(), 3, "{filled:?}");
+    let message = format!("Build a site{SENT}");
+    assert_eq!(filled[0], json!({ "role": "user", "content": message }));
+    assert_eq!(filled[1], json!({ "role": "assistant", "content": "" }));
+    assert_eq!(filled[2]["role"], "user");
+    let note = filled[2]["content"].as_str().unwrap();
+    assert!(note.starts_with("[Your last response was cut"), "{note}");
+    assert!(note.contains("]\n\nFirst the layout\n\n["), "{note}");
+
+    let next = turn(&harness, asked_after(&head, 0xb0, "Continue"), Mode::Ask);
+    let sink = RecordingSink::after(&sink);
+    let (end, _, _) = run(&harness, next, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let sent = messages(&endpoint, 2);
+    assert_eq!(sent[..3], filled);
+    let message = format!("Continue{SENT}");
+    assert_eq!(sent[3..], [json!({ "role": "user", "content": message })]);
+}
+
 /// A steer that arrives during a call halts the response's calls after it:
 /// each gets a result that says the user sent a message, the message
 /// follows, and the model plans again.

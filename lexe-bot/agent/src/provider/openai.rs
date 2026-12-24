@@ -5,7 +5,8 @@
 //!
 //! - Reasoning streams as `reasoning` (GLM and Kimi on Tinfoil) or as
 //!   `reasoning_content` (DeepSeek's and Moonshot's own APIs). No model it was
-//!   run against needs its reasoning sent back, so none is.
+//!   run against needs its reasoning sent back, so no message has a field for
+//!   it.
 //! - Usage comes with every chunk, or once after the last; the last wins. The
 //!   cached part of the input is `prompt_tokens_details.cached_tokens`, or
 //!   DeepSeek's `prompt_cache_hit_tokens`, or Kimi's `cached_tokens`.

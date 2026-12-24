@@ -1,6 +1,6 @@
 //! Compaction: a summary of the path, written by the model, that stands for
 //! everything before it. The prompts are Pi's (see `THIRD-PARTY.md`), but
-//! for the sentence on times.
+//! for the sentences on times and on the assistant's thinking.
 
 use lexe_bot_core::log::Payload;
 
@@ -35,7 +35,9 @@ Steps\n1. [Ordered list of what should happen next]\n\n## Critical Context\n- \
 not applicable]\n\nKeep each section concise. Preserve exact file paths, \
 function names, and error messages. Each user message ends with when it was \
 sent: write times as dates with their time zones, not as \"today\" or \
-\"tomorrow\".";
+\"tomorrow\". If the assistant's thinking is given, its response was cut off \
+before it could act: keep what that thinking decided, and where it stopped, \
+under Next Steps and Critical Context.";
 
 /// Asks for a summary that takes in the summary before it.
 const UPDATE: &str = "The messages above are NEW conversation messages to \
@@ -57,7 +59,10 @@ new)\n\n## Next Steps\n1. [Update based on current state]\n\n## Critical \
 Context\n- [Preserve important context, add new if needed]\n\nKeep each \
 section concise. Preserve exact file paths, function names, and error \
 messages. Each user message ends with when it was sent: write times as dates \
-with their time zones, not as \"today\" or \"tomorrow\".";
+with their time zones, not as \"today\" or \"tomorrow\". If the assistant's \
+thinking is given, its response was cut off before it could act: keep what \
+that thinking decided, and where it stopped, under Next Steps and Critical \
+Context.";
 
 /// The most of a result the summarizer reads.
 const MAX_RESULT_CHARS: usize = 2000;
@@ -100,7 +105,8 @@ pub(super) fn summary(response: Response) -> Result<String, HarnessError> {
 }
 
 /// `items` as labelled text, with the lines of the images `shown` doesn't
-/// show. Reasoning is left out, as in Pi.
+/// show. Reasoning is left out, as in Pi, but for that of a response that was
+/// [cut off](Item::cut_off).
 fn conversation(items: &[Item], shown: &Shown) -> String {
     let mut parts = Vec::new();
     for item in items {
@@ -112,7 +118,18 @@ fn conversation(items: &[Item], shown: &Shown) -> String {
                     history::user_message_text(item, text, attachments, shown);
                 parts.push(format!("[User]: {text}"));
             }
-            Payload::Assistant { text, .. } => {
+            Payload::Assistant {
+                text, reasoning, ..
+            } => {
+                if item.cut_off()
+                    && let Some(thought) = reasoning
+                    && !thought.is_empty()
+                {
+                    parts.push(format!(
+                        "[Assistant's thinking, cut off at the length limit]: \
+                         {thought}"
+                    ));
+                }
                 if !text.is_empty() {
                     parts.push(format!("[Assistant]: {text}"));
                 }
@@ -241,5 +258,62 @@ mod test {
         assert!(request.starts_with(&expected), "{request}");
         assert!(request.ends_with(UPDATE));
         assert!(!request.contains("Secret"));
+    }
+
+    /// The thinking of a response cut off at its limit with no call is
+    /// written out before its text, and no other response's is. Both prompts
+    /// end by saying what to keep of it.
+    #[test]
+    fn a_summary_is_given_a_cut_thought() {
+        let said = |text: &str, thought: &str, cut, calls| {
+            let payload = Payload::Assistant {
+                text: text.to_owned(),
+                reasoning: Some(thought.to_owned()),
+                model: ModelId::from("m"),
+                usage: None,
+            };
+            let entry = Entry {
+                calls,
+                cut,
+                ..Entry::default()
+            };
+            item(payload, Some(entry))
+        };
+        let call = Call {
+            id: "c".to_owned(),
+            name: "read".to_owned(),
+            arguments: Arguments::Text("{}".to_owned()),
+            cut: None,
+        };
+        let items = [
+            said("", "First the layout", true, Vec::new()),
+            said("Half", "Then the menu", true, Vec::new()),
+            said("Reading", "Secret", true, vec![call]),
+            said("Sure", "Secret", false, Vec::new()),
+        ];
+        let Message::User { text: request, .. } =
+            request(&items, &Shown::default())
+        else {
+            panic!("Not a user message");
+        };
+        let expected = "<conversation>\n\
+             [Assistant's thinking, cut off at the length limit]: First the \
+             layout\n\n\
+             [Assistant's thinking, cut off at the length limit]: Then the \
+             menu\n\n\
+             [Assistant]: Half\n\n\
+             [Assistant]: Reading\n\n\
+             [Assistant tool calls]: read({})\n\n\
+             [Assistant]: Sure\n\
+             </conversation>\n\n";
+        assert!(request.starts_with(expected), "{request}");
+
+        let kept = "not as \"today\" or \"tomorrow\". If the assistant's \
+                    thinking is given, its response was cut off before it \
+                    could act: keep what that thinking decided, and where it \
+                    stopped, under Next Steps and Critical Context.";
+        for prompt in [SUMMARY, UPDATE] {
+            assert!(prompt.ends_with(kept), "{prompt}");
+        }
     }
 }

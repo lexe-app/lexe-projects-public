@@ -72,7 +72,7 @@ pub enum Message {
         text: String,
         images: Vec<Image>,
     },
-    /// What the model said. Its reasoning is never sent back.
+    /// What the model said. Its reasoning is never sent as part of it.
     Assistant {
         text: String,
         calls: Vec<ToolCall>,

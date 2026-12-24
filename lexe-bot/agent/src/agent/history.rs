@@ -13,6 +13,11 @@
 //! As the tool results since the last summary grow, the older ones drop out
 //! of the model's context ([`helpers::drops`]): the model reads a line that
 //! says so in place of each, and the path keeps them whole.
+//!
+//! After a response that was cut off at its token limit and made no call
+//! ([`Item::cut_off`]), the model reads a note ([`cut_note`]): that the
+//! response was cut off, its thinking, if it has any, and how to go on. The
+//! note is made from the response's node for each request, and stored nowhere.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -43,6 +48,62 @@ pub(super) const REPORT: &str = "[The user hasn't heard from you for a \
                                  the sites or files they came from. Then go \
                                  on with your work in that same response.]";
 
+/// Leads the thinking given back after a response cut off before it had any
+/// text.
+const CUT_THOUGHT_PREFIX: &str = "[Your last response was cut off: it reached \
+                                  the length limit of one response while you \
+                                  were still thinking, so it gave no answer \
+                                  and made no tool call. Thinking counts \
+                                  toward that limit, and none of it is \
+                                  normally kept from one response to the next. \
+                                  This once it is given back to you. It \
+                                  follows, whole, up to where it was cut.]";
+const CUT_THOUGHT_SUFFIX: &str = "[That is where your thinking was cut off. \
+                                  Don't go over it again and don't start over: \
+                                  what it decided stands. Think only as far as \
+                                  your next step, then take it in this same \
+                                  response, as a tool call or as your answer. \
+                                  Write a file's new text in the tool call \
+                                  itself, never first in your thinking. If \
+                                  much is left to do, do one part now, such as \
+                                  one file or one section, and the next part \
+                                  in your next response.]";
+
+/// Leads the thinking given back after a response cut off in the middle of its
+/// text.
+const CUT_ANSWER_PREFIX: &str = "[Your last response was cut off: it reached \
+                                 the length limit of one response in the \
+                                 middle of your answer, which ends above where \
+                                 it was cut. Thinking counts toward that \
+                                 limit, and none of it is normally kept from \
+                                 one response to the next. This once, the \
+                                 thinking behind that answer is given back to \
+                                 you. It follows, whole.]";
+const CUT_ANSWER_SUFFIX: &str = "[That was your thinking. Don't go over it \
+                                 again and don't start over: what it decided \
+                                 stands. Go on with your answer from the exact \
+                                 point where it ends above, without repeating \
+                                 any of it.]";
+
+/// The note on a response cut off in the middle of its text, with no thinking.
+const CUT_ANSWER: &str = "[Your last response was cut off: it reached the \
+                          length limit of one response in the middle of your \
+                          answer, which ends above where it was cut. Go on \
+                          from that exact point, without repeating any of it, \
+                          and don't start over.]";
+
+/// The note on a response cut off with neither text nor thinking.
+const CUT_SILENT: &str = "[Your last response was cut off: it reached the \
+                          length limit of one response while you were still \
+                          thinking, so it gave no answer and made no tool \
+                          call.]\n\n\
+                          [Think only as far as your next step, then take it \
+                          in this same response, as a tool call or as your \
+                          answer. Write a file's new text in the tool call \
+                          itself, never first in your thinking. If much is \
+                          left to do, do one part now, such as one file or one \
+                          section, and the next part in your next response.]";
+
 /// Leads a summary, which stands for the conversation before it.
 const SUMMARY_PREFIX: &str = "The conversation history before this point \
                               was compacted into the following \
@@ -72,8 +133,10 @@ pub(super) struct Entry {
     /// On an assistant node: the response's tool calls, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<Call>,
-    /// On an assistant node: the response hit its token limit, so its calls
-    /// may be cut off, and none is run.
+    /// On an assistant node: the response hit its token limit, so its last
+    /// part may be cut off. None of its calls is run, and if it made none,
+    /// the model reads [`cut_note`] after it. An older harness set it only
+    /// when the response had calls.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cut: bool,
     /// On a chat's first assistant node: the prompt the chat runs on.
@@ -178,6 +241,16 @@ impl TryFrom<u8> for Version {
 impl From<Version> for u8 {
     fn from(_: Version) -> Self {
         Version::CURRENT
+    }
+}
+
+impl Item {
+    /// Whether this is a response that was cut off at its token limit and
+    /// made no call, so that nothing else tells the model it was.
+    pub(super) fn cut_off(&self) -> bool {
+        self.entry
+            .as_ref()
+            .is_some_and(|entry| entry.cut && entry.calls.is_empty())
     }
 }
 
@@ -602,8 +675,9 @@ pub(super) fn open_batch(items: &[Item]) -> Option<Batch> {
 }
 
 /// The model's messages for the path, after `system`, with the images
-/// `shown` shows, and a line in place of each result that `compact_at`
-/// drops ([`helpers::drops`]).
+/// `shown` shows, a line in place of each result that `compact_at` drops
+/// ([`helpers::drops`]), and [`cut_note`] after each response that was
+/// [cut off](Item::cut_off).
 pub(super) fn messages(
     items: &[Item],
     system: String,
@@ -637,7 +711,9 @@ pub(super) fn messages(
                     None => messages.push(message),
                 }
             }
-            Payload::Assistant { text, .. } => {
+            Payload::Assistant {
+                text, reasoning, ..
+            } => {
                 if let Some(response) = response.take() {
                     response.close(&mut messages);
                 }
@@ -650,6 +726,12 @@ pub(super) fn messages(
                     text: text.clone(),
                     calls: calls.iter().map(ToolCall::from).collect(),
                 });
+                if item.cut_off() {
+                    messages.push(Message::User {
+                        text: cut_note(text, reasoning.as_deref()),
+                        images: Vec::new(),
+                    });
+                }
                 if !calls.is_empty() {
                     response = Some(helpers::Response::new(calls));
                 }
@@ -675,6 +757,26 @@ pub(super) fn messages(
         response.close(&mut messages);
     }
     messages
+}
+
+/// The note the model reads after a response of `text` that was
+/// [cut off](Item::cut_off): that it was, its `reasoning`, if it has any,
+/// and how to go on.
+fn cut_note(text: &str, reasoning: Option<&str>) -> String {
+    let Some(thought) = reasoning.filter(|thought| !thought.is_empty()) else {
+        let note = if text.is_empty() {
+            CUT_SILENT
+        } else {
+            CUT_ANSWER
+        };
+        return note.to_owned();
+    };
+    let (prefix, suffix) = if text.is_empty() {
+        (CUT_THOUGHT_PREFIX, CUT_THOUGHT_SUFFIX)
+    } else {
+        (CUT_ANSWER_PREFIX, CUT_ANSWER_SUFFIX)
+    };
+    format!("{prefix}\n\n{thought}\n\n{suffix}")
 }
 
 /// User message `item`, of `text` and `attachments`, as the model reads it:
@@ -966,10 +1068,17 @@ mod helpers {
             Payload::User {
                 text, attachments, ..
             } => user_message_text(item, text, attachments, shown).len(),
-            Payload::Assistant { text, .. } => {
+            Payload::Assistant {
+                text, reasoning, ..
+            } => {
                 let calls = item.entry.iter().flat_map(|entry| &entry.calls);
                 let arguments = calls.map(|call| call.arguments.text().len());
-                text.len() + arguments.sum::<usize>()
+                let note = if item.cut_off() {
+                    cut_note(text, reasoning.as_deref()).len()
+                } else {
+                    0
+                };
+                text.len() + arguments.sum::<usize>() + note
             }
             Payload::ToolResult { output, .. } => output_text(output).len(),
             _ => 0,
@@ -1840,5 +1949,228 @@ mod test {
             "We said hi\n\nThe user's latest message, verbatim:\n\nHi\n\n\
              [Sent Thursday 2026-12-03 10:03, Europe/Berlin (UTC+01:00)]"
         );
+    }
+
+    /// The node of a response that thought `thought`, wrote `text`, and
+    /// stopped at its limit with no call.
+    fn cut_response(byte: u8, text: &str, thought: Option<&str>) -> Item {
+        let mut payload = assistant(text);
+        if let Payload::Assistant { reasoning, .. } = &mut payload {
+            *reasoning = thought.map(str::to_owned);
+        }
+        let entry = Entry {
+            cut: true,
+            ..Entry::default()
+        };
+        item(byte, payload, Some(entry))
+    }
+
+    /// The message that gives `thought` back, after a response cut off
+    /// before it had any text.
+    fn given_back(thought: &str) -> Message {
+        user_message(&format!(
+            "[Your last response was cut off: it reached the length limit of \
+             one response while you were still thinking, so it gave no answer \
+             and made no tool call. Thinking counts toward that limit, and \
+             none of it is normally kept from one response to the next. This \
+             once it is given back to you. It follows, whole, up to where it \
+             was cut.]\n\n\
+             {thought}\n\n\
+             [That is where your thinking was cut off. Don't go over it again \
+             and don't start over: what it decided stands. Think only as far \
+             as your next step, then take it in this same response, as a tool \
+             call or as your answer. Write a file's new text in the tool call \
+             itself, never first in your thinking. If much is left to do, do \
+             one part now, such as one file or one section, and the next part \
+             in your next response.]"
+        ))
+    }
+
+    /// The messages that `items` send the model, after the system prompt.
+    fn after_system(items: &[Item]) -> Vec<Message> {
+        messages(items, String::new(), &Shown::default(), None)[1..].to_vec()
+    }
+
+    /// A thought cut off at its response's limit goes back to the model right
+    /// after that response, before the user's next message: for a turn's
+    /// first response, and for one after a response with calls.
+    #[test]
+    fn a_cut_thought_goes_back_after_its_response() {
+        let thought = "First the layout.\n\nThen the menu, which";
+        let items = [
+            item(1, user("Build a site"), None),
+            cut_response(2, "", Some(thought)),
+            item(3, user("Continue"), None),
+        ];
+        let expected = [
+            user_message(&format!("Build a site{SENT}")),
+            assistant_message("", &[]),
+            given_back(thought),
+            user_message(&format!("Continue{SENT}")),
+        ];
+        assert_eq!(after_system(&items), expected);
+
+        let mut items = vec![item(1, user("Build a site"), None)];
+        items.extend(reading(2, "a", "A"));
+        items.push(cut_response(5, "", Some(thought)));
+        items.push(item(6, user("Continue"), None));
+        let expected = [
+            user_message(&format!("Build a site{SENT}")),
+            assistant_message("", &["a"]),
+            tool("a", "A"),
+            assistant_message("", &[]),
+            given_back(thought),
+            user_message(&format!("Continue{SENT}")),
+        ];
+        assert_eq!(after_system(&items), expected);
+    }
+
+    /// After an answer cut off at its limit, the model is told to go on from
+    /// its end, with the thinking behind it if it has any. After a response
+    /// cut off with neither text nor thinking, it is told so.
+    #[test]
+    fn a_cut_answer_is_told_where_to_go_on() {
+        let with_thought = "[Your last response was cut off: it reached the \
+                            length limit of one response in the middle of your \
+                            answer, which ends above where it was cut. \
+                            Thinking counts toward that limit, and none of it \
+                            is normally kept from one response to the next. \
+                            This once, the thinking behind that answer is \
+                            given back to you. It follows, whole.]\n\n\
+                            Three reasons\n\n\
+                            [That was your thinking. Don't go over it again \
+                            and don't start over: what it decided stands. Go \
+                            on with your answer from the exact point where it \
+                            ends above, without repeating any of it.]";
+        let without_thought = "[Your last response was cut off: it reached the \
+                               length limit of one response in the middle of \
+                               your answer, which ends above where it was cut. \
+                               Go on from that exact point, without repeating \
+                               any of it, and don't start over.]";
+        let with_nothing = "[Your last response was cut off: it reached the \
+                            length limit of one response while you were still \
+                            thinking, so it gave no answer and made no tool \
+                            call.]\n\n\
+                            [Think only as far as your next step, then take it \
+                            in this same response, as a tool call or as your \
+                            answer. Write a file's new text in the tool call \
+                            itself, never first in your thinking. If much is \
+                            left to do, do one part now, such as one file or \
+                            one section, and the next part in your next \
+                            response.]";
+        let cases = [
+            ("First, the", Some("Three reasons"), with_thought),
+            ("First, the", None, without_thought),
+            ("First, the", Some(""), without_thought),
+            ("", None, with_nothing),
+            ("", Some(""), with_nothing),
+        ];
+        for (text, thought, note) in cases {
+            let items = [
+                item(1, user("Why?"), None),
+                cut_response(2, text, thought),
+                item(3, user("Continue"), None),
+            ];
+            let expected = [
+                user_message(&format!("Why?{SENT}")),
+                assistant_message(text, &[]),
+                user_message(note),
+                user_message(&format!("Continue{SENT}")),
+            ];
+            assert_eq!(after_system(&items), expected);
+        }
+    }
+
+    /// A response cut off at its limit that made calls gets no note, as its
+    /// calls' results say that it was cut off.
+    #[test]
+    fn a_response_cut_in_a_call_gets_no_note() {
+        let cut = Entry {
+            cut: true,
+            ..calls(&["a"]).unwrap()
+        };
+        let items = [
+            item(1, user("Read a"), None),
+            item(2, assistant("Reading"), Some(cut)),
+            item(3, call_node("a", None), None),
+            item(4, result("a", "Not executed"), None),
+            item(5, user("Continue"), None),
+        ];
+        let expected = [
+            user_message(&format!("Read a{SENT}")),
+            assistant_message("Reading", &["a"]),
+            tool("a", "Not executed"),
+            user_message(&format!("Continue{SENT}")),
+        ];
+        assert_eq!(after_system(&items), expected);
+    }
+
+    /// Each cut thought stays in its place as the chat goes on, until a
+    /// summary stands for it.
+    #[test]
+    fn cut_thoughts_stay_until_the_next_summary() {
+        let mut items = vec![
+            item(1, user("Build a site"), None),
+            cut_response(2, "", Some("First the layout")),
+            item(3, user("Continue"), None),
+            cut_response(4, "", Some("Then the menu")),
+            item(5, user("Go on"), None),
+        ];
+        let expected = [
+            user_message(&format!("Build a site{SENT}")),
+            assistant_message("", &[]),
+            given_back("First the layout"),
+            user_message(&format!("Continue{SENT}")),
+            assistant_message("", &[]),
+            given_back("Then the menu"),
+            user_message(&format!("Go on{SENT}")),
+        ];
+        assert_eq!(after_system(&items), expected);
+
+        let summary = Payload::Summary {
+            text: "We planned a site".to_owned(),
+        };
+        items.push(item(6, summary, None));
+        items.push(item(7, user("And now?"), None));
+        let expected = [
+            user_message(&format!(
+                "{SUMMARY_PREFIX}We planned a site{SUMMARY_SUFFIX}"
+            )),
+            user_message(&format!("And now?{SENT}")),
+        ];
+        assert_eq!(after_system(&items), expected);
+    }
+
+    /// A cut thought is in its response's usage, as output. Without a usage,
+    /// the estimate counts it as the model reads it, with its note.
+    #[test]
+    fn the_context_counts_a_cut_thought() {
+        let prompt = Prompt {
+            system: "x".repeat(400),
+            tools: Vec::new(),
+        };
+        let none = Shown::default();
+        let thought = "t".repeat(4000);
+        let mut items = [
+            item(1, user("Go"), None),
+            cut_response(2, "", Some(&thought)),
+            item(3, user("Continue"), None),
+        ];
+        let Message::User { text: note, .. } = given_back(&thought) else {
+            unreachable!("A user message");
+        };
+        let (go, next) = (2 + SENT.len(), 8 + SENT.len());
+        let read = helpers::estimate(go + note.len() + next);
+        assert_eq!(context_tokens(&items, &prompt, &none), 100 + read);
+
+        if let Payload::Assistant { usage, .. } = &mut items[1].payload {
+            *usage = Some(Usage {
+                input_tokens: 1000,
+                output_tokens: 20,
+                cached_tokens: 0,
+            });
+        }
+        let read = 1020 + helpers::estimate(next);
+        assert_eq!(context_tokens(&items, &prompt, &none), read);
     }
 }

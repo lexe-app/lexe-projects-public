@@ -49,6 +49,11 @@
 //!   no calls, whatever it thought, it is stored, and the turn fails with
 //!   [`HarnessError::Unanswered`]. After an earlier response, such a one ends
 //!   the turn as done.
+//! - After a response that was cut off at its token limit and made no call, the
+//!   model reads a note that says so, with the response's thinking, if it has
+//!   any, so that it goes on from there. The note is made from the response's
+//!   node for each request, until a summary stands for the response. The
+//!   summary's writer reads the thinking too.
 //! - A turn ends before its next model call, with [`HarnessError::Restarts`],
 //!   once `AgentHarness::MAX_INTERRUPTED` of its calls since the user's last
 //!   message were interrupted, as a restart of the home interrupts the call
@@ -1114,10 +1119,9 @@ impl Run<'_> {
 
         self.call_items = call_items.into_iter().map(Some).collect();
         let calls = response.calls.iter().map(Call::from).collect::<Vec<_>>();
-        let at_limit = response.stop == Stop::Length;
+        let cut = response.stop == Stop::Length;
         let unanswered =
             responses == 0 && calls.is_empty() && response.text.is_empty();
-        let cut = at_limit && !calls.is_empty();
         let entry = self.entry(calls, cut);
         let payload = Payload::Assistant {
             text: response.text,
@@ -1127,7 +1131,7 @@ impl Run<'_> {
         };
         self.finish(item, payload, Some(entry)).await?;
         if unanswered {
-            return Err(HarnessError::Unanswered { cut: at_limit });
+            return Err(HarnessError::Unanswered { cut });
         }
         Ok(None)
     }
