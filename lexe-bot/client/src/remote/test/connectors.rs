@@ -21,7 +21,7 @@ const UNHEARD: &str = "Couldn't reach Cloud. Try again.";
 /// it, as one older than `connect_begun`, outlasts a list of the
 /// connector's tools, then fails at [`SILENT_WAIT`] and is cancelled there,
 /// and still shows a connect that the home made before the cancel.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
     const TOKEN: &str = "5f0d1c4e2a9b8c7d6e5f4a3b2c1d0e9f";
     let (client, platform, mut watch) = signed_up().await;
@@ -49,7 +49,6 @@ async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
 
     // The home says nothing of the second, which starts still past a list's
     // time, until its silence's.
-    tokio::time::pause();
     let sent_at = Instant::now();
     client.dispatch(paste);
     poll_until("the second start", async || sent().len() == 2).await;
@@ -85,7 +84,6 @@ async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
     watch
         .until("connected late", |w| flow(w, cloud) == done)
         .await;
-    tokio::time::resume();
 
     // Every view and error sent, every value stored, and what each session
     // kept of its flow.
@@ -105,14 +103,13 @@ async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
 /// A flow whose home says it has begun waits for its end, however long the
 /// home takes, as a pasted token's lists may: no deadline fails it, and
 /// none cancels it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_begun_flow_waits_for_its_end() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
     let (received, sends) = lexebot_begins(&platform, &client, cloud);
     watch.until("online", online(cloud)).await;
 
-    tokio::time::pause();
     client.dispatch(paste(cloud, Some("api-token")));
     poll_until("the start", async || starts(&received).len() == 1).await;
     tokio::time::sleep(SILENT_WAIT + Duration::from_secs(1)).await;
@@ -133,14 +130,13 @@ async fn a_begun_flow_waits_for_its_end() {
 /// A flow's start sent again, as a session opens after one closed, has the
 /// whole of [`SILENT_WAIT`] from then: the deadline of the send before
 /// counts no more.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_start_sent_again_waits_anew() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
     let (received, _) = lexebot_heard(&platform, &client, cloud);
     watch.until("online", online(cloud)).await;
 
-    tokio::time::pause();
     let sent_at = Instant::now();
     client.dispatch(paste(cloud, None));
     poll_until("the start", async || starts(&received).len() == 1).await;
@@ -169,7 +165,7 @@ async fn a_start_sent_again_waits_anew() {
 /// A begun flow whose session closes has [`SILENT_WAIT`] from the close for
 /// a session to send it again. With none, it fails, and its token goes no
 /// more: the home's next session is sent its cancel, and no start.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_begun_flow_fails_once_its_session_stays_closed() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -177,7 +173,6 @@ async fn a_begun_flow_fails_once_its_session_stays_closed() {
     watch.until("online", online(cloud)).await;
 
     // Begun, it outlasts a send's limit until its session closes.
-    tokio::time::pause();
     client.dispatch(paste(cloud, Some("api-token")));
     poll_until("the start", async || starts(&received).len() == 1).await;
     tokio::time::sleep(SILENT_WAIT / 2).await;
@@ -201,14 +196,13 @@ async fn a_begun_flow_fails_once_its_session_stays_closed() {
 /// A begun flow whose session closes starts again, with its token, as a
 /// session opens within [`SILENT_WAIT`] of the close, and then waits for its
 /// end past the close's limit.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_begun_flow_starts_again_as_its_session_reopens() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
     let (received, _) = lexebot_begins(&platform, &client, cloud);
     watch.until("online", online(cloud)).await;
 
-    tokio::time::pause();
     client.dispatch(paste(cloud, Some("api-token")));
     poll_until("the start", async || starts(&received).len() == 1).await;
     platform.servers().lexebots.remove(&cloud);
@@ -227,12 +221,11 @@ async fn a_begun_flow_starts_again_as_its_session_reopens() {
 /// A flow pressed on a cloud home that starts but never connects fails as
 /// the start does, and never goes: the home's session that opens later
 /// sends neither its start, nor its token, nor a cancel.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_flow_no_session_sends_in_time_fails_unsent() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
 
-    tokio::time::pause();
     let pressed_at = Instant::now();
     client.dispatch(paste(cloud, Some("api-token")));
     let unheard = |w: &Watch| failed(w, cloud).as_deref() == Some(UNHEARD);
@@ -248,7 +241,7 @@ async fn a_flow_no_session_sends_in_time_fails_unsent() {
 
 /// A flow pressed on a cloud home asleep waits for the home's wake past
 /// [`START_WAIT`], and starts as the session opens.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pressed_flow_waits_for_its_homes_wake() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -258,7 +251,6 @@ async fn a_pressed_flow_waits_for_its_homes_wake() {
     };
 
     // lexe.bot holds the wake's answer past the press's limit.
-    tokio::time::pause();
     platform.servers().hold_wakes = true;
     let pressed_at = Instant::now();
     client.dispatch(paste(cloud, Some("api-token")));
@@ -277,7 +269,7 @@ async fn a_pressed_flow_waits_for_its_homes_wake() {
 
 /// A flow pressed on a cloud home asleep fails as soon as the home's wake
 /// fails.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pressed_flow_fails_with_its_homes_wake() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -286,7 +278,6 @@ async fn a_pressed_flow_fails_with_its_homes_wake() {
     platform.servers().fail_wakes =
         vec![refused(503, BotErrorKind::NoHostCapacity, words)];
 
-    tokio::time::pause();
     let pressed_at = Instant::now();
     client.dispatch(paste(cloud, Some("api-token")));
     let unheard = |w: &Watch| failed(w, cloud).as_deref() == Some(UNHEARD);
@@ -296,14 +287,13 @@ async fn a_pressed_flow_fails_with_its_homes_wake() {
 
 /// A flow pressed on a machine home that is off, which nothing brings up,
 /// fails at [`START_WAIT`].
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pressed_flow_fails_on_a_home_nothing_brings_up() {
     let (client, platform, mut watch) = signed_up().await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
     let listed = |w: &Watch| w.homes.iter().any(|h| h.id == laptop.to_string());
     watch.until("the laptop", listed).await;
 
-    tokio::time::pause();
     let pressed_at = Instant::now();
     client.dispatch(paste(laptop, Some("api-token")));
     let words = Some("Couldn't reach Laptop. Try again.");
@@ -318,14 +308,13 @@ async fn a_pressed_flow_fails_on_a_home_nothing_brings_up() {
 
 /// A flow dismissed while its home's session is closed is cancelled as the
 /// next one opens, which sends no start of it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancel_while_closed_goes_as_a_session_opens() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
     let (received, _) = lexebot_heard(&platform, &client, cloud);
     watch.until("online", online(cloud)).await;
 
-    tokio::time::pause();
     client.dispatch(paste(cloud, Some("api-token")));
     poll_until("the start", async || starts(&received).len() == 1).await;
     let cancel = ToHome::ConnectCancel {
