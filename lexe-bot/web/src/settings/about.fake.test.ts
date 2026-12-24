@@ -61,7 +61,7 @@ async function start(path = "/settings") {
     flushSync();
   };
   const radio = (label: string) =>
-    [...section()!.querySelectorAll("label.radio")]
+    [...section()!.querySelectorAll("label.option")]
       .find((l) => words(l)?.startsWith(label))!
       .querySelector("input")!;
   const select = () => section()!.querySelector("select");

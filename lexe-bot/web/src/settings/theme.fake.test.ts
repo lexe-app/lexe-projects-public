@@ -84,7 +84,7 @@ describe("the theme", () => {
     );
     await shows("Appearance");
     const choice = (name: string) =>
-      [...target.querySelectorAll("label.radio")]
+      [...target.querySelectorAll("label.option")]
         .find((label) => label.textContent?.trim() === name)!
         .querySelector("input")!;
     expect(choice("System").checked).toBe(true);

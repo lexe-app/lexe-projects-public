@@ -31,7 +31,7 @@ const modeGroup = (target: Element) =>
   )!;
 /** `group`'s radio that says `option`. */
 const radio = (group: Element, option: string) =>
-  [...group.querySelectorAll("label.radio")]
+  [...group.querySelectorAll("label.option")]
     .find((label) => words(label) === option)!
     .querySelector("input")!;
 
@@ -124,13 +124,12 @@ describe("sending without asking, in Settings on the fake", () => {
     expect(group().tagName).toBe("FIELDSET");
     expect([...group().children].map(words)).toEqual([
       label,
-      ASK,
-      GO_AHEAD,
+      `${ASK} ${GO_AHEAD}`,
       detail,
     ]);
     expect(words(group().querySelector("legend"))).toBe(label);
     const options = (group: Element) =>
-      [...group.querySelectorAll("label.radio")].map(words);
+      [...group.querySelectorAll("label.option")].map(words);
     expect(options(group())).toEqual(options(modeGroup(target)));
     const inputs = [...group().querySelectorAll("input")];
     expect(inputs.map((input) => input.type)).toEqual(["radio", "radio"]);

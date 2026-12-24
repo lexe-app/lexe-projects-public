@@ -16,6 +16,7 @@ import {
   oneLine,
   zoneClock,
 } from "./about";
+import OptionList from "./OptionList.svelte";
 
 /**
  * What the user set about themselves, which every home's agent goes by: a
@@ -142,24 +143,15 @@ function setTz(tz: string | null) {
   </div>
   <fieldset class="choice">
     <legend>Time zone</legend>
-    <label class="radio">
-      <input
-        type="radio"
-        name="tz"
-        checked={about.tz === null}
-        onchange={() => setTz(null)}
-      />
-      Same as my device ({city(LOCAL_TZ)} now)
-    </label>
-    <label class="radio">
-      <input
-        type="radio"
-        name="tz"
-        checked={about.tz !== null}
-        onchange={() => setTz(LOCAL_TZ)}
-      />
-      A time zone I choose
-    </label>
+    <OptionList
+      name="tz"
+      options={[
+        ["device", `Same as my device (${city(LOCAL_TZ)} now)`],
+        ["chosen", "A time zone I choose"],
+      ]}
+      value={about.tz === null ? "device" : "chosen"}
+      onpick={(zone) => setTz(zone === "device" ? null : LOCAL_TZ)}
+    />
     {#if about.tz !== null}
       <div class="zone">
         <label class="field">
@@ -278,41 +270,19 @@ function setTz(tz: string | null) {
     font-weight: var(--fw-label);
   }
 
-  .radio {
-    display: inline-flex;
-    gap: var(--space-2);
-    align-items: center;
-    color: var(--text);
-    font-size: var(--fs-sm);
-    cursor: pointer;
-  }
-
-  .radio input {
-    width: 1rem;
-    height: 1rem;
-    min-height: 0;
-    margin: 0;
-    accent-color: var(--text-strong);
-  }
-
   /* Side by side, but on a phone. */
   .zone {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-3);
     max-width: 32rem;
+    /* With the fieldset's gap, --space-4 under the box. */
+    margin-top: var(--space-2);
   }
 
   @media (max-width: 479px) {
     .zone {
       grid-template-columns: minmax(0, 1fr);
     }
-  }
-
-  /* Under its choice's words, past the button. */
-  .zone,
-  .zone + .hint,
-  .choice .done {
-    margin-left: calc(1rem + var(--space-2));
   }
 </style>

@@ -45,7 +45,7 @@ const settings = {
   mode: "ask",
   send: {
     mode: "ask",
-    label: "",
+    label: "Before the agent sends mail",
     detail: "",
     mail: "",
     confirm: { title: "", body: "", action: "" },
@@ -220,6 +220,32 @@ describe("Settings' page", () => {
       "Appearance",
       "Copies of files",
       "Lock and sign out",
+    ]);
+  });
+
+  it("has five lists of options, each a radio group with one chosen", () => {
+    views.settings = settings;
+    const { target } = page();
+    const groups = [...target.querySelectorAll("fieldset")];
+    const lists = groups.map((group) => {
+      const radios = [
+        ...group.querySelectorAll<HTMLInputElement>("[type=radio]"),
+      ];
+      const names = new Set(radios.map((radio) => radio.name));
+      const title =
+        group.querySelector("legend") ??
+        target.querySelector(`#${group.getAttribute("aria-labelledby")}`);
+      const chosen = radios
+        .filter((radio) => radio.checked)
+        .map((radio) => radio.closest("label")?.textContent?.trim());
+      return [title?.textContent, [...names], radios.length, chosen];
+    });
+    expect(lists).toEqual([
+      ["Time zone", ["tz"], 2, [expect.stringMatching(/^Same as my device/)]],
+      ["Before the agent changes things", ["mode"], 2, ["Ask me first"]],
+      [settings.send.label, ["send"], 2, ["Ask me first"]],
+      ["Appearance", ["theme"], 3, ["System"]],
+      ["Copies of files", ["file-cache"], 4, ["100 MB"]],
     ]);
   });
 

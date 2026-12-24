@@ -46,6 +46,7 @@ import { fiveClicks } from "./fiveClicks";
 import HomeMemory from "./HomeMemory.svelte";
 import HomeSecrets from "./HomeSecrets.svelte";
 import NotifySetting from "./NotifySetting.svelte";
+import OptionList from "./OptionList.svelte";
 import RemoveEmail from "./RemoveEmail.svelte";
 import RemoveHome from "./RemoveHome.svelte";
 import ReplaceRecoveryCode from "./ReplaceRecoveryCode.svelte";
@@ -73,6 +74,11 @@ let {
   ondelete: () => void;
 } = $props();
 
+/** Before the agent changes things, and before it sends. */
+const APPROVALS: ["ask" | "auto", string][] = [
+  ["ask", "Ask me first"],
+  ["auto", "Go ahead without asking"],
+];
 const THEMES: [Theme, string][] = [
   ["system", "System"],
   ["light", "Light"],
@@ -97,8 +103,6 @@ let changingPassword = $state(false);
 let changePasswordButton = $state<HTMLButtonElement>();
 /** "While you're away", where focus goes from the wake in it. */
 let awayBlock = $state<HTMLElement>();
-/** "Ask me first", of sending mail and invites. */
-let askToSend = $state<HTMLInputElement>();
 
 const mismatch = $derived(
   checked && confirm !== password ? "The passwords don't match." : "",
@@ -144,13 +148,23 @@ async function closePasswordForm() {
 
 /** Has sending go ahead without asking, once the user confirms. */
 async function sendUnasked({ send }: SettingsView) {
-  // The radios show the setting, so "Ask me first" stays chosen until the
-  // setting moves.
-  if (askToSend) askToSend.checked = true;
   const { title, body, action } = send.confirm;
   if (!(await confirmDialog({ title, body, confirmLabel: action }))) return;
   // The others may have changed while it asked, so keep them as they are now.
   if (views.settings) setSettings(views.settings, { send: "auto" });
+}
+
+/**
+ * Sets whether sending asks first. "Ask me first" stays chosen while the user
+ * confirms that it needn't.
+ */
+function pickSend(settings: SettingsView, send: "ask" | "auto") {
+  if (send === "ask") {
+    setSettings(settings, { send });
+    return;
+  }
+  void sendUnasked(settings);
+  return false;
 }
 
 /** The user asked to add or change the email. */
@@ -483,27 +497,15 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
               <div class="apart">
                 <fieldset class="choice">
                   <legend>Before the agent changes things</legend>
-                  <label class="radio">
-                    <input
-                      type="radio"
-                      name="mode"
-                      checked={settings.mode === "ask"}
-                      onchange={() => setSettings(settings, { mode: "ask" })}
-                    />
-                    Ask me first
-                  </label>
-                  <label class="radio">
-                    <input
-                      type="radio"
-                      name="mode"
-                      checked={settings.mode === "auto"}
-                      onchange={() => setSettings(settings, { mode: "auto" })}
-                    />
-                    Go ahead without asking
-                  </label>
+                  <OptionList
+                    name="mode"
+                    options={APPROVALS}
+                    value={settings.mode}
+                    onpick={(mode) => setSettings(settings, { mode })}
+                  />
                   {#if settings.mode === "auto"}
                     {#each stillAsking(views.homes) as line (line)}
-                      <p class="hint asking">{line}</p>
+                      <p class="hint">{line}</p>
                     {/each}
                   {/if}
                 </fieldset>
@@ -511,25 +513,12 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
                   first. -->
                 <fieldset class="choice" aria-describedby="send-hint">
                   <legend>{settings.send.label}</legend>
-                  <label class="radio">
-                    <input
-                      type="radio"
-                      name="send"
-                      checked={settings.send.mode === "ask"}
-                      onchange={() => setSettings(settings, { send: "ask" })}
-                      bind:this={askToSend}
-                    />
-                    Ask me first
-                  </label>
-                  <label class="radio">
-                    <input
-                      type="radio"
-                      name="send"
-                      checked={settings.send.mode === "auto"}
-                      onchange={() => sendUnasked(settings)}
-                    />
-                    Go ahead without asking
-                  </label>
+                  <OptionList
+                    name="send"
+                    options={APPROVALS}
+                    value={settings.send.mode}
+                    onpick={(send) => pickSend(settings, send)}
+                  />
                   <p class="hint" id="send-hint">{settings.send.detail}</p>
                 </fieldset>
               </div>
@@ -747,17 +736,12 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
           <section class="card" aria-labelledby="appearance-title">
             <h3 id="appearance-title">Appearance</h3>
             <fieldset class="choice" aria-labelledby="appearance-title">
-              {#each THEMES as [theme, label] (theme)}
-                <label class="radio">
-                  <input
-                    type="radio"
-                    name="theme"
-                    checked={device.theme === theme}
-                    onchange={() => device.setTheme(theme)}
-                  />
-                  {label}
-                </label>
-              {/each}
+              <OptionList
+                name="theme"
+                options={THEMES}
+                value={device.theme}
+                onpick={(theme) => device.setTheme(theme)}
+              />
             </fieldset>
           </section>
 
@@ -775,17 +759,12 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
               aria-labelledby="copies-title"
               aria-describedby="file-cache-hint"
             >
-              {#each FILE_CACHES as [size, label] (size)}
-                <label class="radio">
-                  <input
-                    type="radio"
-                    name="file-cache"
-                    checked={account.file_cache === size}
-                    onchange={() => dispatch({ kind: "set_file_cache", size })}
-                  />
-                  {label}
-                </label>
-              {/each}
+              <OptionList
+                name="file-cache"
+                options={FILE_CACHES}
+                value={account.file_cache}
+                onpick={(size) => dispatch({ kind: "set_file_cache", size })}
+              />
               <p class="hint" id="file-cache-hint">
                 Files you open on Cloud stay on this device, so that they open
                 while Cloud sleeps. When the copies run out of room, the files
@@ -1204,11 +1183,6 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     color: var(--text);
     font-size: var(--fs-sm);
     cursor: pointer;
-  }
-
-  /* Under the choice's words, past its button. */
-  .asking {
-    margin-left: calc(1rem + var(--space-2));
   }
 
   .radio input {
