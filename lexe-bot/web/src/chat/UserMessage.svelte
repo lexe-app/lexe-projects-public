@@ -41,12 +41,22 @@ let tapped = $state(false);
 let draft = $state("");
 /** A paste refused for taking the text past the cap, until the next input. */
 let pasteRefused = $state(false);
+/** The edit's box, while editing. */
+let field = $state<HTMLTextAreaElement>();
 /** Past the cap, which the core would refuse. */
 const tooLong = $derived(draft.length > MAX_MESSAGE);
 /** The edit has text or the files it keeps, and isn't too long. */
 const sendable = $derived(
   (!!draft.trim() || content.attachments.length > 0) && !tooLong,
 );
+
+// Grow with the text, up to the CSS max-height.
+$effect(() => {
+  if (!field) return;
+  void draft;
+  field.style.height = "auto";
+  field.style.height = `${field.scrollHeight}px`;
+});
 
 function edit() {
   draft = content.text;
@@ -113,15 +123,13 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
       }}
     >
       <textarea
+        bind:this={field}
         aria-label="Edit message"
         bind:value={draft}
         {onkeydown}
         {onpaste}
         oninput={() => (pasteRefused = false)}
-        {@attach (element) => {
-          element.focus();
-          element.style.height = `${element.scrollHeight}px`;
-        }}
+        {@attach (element) => element.focus()}
       ></textarea>
       {#if tooLong || pasteRefused}
         <p class="error-text" role="alert">

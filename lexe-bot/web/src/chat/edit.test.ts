@@ -134,6 +134,31 @@ describe("an edit open when a turn starts", () => {
   });
 });
 
+describe("the edit box", () => {
+  it("grows and shrinks with its text", () => {
+    // A line is 20px, and as in a browser, the scroll height is at least
+    // the field's own.
+    const lines = (field: HTMLTextAreaElement) =>
+      20 * field.value.split("\n").length;
+    const measure = vi
+      .spyOn(HTMLTextAreaElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLTextAreaElement) {
+        const set = Number.parseFloat(this.style.height) || 0;
+        return Math.max(lines(this), set);
+      });
+    const shown = editing();
+    const height = () => shown.field()?.style.height;
+    expect(document.activeElement).toBe(shown.field());
+    expect(height()).toBe("20px");
+
+    shown.type("One\nTwo\nThree");
+    expect(height()).toBe("60px");
+    shown.type("One\nTwo");
+    expect(height()).toBe("40px");
+    measure.mockRestore();
+  });
+});
+
 describe("an edit past the message cap", () => {
   it("stays open with its text, sending nothing, until under it", async () => {
     const shown = editing();
