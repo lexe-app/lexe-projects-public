@@ -575,6 +575,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
               <ModelPicker
                 field
                 models={views.models}
+                credits={views.credits}
                 value={settings.new_chat_model}
                 label="Model for new chats"
                 lastUsed={{

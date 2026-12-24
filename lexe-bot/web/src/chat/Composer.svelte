@@ -2,6 +2,7 @@
 import { untrack } from "svelte";
 import type { ChatView, DrawnOpening } from "../../wasm/lexe_bot_wasm.js";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
+import { onFree } from "../lib/models";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -86,8 +87,7 @@ const seesImages = $derived(
   views.models.find((m) => m.id === model)?.sees_images ?? false,
 );
 
-// A pick and refusals are the chat's they were made for. Unless the settings
-// fix their model, they keep the pick for the new chats after it.
+// A pick and refusals are the chat's they were made for.
 $effect(() => {
   void id;
   picked = null;
@@ -95,12 +95,13 @@ $effect(() => {
 });
 
 /**
- * Sets the open chat's model. With none open, sets the new chat's and, once
- * the settings are there, their model for new chats, unless they fix it.
+ * A Free pick belongs to this chat alone. Keep the stored choice for
+ * when a plan starts, even when it tracks the last model picked.
  */
 function pick(next: string) {
   if (chat) return dispatch({ kind: "set_model", chat: chat.id, model: next });
   picked = next;
+  if (onFree(views.models, views.credits)) return;
   const settings = views.settings;
   if (!settings || settings.model_fixed || settings.model === next) return;
   setSettings(settings, { model: next });
@@ -305,6 +306,7 @@ $effect(() => {
       <input bind:this={picker} type="file" multiple hidden onchange={onpick} />
       <ModelPicker
         models={views.models}
+        credits={views.credits}
         value={model}
         label="Model"
         home={home ?? null}

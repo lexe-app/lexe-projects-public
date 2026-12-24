@@ -944,6 +944,79 @@ describe("a model picked in the composer", () => {
     flushSync();
   }
 
+  function free() {
+    views.credits = creditsView(null, { free: freeView("Free") });
+    views.settings = { ...settings(GLM.id), new_chat_model: FLASH.id };
+    views.models = [FLASH, { ...GLM, with_plan: "With a plan" }];
+  }
+
+  it.each([true, false])(
+    "reselects Free for one chat without changing Last used (single model: %s)",
+    async (single) => {
+      free();
+      if (single) views.models = [FLASH];
+      const { target, fill, submit } = render(ChatPage, {});
+      await pick(target, FLASH.name);
+      expect(sent("send")).toEqual([]);
+      fill(".composer textarea", "Hi");
+      submit();
+      expect(sent("send")).toEqual([
+        {
+          kind: "send",
+          chat: null,
+          text: "Hi",
+          model: FLASH.id,
+          attachments: [],
+        },
+      ]);
+      expect(sent("set_settings")).toEqual([]);
+    },
+  );
+
+  it("on Free, explicitly repins only the open chat, without resending", async () => {
+    free();
+    views.chat = { ...chat, model: FLASH.id };
+    const { target } = render(ChatPage, { routed: chat.id });
+    await pick(target, FLASH.name);
+    expect(sent("set_model")).toEqual([
+      { kind: "set_model", chat: chat.id, model: FLASH.id },
+    ]);
+    expect(sent("send")).toEqual([]);
+    expect(sent("set_settings")).toEqual([]);
+  });
+
+  it("keeps a draft's pick until the person chooses Free for an opening task", async () => {
+    views.settings = settings(GLM.id);
+    const opening: HomeView["new_chat"] = {
+      kind: "opening",
+      greeting: "Hello",
+      paragraphs: ["Hi"],
+      tasks: ["Plan a trip"],
+      connect: null,
+    };
+    views.homes = [{ ...cloud, new_chat: opening }];
+    const { target, click } = render(ChatPage, {});
+    await pick(target, GLM.name);
+    free();
+    flushSync();
+    expect(picker(target).textContent).toContain(GLM.name);
+    await pick(target, FLASH.name);
+    click("Plan a trip");
+    expect(sent("send_from_opening")).toMatchObject([
+      { text: "Plan a trip", model: FLASH.id, opening: { home: cloud.id } },
+    ]);
+    expect(sent("set_settings")).toEqual([]);
+  });
+
+  it("does not pick the displayed Free model automatically", () => {
+    free();
+    const { fill, submit } = render(ChatPage, {});
+    fill(".composer textarea", "Hi");
+    submit();
+    expect(sent("send")).toMatchObject([{ model: null }]);
+    expect(sent("set_settings")).toEqual([]);
+  });
+
   it("for a new chat, is the settings' too, the rest as is", async () => {
     views.settings = settings(null);
     const { target } = render(ChatPage, {});

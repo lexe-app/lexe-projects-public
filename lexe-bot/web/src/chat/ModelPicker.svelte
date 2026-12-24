@@ -1,12 +1,13 @@
 <script lang="ts">
 import type {
+  CreditsView,
   HomeView,
   ModelView,
   PrivacyLevelView,
 } from "../../wasm/lexe_bot_wasm.js";
 import ModelPricesDialog from "../credits/ModelPricesDialog.svelte";
 import { relativePrice } from "../lib/format";
-import { choices, hasPrices } from "../lib/models";
+import { choices, hasPrices, onFree } from "../lib/models";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import LevelLock from "./LevelLock.svelte";
@@ -18,11 +19,11 @@ import { turnLevel } from "./level";
  * model's, or "With a plan" for one the free tier doesn't run, which can't be
  * picked, and where they have prices, "How model prices work", which opens a
  * dialog of them. With `lastUsed`, "Last used" is a choice too, above the
- * models. On the free tier, whose homes run its one model, a pick changes
- * nothing, so the picks kept for a plan stay.
+ * models. On Free, only the composer can pick the available model.
  */
 let {
   models,
+  credits,
   value,
   label,
   field = false,
@@ -32,6 +33,7 @@ let {
   onpick,
 }: {
   models: ModelView[];
+  credits?: CreditsView | null;
   /** The picked model's id. */
   value: string | null;
   label: string;
@@ -58,13 +60,21 @@ const picked = $derived(
     ? "Last used"
     : (models.find((m) => m.id === value)?.name ?? "Default model"),
 );
-/** On the free tier, which fixes the model. */
-const fixed = $derived(models.some((m) => m.with_plan));
+const free = $derived(onFree(models, credits));
+/** A draft can still name a plan model. Only offer a clear Free choice. */
+const available = $derived.by(() => {
+  if (!free || lastUsed) return null;
+  const allowed = models.filter((m) => m.with_plan === null);
+  return allowed.length === 1 && allowed[0].level === "tee" ? allowed[0] : null;
+});
 /** Each model listed, with its lock, if any. */
 const rows = $derived(
-  choices(models, value).map((model) => ({
+  choices(models, value, available?.id).map((model) => ({
     model,
     level: turnLevel(model, home, chatLevel),
+    disabled:
+      model.with_plan !== null ||
+      (free && !lastUsed && model.id !== available?.id),
   })),
 );
 /** The chat's lock and every lock shown are closed, as the caption says. */
@@ -96,24 +106,30 @@ let explaining = $state(false);
       </p>
       <hr />
     {/if}
+    {#if available}
+      <p class="caption">
+        Choose {available.name} for this chat only, even if it’s already checked.
+        Your default stays the same.
+      </p>
+    {/if}
     {#if lastUsed}
       <button
         type="button"
         role="menuitemradio"
         aria-checked={lastUsed.chosen}
-        onclick={() => fixed || lastUsed?.onpick()}
+        onclick={() => free || lastUsed?.onpick()}
       >
         <Icon name="check" size={16} />
         <span class="name">Last used</span>
       </button>
     {/if}
-    {#each rows as { model, level } (model.id)}
+    {#each rows as { model, level, disabled } (model.id)}
       <button
         type="button"
         role="menuitemradio"
-        aria-checked={!lastUsed?.chosen && model.id === value}
-        disabled={model.with_plan !== null}
-        onclick={() => fixed || onpick(model.id)}
+        aria-checked={!disabled && !lastUsed?.chosen && model.id === value}
+        {disabled}
+        onclick={() => (!free || !lastUsed) && onpick(model.id)}
       >
         <Icon name="check" size={16} />
         <span class="name">{model.name}</span>

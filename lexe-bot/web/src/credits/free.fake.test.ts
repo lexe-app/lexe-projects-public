@@ -257,7 +257,7 @@ describe("the free tier on the fake", () => {
       [`Kimi K3.1 Pro ${tee} With a plan`, true],
     ]);
 
-    // A pick of it changes nothing, so the settings keep none for a plan.
+    // A pick applies to this chat alone, leaving the plan preference intact.
     expect(views.settings?.model).toBeNull();
     rows[0].click();
     flushSync();

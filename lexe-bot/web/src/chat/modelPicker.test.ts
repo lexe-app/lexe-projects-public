@@ -7,6 +7,7 @@ import type {
   ModelView,
   PrivacyLevelView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { creditsView, freeView } from "../test/credits";
 import { render } from "../test/mount.svelte";
 import ModelPicker from "./ModelPicker.svelte";
 
@@ -228,34 +229,95 @@ describe("ModelPicker", () => {
       new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
     );
     expect(document.activeElement?.textContent?.trim()).toBe(PRICES);
+    expect(page.text()).toContain("for this chat only");
     all[1].click();
+    expect(onpick).not.toHaveBeenCalled();
+    all[0].click();
+    expect(onpick).toHaveBeenCalledWith(FLASH.id);
+  });
+
+  it("focuses Free even when unpriced and the draft still names a plan model", async () => {
+    const { rows, onpick } = await opened([
+      { ...GLM, with_plan: "With a plan" },
+      QWEN,
+    ]);
+    expect(rows.map((r) => r.focused)).toEqual([false, true]);
+    (document.activeElement as HTMLButtonElement).click();
+    expect(onpick).toHaveBeenCalledWith(QWEN.id);
+  });
+
+  it("keeps the unpriced draft row when Free has a price after a lapse", async () => {
+    const plan = "With a plan";
+    const { rows, onpick } = await opened([
+      { ...GLM, price: null, relative_cost: null, with_plan: plan },
+      { ...QWEN, with_plan: plan },
+      FLASH,
+    ]);
+    expect(rows.map((r) => r.shown)).toEqual([
+      `${GLM.name} ${TEE} With a plan`,
+      `${FLASH.name} ${TEE} Cheapest`,
+    ]);
+    expect(rows.map((r) => r.focused)).toEqual([false, true]);
+    const draft = document.querySelector<HTMLButtonElement>(
+      "[role=menuitemradio]",
+    );
+    expect(draft?.disabled).toBe(true);
+    (document.activeElement as HTMLButtonElement).click();
+    expect(onpick).toHaveBeenCalledWith(FLASH.id);
+  });
+
+  it("offers no Free pick without a single eligible model", () => {
+    const onpick = vi.fn();
+    const page = render(ModelPicker, {
+      models: [FLASH, GLM],
+      credits: creditsView(null, { free: freeView("Free") }),
+      value: FLASH.id,
+      label: "Model",
+      onpick,
+    });
+    page.click(FLASH.name);
+    const rows = () => [
+      ...page.target.querySelectorAll<HTMLButtonElement>(
+        "[role=menuitemradio]",
+      ),
+    ];
+    expect(rows().map((r) => r.disabled)).toEqual([true, true]);
+    page.set({ models: [{ ...FLASH, level: "zdr" }] });
+    expect(rows().map((r) => r.disabled)).toEqual([true]);
+    rows()[0].click();
     expect(onpick).not.toHaveBeenCalled();
   });
 
-  it("changes nothing by a pick on the free tier, so a plan's stay", async () => {
-    const lastUsed = { chosen: false, onpick: vi.fn() };
-    const onpick = vi.fn();
-    const page = render(ModelPicker, {
-      models: [FLASH, { ...GLM, with_plan: "With a plan" }],
-      value: FLASH.id,
-      label: "Model for new chats",
-      lastUsed,
-      onpick,
-    });
-    // Last used, then the model the free tier runs.
-    for (const row of [0, 1]) {
-      page.click("DeepSeek V4.1 Flash 1214");
-      await vi.waitFor(() =>
-        expect(document.activeElement?.role).toBe("menuitemradio"),
-      );
-      document
-        .querySelectorAll<HTMLElement>("[role=menuitemradio]")
-        [row].click();
-      flushSync();
-    }
-    expect(lastUsed.onpick).not.toHaveBeenCalled();
-    expect(onpick).not.toHaveBeenCalled();
-  });
+  it.each([true, false])(
+    "leaves Free settings alone (single model: %s)",
+    async (single) => {
+      const lastUsed = { chosen: false, onpick: vi.fn() };
+      const onpick = vi.fn();
+      const page = render(ModelPicker, {
+        models: single
+          ? [FLASH]
+          : [FLASH, { ...GLM, with_plan: "With a plan" }],
+        credits: single ? creditsView(null, { free: freeView("Free") }) : null,
+        value: FLASH.id,
+        label: "Model for new chats",
+        lastUsed,
+        onpick,
+      });
+      // Last used, then the model the free tier runs.
+      for (const row of [0, 1]) {
+        page.click("DeepSeek V4.1 Flash 1214");
+        await vi.waitFor(() =>
+          expect(document.activeElement?.role).toBe("menuitemradio"),
+        );
+        document
+          .querySelectorAll<HTMLElement>("[role=menuitemradio]")
+          [row].click();
+        flushSync();
+      }
+      expect(lastUsed.onpick).not.toHaveBeenCalled();
+      expect(onpick).not.toHaveBeenCalled();
+    },
+  );
 
   it("locks each model as the home a pick runs on sends it", async () => {
     const direct = { level: "unchecked" } as HomeView;
