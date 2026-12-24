@@ -524,8 +524,10 @@ function wake(home: HomeView, button: HTMLElement) {
             <Icon name={homeIcon(home)} size={18} />
             <span class="home-text">
               <span class="home-name">{home.name}</span>
+              {#if asks}
+                <span class={["pill", asks.tone]}>{asks.label}</span>
+              {/if}
             </span>
-            {#if asks}<span class={["pill", asks.tone]}>{asks.label}</span>{/if}
           </a>
           {#if home.kind === "cloud"}
             <button
@@ -1026,6 +1028,18 @@ function wake(home: HomeView, button: HTMLElement) {
 
   .home-name {
     font-size: var(--fs-sm);
+  }
+
+  /* In the drawer, what the home asks for goes under its name where the two
+     don't fit on one line. */
+  .line .home-text {
+    flex-flow: row wrap;
+    gap: 2px var(--space-3);
+    align-items: center;
+  }
+
+  .line .home-name {
+    flex: 1 1 auto;
   }
 
   .home-detail {
