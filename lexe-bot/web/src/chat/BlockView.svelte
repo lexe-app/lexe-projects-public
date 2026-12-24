@@ -307,7 +307,7 @@ function goOn() {
 
   .detail {
     border-radius: var(--radius);
-    background: var(--surface-2);
+    background: var(--chat-fill);
   }
 
   .stopped {

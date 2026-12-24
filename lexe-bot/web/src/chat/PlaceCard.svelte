@@ -93,7 +93,7 @@ const count = $derived(place.rating?.count?.toLocaleString("en"));
     display: block;
     aspect-ratio: 1;
     border-bottom: 1px solid var(--border);
-    background: var(--surface-2);
+    background: var(--chat-fill);
   }
 
   img {

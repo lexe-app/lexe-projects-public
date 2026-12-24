@@ -415,7 +415,7 @@ async function showAbout(e: MouseEvent) {
     overflow: hidden;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    background: var(--surface-2);
+    background: var(--chat-fill);
   }
 
   /* Each part is ruled off from the one above it. */

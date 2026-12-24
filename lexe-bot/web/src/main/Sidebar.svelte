@@ -245,7 +245,12 @@ function wake(home: HomeView, button: HTMLElement) {
   {/if}
 {/snippet}
 
-<nav class="sidebar" aria-label="Chats and homes" bind:this={root}>
+<!-- The drawer, which has a Close, lies over a dimmed page: no glow. -->
+<nav
+  class={["sidebar", !onclose && "glow"]}
+  aria-label="Chats and homes"
+  bind:this={root}
+>
   <div class="head">
     <a class="wordmark" href="/" onclick={(e) => follow(e, "/")}>
       <Ghost />lexe.bot<DeploymentTag />
@@ -732,13 +737,15 @@ function wake(home: HomeView, button: HTMLElement) {
 
 <style>
   .sidebar {
+    --glow: var(--sidebar-glow);
+    --glow-at: 64% 36% at 100% 46%;
     display: flex;
     flex-direction: column;
     height: 100%;
     min-height: 0;
     padding: var(--space-3) var(--space-3) var(--space-2);
     overflow-y: auto;
-    background: var(--bg-sidebar);
+    background-color: var(--bg-sidebar);
     overscroll-behavior: contain;
   }
 

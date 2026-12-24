@@ -26,6 +26,16 @@
   --border: var(--lx-clear-b-100);
   --border-strong: var(--lx-clear-b-200);
   --scrim: var(--lx-clear-b-300);
+  /* The fill of a box in the chat, whose shaded centre shows through. */
+  --chat-fill: rgb(56 99 117 / 6%);
+
+  /* Quiet gradients: the page's background glowing into the sidebar, the
+   * chat's shaded centre, and the sidebar's divider, whole at its ends and
+   * fainter beside the glow. */
+  --sidebar-glow: var(--bg);
+  --chat-centre: color-mix(in srgb, var(--text-muted) 7%, transparent);
+  --divider: color-mix(in srgb, var(--border) 74%, transparent);
+  --divider-glow: color-mix(in srgb, var(--border) 53%, transparent);
 
   /* Text */
   --text: var(--lx-grey-200);
@@ -43,6 +53,7 @@
   --ok-soft: color-mix(in srgb, var(--lx-money-go-up) 14%, transparent);
   --warn-text: #8a4b00;
   --warn-soft: color-mix(in srgb, #f0a32a 16%, transparent);
+  --warn-card: color-mix(in srgb, #f0a32a 16%, var(--surface));
   --bad: var(--lx-error-text);
   --bad-soft: color-mix(in srgb, var(--lx-error-text) 9%, transparent);
   --info-soft: color-mix(
@@ -124,6 +135,12 @@
   --border: var(--lx-clear-w-100);
   --border-strong: var(--lx-clear-w-200);
   --scrim: var(--lx-clear-b-600);
+  --chat-fill: var(--surface-2);
+
+  --sidebar-glow: color-mix(in srgb, var(--bg) 60%, transparent);
+  --chat-centre: rgb(0 0 0 / 20%);
+  --divider: color-mix(in srgb, var(--border) 66%, transparent);
+  --divider-glow: color-mix(in srgb, var(--border) 56%, transparent);
 
   --text: var(--lx-grey-850);
   --text-strong: var(--lx-grey-950);
@@ -136,6 +153,7 @@
   --ok-text: #4fd6a3;
   --warn-text: #f5c26b;
   --warn-soft: color-mix(in srgb, #f0a32a 14%, transparent);
+  --warn-card: var(--warn-soft);
   --bad: #ff8e7c;
   --bad-soft: color-mix(in srgb, #ff6a52 14%, transparent);
   --info-soft: color-mix(
@@ -327,13 +345,50 @@ pre,
   vertical-align: 0.031em;
 }
 
+/* A surface with a soft glow of the colour `--glow`, of the size and place
+ * `--glow-at`. It fades along a cosine, so that no ring shows where it starts
+ * or ends. */
+.glow {
+  background-image: radial-gradient(
+    ellipse var(--glow-at),
+    var(--glow) 0%,
+    color-mix(in srgb, var(--glow) 99.4%, transparent) 5%,
+    color-mix(in srgb, var(--glow) 97.6%, transparent) 10%,
+    color-mix(in srgb, var(--glow) 94.6%, transparent) 15%,
+    color-mix(in srgb, var(--glow) 90.5%, transparent) 20%,
+    color-mix(in srgb, var(--glow) 85.4%, transparent) 25%,
+    color-mix(in srgb, var(--glow) 79.4%, transparent) 30%,
+    color-mix(in srgb, var(--glow) 72.7%, transparent) 35%,
+    color-mix(in srgb, var(--glow) 65.5%, transparent) 40%,
+    color-mix(in srgb, var(--glow) 57.8%, transparent) 45%,
+    color-mix(in srgb, var(--glow) 50%, transparent) 50%,
+    color-mix(in srgb, var(--glow) 42.2%, transparent) 55%,
+    color-mix(in srgb, var(--glow) 34.5%, transparent) 60%,
+    color-mix(in srgb, var(--glow) 27.3%, transparent) 65%,
+    color-mix(in srgb, var(--glow) 20.6%, transparent) 70%,
+    color-mix(in srgb, var(--glow) 14.6%, transparent) 75%,
+    color-mix(in srgb, var(--glow) 9.5%, transparent) 80%,
+    color-mix(in srgb, var(--glow) 5.4%, transparent) 85%,
+    color-mix(in srgb, var(--glow) 2.4%, transparent) 90%,
+    color-mix(in srgb, var(--glow) 0.6%, transparent) 95%,
+    transparent 100%
+  );
+}
+
+/* On paper it would show as rings. */
+@media print {
+  .glow {
+    background-image: none;
+  }
+}
+
 /* A message of the user's, as it was typed. */
 .bubble {
   max-width: min(85%, 36rem);
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm)
     var(--radius-xl);
-  background: var(--surface-2);
+  background: var(--chat-fill);
   color: var(--text-strong);
   line-height: var(--lh-body);
   overflow-wrap: anywhere;

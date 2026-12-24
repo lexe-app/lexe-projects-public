@@ -206,7 +206,7 @@ function alwaysAllow() {
 
   .approval.asked {
     border-color: color-mix(in srgb, var(--warn-text) 45%, transparent);
-    background: var(--warn-soft);
+    background: var(--warn-card);
   }
 
   .approval.answered {

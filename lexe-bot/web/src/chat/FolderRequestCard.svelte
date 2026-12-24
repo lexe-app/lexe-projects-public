@@ -132,7 +132,7 @@ function answer(allow: boolean) {
     align-items: center;
     padding: var(--space-2) var(--space-3);
     border-radius: var(--radius);
-    background: var(--surface-2);
+    background: var(--chat-fill);
   }
 
   .command code {

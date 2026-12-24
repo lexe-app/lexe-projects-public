@@ -229,6 +229,11 @@ onDestroy(() => {
     font-size: 0.85em;
   }
 
+  /* On a shaded page, the fill that page sets. */
+  .md :global(:not(pre) > code) {
+    background: var(--md-fill, var(--surface-2));
+  }
+
   /* On a line of its own, scrolling sideways if wider than the message: see
    * `.sideways`. Its colour is the one behind the message, `--md-bg`, or
    * else the page's, as a table's is. */
@@ -307,7 +312,7 @@ onDestroy(() => {
     overflow: hidden;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    background: var(--surface-2);
+    background: var(--md-fill, var(--surface-2));
   }
 
   .md :global(.code-bar) {

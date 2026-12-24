@@ -74,7 +74,7 @@ const alt = $derived(picture.caption ?? `Picture ${n}`);
     overflow: hidden;
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
-    background: var(--surface-2);
+    background: var(--chat-fill);
   }
 
   img {

@@ -86,7 +86,7 @@ let {
     align-items: center;
     max-width: 20rem;
     border-radius: var(--radius);
-    background: var(--surface-2);
+    background: var(--chat-fill);
     color: var(--text-2);
     font-size: var(--fs-sm);
   }

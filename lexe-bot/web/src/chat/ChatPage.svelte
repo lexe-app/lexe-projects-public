@@ -519,7 +519,7 @@ $effect.pre(() => {
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
 <div
-  class="chat-page"
+  class="chat-page glow"
   ondragenter={(e) => draggingFiles(e) && dragDepth++}
   ondragleave={() => dragDepth && dragDepth--}
   {ondragover}
@@ -931,11 +931,19 @@ $effect.pre(() => {
 
 <style>
   .chat-page {
+    --glow: var(--chat-centre);
+    --glow-at: 75% 75% at 50% 46%;
+    --md-fill: var(--chat-fill);
     position: relative;
     display: flex;
     flex-direction: column;
     height: 100%;
     min-width: 0;
+  }
+
+  /* A table on the light theme's shaded centre stays white. */
+  :global(:root[data-theme="light"]) .chat-page :global(.table-scroll) {
+    background-color: var(--surface);
   }
 
   /* Over the page while files are dragged over it. */
@@ -1014,7 +1022,7 @@ $effect.pre(() => {
     padding: 0 var(--space-2);
     height: 1.5rem;
     border-radius: var(--radius-pill);
-    background: var(--surface-2);
+    background: var(--chat-fill);
     color: var(--text-muted);
     font-size: var(--fs-xs);
     font-weight: var(--fw-label);
