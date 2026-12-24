@@ -335,37 +335,43 @@ impl Agent for AgentHarness {
 const RUN_COMPACT_AT: u64 = 32_000;
 
 /// How the harness uses each model the provider serves: one `lexebot` knows
-/// by its window, and any other as if its window were 32k tokens. Those of
-/// `seeing` see images. With `bots` on, a turn nobody attends compacts at
-/// `RUN_COMPACT_AT` if that is sooner.
+/// by its window, which sets how long its responses may be, and any other as
+/// if its window were 32k tokens. Those of `seeing` see images. With `bots` on,
+/// a turn nobody attends compacts at `RUN_COMPACT_AT` if that is sooner.
 pub fn models(served: &[ModelId], seeing: &[ModelId], bots: bool) -> Models {
-    /// Tinfoil's chat models, whose windows are 128k tokens or more.
-    const KNOWN: [&str; 7] = [
+    /// Tinfoil's chat models with a 1M-token window. A response's limit
+    /// counts its reasoning, which runs long on these, so theirs is higher.
+    const LARGE: [&str; 4] = [
         "deepseek-v4-1-flash",
         "deepseek-v4-1-flash-1214",
-        "gemma4-31b",
         "glm-5-3",
-        "gpt-oss-120b",
         "kimi-k3-1-pro",
-        "llama3-3-70b",
     ];
+    /// Its chat models with windows of 128k to 256k tokens. A context at
+    /// `compact_at` and a response at the higher limit would pass 128k.
+    const MEDIUM: [&str; 3] = ["gemma4-31b", "gpt-oss-120b", "llama3-3-70b"];
     let other = ModelConfig {
         max_tokens: 4_096,
         compact_at: Some(24_000),
         compact_run_at: bots.then_some(RUN_COMPACT_AT),
         sees_images: false,
     };
-    let known = ModelConfig {
+    let medium = ModelConfig {
         max_tokens: 16_384,
         compact_at: Some(96_000),
         ..other
     };
+    let large = ModelConfig {
+        max_tokens: 32_768,
+        ..medium
+    };
     let by_id = served
         .iter()
         .map(|model| {
-            let config = match KNOWN.contains(&model.0.as_str()) {
-                true => known,
-                false => other,
+            let config = match model.0.as_str() {
+                id if LARGE.contains(&id) => large,
+                id if MEDIUM.contains(&id) => medium,
+                _ => other,
             };
             let sees_images = seeing.contains(model);
             (
@@ -1181,6 +1187,29 @@ pub(crate) mod test {
         assert!(first.starts_with(b"a.txt\x001:"));
         let rest = &whole[first.len()..];
         assert_eq!(rest, b"\nb.txt\x002:short\nc.t");
+    }
+
+    /// Each model `lexebot` knows has the limit of its window's size, and
+    /// all compact at the same size. Any other's are smaller.
+    #[test]
+    fn a_models_window_sets_its_limits() {
+        let limits = [
+            ("deepseek-v4-1-flash", 32_768, 96_000),
+            ("deepseek-v4-1-flash-1214", 32_768, 96_000),
+            ("glm-5-3", 32_768, 96_000),
+            ("kimi-k3-1-pro", 32_768, 96_000),
+            ("gemma4-31b", 16_384, 96_000),
+            ("gpt-oss-120b", 16_384, 96_000),
+            ("llama3-3-70b", 16_384, 96_000),
+            ("tiny", 4_096, 24_000),
+        ];
+        let served = limits.map(|(id, ..)| ModelId::from(id));
+        let models = models(&served, &[], false);
+        for (id, max_tokens, compact_at) in limits {
+            let config = models.get(&ModelId::from(id));
+            assert_eq!(config.max_tokens, max_tokens, "{id}");
+            assert_eq!(config.compact_at, Some(compact_at), "{id}");
+        }
     }
 
     /// With bots on, a run on a model of a large window compacts at

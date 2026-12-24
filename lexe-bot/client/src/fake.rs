@@ -8828,9 +8828,9 @@ mod script {
     /// The keyword of a test's texts, as `render-cost:math-inline`.
     pub(super) const RENDER_COST: &str = "render-cost:";
 
-    /// A test's text `name`, sized to a reply's ceiling (16,384 tokens, at
-    /// about 4 bytes each), to measure what drawing it costs. It ends with
-    /// a paragraph that counts its units and bytes.
+    /// A test's text `name`, sized to a long reply (16,384 tokens, at about
+    /// 4 bytes each), to measure what drawing it costs. It ends with a
+    /// paragraph that counts its units and bytes.
     pub(super) fn render_cost(name: &str) -> Option<String> {
         const SIZE: usize = 64 * 1024;
         // Room for the last paragraph.
