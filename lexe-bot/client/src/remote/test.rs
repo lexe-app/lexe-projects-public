@@ -4,7 +4,7 @@
 
 use std::{
     cell::Cell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -481,6 +481,11 @@ struct Servers {
     /// and counts those answered.
     hold_homes: bool,
     homes_reads: u32,
+    /// The tasks that read the account, and how many reads came from one
+    /// that had read it before. The homes' poll reads from one task, and a
+    /// read of the credit alone, which acts on no homes, from a new one.
+    account_readers: HashSet<tokio::task::Id>,
+    repeated_reads: u32,
     /// Holds the answers to reads of the account, made as each came, until
     /// cleared, as a network that delivers one late does.
     hold_homes_answers: bool,
@@ -4170,6 +4175,12 @@ impl Platform for TestPlatform {
                 servers.unlanded_kdf = Some(change.kdf);
                 return Err(PlatformError::Network("Lost".to_owned()));
             }
+            if homes_read
+                && let Some(reader) = tokio::task::try_id()
+                && !servers.account_readers.insert(reader)
+            {
+                servers.repeated_reads += 1;
+            }
             let response = servers
                 .refusal(url)
                 .unwrap_or_else(|| servers.handle(&request, now));
@@ -6903,9 +6914,15 @@ async fn a_deletion_stops_waiting_for_the_log() {
 #[tokio::test(start_paused = true)]
 async fn a_late_listing_deletes_a_home_once() {
     let (client, platform, _watch, laptop) = laptop_shown().await;
-    let reads = platform.servers().homes_reads;
-    platform.servers().hold_homes_answers = true;
-    servers_hold(&platform, "a read", |s| s.homes_reads > reads).await;
+    // A read of the credit alone lists the homes too, but the client acts
+    // on none of them, so the listing held is one of the homes' poll.
+    servers_hold(&platform, "a poll", |s| s.repeated_reads > 0).await;
+    let polls = {
+        let mut servers = platform.servers();
+        servers.hold_homes_answers = true;
+        servers.repeated_reads
+    };
+    servers_hold(&platform, "a held poll", |s| s.repeated_reads > polls).await;
     client.dispatch(delete_laptop(laptop));
     servers_hold(&platform, "the deletion", |s| !s.deleted_homes.is_empty())
         .await;
