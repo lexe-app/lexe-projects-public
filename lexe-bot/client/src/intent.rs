@@ -596,6 +596,20 @@ pub enum Intent {
         home: String,
         path: String,
     },
+    /// Saves `text` as the whole of the file that `home`'s `files.file`
+    /// shows, at its `path`, if the file is still at `base`, the `version`
+    /// that the edit began from; its `save` shows how it goes. It is the
+    /// user's act, so a cloud home asleep wakes for it, though one without a
+    /// computer is made none. The core keeps the file's line ends and
+    /// byte-order mark, which `text` may lack. A text over 1 MiB isn't sent.
+    /// Refused while a save of the file is under way, and while the file
+    /// loads. If it fails once the file is closed, an error says so.
+    SaveFile {
+        home: String,
+        path: String,
+        text: String,
+        base: String,
+    },
     /// Closes the file that `home`'s `files.file` shows.
     CloseFile {
         home: String,

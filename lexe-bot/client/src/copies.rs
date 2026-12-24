@@ -422,16 +422,28 @@ impl AccountState {
     /// within [`WATCH_EVERY`], after which [`Self::watch_again`] does. The
     /// file that shows is then current until the home says otherwise.
     pub fn watch_files(&mut self, home: HomeId) {
+        self.tell_watch(home, false);
+    }
+
+    /// Tells `home` which files to watch as [`Self::watch_files`] does, but
+    /// though it was told lately.
+    pub fn watch_files_at_once(&mut self, home: HomeId) {
+        self.tell_watch(home, true);
+    }
+
+    fn tell_watch(&mut self, home: HomeId, at_once: bool) {
         let files = self.files_to_watch(home);
         let Some(watch) = self.copies.watches.get_mut(&home) else {
             return;
         };
-        if watch.told != files && !watch.told_lately {
+        if watch.told != files && (at_once || !watch.told_lately) {
             watch.told = files.clone();
-            watch.told_lately = true;
             let message = ToHome::WatchFiles { files };
             self.effects.push(Effect::Session { home, message });
-            self.effects.push(Effect::WatchAgain(home));
+            if !watch.told_lately {
+                watch.told_lately = true;
+                self.effects.push(Effect::WatchAgain(home));
+            }
         }
         if let Some(file) = self.files.shown(home) {
             file.watched(&watch.told);
@@ -447,7 +459,8 @@ impl AccountState {
     }
 
     /// The files for `home` to watch: the one that shows, then those copied,
-    /// the last opened first.
+    /// the last opened first. One being saved is left out, as the home would
+    /// report the save.
     fn files_to_watch(&mut self, home: HomeId) -> Vec<WatchedFile> {
         let shown = self.files.shown(home);
         let shown = shown.and_then(|file| file.to_watch());
@@ -469,7 +482,10 @@ impl AccountState {
             len += file.path.len();
             len <= MAX_WATCHED_LEN
         };
-        let files = shown.into_iter().chain(copied).take_while(fits);
+        let files = shown.into_iter().chain(copied);
+        let files =
+            files.filter(|file| !self.files.is_saving(home, &file.path));
+        let files = files.take_while(fits);
         files.take(MAX_WATCHED_FILES).collect()
     }
 

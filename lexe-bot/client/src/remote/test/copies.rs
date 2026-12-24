@@ -19,6 +19,8 @@ use crate::{
     },
 };
 
+mod saves;
+
 /// A device whose cloud home serves `disk`, and watches its files.
 struct Setup {
     client: Client,

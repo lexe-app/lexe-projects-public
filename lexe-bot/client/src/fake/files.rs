@@ -80,6 +80,16 @@ struct Upload {
     data: Vec<u8>,
 }
 
+/// A piece of an upload, as [`ToHome::WriteFile`] carries it.
+struct Piece {
+    upload: UploadId,
+    offset: u64,
+    data: Vec<u8>,
+    last: bool,
+    replace: bool,
+    base: Option<FileHash>,
+}
+
 /// What this device keeps of the homes' files, as a platform does, though not
 /// sealed.
 #[derive(Default)]
@@ -681,19 +691,26 @@ impl Tree {
                 data,
                 last,
                 replace,
-                // TODO(ai): Remove once the client saves files.
-                base: _,
+                base,
             } => ToClient::FileWritten {
                 request,
                 outcome: {
-                    let written =
-                        self.write(&path, upload, offset, data, last, replace);
-                    if written.is_err() {
+                    let piece = Piece {
+                        upload,
+                        offset,
+                        data,
+                        last,
+                        replace,
+                        base,
+                    };
+                    let written = self.write(&path, piece);
+                    let written = written.unwrap_or_else(|why| {
+                        FileWrittenOutcome::Failed { why }
+                    });
+                    if !matches!(written, FileWrittenOutcome::Written { .. }) {
                         self.uploads.remove(&upload);
                     }
-                    written.unwrap_or_else(|why| FileWrittenOutcome::Failed {
-                        why,
-                    })
+                    written
                 },
             },
             ToHome::MakeFolder { request, path } => ToClient::FileChanged {
@@ -928,20 +945,31 @@ impl Tree {
         Ok(FileRangeOutcome::Read { offset, size, data })
     }
 
-    /// Takes a piece of upload `upload`, as [`ToHome::WriteFile`] says.
+    /// Takes `piece` of the upload of the file at `path`, as
+    /// [`ToHome::WriteFile`] says.
     fn write(
         &mut self,
         path: &str,
-        upload: UploadId,
-        offset: u64,
-        data: Vec<u8>,
-        last: bool,
-        replace: bool,
+        piece: Piece,
     ) -> Result<FileWrittenOutcome, String> {
+        let Piece {
+            upload,
+            offset,
+            data,
+            last,
+            replace,
+            base,
+        } = piece;
         self.check_shared(path, false)?;
         let path = resolve(path);
-        if offset == 0 {
+        if base.is_some() && !self.is_folder(parent(&path)) {
+            return Ok(file_changed());
+        }
+        // The check of the base, at the last piece, is a save's own.
+        if offset == 0 && base.is_none() {
             self.check_new(&path, replace)?;
+        }
+        if offset == 0 {
             self.uploads.insert(
                 upload,
                 Upload {
@@ -959,11 +987,32 @@ impl Tree {
         taken.data.extend(data);
         let taken = taken.data.len() as u64;
         if last {
-            self.check_new(&path, replace)?;
+            match base {
+                Some(base) if !self.is_base(&path, base)? =>
+                    return Ok(file_changed()),
+                Some(_) => (),
+                None => self.check_new(&path, replace)?,
+            }
             let upload = self.uploads.remove(&upload).expect("Just found");
             self.entries.insert(path, Content::File(upload.data.into()));
         }
         Ok(FileWrittenOutcome::Written { taken })
+    }
+
+    /// Whether the file at `path` is still `base`; fails if no read gives it
+    /// whole.
+    fn is_base(&self, path: &str, base: FileHash) -> Result<bool, String> {
+        if matches!(self.entries.get(path), Some(Content::Link)) {
+            return Err(LINK.to_owned());
+        }
+        if !self.entries.contains_key(path) {
+            return Ok(false);
+        }
+        if self.size(path)? > MAX_FILE_LEN {
+            return Err("This file is too large to save here.".to_owned());
+        }
+        let data = self.bytes(path);
+        Ok(data.is_some_and(|data| FileHash::of(&data) == base))
     }
 
     /// Makes a folder at `path`.
@@ -1233,6 +1282,9 @@ const SHARE: &str = "A shared folder can't be renamed or removed from here.";
 const READ_ONLY: &str = "This computer shares this folder to read only, so \
                          nothing in the folder can be changed from here.";
 
+/// Why a save to a link fails.
+const LINK: &str = "This is a link to another file, so it can't be saved here.";
+
 /// Why an id that names nothing in the Trash fails.
 const NOT_IN_TRASH: &str = "This file or folder isn't in the Trash.";
 
@@ -1272,6 +1324,12 @@ fn changed(result: Result<(), String>) -> FileChangedOutcome {
         Ok(()) => FileChangedOutcome::Done,
         Err(why) => FileChangedOutcome::Failed { why },
     }
+}
+
+/// A save's file isn't its base.
+fn file_changed() -> FileWrittenOutcome {
+    let why = "This file changed since you opened it.".to_owned();
+    FileWrittenOutcome::Changed { why }
 }
 
 /// The folder that holds `path`: `""` for the agent's working directory.

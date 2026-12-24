@@ -8,8 +8,8 @@ use super::*;
 use crate::{
     copies::FileCache,
     files::{
-        FileKind, FileState, FileView, FolderState, HomeFilesView, Newer,
-        TrashEntryView, TrashState,
+        FileKind, FileSaveState, FileState, FileView, FolderState,
+        HomeFilesView, Newer, TrashEntryView, TrashState,
     },
     markdown::MdBlock,
 };
@@ -301,6 +301,18 @@ async fn a_machine_home_shows_its_shares() {
         .await;
     let file = files(&ui.mirror, "Work laptop").file.clone().unwrap();
     assert!(matches!(file.state, FileState::Text { .. }));
+    // Known from the listing of "acme", in the same shared folder.
+    assert!(!file.editable);
+
+    let path = "~/lexebot/todo.md".to_owned();
+    client.dispatch(Intent::ReadFile {
+        home: home.clone(),
+        path,
+    });
+    ui.until("the list", read("Work laptop", "~/lexebot/todo.md"))
+        .await;
+    let file = files(&ui.mirror, "Work laptop").file.clone().unwrap();
+    assert!(file.editable);
 
     let path = |path: &str| path.to_owned();
     let made = client.make_folder(home.clone(), path("~/lexebot/drafts"));
@@ -666,4 +678,165 @@ async fn says_that_an_open_file_changed() {
     read_file("data.csv");
     ui.until("the data", read("Cloud", "data.csv")).await;
     ui.until("gone", newer(Some(Newer::Gone))).await;
+}
+
+/// The text and version of `name`'s file, and how its save goes.
+fn edited(
+    mirror: &Mirror,
+    name: &str,
+) -> (String, String, Option<FileSaveState>) {
+    match files(mirror, name).file.clone() {
+        Some(FileView {
+            state: FileState::Text { text, .. },
+            version: Some(version),
+            save,
+            ..
+        }) => (text, version, save),
+        file => panic!("Not text: {file:?}"),
+    }
+}
+
+/// A file saved shows what was saved, and never as changed by another, on
+/// either home, with copies kept and without. A later read finds it.
+#[tokio::test(start_paused = true)]
+async fn a_save_lands() {
+    for (scenario, name, path, cache) in [
+        (
+            Scenario::ConnectionsNone,
+            "Cloud",
+            "notes/summary.md",
+            FileCache::Mb100,
+        ),
+        (
+            Scenario::ConnectionsNone,
+            "Cloud",
+            "notes/summary.md",
+            FileCache::Off,
+        ),
+        (
+            Scenario::SandboxInForce,
+            "Work laptop",
+            "~/lexebot/todo.md",
+            FileCache::Mb100,
+        ),
+    ] {
+        let client = client(scenario);
+        let mut ui = Ui::new(&client);
+        ui.until("online", online(name)).await;
+        ui.until("taking calls", |m| files(m, name).changes_files)
+            .await;
+        client.dispatch(Intent::SetFileCache { size: cache });
+        let home = home_id(&ui.mirror, name);
+        let read_file = || {
+            let (home, path) = (home.clone(), path.to_owned());
+            client.dispatch(Intent::ReadFile { home, path });
+        };
+        read_file();
+        ui.until("the file", read(name, path)).await;
+        let (_, base, _) = edited(&ui.mirror, name);
+
+        let text = "# Saved\n".to_owned();
+        client.dispatch(Intent::SaveFile {
+            home: home.clone(),
+            path: path.to_owned(),
+            text: text.clone(),
+            base: base.clone(),
+        });
+        ui.until("saved", |m| {
+            let (shown, version, save) = edited(m, name);
+            shown == text && version != base && save.is_none()
+        })
+        .await;
+        // The home says what changed of the files it watches right after
+        // each answer, so before the next.
+        let (folder, _) = path.rsplit_once('/').unwrap();
+        for path in [folder, "", folder] {
+            let (home, asked) = (home.clone(), path.to_owned());
+            client.dispatch(Intent::ListFiles { home, path: asked });
+            ui.until("a folder", listed(name, path)).await;
+        }
+        let newer = files(&ui.mirror, name).file.as_ref().unwrap().newer;
+        assert_eq!(newer, None, "{name} {cache:?}");
+
+        client.dispatch(Intent::CloseFile { home: home.clone() });
+        ui.until("closed", |m| files(m, name).file.is_none()).await;
+        read_file();
+        ui.until("read again", read(name, path)).await;
+        assert_eq!(edited(&ui.mirror, name).0, text);
+    }
+}
+
+/// A file that changed since it was opened refuses a save, and its text
+/// stays; read again, it takes the save.
+#[tokio::test(start_paused = true)]
+async fn a_changed_file_refuses_a_save() {
+    let client = client(Scenario::FilesChange);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let path = "notes/summary.md";
+    let read_file = || {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ReadFile { home, path });
+    };
+    let save = |base: String| {
+        client.dispatch(Intent::SaveFile {
+            home: home.clone(),
+            path: path.to_owned(),
+            text: "Mine\n".to_owned(),
+            base,
+        });
+    };
+    let newer = |m: &Mirror| {
+        let file = files(m, "Cloud").file.as_ref();
+        file.is_some_and(|file| file.newer.is_some())
+    };
+
+    read_file();
+    ui.until("the summary", read("Cloud", path)).await;
+    let (before, base, _) = edited(&ui.mirror, "Cloud");
+    ui.until("changed", newer).await;
+    save(base.clone());
+    ui.until("refused", |m| {
+        edited(m, "Cloud").2 == Some(FileSaveState::Changed)
+    })
+    .await;
+    let (text, version, _) = edited(&ui.mirror, "Cloud");
+    assert_eq!((text, version), (before, base.clone()));
+
+    read_file();
+    ui.until("the change", |m| read("Cloud", path)(m) && !newer(m))
+        .await;
+    let (text, version, save_shown) = edited(&ui.mirror, "Cloud");
+    assert!(text.ends_with("Added after you opened this file.\n"));
+    assert_eq!(save_shown, None);
+    assert_ne!(version, base);
+    save(version);
+    ui.until("saved", |m| edited(m, "Cloud").0 == "Mine\n")
+        .await;
+}
+
+/// A home with an update to restart into doesn't check a save's base, so its
+/// files can't be edited, though they change otherwise.
+#[tokio::test(start_paused = true)]
+async fn an_older_home_has_no_editable_files() {
+    let client = client(Scenario::UpdateReady);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Work laptop")).await;
+    ui.until("taking calls", |m| files(m, "Work laptop").changes_files)
+        .await;
+    let home = home_id(&ui.mirror, "Work laptop");
+    let path = "~/lexebot".to_owned();
+    client.dispatch(Intent::ListFiles {
+        home: home.clone(),
+        path,
+    });
+    ui.until("its own", listed("Work laptop", "~/lexebot"))
+        .await;
+    let path = "~/lexebot/todo.md".to_owned();
+    client.dispatch(Intent::ReadFile { home, path });
+    ui.until("the list", read("Work laptop", "~/lexebot/todo.md"))
+        .await;
+    let file = files(&ui.mirror, "Work laptop").file.as_ref().unwrap();
+    assert!(file.version.is_some() && !file.editable);
 }

@@ -294,7 +294,7 @@ pub(crate) struct AccountState {
     pub home_states: BTreeMap<HomeId, HomeState>,
     /// The homes whose session opened and said nothing yet, each with how
     /// it showed before, as it shows until then.
-    unheard: BTreeMap<HomeId, Option<HomeState>>,
+    pub unheard: BTreeMap<HomeId, Option<HomeState>>,
     /// Why each home whose session is open halted, as its status says. The
     /// device knows nothing of a halt while the session is closed.
     halts: BTreeMap<HomeId, String>,
@@ -1482,14 +1482,13 @@ impl AccountState {
                 halted,
                 disk,
                 changes_files,
-                // TODO(ai): Remove once the client saves files.
-                checks_writes: _,
+                checks_writes,
                 watches_files,
                 has_trash,
                 sets_secret_uses,
                 stops_through: _,
                 sets_effort,
-                no_computer: _,
+                no_computer,
                 enclaves,
             } => {
                 // The session keeps a cloud home's report, which Settings
@@ -1500,6 +1499,8 @@ impl AccountState {
                     None => self.model_checks.remove(&home),
                 };
                 self.files_status(home, changes_files, has_trash);
+                let checks_writes = changes_files && checks_writes;
+                self.saves_status(home, checks_writes, no_computer);
                 self.watch_status(home, watches_files);
                 self.secrets_status(home, sets_secret_uses);
                 match sets_effort {
@@ -1672,7 +1673,7 @@ impl AccountState {
             ToClient::FileRange { request, outcome } =>
                 self.file_range_read(home, request, outcome, now),
             ToClient::FileWritten { request, outcome } =>
-                self.file_written(home, request, outcome),
+                self.file_written(home, request, outcome, now),
             ToClient::FileChanged { request, outcome } =>
                 self.file_changed(home, request, outcome),
             ToClient::FileTrashed { request, outcome } =>
@@ -1928,20 +1929,29 @@ impl AccountState {
 
     /// Stores how `home` shows. A start over asked of it rides the session,
     /// wake or connection under way, so a home that shows none coming, as
-    /// asleep, offline or failed, starts over no more.
+    /// asleep, offline or failed, starts over no more. The saves that wait
+    /// for such a home wake it, or fail.
     pub fn set_home_state(&mut self, home: HomeId, state: HomeState) {
         self.unheard.remove(&home);
-        let coming = matches!(
-            state,
-            HomeState::Waking { .. }
-                | HomeState::Connecting
-                | HomeState::Unreachable { .. }
-                | HomeState::Online { .. }
-        );
-        if !coming {
+        self.home_states.insert(home, state);
+        if !self.is_coming(&home) {
             self.starting_over.remove(&home);
         }
-        self.home_states.insert(home, state);
+        self.saves_wait(home);
+    }
+
+    /// Whether `home`'s session is open, or is to open with nothing more
+    /// asked of the home.
+    pub fn is_coming(&self, home: &HomeId) -> bool {
+        matches!(
+            self.home_states.get(home),
+            Some(
+                HomeState::Waking { .. }
+                    | HomeState::Connecting
+                    | HomeState::Unreachable { .. }
+                    | HomeState::Online { .. }
+            )
+        )
     }
 
     /// A record of this device's, signed by it and sealed with `keys`, for
@@ -5745,14 +5755,17 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use lexe_bot_core::session::FileOutcome;
     use lexe_crypto::ed25519;
 
     use super::*;
     use crate::{
         blocks::test::{Log, asks, chat, home, keys, other_device, started},
+        files::FileSaveState,
         verification::router_report,
         view::{
             ConnectableProvider, ConnectableView, ConnectionProvider, Grant,
+            PairingState, WakeStep,
         },
     };
 
@@ -8363,6 +8376,110 @@ mod test {
         let [cloud, machine] = homes.map(|(byte, _)| home(byte));
         state.selected = Some(machine);
         (state, cloud, machine)
+    }
+
+    /// A cloud home whose session just ended, and which last said that it
+    /// checks a save's base, with the file "a.md" shown, which reads "one".
+    fn with_open_file() -> (AccountState, HomeId) {
+        let (mut state, cloud, _) = with_homes();
+        state.session_opened(cloud);
+        state.saves_status(cloud, true, false);
+        state.read_file(cloud, "a.md".to_owned(), 0);
+        let request = state.effects.iter().find_map(|e| match e {
+            Effect::Session {
+                message: ToHome::ReadFile { request, .. },
+                ..
+            } => Some(*request),
+            _ => None,
+        });
+        let read = FileOutcome::Read {
+            path: "a.md".to_owned(),
+            size: 3,
+            data: b"one".to_vec(),
+        };
+        state.file_read(cloud, request.unwrap(), read, 0);
+        state.session_ended(cloud, 0);
+        state.set_home_state(cloud, HomeState::Connecting);
+        state.effects.clear();
+        (state, cloud)
+    }
+
+    /// Saves "two" in [`with_open_file`]'s file.
+    fn save_two(state: &mut AccountState, cloud: HomeId) {
+        let file = state.home_files_view(cloud).file.unwrap();
+        let base = file.version.unwrap();
+        state
+            .save_file(cloud, "a.md", "two".to_owned(), &base)
+            .unwrap();
+    }
+
+    /// How the save of [`with_open_file`]'s file goes.
+    fn save_shown(state: &AccountState, cloud: HomeId) -> FileSaveState {
+        state.home_files_view(cloud).file.unwrap().save.unwrap()
+    }
+
+    /// A save asked as the cloud home's session broke wakes the home once
+    /// it shows asleep, making it no computer, and fails if the home falls
+    /// asleep again, or if its wake fails, in that failure's words.
+    #[test]
+    fn a_save_wakes_its_home_once() {
+        // Whether each wake asked for would make a computer.
+        let wakes = |state: &mut AccountState| {
+            let effects = std::mem::take(&mut state.effects);
+            let wakes = effects.into_iter().filter_map(|e| match e {
+                Effect::Ready { make, .. } => Some(make),
+                _ => None,
+            });
+            wakes.collect::<Vec<_>>()
+        };
+        let error = ErrorView::new(ErrorKind::Other, "No room");
+        let slept = "This computer went to sleep before the file was saved. \
+                     Try again.";
+        for (ends, why) in [
+            (HomeState::Asleep, slept),
+            (HomeState::Failed { error }, "No room"),
+        ] {
+            let (mut state, cloud) = with_open_file();
+            save_two(&mut state, cloud);
+            state.effects.clear();
+            state.set_home_state(cloud, HomeState::Asleep);
+            assert_eq!(wakes(&mut state), [false]);
+            let step = WakeStep::Placing;
+            state.set_home_state(cloud, HomeState::Waking { step });
+            let waking = FileSaveState::Saving { waking: true };
+            assert_eq!(save_shown(&state, cloud), waking);
+
+            state.set_home_state(cloud, ends);
+            assert!(wakes(&mut state).is_empty());
+            let why = why.to_owned();
+            let failed = FileSaveState::Failed { why };
+            assert_eq!(save_shown(&state, cloud), failed);
+        }
+    }
+
+    /// A save fails at once on a home that can't come until its user acts:
+    /// out of credit, or unpaired. It wakes nothing, reads no credit, and
+    /// sends nothing.
+    #[test]
+    fn a_save_to_a_home_that_cant_come_asks_nothing() {
+        let pairing = PairingState::NeedsCode { error: None };
+        for (shown, refused) in [
+            (HomeState::Asleep, Some(RefusedWake::Unread)),
+            (HomeState::Unpaired { pairing }, None),
+        ] {
+            let (mut state, cloud) = with_open_file();
+            state.refused_wake = refused;
+            state.set_home_state(cloud, shown);
+            let error = match refused {
+                Some(_) => state.no_credit(),
+                None => ErrorView::unpaired("Home"),
+            };
+            save_two(&mut state, cloud);
+            assert!(state.effects.is_empty());
+            let why = error.message;
+            let failed = FileSaveState::Failed { why };
+            assert_eq!(save_shown(&state, cloud), failed);
+        }
     }
 
     /// A device that read none of the log has nothing to give, whatever

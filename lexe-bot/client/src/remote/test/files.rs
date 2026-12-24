@@ -4,11 +4,14 @@
 
 use std::collections::BTreeSet;
 
-use lexe_bot_core::session::{
-    FileAfter, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
-    FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome, FilesOutcome,
-    MAX_FILE_CHUNK_LEN, MAX_FILE_ENTRIES, MAX_FILE_LEN, TrashEntry,
-    TrashListedOutcome, TrashRestoredOutcome,
+use lexe_bot_core::{
+    ids::FileHash,
+    session::{
+        FileAfter, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
+        FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome, FilesOutcome,
+        MAX_FILE_CHUNK_LEN, MAX_FILE_ENTRIES, MAX_FILE_LEN, TrashEntry,
+        TrashListedOutcome, TrashRestoredOutcome,
+    },
 };
 
 use super::*;
@@ -499,9 +502,18 @@ pub(super) struct Disk {
     /// The uploads under way, and the bytes each took.
     uploads: BTreeMap<String, Vec<u8>>,
     /// Fails a piece that would take an upload past this many bytes.
-    room: Option<u64>,
+    pub room: Option<u64>,
+    /// What it answers each read of a file whole, in place of the file.
+    pub reads_as: Option<FileOutcome>,
     /// Answers nothing.
-    silent: bool,
+    pub silent: bool,
+    /// Falls silent as a file is written, which it doesn't answer.
+    pub silent_once_written: bool,
+    /// Its home is too old to check a save's base, as its status says.
+    pub unchecked: bool,
+    /// Its home runs without its computer, so without files, as its status
+    /// says.
+    pub no_computer: bool,
     /// What is in its Trash, each file's entry with its bytes, oldest
     /// first.
     trash: Vec<(TrashEntry, Vec<u8>)>,
@@ -563,6 +575,8 @@ impl Disk {
                 let (data, limit) = (self.files.get(&path), MAX_FILE_LEN);
                 let size = data.map_or(0, |data| data.len() as u64);
                 let outcome = match data.cloned() {
+                    _ if self.reads_as.is_some() =>
+                        self.reads_as.clone().unwrap(),
                     Some(_) if size > limit =>
                         FileOutcome::TooLarge { size, limit },
                     Some(data) => FileOutcome::Read { path, size, data },
@@ -602,11 +616,19 @@ impl Disk {
                 data,
                 last,
                 replace,
-                base: _,
+                base,
             } => {
                 let upload = upload.to_string();
+                let replace = replace || base.is_some();
                 let written = self.write(&path, &upload, offset, data, replace);
+                let found = self.files.get(&path);
+                let found = found.map(|data| FileHash::of(data));
                 let outcome = match written {
+                    Ok(_) if last && base.is_some() && found != base => {
+                        self.uploads.remove(&upload);
+                        let why = failed("This file changed.");
+                        FileWrittenOutcome::Changed { why }
+                    }
                     Err(why) => {
                         self.uploads.remove(&upload);
                         FileWrittenOutcome::Failed { why }
@@ -624,6 +646,7 @@ impl Disk {
                         if last {
                             let data = self.uploads.remove(&upload).unwrap();
                             self.files.insert(path, data);
+                            self.silent = self.silent_once_written;
                         }
                         FileWrittenOutcome::Written { taken }
                     }
@@ -733,7 +756,7 @@ impl Disk {
             }
             _ => return None,
         };
-        Some(answer)
+        (!self.silent).then_some(answer)
     }
 
     /// Takes `data` at `offset` of upload `upload` of the file at `path`,
@@ -773,6 +796,8 @@ pub(super) async fn serving(
     disk: &Arc<Mutex<Disk>>,
 ) -> String {
     let cloud = *platform.servers().homes.keys().next().unwrap();
+    let no_computer = disk.lock().unwrap().no_computer;
+    let takes_calls = takes_calls && !no_computer;
     let status = ToClient::Status {
         computer: ComputerState::Ready,
         runs: Vec::new(),
@@ -782,13 +807,13 @@ pub(super) async fn serving(
         halted: None,
         disk: None,
         changes_files: takes_calls,
-        checks_writes: false,
+        checks_writes: takes_calls && !disk.lock().unwrap().unchecked,
         watches_files: takes_calls,
         has_trash: takes_calls && !disk.lock().unwrap().no_trash,
         sets_secret_uses: false,
         stops_through: false,
         sets_effort: false,
-        no_computer: false,
+        no_computer,
         enclaves: None,
     };
     lexebot_greets(platform, client, cloud, vec![status]);

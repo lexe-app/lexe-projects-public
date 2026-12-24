@@ -1577,6 +1577,11 @@ size: number,
 data: Uint8Array<ArrayBuffer>, };
 
 /**
+ * How the save of a file goes until it lands, tagged by its `kind`.
+ */
+export type FileSaveState = { "kind": "saving", waking: boolean, } | { "kind": "changed" } | { "kind": "failed", why: string, };
+
+/**
  * Where a file is, tagged by its `kind`.
  */
 export type FileState = { "kind": "loading" } | { "kind": "text", 
@@ -1615,7 +1620,25 @@ copy: CopyView | null,
  * What its home has in its place, if it said so since: `read_file`
  * shows it.
  */
-newer: Newer | null, };
+newer: Newer | null, 
+/**
+ * What tells the file as it shows from any other version of it, where
+ * it shows as text: opaque, and the `base` that `save_file` takes. An
+ * editor keeps the one it began from.
+ */
+version?: string | null, 
+/**
+ * The file may be edited and saved: it shows as text, its home takes
+ * saves, as its last status said, its folder isn't shared to read only,
+ * and it is at most 1 MiB, the most that a save takes. On a computer,
+ * false until a folder of the shared folder that holds it has listed.
+ */
+editable?: boolean, 
+/**
+ * How the last `save_file` of it goes; none before one, once it is
+ * saved, and once the file is read again.
+ */
+save?: FileSaveState | null, };
 
 /**
  * How far an upload is, as `write_file` answers.
@@ -2056,7 +2079,7 @@ first_chat_model?: string | null,
 /**
  * The reasoning effort picked for that chat alone, if any.
  */
-first_chat_effort?: string | null, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
+first_chat_effort?: string | null, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "save_file", home: string, path: string, text: string, base: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
 
 /**
  * What a mailed link does.

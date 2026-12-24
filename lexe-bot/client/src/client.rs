@@ -679,7 +679,6 @@ impl Client {
             data,
             last,
             replace,
-            // TODO(ai): Remove once the client saves files.
             base: None,
         };
         self.call_files(|state, answer| {
@@ -2347,6 +2346,16 @@ impl Account {
             Intent::ReadFile { home, path } => {
                 let home = state.known_home(&home)?;
                 state.read_file(home, path, now);
+                return Ok(Vec::new());
+            }
+            Intent::SaveFile {
+                home,
+                path,
+                text,
+                base,
+            } => {
+                let home = state.known_home(&home)?;
+                state.save_file(home, &path, text, &base)?;
                 return Ok(Vec::new());
             }
             Intent::CloseFile { home } => {

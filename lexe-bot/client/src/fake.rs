@@ -105,6 +105,8 @@
 //!   "Qwen 3.5 Coder" takes some; [`Scenario::ModelQuiet`] starts on that one,
 //!   so its chats have no effort to pick. "Work laptop" is older than efforts
 //!   while it has an update ready, as in [`Scenario::UpdateReady`].
+//! - A file saved lands only if it is still the save's base. "Work laptop"
+//!   doesn't check, so its files can't be edited, while it has an update ready.
 //! - A file attached is sealed and kept in memory at once, and downloads again
 //!   from there. A message's files go into its node, as a home writes them.
 //! - Asking for a reset by email answers at once. The mailed links' tokens are
@@ -8675,6 +8677,12 @@ impl FakeHome {
         self.update.is_none()
     }
 
+    /// Whether it checks a save's base: a home with a newer release of
+    /// `lexebot` to restart into is from before that.
+    fn checks_writes(&self) -> bool {
+        self.update.is_none()
+    }
+
     /// Its status, as `lexebot` says it: a cloud home woken without its
     /// computer serves no files.
     fn status(&self) -> ToClient {
@@ -8694,8 +8702,7 @@ impl FakeHome {
             halted: self.halted.clone(),
             disk: self.disk,
             changes_files: !no_computer,
-            // TODO(ai): Remove once the client saves files.
-            checks_writes: false,
+            checks_writes: !no_computer && self.checks_writes(),
             watches_files: self.on_computer(),
             has_trash: self.on_computer(),
             sets_secret_uses: self.kind == HomeKind::Cloud,

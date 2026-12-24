@@ -29,6 +29,9 @@
 //! client keeps nothing of it but the call in flight. Only the file that
 //! shows, if this device copies it, is read whole by the client itself, once,
 //! and the UI's reads of it are answered from that.
+//!
+//! What the user edits of the file that shows is saved by an intent, as it
+//! wakes the home, and the file's view says how it goes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,6 +53,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
+use self::saves::{Save, UNSURE, Unsaved};
 use crate::{
     account::AccountState,
     client::{Answer, Effect},
@@ -58,6 +62,8 @@ use crate::{
     markdown::{self, Align, Inline, MAX_TABLE_CELLS, MdBlock},
     view::{ErrorKind, ErrorView, HomeState},
 };
+
+mod saves;
 
 /// How long a home has to answer: more than the 30 s it may wait for its
 /// computer.
@@ -218,6 +224,41 @@ pub struct FileView {
     /// What its home has in its place, if it said so since: `read_file`
     /// shows it.
     pub newer: Option<Newer>,
+    /// What tells the file as it shows from any other version of it, where
+    /// it shows as text: opaque, and the `base` that `save_file` takes. An
+    /// editor keeps the one it began from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub version: Option<String>,
+    /// The file may be edited and saved: it shows as text, its home takes
+    /// saves, as its last status said, its folder isn't shared to read only,
+    /// and it is at most 1 MiB, the most that a save takes. On a computer,
+    /// false until a folder of the shared folder that holds it has listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub editable: bool,
+    /// How the last `save_file` of it goes; none before one, once it is
+    /// saved, and once the file is read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub save: Option<FileSaveState>,
+}
+
+/// How the save of a file goes until it lands, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileSaveState {
+    /// Going to the home, or waiting for its answer; `waking` while it waits
+    /// for a cloud home to wake.
+    Saving { waking: bool },
+    /// Not saved: the file isn't the save's `base`, as it holds something
+    /// else or is gone. `read_file` shows what the home has.
+    Changed,
+    /// Not saved, or not known to be, as `why` says, for the user. If it was
+    /// saved after all, a `save_file` from the same `base` still lands.
+    Failed { why: String },
 }
 
 /// What a home has in the place of a file that shows.
@@ -336,6 +377,12 @@ pub(crate) struct Files {
     takes_calls: BTreeSet<HomeId>,
     /// The homes that have a Trash, as their last status said.
     trashes: BTreeSet<HomeId>,
+    /// The homes that check a save's base, as their last status said, kept
+    /// while their session is closed: a save then wakes them.
+    checks_writes: BTreeSet<HomeId>,
+    /// The cloud homes whose session is open and that run without their
+    /// computer, so without files, as their last status said.
+    no_computer: BTreeSet<HomeId>,
 }
 
 /// A call of this device's, and where its answer goes.
@@ -356,6 +403,11 @@ pub(crate) enum Call {
     Download {
         refresh: bool,
     },
+    /// The piece of the save of the file at this path, as the home resolves
+    /// it.
+    Save(String),
+    /// The read that tells whether the save at this path landed.
+    SaveCheck(String),
 }
 
 #[derive(Default)]
@@ -366,7 +418,12 @@ struct HomeFiles {
     parts: Option<(u64, Parts)>,
     /// On a computer, the shared folder that holds `folder`.
     share: Option<String>,
+    /// On a computer, whether each shared folder is to read only, as the
+    /// last listing in it said.
+    read_only: BTreeMap<String, bool>,
     file: Option<ShownFile>,
+    /// The saves under way, by path as the home resolves it.
+    saves: BTreeMap<String, Save>,
     /// The Trash, and where the home is with its listing.
     trash: Option<(TrashState, Ask)>,
 }
@@ -426,6 +483,11 @@ pub(crate) struct ShownFile {
     download: Option<Download>,
     /// Those that wait for more of them.
     reads: Vec<RangeRead>,
+    /// Why its last save didn't land, if it didn't.
+    unsaved: Option<Unsaved>,
+    /// What its saves that got no answer may have left in the file since it
+    /// was read, for a save to take for its user's own text.
+    maybe_saved: Vec<FileHash>,
 }
 
 /// A read of a range that waits for a [`Download`].
@@ -551,9 +613,7 @@ impl AccountState {
     ) -> Result<HomeId, ErrorView> {
         let home = self.known_home(home)?;
         if !self.is_online(home) {
-            let why = "This computer isn't online, so its files can't be \
-                       reached now.";
-            return Err(ErrorView::new(ErrorKind::Other, why));
+            return Err(ErrorView::new(ErrorKind::Other, helpers::OFFLINE));
         }
         if !self.files.takes_calls.contains(&home) {
             let why = match reads {
@@ -599,14 +659,17 @@ impl AccountState {
         }
     }
 
-    /// `home` answered `write_file` `request` with `outcome`.
+    /// `home` answered `write_file` `request` with `outcome`, at `now`.
     pub fn file_written(
         &mut self,
         home: HomeId,
         request: u64,
         outcome: FileWrittenOutcome,
+        now: u64,
     ) {
         match (self.take_call(home, request), outcome) {
+            (Some(Call::Save(at)), outcome) =>
+                self.save_answered(home, &at, outcome, now),
             (
                 Some(Call::Write { upload, answer }),
                 FileWrittenOutcome::Written { taken },
@@ -711,6 +774,7 @@ impl AccountState {
         if let Some(file) = self.files.shown(home) {
             file.fail_download(why);
         }
+        self.saves_unanswered(home);
     }
 
     /// `home`'s session ended, at `now`: its calls in flight fail, and
@@ -721,6 +785,7 @@ impl AccountState {
         let why = "The connection to this computer broke. Try again.";
         self.fail_calls(home, ErrorView::new(ErrorKind::Network, why));
         self.files_status(home, false, false);
+        self.files.no_computer.remove(&home);
         self.watch_ended(home, now);
         // A listing under way starts over in the next session.
         if let Some(files) = self.files.homes.get_mut(&home) {
@@ -1023,6 +1088,20 @@ impl AccountState {
         }
     }
 
+    /// Asks `home`, whose session is open, for the file that shows anew, so
+    /// that the answer to an earlier request is void.
+    fn read_anew(&mut self, home: HomeId) {
+        self.files.requests += 1;
+        let request = self.files.requests;
+        let Some(file) = self.files.shown(home) else {
+            return;
+        };
+        file.asked.ask = Ask::Sent(request);
+        let path = file.asked.path.clone();
+        let message = ToHome::ReadFile { request, path };
+        self.send_request(home, request, message, ANSWER_WAIT);
+    }
+
     /// `home` answered `list_files` `request` with `outcome`, at `now`: if
     /// it is to the folder's latest request, a part of its listing, after
     /// which the next is asked for, or the listing shows whole.
@@ -1110,6 +1189,12 @@ impl AccountState {
         outcome: FileOutcome,
         now: u64,
     ) {
+        match self.take_call(home, request) {
+            Some(Call::SaveCheck(at)) =>
+                return self.save_checked(home, &at, outcome, now),
+            Some(call) => return call.fail(helpers::unknown()),
+            None => (),
+        }
         let Some(file) = self.files.shown(home) else {
             return;
         };
@@ -1198,6 +1283,9 @@ impl AccountState {
         match call {
             Call::Download { refresh } =>
                 self.downloaded(home, request, refresh, Err(why), now),
+            Call::Save(at) => self.save_unanswered(home, &at),
+            Call::SaveCheck(at) =>
+                self.save_unread(home, &at, UNSURE.to_owned()),
             call => call.fail(why),
         }
     }
@@ -1307,6 +1395,14 @@ impl AccountState {
             state: file.asked.state.clone(),
             copy: file.asked.copy(file.hash.is_some()),
             newer: file.newer,
+            version: file.text().map(|(hash, _)| hash.to_string()),
+            editable: file
+                .text()
+                .is_some_and(|(_, t)| t.len() as u64 <= MAX_FILE_CHUNK_LEN)
+                && self.files.refuses_saves(home).is_none()
+                && (self.is_cloud(&home)
+                    || files.is_changeable(&file.asked.path)),
+            save: self.save_view(home, files, file),
         });
         HomeFilesView {
             folder,
@@ -1343,6 +1439,13 @@ impl Files {
     pub fn shown(&mut self, home: HomeId) -> Option<&mut ShownFile> {
         self.homes.get_mut(&home)?.file.as_mut()
     }
+
+    /// Whether the file at `path` on `home`, as it resolves it, is being
+    /// saved.
+    pub fn is_saving(&self, home: HomeId, path: &str) -> bool {
+        let files = self.homes.get(&home);
+        files.is_some_and(|files| files.saves.contains_key(path))
+    }
 }
 
 impl Call {
@@ -1355,8 +1458,8 @@ impl Call {
             Self::Change(answer) => answer.send(Err(error)).is_ok(),
             Self::Trash(answer) => answer.send(Err(error)).is_ok(),
             Self::Restore(answer) => answer.send(Err(error)).is_ok(),
-            // Whoever fails it ends its download too.
-            Self::Download { .. } => true,
+            // Whoever fails it ends its download or its save too.
+            Self::Download { .. } | Self::Save(_) | Self::SaveCheck(_) => true,
         };
     }
 }
@@ -1381,6 +1484,9 @@ impl HomeFiles {
             } => {
                 let root = path.is_empty();
                 folder.path = path;
+                if let Some(share) = &share {
+                    self.read_only.insert(share.clone(), read_only);
+                }
                 self.share = share;
                 let entries = entries.into_iter().map(|entry| FileEntryView {
                     hidden: FileEntryView::is_hidden(&entry.name, root),
@@ -1411,10 +1517,7 @@ impl HomeFiles {
     /// shown implies: the one that holds that folder too, or if that is the
     /// list of them, the deepest it lists that holds `path`.
     fn share_of(&self, path: &str) -> Option<String> {
-        let holds = |share: &str| {
-            let rest = path.strip_prefix(share);
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-        };
+        let holds = |share: &str| helpers::holds(share, path);
         if let Some(share) = &self.share
             && holds(share)
         {
@@ -1439,6 +1542,16 @@ impl HomeFiles {
             .filter(|share| holds(share))
             .max_by_key(|share| share.len())
             .map(str::to_owned)
+    }
+
+    /// Whether the file at `path` on a computer may change: the deepest
+    /// shared folder known to hold it isn't to read only.
+    fn is_changeable(&self, path: &str) -> bool {
+        self.read_only
+            .iter()
+            .filter(|(share, _)| helpers::holds(share, path))
+            .max_by_key(|(share, _)| share.len())
+            .is_some_and(|(_, read_only)| !read_only)
     }
 }
 
@@ -1572,12 +1685,27 @@ impl ShownFile {
             newer: None,
             download: None,
             reads: Vec::new(),
+            unsaved: None,
+            maybe_saved: Vec::new(),
         }
     }
 
     /// Its path, as its cloud home resolves it.
     fn resolved(&self) -> String {
         helpers::resolve(&self.asked.path)
+    }
+
+    /// Whether `path`, a UI's, is its own, as asked for or as answered.
+    fn is_at(&self, path: &str) -> bool {
+        self.asked_path == path || self.resolved() == helpers::resolve(path)
+    }
+
+    /// Its text, with its SHA-256, if it shows as text.
+    fn text(&self) -> Option<(FileHash, &str)> {
+        match &self.asked.state {
+            FileState::Text { text, .. } => Some((self.hash?, text)),
+            _ => None,
+        }
     }
 
     /// Shows `state`, as the home had the file at `path` `at`.
@@ -1587,6 +1715,7 @@ impl ShownFile {
         self.asked.matched_at = at;
         self.asked.stale = false;
         self.newer = None;
+        self.maybe_saved.clear();
     }
 
     /// What its home is to watch, once it is read whole.
@@ -1748,6 +1877,10 @@ mod helpers {
                                       this computer's answer. Update \
                                       lexe.bot to see the answer.";
 
+    /// Why a call or a save fails on a home out of reach.
+    pub(super) const OFFLINE: &str = "This computer isn't online, so its \
+                                      files can't be reached now.";
+
     /// Why a call to the Trash of a home without one fails.
     pub(super) const NO_TRASH: &str = "This computer has no Trash.";
 
@@ -1776,6 +1909,12 @@ mod helpers {
             true => format!("/{parts}"),
             false => parts,
         }
+    }
+
+    /// Whether `path` is the shared folder `share`, or is in it.
+    pub(super) fn holds(share: &str, path: &str) -> bool {
+        let rest = path.strip_prefix(share);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     }
 
     /// Whether `path` is in a cloud home's home folder, as it resolves it:

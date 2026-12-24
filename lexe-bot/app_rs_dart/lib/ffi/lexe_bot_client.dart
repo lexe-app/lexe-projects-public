@@ -269,6 +269,9 @@ class FileView {
   final FileState state;
   final CopyView? copy;
   final Newer? newer;
+  final String? version;
+  final bool editable;
+  final FileSaveState? save;
   const FileView({
     required this.path,
     required this.askedPath,
@@ -276,6 +279,9 @@ class FileView {
     required this.state,
     this.copy,
     this.newer,
+    this.version = null,
+    this.editable = false,
+    this.save = null,
   });
   @override
   operator ==(other) =>
@@ -286,9 +292,22 @@ class FileView {
           name == other.name &&
           state == other.state &&
           copy == other.copy &&
-          newer == other.newer;
+          newer == other.newer &&
+          version == other.version &&
+          editable == other.editable &&
+          save == other.save;
   @override
-  get hashCode => (path, askedPath, name, state, copy, newer).hashCode;
+  get hashCode => (
+    path,
+    askedPath,
+    name,
+    state,
+    copy,
+    newer,
+    version,
+    editable,
+    save,
+  ).hashCode;
 }
 
 class FfiConverterFileView {
@@ -328,6 +347,21 @@ class FfiConverterFileView {
     );
     final newer = newer_lifted.value;
     new_offset += newer_lifted.bytesRead;
+    final version_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final version = version_lifted.value;
+    new_offset += version_lifted.bytesRead;
+    final editable_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final editable = editable_lifted.value;
+    new_offset += editable_lifted.bytesRead;
+    final save_lifted = FfiConverterOptionalFileSaveState.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final save = save_lifted.value;
+    new_offset += save_lifted.bytesRead;
     return LiftRetVal(
       FileView(
         path: path,
@@ -336,6 +370,9 @@ class FfiConverterFileView {
         state: state,
         copy: copy,
         newer: newer,
+        version: version,
+        editable: editable,
+        save: save,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -349,6 +386,9 @@ class FfiConverterFileView {
         FfiConverterFileState.allocationSize(value.state) +
         FfiConverterOptionalCopyView.allocationSize(value.copy) +
         FfiConverterOptionalNewer.allocationSize(value.newer) +
+        FfiConverterOptionalString.allocationSize(value.version) +
+        FfiConverterBool.allocationSize(value.editable) +
+        FfiConverterOptionalFileSaveState.allocationSize(value.save) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -381,6 +421,18 @@ class FfiConverterFileView {
       value.newer,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalString.write(
+      value.version,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.editable,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalFileSaveState.write(
+      value.save,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -391,6 +443,9 @@ class FfiConverterFileView {
         FfiConverterFileState.allocationSize(value.state) +
         FfiConverterOptionalCopyView.allocationSize(value.copy) +
         FfiConverterOptionalNewer.allocationSize(value.newer) +
+        FfiConverterOptionalString.allocationSize(value.version) +
+        FfiConverterBool.allocationSize(value.editable) +
+        FfiConverterOptionalFileSaveState.allocationSize(value.save) +
         0;
   }
 }
@@ -11962,6 +12017,184 @@ class FfiConverterFileKind {
   }
 }
 
+sealed class FileSaveState {
+  const FileSaveState();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterFileSaveState {
+  static FileSaveState lift(RustBuffer buffer) {
+    return FfiConverterFileSaveState.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<FileSaveState> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = SavingFileSaveState.read(subview);
+        return LiftRetVal<FileSaveState>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = ChangedFileSaveState.read(subview);
+        return LiftRetVal<FileSaveState>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = FailedFileSaveState.read(subview);
+        return LiftRetVal<FileSaveState>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(FileSaveState value) {
+    return value.lower();
+  }
+
+  static int allocationSize(FileSaveState value) {
+    return value.allocationSize();
+  }
+
+  static int write(FileSaveState value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class SavingFileSaveState extends FileSaveState {
+  final bool waking;
+  const SavingFileSaveState({required this.waking});
+  SavingFileSaveState._(bool this.waking);
+  static LiftRetVal<SavingFileSaveState> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final waking_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final waking = waking_lifted.value;
+    new_offset += waking_lifted.bytesRead;
+    return LiftRetVal(SavingFileSaveState._(waking), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterBool.allocationSize(waking) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterBool.write(
+      waking,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SavingFileSaveState && waking == other.waking;
+  @override
+  get hashCode => waking.hashCode;
+}
+
+class ChangedFileSaveState extends FileSaveState {
+  const ChangedFileSaveState();
+  ChangedFileSaveState._();
+  static LiftRetVal<ChangedFileSaveState> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(ChangedFileSaveState._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is ChangedFileSaveState;
+  @override
+  get hashCode => 0;
+}
+
+class FailedFileSaveState extends FileSaveState {
+  final String why;
+  const FailedFileSaveState({required this.why});
+  FailedFileSaveState._(String this.why);
+  static LiftRetVal<FailedFileSaveState> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final why_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final why = why_lifted.value;
+    new_offset += why_lifted.bytesRead;
+    return LiftRetVal(FailedFileSaveState._(why), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(why) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      why,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FailedFileSaveState && why == other.why;
+  @override
+  get hashCode => why.hashCode;
+}
+
 sealed class FileState {
   const FileState();
   RustBuffer lower();
@@ -13611,42 +13844,48 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 92:
-        final lifted = CloseFileIntent.read(subview);
+        final lifted = SaveFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 93:
-        final lifted = ListTrashIntent.read(subview);
+        final lifted = CloseFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 94:
-        final lifted = PutSecretIntent.read(subview);
+        final lifted = ListTrashIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 95:
-        final lifted = SetSecretUsesIntent.read(subview);
+        final lifted = PutSecretIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 96:
-        final lifted = DeleteSecretIntent.read(subview);
+        final lifted = SetSecretUsesIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 97:
-        final lifted = DismissSecretChangeIntent.read(subview);
+        final lifted = DeleteSecretIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 98:
+        final lifted = DismissSecretChangeIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 99:
         final lifted = ShowOpeningIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -18496,6 +18735,99 @@ class ReadFileIntent extends Intent {
   get hashCode => (home, path).hashCode;
 }
 
+class SaveFileIntent extends Intent {
+  final String home;
+  final String path;
+  final String text;
+  final String base;
+  const SaveFileIntent({
+    required this.home,
+    required this.path,
+    required this.text,
+    required this.base,
+  });
+  SaveFileIntent._(
+    String this.home,
+    String this.path,
+    String this.text,
+    String this.base,
+  );
+  static LiftRetVal<SaveFileIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final path_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final path = path_lifted.value;
+    new_offset += path_lifted.bytesRead;
+    final text_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final text = text_lifted.value;
+    new_offset += text_lifted.bytesRead;
+    final base_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final base = base_lifted.value;
+    new_offset += base_lifted.bytesRead;
+    return LiftRetVal(SaveFileIntent._(home, path, text, base), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(path) +
+        FfiConverterString.allocationSize(text) +
+        FfiConverterString.allocationSize(base) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 92);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      path,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      base,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SaveFileIntent &&
+          home == other.home &&
+          path == other.path &&
+          text == other.text &&
+          base == other.base;
+  @override
+  get hashCode => (home, path, text, base).hashCode;
+}
+
 class CloseFileIntent extends Intent {
   final String home;
   const CloseFileIntent({required this.home});
@@ -18524,7 +18856,7 @@ class CloseFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 92);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 93);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18568,7 +18900,7 @@ class ListTrashIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 93);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 94);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18656,7 +18988,7 @@ class PutSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 94);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 95);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18757,7 +19089,7 @@ class SetSecretUsesIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 95);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 96);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18826,7 +19158,7 @@ class DeleteSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 96);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 97);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18875,7 +19207,7 @@ class DismissSecretChangeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 97);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 98);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18920,7 +19252,7 @@ class ShowOpeningIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 98);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 99);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterBool.write(
       free,
@@ -37038,6 +37370,52 @@ class FfiConverterOptionalFailedCheckView {
     }
     buf[0] = 1;
     return FfiConverterFailedCheckView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalFileSaveState {
+  static FileSaveState? lift(RustBuffer buf) {
+    return FfiConverterOptionalFileSaveState.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<FileSaveState?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterFileSaveState.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<FileSaveState?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([FileSaveState? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterFileSaveState.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(FileSaveState? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalFileSaveState.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalFileSaveState.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(FileSaveState? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterFileSaveState.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

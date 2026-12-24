@@ -501,16 +501,26 @@ impl Ctx {
             Err(TaskError::Stopped) => (),
             // A stale status hid that it has no computer, so it shows as the
             // server now says; a failed read, as the homes' poll's, shows
-            // nothing.
+            // nothing. The saves that wait for it end before the read, as its
+            // session may show it asleep first.
             Err(TaskError::Api(e))
                 if !make && e.bot_kind() == Some(BotErrorKind::NoComputer) =>
             {
+                self.update_account(|account| {
+                    account.state.fail_saves_without_computer(home);
+                });
                 let _ = self.read_homes().await;
             }
             // lexe.bot's absence, which the sync says, is no failure of the
             // home's: it shows as before its state was known, until the
-            // homes are read again, or connecting if it rejoins.
+            // homes are read again, or connecting if it rejoins. The saves
+            // that wait for the home end, as nothing wakes it again for
+            // them.
             Err(e) if e.bot_unreachable() => {
+                let why = e.view().message;
+                self.update_account(|account| {
+                    account.state.fail_waiting_saves(home, why);
+                });
                 if self.end_start(home) {
                     return self.set_home_state(home, HomeState::Connecting);
                 }
