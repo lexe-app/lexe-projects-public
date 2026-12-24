@@ -9,7 +9,7 @@ use crate::test_utils::Logged;
 /// A keyless machine home gets one `PUT`, with its record's key under its
 /// listed name, and none once listed with its key. It logs nothing at info
 /// or above.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_keyless_machine_home_gets_its_key_once() {
     let (client, platform) = live().await;
     let (logged, _capture) = Logged::capture();
@@ -38,7 +38,7 @@ async fn a_keyless_machine_home_gets_its_key_once() {
 /// Of the homes listed without their key, only a machine home that the log
 /// names gets a `PUT`: not one keyed already, the cloud home, nor one the
 /// log lacks.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn only_a_keyless_machine_home_in_the_log_gets_a_put() {
     let (client, platform) = live().await;
     let writer = Writer::of(&client);
@@ -73,7 +73,7 @@ async fn only_a_keyless_machine_home_in_the_log_gets_a_put() {
 
 /// A key that lexe.bot keeps as another home's is sent once in a session,
 /// and the refusal said once, at warn, by the home's id alone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_key_isnt_sent_again() {
     let (client, platform) = live().await;
     let (logged, _capture) = Logged::capture();
@@ -101,7 +101,7 @@ async fn a_refused_key_isnt_sent_again() {
 
 /// A key whose `PUT` failed with a 503 is sent again, once the backoff's
 /// first wait has passed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_key_is_sent_again_after_a_wait() {
     let (client, platform) = live().await;
     let writer = Writer::of(&client);
@@ -126,7 +126,7 @@ async fn a_failed_key_is_sent_again_after_a_wait() {
 
 /// A refusal is logged by the home's id, kind and code alone: its words,
 /// which may quote the key, are not.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refusals_words_arent_logged() {
     let (client, platform) = live().await;
     let (logged, _capture) = Logged::capture();
@@ -158,7 +158,7 @@ async fn a_refusals_words_arent_logged() {
 /// A home that lexe.bot removed while its key was on the way stays
 /// removed: the request answers 404, said once at debug, and isn't sent
 /// again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_gone_when_its_key_arrives_isnt_added_back() {
     let (client, platform) = live().await;
     let (logged, _capture) = Logged::capture();
@@ -190,7 +190,7 @@ async fn a_home_gone_when_its_key_arrives_isnt_added_back() {
 
 /// A key's request names the home as it was listed, but lexe.bot keeps its
 /// own name, as when it was renamed there meanwhile.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_key_leaves_lexe_bots_name_as_it_is() {
     let (client, platform) = live().await;
     let writer = Writer::of(&client);
@@ -211,7 +211,7 @@ async fn a_key_leaves_lexe_bots_name_as_it_is() {
 
 /// A lock stops a key that waits to be sent again, though the session
 /// ends only after a password change that the lock waits behind.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lock_stops_a_key_waiting_to_be_sent_again() {
     let (client, platform) = live().await;
     let writer = Writer::of(&client);
@@ -246,7 +246,7 @@ async fn a_lock_stops_a_key_waiting_to_be_sent_again() {
 /// After a restart, nothing is sent while the log is being read, though
 /// the device's kept log names the home and lexe.bot lists it without its
 /// key: the key goes once the log is live.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn nothing_is_sent_before_the_log_is_live() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
