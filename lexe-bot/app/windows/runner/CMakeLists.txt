@@ -27,12 +27,10 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MINOR=${FLUTT
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_PATCH=${FLUTTER_VERSION_PATCH}")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTTER_VERSION_BUILD}")
 
-# The app's name, as Android names each flavor, in `app_name.h`, which
-# `main.cpp` and `Runner.rc` include. Flutter has no flavors on Windows, so
-# `LEXE_BOT_FLAVOR` in the environment names the flavor, as
-# `just app build-windows` sets it beside the Dart define of that name. Each
-# `flutter build` configures anew, so the name follows the environment of the
-# latest build, and nothing caches it.
+# Flutter has no flavors on Windows, so `just app build-windows` sets
+# LEXE_BOT_FLAVOR in the environment as well as in the Dart defines.
+# Each `flutter build` reads the current environment and writes the flavor's
+# display name to app_name.h for main.cpp and Runner.rc.
 set(FLAVOR "$ENV{LEXE_BOT_FLAVOR}")
 if(FLAVOR STREQUAL "" OR FLAVOR STREQUAL "design")
   set(APP_NAME "lexe.bot Design")
@@ -43,7 +41,7 @@ elseif(FLAVOR STREQUAL "staging")
 elseif(FLAVOR STREQUAL "prod")
   set(APP_NAME "lexe.bot")
 else()
-  message(FATAL_ERROR "Unknown LEXE_BOT_FLAVOR: \"${FLAVOR}\"")
+  message(FATAL_ERROR "Unknown LEXE_BOT_FLAVOR \"${FLAVOR}\". Use design, dev, staging, or prod.")
 endif()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/app_name.h"
   CONTENT "#define APP_NAME \"@APP_NAME@\"\n" @ONLY)

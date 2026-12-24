@@ -7,7 +7,7 @@ project(runner LANGUAGES CXX)
 set(BINARY_NAME "lexe_bot")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
-# Linux has no flavors, so it builds the design app, under that flavor's id.
+# Flutter on Linux has no flavors, so use the design app ID.
 set(APPLICATION_ID "bot.lexe.app.design")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent

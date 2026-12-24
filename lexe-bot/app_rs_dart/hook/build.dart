@@ -1,23 +1,23 @@
-// Builds `../app-rs` with Cargo for the platform that Flutter builds
-// for, `flutter test`'s host included, and bundles it as the code asset that
-// the bindings in `lib/ffi/` load. Flutter runs it again only once a file it
-// was built from has changed.
+// Build `../app-rs` with Cargo for Flutter's target, which is the host for
+// `flutter test`. Bundle the library as a code asset for the bindings in
+// `lib/ffi/`. The hook reports its file dependencies so Flutter knows when
+// their changes require a rebuild.
 
 import 'dart:io' show File, Platform, Process;
 
 import 'package:code_assets/code_assets.dart';
 import 'package:hooks/hooks.dart';
 
-/// The cargo-ndk that builds for Android, as the Lexe app pins it.
+/// The pinned cargo-ndk version for Android builds.
 const String cargoNdkVersion = "4.1.2";
 
 Future<void> main(List<String> args) => build(args, (input, output) async {
   if (!input.config.buildCodeAssets) return;
   final code = input.config.code;
-  // The app's Cargo workspace, which builds into its `target/`.
+  // Cargo writes build outputs to target/ in this workspace.
   final workspace = input.packageRoot.resolve("../app-rs/");
-  // The directory over every local crate that the library is built from:
-  // the workspace's, and the clients' core, which it takes by path.
+  // All local crates in the build are under this directory, including
+  // workspace crates and the client core path dependency.
   final crates = input.packageRoot.resolve("../../");
   final target = rustTarget(code);
   // Flutter links profile and release builds, which get optimized Rust.
@@ -34,12 +34,11 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
   final home =
       Platform.environment[Platform.isWindows ? "USERPROFILE" : "HOME"]!;
   final root = crates.toFilePath().replaceFirst(RegExp(r"/$"), "");
-  // The runner whitelists the hook's environment: Xcode's `SDKROOT` stays out.
+  // The runner filters the hook environment, so Xcode's SDKROOT is absent.
   final environment = {
-    // Keeps the build machine's paths out of the library. Cargo splits these
-    // flags at 0x1f rather than at spaces, so a path may have spaces. rustc
-    // applies the last prefix that matches, so the root's comes after that
-    // of the home directory, which may contain it.
+    // Remap build machine paths in the library. Cargo splits these flags
+    // at 0x1f, so paths can contain spaces. rustc uses the last matching
+    // prefix. List the crate root last in case it is inside the home directory.
     "CARGO_ENCODED_RUSTFLAGS": [
       "--remap-path-prefix=$home=/home",
       "--remap-path-prefix=$root=/lexe",
@@ -51,8 +50,8 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
   };
   switch (code.targetOS) {
     case OS.android:
-      // cargo-ndk sets up the NDK's linker, and its C compiler for the
-      // crates that build C. The NDK is that of Flutter's C compiler,
+      // cargo-ndk configures the linker and the compiler for crates that
+      // build C code. Find the NDK root from Flutter's compiler path,
       // `<ndk>/toolchains/llvm/prebuilt/<host>/bin/clang`.
       await checkCargoNdk();
       final ndk = code.cCompiler!.compiler.resolve("../../../../../");
@@ -68,8 +67,8 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
       environment["IPHONEOS_DEPLOYMENT_TARGET"] = "${code.iOS.targetVersion}";
     case OS.macOS:
       environment["MACOSX_DEPLOYMENT_TARGET"] = "${code.macOS.targetVersion}";
-      // cc-rs leaves the macOS SDK to the C compiler's default, which GitHub's
-      // macOS runners lack outside Xcode's environment.
+      // cc-rs relies on the C compiler's default SDK. GitHub's macOS runners
+      // lack that default outside Xcode's environment, so set SDKROOT.
       final sdk = ["--sdk", "macosx", "--show-sdk-path"];
       environment["SDKROOT"] = (await run("xcrun", sdk, workspace)).trim();
   }
@@ -92,7 +91,7 @@ Future<void> main(List<String> args) => build(args, (input, output) async {
   output.dependencies.addAll(sources(depInfo, workspace, crates));
 });
 
-/// The Rust target that `code` builds for.
+/// Map Flutter's target platform to a Rust target triple.
 String rustTarget(CodeConfig code) =>
     switch ((code.targetOS, code.targetArchitecture)) {
       (OS.android, Architecture.arm) => "armv7-linux-androideabi",
@@ -120,14 +119,14 @@ Future<void> checkCargoNdk() async {
   final version = "${result.stdout}".trim();
   if (version != "cargo-ndk $cargoNdkVersion") {
     throw Exception(
-      "Want cargo-ndk $cargoNdkVersion, not \"$version\": "
+      "Android builds require cargo-ndk $cargoNdkVersion. Found \"$version\". Run "
       "cargo install --force --locked --version=$cargoNdkVersion cargo-ndk",
     );
   }
 }
 
-/// Runs `executable` in `dir`, and gives its standard output, or fails with
-/// all its output if it fails.
+/// Run `executable` in `dir` and return stdout on success.
+/// Include stdout and stderr in the exception on failure.
 Future<String> run(
   String executable,
   List<String> arguments,
@@ -149,9 +148,9 @@ Future<String> run(
   return "${result.stdout}";
 }
 
-/// What the library was built from: each file that Cargo's dep-info file
-/// `depInfo` lists, the manifest of each local crate under `crates` among
-/// them, whose features count too, and the lockfile of `workspace`.
+/// Track files listed in Cargo's dep-info file, manifests for those files
+/// under `crates`, and the workspace lockfile. Manifest changes can affect
+/// the build, for example by enabling features.
 Set<Uri> sources(Uri depInfo, Uri workspace, Uri crates) {
   // `<library>: <source> <source> ...`, with each space in a path escaped.
   // Unlike rustc's files under `deps/`, it lists every local crate's sources.
