@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { ComponentProps } from "svelte";
+import { type ComponentProps, flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AccountView,
@@ -12,7 +12,8 @@ import SettingsPage from "../settings/SettingsPage.svelte";
 import { render } from "../test/mount.svelte";
 import { turns } from "../test/turns";
 import CodePage from "./CodePage.svelte";
-import { takeCodes } from "./mailedCode";
+import { CODE_TTL_MS } from "./codeStep";
+import { handOver, takeCodes } from "./mailedCode";
 import SignedOut from "./SignedOut.svelte";
 
 vi.mock("../lib/client", async (actual) => ({
@@ -31,6 +32,7 @@ const MINUTE = 60_000;
 const channels: BroadcastChannel[] = [];
 const stops: (() => void)[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   sent.length = 0;
   localStorage.clear();
   for (const channel of channels.splice(0)) channel.close();
@@ -46,7 +48,9 @@ function linkPage() {
   channel.onmessage = ({ data }) => heard.push(data);
   const post = (code: string) =>
     channel.postMessage({ kind: "code", id: "page", code });
-  return { heard, post };
+  /** Answers as a tab that took the code handed over as `id`. */
+  const answer = (id: string) => channel.postMessage({ kind: "taken", id });
+  return { heard, post, answer };
 }
 
 /** A tab at a code step whose code was mailed at `since`: the codes it took. */
@@ -56,9 +60,15 @@ function waitingTab(since = Date.now() - MINUTE) {
   return taken;
 }
 
-/** The record, as the link's page keeps it, `ago` ms old. */
-const keep = (code: string, ago = 0) =>
-  localStorage.setItem(KEY, JSON.stringify({ code, at: Date.now() - ago }));
+/**
+ * The record, as the link's page keeps it, `ago` ms old, with its
+ * hand-over's `id`, or none as an older build's.
+ */
+const keep = (code: string, ago = 0, id?: string) =>
+  localStorage.setItem(KEY, JSON.stringify({ code, at: Date.now() - ago, id }));
+
+/** The record, or null. */
+const record = () => JSON.parse(localStorage.getItem(KEY) ?? "null");
 
 /** The page that a link to `/code#<fragment>` opens. */
 function open(fragment: string) {
@@ -119,12 +129,11 @@ describe("the page that a code mail's link opens", () => {
       );
       expect(text()).toContain(`${code} Copy`);
       expect(lines()).toContain(
-        "If you asked for the code in another tab of this browser, that tab " +
-          "enters the code by itself. Otherwise, enter the code in the app, " +
-          "terminal or browser where you asked for the code.",
+        "Enter the code where you asked for it. If that was another tab of " +
+          "this browser, the tab enters the code by itself.",
       );
-      const kept = JSON.parse(localStorage.getItem(KEY) ?? "null");
-      expect(Object.keys(kept).sort()).toEqual(["at", "code"]);
+      const kept = record();
+      expect(Object.keys(kept).sort()).toEqual(["at", "code", "id"]);
       expect(kept.code).toBe(code);
 
       // A tab that loads at a code step later takes it, and the record
@@ -133,6 +142,83 @@ describe("the page that a code mail's link opens", () => {
       expect(localStorage.getItem(KEY)).toBeNull();
     });
   }
+
+  it("turns once a tab takes the code late, and announces it", async () => {
+    vi.useFakeTimers();
+    const { target, text } = open("abcd-2345");
+    const status = target.querySelector("[role=status]");
+    expect(status?.textContent).toContain("Looking for the tab");
+    vi.advanceTimersByTime(500);
+    flushSync();
+    expect(text()).toContain("abcd-2345 Copy");
+    // The status leaves the code out, which would be read twice.
+    expect(status?.textContent?.trim()).toBe("Your code");
+
+    waitingTab();
+    await turns();
+    flushSync();
+    expect(target.querySelector("[role=status]")).toBe(status);
+    expect(status?.querySelector("h1")?.textContent).toBe("Code entered");
+    expect(text()).not.toContain("abcd-2345");
+  });
+});
+
+describe("a code's hand-over", () => {
+  /** Hands over a code, under fake timers: what `settled` was called with. */
+  function handedOver() {
+    vi.useFakeTimers();
+    const settled: boolean[] = [];
+    const stop = handOver("abcd-2345", (taken) => settled.push(taken));
+    stops.push(stop);
+    return { settled, stop };
+  }
+
+  it("settles once when a tab answers in time", async () => {
+    const taken = waitingTab();
+    const { settled } = handedOver();
+    await turns();
+    expect(taken).toEqual(["abcd-2345"]);
+    vi.advanceTimersByTime(CODE_TTL_MS);
+    expect(settled).toEqual([true]);
+  });
+
+  it("settles again when a tab takes the record later", async () => {
+    const { settled } = handedOver();
+    vi.advanceTimersByTime(CODE_TTL_MS - 1);
+    expect(settled).toEqual([false]);
+
+    expect(waitingTab(0)).toEqual(["abcd-2345"]);
+    await turns();
+    expect(settled).toEqual([false, true]);
+    expect(record()).toBeNull();
+  });
+
+  it("isn't taken by a tab that deletes the record unread", async () => {
+    const { settled } = handedOver();
+    vi.advanceTimersByTime(MINUTE);
+    // This tab's code was mailed after the page got its own.
+    expect(waitingTab(Date.now())).toEqual([]);
+    await turns();
+    expect(record()).toBeNull();
+    expect(settled).toEqual([false]);
+  });
+
+  it("stops listening once the record is too old, or when told", async () => {
+    const page = linkPage();
+    const old = handedOver();
+    const { id } = record();
+    vi.advanceTimersByTime(CODE_TTL_MS);
+    page.answer(id);
+    await turns();
+    expect(old.settled).toEqual([false]);
+
+    const stopped = handedOver();
+    stopped.stop();
+    page.answer(record().id);
+    vi.advanceTimersByTime(CODE_TTL_MS);
+    await turns();
+    expect(stopped.settled).toEqual([]);
+  });
 });
 
 describe("a tab that waits for a mailed code", () => {
@@ -170,6 +256,25 @@ describe("a tab that waits for a mailed code", () => {
     window.dispatchEvent(new Event("pageshow"));
     expect(taken).toEqual(["abcd23"]);
     expect(page.heard).toEqual([{ kind: "taken", id: "page" }]);
+  });
+
+  it("answers once for a code it takes from the record first", async () => {
+    const taken = waitingTab();
+    const page = linkPage();
+    keep("abcd23", 0, "page");
+    window.dispatchEvent(new Event("pageshow"));
+    page.post("abcd23");
+    await turns();
+    expect(taken).toEqual(["abcd23"]);
+    expect(page.heard).toEqual([{ kind: "taken", id: "page" }]);
+  });
+
+  it("takes an older page's record, which has no id, silently", async () => {
+    const page = linkPage();
+    keep("abcd23");
+    expect(waitingTab()).toEqual(["abcd23"]);
+    await turns();
+    expect(page.heard).toEqual([]);
   });
 });
 

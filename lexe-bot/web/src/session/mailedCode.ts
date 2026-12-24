@@ -3,10 +3,11 @@
  * `/code#<code>`, to the tab of this browser that waits for the code, which
  * then enters it itself. It goes two ways, both within this origin, as a
  * phone's browser may have frozen or dropped the waiting tab: a message on
- * a `BroadcastChannel`, which a tab waiting now answers as it takes the
- * code; and a record in `localStorage`, which a waiting tab takes as it
- * next loads, shows or sees the record change. A code alone opens nothing:
- * its flow is in the waiting tab alone.
+ * a `BroadcastChannel`, which a tab waiting now takes the code from; and a
+ * record in `localStorage`, which a waiting tab takes as it next loads,
+ * shows or sees the record change. Either way the tab answers on the
+ * channel. The two tabs may run different builds. A code alone opens
+ * nothing: its flow is in the waiting tab alone.
  */
 
 import { CODE_TTL_MS } from "./codeStep";
@@ -16,9 +17,12 @@ import { CODE_TTL_MS } from "./codeStep";
  * takes the code answers `{ kind: "taken", id }`.
  */
 const CHANNEL = "lexe-bot:mailed-code";
-/** The link's page's record, `{ code, at }`: when the page got the code. */
+/**
+ * The link's page's record, `{ code, at, id }`: when the page got the code,
+ * and the id its message has, which an older build's record lacks.
+ */
 const KEY = "lexe-bot:mailed-code";
-/** How long the link's page waits for a waiting tab to answer. */
+/** How long the link's page waits before it says that no tab answered. */
 const ANSWER_MS = 500;
 
 /**
@@ -35,57 +39,70 @@ export function parseCode(text: string): string | null {
 
 /**
  * On the link's page: hands `code` to the tab of this browser that waits
- * for it. Whether one took it at once; if none did, the record waits for
- * one.
+ * for it, and calls `settled` with whether one took it: with false once
+ * none has answered in time, and with true when one takes it, then or
+ * later. It listens until the record is too old to take, or until the
+ * function it returns stops it.
  */
-export function handOver(code: string): Promise<boolean> {
-  write(JSON.stringify({ code, at: Date.now() }));
+export function handOver(
+  code: string,
+  settled: (taken: boolean) => void,
+): () => void {
   const id = crypto.randomUUID();
+  // Listens before it writes the record, which a tab may take at once.
   const channel = new BroadcastChannel(CHANNEL);
-  return new Promise((resolve) => {
-    const done = (taken: boolean) => {
-      clearTimeout(timer);
-      channel.close();
-      resolve(taken);
-    };
-    const timer = setTimeout(() => done(false), ANSWER_MS);
-    channel.onmessage = ({ data }) => {
-      if (data?.kind === "taken" && data.id === id) done(true);
-    };
-    channel.postMessage({ kind: "code", id, code });
-  });
+  const unanswered = setTimeout(() => settled(false), ANSWER_MS);
+  const expired = setTimeout(() => stop(), CODE_TTL_MS);
+  const stop = () => {
+    clearTimeout(unanswered);
+    clearTimeout(expired);
+    channel.close();
+  };
+  channel.onmessage = ({ data }) => {
+    if (data?.kind !== "taken" || data.id !== id) return;
+    stop();
+    settled(true);
+  };
+  write(JSON.stringify({ code, at: Date.now(), id }));
+  channel.postMessage({ kind: "code", id, code });
+  return stop;
 }
 
 /**
  * At a code step whose code was mailed at `since`, in ms: calls `take` with
  * each code that the link's page hands over, and answers the page, until the
  * function this returns stops it. A code handed over twice, by the message
- * and the record, is taken once. A record from before `since` is another
- * step's, such as one whose code was entered in the app, so it is deleted
- * unread.
+ * and the record, is taken and answered once. A record from before `since`
+ * is another step's, such as one whose code was entered in the app, so it is
+ * deleted unread.
  */
 export function takeCodes(
   since: number,
   take: (code: string) => void,
 ): () => void {
+  const channel = new BroadcastChannel(CHANNEL);
   let last: string | null = null;
-  const taken = (code: string) => {
+  let answered: unknown;
+  /** Takes `code`, handed over as `id`, if the page gave one. */
+  const taken = (code: string, id: unknown) => {
     write(null);
+    if (id !== answered) {
+      answered = id;
+      if (id !== undefined) channel.postMessage({ kind: "taken", id });
+    }
     if (code === last) return;
     last = code;
     take(code);
   };
 
-  const channel = new BroadcastChannel(CHANNEL);
   channel.onmessage = ({ data }) => {
     const code = typeof data?.code === "string" ? parseCode(data.code) : null;
     if (data?.kind !== "code" || !code) return;
-    taken(code);
-    channel.postMessage({ kind: "taken", id: data.id });
+    taken(code, data.id);
   };
   const fromRecord = () => {
-    const code = keptCode(since);
-    if (code) taken(code);
+    const kept = keptCode(since);
+    if (kept) taken(kept.code, kept.id);
   };
   const onStorage = (e: StorageEvent) => {
     if (e.key === KEY && e.newValue) fromRecord();
@@ -106,23 +123,27 @@ export function takeCodes(
 }
 
 /**
- * The code that the record holds, if the page got it since `since` and less
- * than a code's life ago. Any other record is deleted unread.
+ * The code that the record holds, and its hand-over's id, if the page got
+ * it since `since` and less than a code's life ago. Any other record is
+ * deleted unread.
  */
-function keptCode(since: number): string | null {
-  let kept: { code?: unknown; at?: unknown } | null = null;
+function keptCode(since: number): { code: string; id: unknown } | null {
+  let kept: { code?: unknown; at?: unknown; id?: unknown } | null = null;
   try {
     kept = JSON.parse(localStorage.getItem(KEY) ?? "null");
   } catch {
     // Unreadable, so deleted below.
   }
   if (kept === null) return null;
-  const { code, at } = kept;
+  const { code, at, id } = kept;
   const fresh =
     typeof at === "number" && at >= since && Date.now() - at < CODE_TTL_MS;
   const parsed = typeof code === "string" && fresh ? parseCode(code) : null;
-  if (!parsed) write(null);
-  return parsed;
+  if (!parsed) {
+    write(null);
+    return null;
+  }
+  return { code: parsed, id };
 }
 
 /** Keeps `json` as the record, or with null deletes it. */

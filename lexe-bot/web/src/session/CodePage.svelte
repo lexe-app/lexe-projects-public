@@ -1,4 +1,5 @@
 <script lang="ts">
+import { onDestroy } from "svelte";
 import { takeToken } from "../reset/token";
 import { copyWithToast } from "../ui/clipboard";
 import Spinner from "../ui/Spinner.svelte";
@@ -8,14 +9,15 @@ import { handOver, parseCode } from "./mailedCode";
 /**
  * The page a code mail's link opens, `/code#<code>`, signed in or out: it
  * hands the code to the tab of this browser that waits for it, or, where
- * none answers, shows it to be entered where the user asked for it.
+ * none answers, shows it to be entered where the user asked for it, until a
+ * tab takes it after all.
  */
 
 const code = parseCode(takeToken() ?? "");
-/** Whether a waiting tab took the code, once one answered or none did. */
+/** Whether a waiting tab took the code; null until one does or time is up. */
 let taken = $state<boolean | null>(null);
 
-if (code) handOver(code).then((answered) => (taken = answered));
+if (code) onDestroy(handOver(code, (settled) => (taken = settled)));
 </script>
 
 <AuthLayout>
@@ -23,18 +25,27 @@ if (code) handOver(code).then((answered) => (taken = answered));
     {#if !code}
       <h1>No code here</h1>
       <p class="lead">This link holds no code. Use the code in your mail.</p>
-    {:else if taken === null}
-      <p class="handing" role="status">
-        <Spinner size={14} /> Looking for the tab where you asked for the code
-      </p>
-    {:else if taken}
-      <h1>Code entered</h1>
-      <p class="lead">
-        Go back to the tab where you asked for the code. You can close this
-        tab.
-      </p>
     {:else}
-      <h1>Your code</h1>
+      <!-- One element through every state, so that each change is announced.
+        The code stays out of it, to be read once. -->
+      <div class="state" role="status">
+        {#if taken === null}
+          <p class="handing">
+            <Spinner size={14} /> Looking for the tab where you asked for the
+            code
+          </p>
+        {:else if taken}
+          <h1>Code entered</h1>
+          <p class="lead">
+            Go back to the tab where you asked for the code. You can close this
+            tab.
+          </p>
+        {:else}
+          <h1>Your code</h1>
+        {/if}
+      </div>
+    {/if}
+    {#if code && taken === false}
       <div class="code">
         <span class="mono">{code}</span>
         <button
@@ -46,16 +57,16 @@ if (code) handOver(code).then((answered) => (taken = answered));
         </button>
       </div>
       <p class="lead">
-        If you asked for the code in another tab of this browser, that tab
-        enters the code by itself. Otherwise, enter the code in the app,
-        terminal or browser where you asked for the code.
+        Enter the code where you asked for it. If that was another tab of
+        this browser, the tab enters the code by itself.
       </p>
     {/if}
   </div>
 </AuthLayout>
 
 <style>
-  .code-page {
+  .code-page,
+  .state {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
