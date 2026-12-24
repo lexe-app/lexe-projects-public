@@ -54,7 +54,7 @@ fn send(text: &str) -> Intent {
 
 /// With the day's credits left and no balance, a send wakes the cloud home
 /// without its computer, as lexe.bot picks.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_days_credits_wake_the_cloud_home_without_its_computer() {
     let (client, platform, watch, _) =
         free_account(without_computer(), day(38_000, None), 0).await;
@@ -74,7 +74,7 @@ async fn the_days_credits_wake_the_cloud_home_without_its_computer() {
 /// home can't wake, a new chat goes to the person's own computer, and a
 /// focus wakes nothing. The user's own wake asks all the same, and is
 /// refused.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn only_a_device_that_may_wakes_on_the_days_credits() {
     let (client, platform, mut watch, home) =
         free_account(config(), day(38_000, None), 0).await;
@@ -109,7 +109,7 @@ async fn only_a_device_that_may_wakes_on_the_days_credits() {
 
 /// Once the day's credits and the balance are spent, nothing wakes, and the
 /// credit says why.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn at_the_days_limit_nothing_wakes() {
     let (client, platform, watch, _) =
         free_account(without_computer(), day(100_000, None), 0).await;
@@ -124,7 +124,7 @@ async fn at_the_days_limit_nothing_wakes() {
 
 /// A trial's balance pays for the cloud computer, so a wake starts it with
 /// its computer, whatever is left of the day.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_balance_wakes_the_computer() {
     let (client, platform, _watch, _) =
         free_account(without_computer(), day(100_000, None), 2_400_000).await;
@@ -136,7 +136,7 @@ async fn a_balance_wakes_the_computer() {
 /// A read that finds the day paused for want of a sign-in shows nothing of
 /// it, and has a token minted at once, which ends the pause, then reads the
 /// credit again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sign_in_pause_mints_a_token_at_once() {
     let (_client, platform, mut watch, _) =
         free_account(config(), day(38_000, None), 0).await;
@@ -160,7 +160,7 @@ async fn a_sign_in_pause_mints_a_token_at_once() {
 /// stays as it was, and the token cached still serves the account's other
 /// requests; the next read of the account mints again, which ends the
 /// pause.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_mint_fails_the_read() {
     let (client, platform, mut watch, _) =
         free_account(config(), day(38_000, None), 0).await;
@@ -212,7 +212,7 @@ async fn a_failed_mint_fails_the_read() {
 /// A pause that stays after a mint that worked shows why, and no read
 /// mints for it again; the credit history's first page then takes what it
 /// finds too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_pause_that_outlasts_its_mint_shows() {
     let (client, platform, mut watch, _) =
         free_account(config(), day(38_000, None), 0).await;
@@ -253,7 +253,7 @@ async fn a_pause_that_outlasts_its_mint_shows() {
 /// find, and mint nothing more: a read beside the homes' poll, which waits
 /// on the mint, and the credit history's first page. The mint then ends
 /// the pause.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_during_the_mint_take_nothing() {
     let (client, platform, mut watch, _) =
         free_account(config(), day(38_000, None), 0).await;
@@ -293,7 +293,7 @@ async fn reads_during_the_mint_take_nothing() {
 
 /// A mint for the pause that fails while a read waits on it leaves the
 /// next read to mint again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_mint_that_fails_with_a_read_meanwhile_is_asked_again() {
     let (client, platform, mut watch, _) =
         free_account(config(), day(38_000, None), 0).await;
@@ -329,7 +329,7 @@ async fn a_mint_that_fails_with_a_read_meanwhile_is_asked_again() {
 
 /// After a mint that worked, a read that fails leaves the pause to show at
 /// the next read, which mints nothing more.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_read_after_the_mint_mints_no_more() {
     let (_client, platform, mut watch, _) =
         free_account(config(), day(38_000, None), 0).await;
@@ -363,7 +363,7 @@ async fn a_failed_read_after_the_mint_mints_no_more() {
 
 /// A lock while a mint for the pause is under way leaves the next session
 /// to mint for it afresh, once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lock_during_the_mint_leaves_the_next_session_to_mint() {
     let (client, platform, mut watch, _) =
         free_account(config(), day(38_000, None), 0).await;
@@ -394,7 +394,7 @@ async fn a_lock_during_the_mint_leaves_the_next_session_to_mint() {
 
 /// A day of no credits reads as no free tier: nothing counts it or waits
 /// for it, and an account with no balance reads as one without a plan.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_day_of_no_credits_is_no_free_tier() {
     let (client, platform) = client_with(config());
     {
@@ -417,13 +417,12 @@ async fn a_day_of_no_credits_is_no_free_tier() {
 /// on: with its computer, a balance spent shows the hold, and the home
 /// asleep; without it, the day's credits left show that lexe.cloud gave up
 /// on the host, though the balance is spent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unbooted_wake_reads_its_own_pool() {
     for without in [false, true] {
         let balance = if without { 0 } else { 2_400_000 };
         let (client, platform, mut watch, home) =
             free_account(without_computer(), day(38_000, None), balance).await;
-        tokio::time::pause();
         platform.servers().place_after = Some(u32::MAX);
         client.dispatch(Intent::Wake {
             home: home.to_string(),
@@ -445,7 +444,6 @@ async fn an_unbooted_wake_reads_its_own_pool() {
         }
         let shown =
             shown_until(&mut watch, home, |s| failed(s) || asleep(s)).await;
-        tokio::time::resume();
         let ended = match without {
             true => HomeState::Failed {
                 error: ErrorView::host_never_started(),
