@@ -46,7 +46,7 @@ describe("a mailed code handed over, on the fake", () => {
   }, async () => {
     makeClient.mockClear();
     const { shows } = await startApp("signed_in", "/code/app#abcd-2345");
-    await shows("Enter the code in the app, where you asked for it.");
+    await shows("You requested this code in the lexe.bot app. Enter it there.");
     expect(makeClient).not.toHaveBeenCalled();
   });
 

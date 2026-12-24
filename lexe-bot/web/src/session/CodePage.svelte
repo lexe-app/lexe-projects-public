@@ -36,13 +36,13 @@ if (code && toTab) onDestroy(handOver(code, (settled) => (taken = settled)));
       <div class="state" role="status">
         {#if taken === null}
           <p class="handing">
-            <Spinner size={14} /> Looking for the tab where you asked for the
+            <Spinner size={14} /> Looking for the tab where you requested the
             code
           </p>
         {:else if taken}
           <h1>Code entered</h1>
           <p class="lead">
-            Go back to the tab where you asked for the code. You can close this
+            Go back to the tab where you requested the code. You can close this
             tab.
           </p>
         {:else}
@@ -63,10 +63,10 @@ if (code && toTab) onDestroy(handOver(code, (settled) => (taken = settled)));
       </div>
       <p class="lead">
         {#if toTab}
-          Enter the code where you asked for it. If that was another tab of
-          this browser, the tab enters the code by itself.
+          Couldn't find a lexe.bot tab waiting for this code. Enter it in the
+          browser where you requested it.
         {:else}
-          Enter the code in the app, where you asked for it.
+          You requested this code in the lexe.bot app. Enter it there.
         {/if}
       </p>
     {/if}

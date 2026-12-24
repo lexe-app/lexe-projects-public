@@ -119,8 +119,8 @@ describe("the page that a code mail's link opens", () => {
         expect(document.querySelector("h1")?.textContent).toBe("Code entered"),
       );
       expect(lines()).toContain(
-        "Go back to the tab where you asked for the code. You can close this " +
-          "tab.",
+        "Go back to the tab where you requested the code. You can close " +
+          "this tab.",
       );
       expect(taken).toEqual([code]);
       expect(localStorage.getItem(KEY)).toBeNull();
@@ -135,8 +135,8 @@ describe("the page that a code mail's link opens", () => {
       );
       expect(text()).toContain(`${code} Copy`);
       expect(lines()).toContain(
-        "Enter the code where you asked for it. If that was another tab of " +
-          "this browser, the tab enters the code by itself.",
+        "Couldn't find a lexe.bot tab waiting for this code. Enter it in " +
+          "the browser where you requested it.",
       );
       const kept = record();
       expect(Object.keys(kept).sort()).toEqual(["at", "code", "id"]);
@@ -178,7 +178,7 @@ describe("the page that the app's code mail's link opens", () => {
     expect(target.querySelector("h1")?.textContent).toBe("Your code");
     expect(text()).toContain("abcd-2345 Copy");
     expect(lines()).toContain(
-      "Enter the code in the app, where you asked for it.",
+      "You requested this code in the lexe.bot app. Enter it there.",
     );
 
     await turns();

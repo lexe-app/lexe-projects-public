@@ -177,7 +177,13 @@ void main() {
     await show(t, tester, signedOut);
     expect(dialog, findsOneWidget);
     expect(find.text("1234-5678"), findsOneWidget);
-    expect(find.text("Enter the code where you asked for it."), findsOneWidget);
+    expect(
+      find.text(
+        "This app isn't waiting for a code. Enter this code in the app "
+        "where you requested it.",
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text("Copy"));
     await tester.pump();
     expect(copied, ["1234-5678"]);

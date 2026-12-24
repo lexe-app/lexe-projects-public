@@ -115,7 +115,8 @@ Future<void> showMailedCode(
           ),
           const SizedBox(height: Space.s300),
           Text(
-            "Enter the code where you asked for it.",
+            "This app isn't waiting for a code. Enter this code in the app "
+            "where you requested it.",
             style: Fonts.fontUI.copyWith(
               color: LxPalette.of(context).fgSecondary,
               height: 1.4,
