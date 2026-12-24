@@ -45,11 +45,10 @@ fn backed_off(platform: &TestPlatform, route: &str) {
 /// socket refused as it opens, shows the same, never live, and comes no
 /// sooner than the backoff says, which doubles each time. Once the server
 /// takes the socket, the sync is live.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn backs_off_a_refused_live_log() {
     let (_client, platform, mut watch) = signed_up().await;
     servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
-    tokio::time::pause();
     {
         let mut servers = platform.servers();
         servers.refuse_sockets = Some(LIMITED);
@@ -78,7 +77,7 @@ async fn backs_off_a_refused_live_log() {
 /// A live socket that closes with no refusal, as when lexe.bot restarts, is
 /// connected again as ever: the sync shows connecting, never offline, and
 /// is live again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connects_again_after_a_plain_close() {
     let (_client, platform, mut watch) = signed_up().await;
     servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
@@ -107,13 +106,12 @@ async fn connects_again_after_a_plain_close() {
 /// backoff says, which doubles each time. A newer limit shows the same
 /// words, as the server's own go only to the log, and the session opens
 /// once the server takes the socket.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn backs_off_a_refused_relay() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     lexebot_up(&platform, &client, home);
     watch.until("online", state_is(home, ONLINE)).await;
-    tokio::time::pause();
     // Its `lexebot` leaves too, so that no read of the homes says it is up,
     // which would have the session try again at once.
     {
