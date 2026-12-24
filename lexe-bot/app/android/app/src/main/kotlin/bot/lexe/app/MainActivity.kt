@@ -1,5 +1,6 @@
 package bot.lexe.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,23 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        /**
+         * The process's one engine. Android can destroy the activity and keep
+         * the process, as on Back or when the user turns on bold text, and
+         * Rust, with the open client, runs on there. Were the engine
+         * destroyed with the activity, Rust's next answer to a Dart call
+         * still pending would abort the process.
+         */
+        private var engine: FlutterEngine? = null
+
+        /**
+         * Whether Dart handles Back, as with a page open. Dart says so only
+         * when it changes, so a new activity takes it from here.
+         */
+        private var dartHandlesBack = false
+    }
+
     /** Hands the links that open the app to `lib/code_link.dart`. */
     private var codeLink: MethodChannel? = null
 
@@ -25,11 +43,30 @@ class MainActivity : FlutterActivity() {
         if (savedInstanceState == null && !fromRecents) {
             startLink = linkOf(intent)
         }
+        // Flutter restores this only for an engine from its cache, and else
+        // resets it.
+        val handlesBack = dartHandlesBack
         super.onCreate(savedInstanceState)
+        setFrameworkHandlesBack(handlesBack)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             rereadInsetsAfterKeyboard()
         }
     }
+
+    override fun setFrameworkHandlesBack(frameworkHandlesBack: Boolean) {
+        super.setFrameworkHandlesBack(frameworkHandlesBack)
+        dartHandlesBack = frameworkHandlesBack
+    }
+
+    // Flutter runs Dart in a provided engine once.
+    override fun provideFlutterEngine(context: Context): FlutterEngine =
+        engine ?: FlutterEngine(
+            context.applicationContext,
+            flutterShellArgs.toArray(),
+        ).also { engine = it }
+
+    // Else an intent, which any app can send, could have the engine destroyed.
+    override fun shouldDestroyEngineWithHost(): Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -44,6 +81,18 @@ class MainActivity : FlutterActivity() {
             }
         }
         codeLink = channel
+        // Dart takes only the link that started it.
+        if (flutterEngine.dartExecutor.isExecutingDart) {
+            startLink?.let { channel.invokeMethod("link", it) }
+            startLink = null
+        }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        // Else the engine would keep this activity.
+        codeLink?.setMethodCallHandler(null)
+        codeLink = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onNewIntent(intent: Intent) {

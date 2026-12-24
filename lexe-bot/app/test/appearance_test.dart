@@ -1,7 +1,11 @@
 import 'dart:async' show unawaited;
 import 'dart:io' show Directory, File;
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show SessionUpdate, SignedOutSessionView;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show StringCodec, SystemChannels, SystemUiOverlayStyle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/appearance.dart' show Appearance;
@@ -63,5 +67,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(shown(), Brightness.light);
     expect(kept().existsSync(), isFalse);
+  });
+
+  testWidgets("a new activity gets the landing page's system bars", (
+    tester,
+  ) async {
+    final styles = <Object?>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == "SystemChrome.setSystemUIOverlayStyle") {
+        styles.add((call.arguments as Map)["statusBarIconBrightness"]);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    Future<void> tell(AppLifecycleState state) =>
+        messenger.handlePlatformMessage(
+          SystemChannels.lifecycle.name,
+          const StringCodec().encodeMessage("$state"),
+          (_) {},
+        );
+
+    final t = TestStore()
+      ..apply(
+        const SessionUpdate(
+          session: SignedOutSessionView(signUpUnfinished: false),
+        ),
+      );
+    await tester.pumpWidget(
+      LexeBotApp(store: t.store, appearance: Appearance(ThemeMode.light)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text("Create an account"), findsOneWidget);
+    styles.clear();
+
+    // Android destroyed the activity, and started another.
+    await tell(AppLifecycleState.detached);
+    await tell(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(styles, ["${SystemUiOverlayStyle.dark.statusBarIconBrightness}"]);
   });
 }

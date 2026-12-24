@@ -83,15 +83,20 @@ class LexeBotApp extends StatelessWidget {
           theme: LxTheme.light(),
           darkTheme: LxTheme.dark(),
           themeMode: themeMode,
-          builder: (context, child) => _TitleBarInset(
-            child: switch (this.updater) {
-              null => child!,
-              final updater => UpdateGate(
-                store: this.store,
-                updater: updater,
-                child: child!,
-              ),
-            },
+          // The system bars' style on a page with no app bar to say it, as
+          // the landing page. A new Android activity starts with another.
+          builder: (context, child) => AnnotatedRegion(
+            value: Theme.of(context).appBarTheme.systemOverlayStyle!,
+            child: _TitleBarInset(
+              child: switch (this.updater) {
+                null => child!,
+                final updater => UpdateGate(
+                  store: this.store,
+                  updater: updater,
+                  child: child!,
+                ),
+              },
+            ),
           ),
           home: SessionGate(
             store: this.store,
