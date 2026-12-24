@@ -280,6 +280,11 @@ pub enum HarnessError {
          turn was stopped."
     )]
     Restarts,
+    /// The turn's first response, since the user's last message, had no text
+    /// and no tool call: at most a thought, which is on the path. `cut` if it
+    /// stopped at its token limit.
+    #[error("{}", Self::unanswered_words(*.cut))]
+    Unanswered { cut: bool },
     /// The path's summary failed, for the reason given, which is for logs.
     #[error(
         "This chat got too long and couldn't be summarized. Try again, or \
@@ -305,6 +310,18 @@ pub enum HarnessError {
          read the chat. Update lexebot to go on."
     )]
     Newer,
+}
+
+impl HarnessError {
+    /// The words for a response that answered nothing, `cut` at its limit.
+    fn unanswered_words(cut: bool) -> &'static str {
+        match cut {
+            true =>
+                "The model reached its reply limit while thinking, so no \
+                 answer came back. Try again.",
+            false => "The model ended its reply without an answer. Try again.",
+        }
+    }
 }
 
 impl From<AttachError> for HarnessError {

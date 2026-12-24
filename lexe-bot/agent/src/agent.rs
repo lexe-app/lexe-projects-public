@@ -45,6 +45,10 @@
 //!   them, it ends before its next model call, with [`HarnessError::Steps`].
 //!   The count is read from the path, so a restart or an approval keeps it, and
 //!   a message starts it again.
+//! - If the turn's first response since the user's last message has no text and
+//!   no calls, whatever it thought, it is stored, and the turn fails with
+//!   [`HarnessError::Unanswered`]. After an earlier response, such a one ends
+//!   the turn as done.
 //! - A turn ends before its next model call, with [`HarnessError::Restarts`],
 //!   once `AgentHarness::MAX_INTERRUPTED` of its calls since the user's last
 //!   message were interrupted, as a restart of the home interrupts the call
@@ -998,7 +1002,8 @@ impl Run<'_> {
     /// response and stores it. If the model refuses the request as too long,
     /// compacts the path and asks once more. Fails instead once the model has
     /// responded as many times as the turn takes, or as many of its calls
-    /// were interrupted.
+    /// were interrupted. Fails too, once the response is stored, if it is the
+    /// turn's first response and has neither text nor calls.
     async fn step(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
         let most = match self.unattended {
             false => AgentHarness::MAX_RESPONSES,
@@ -1104,7 +1109,10 @@ impl Run<'_> {
 
         self.call_items = call_items.into_iter().map(Some).collect();
         let calls = response.calls.iter().map(Call::from).collect::<Vec<_>>();
-        let cut = response.stop == Stop::Length && !calls.is_empty();
+        let at_limit = response.stop == Stop::Length;
+        let unanswered =
+            responses == 0 && calls.is_empty() && response.text.is_empty();
+        let cut = at_limit && !calls.is_empty();
         let entry = self.entry(calls, cut);
         let payload = Payload::Assistant {
             text: response.text,
@@ -1113,6 +1121,9 @@ impl Run<'_> {
             usage: response.usage,
         };
         self.finish(item, payload, Some(entry)).await?;
+        if unanswered {
+            return Err(HarnessError::Unanswered { cut: at_limit });
+        }
         Ok(None)
     }
 

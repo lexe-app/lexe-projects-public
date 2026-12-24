@@ -305,6 +305,19 @@ fn steered() -> Payload {
     }
 }
 
+/// `reply`, which streams, with `reason` as its finish reason.
+fn ended_for(reason: &str, reply: Reply) -> Reply {
+    let Reply::Stream(mut chunks) = reply else {
+        unreachable!("Streams");
+    };
+    for chunk in &mut chunks {
+        if chunk["choices"][0]["finish_reason"].is_string() {
+            chunk["choices"][0]["finish_reason"] = json!(reason);
+        }
+    }
+    Reply::Stream(chunks)
+}
+
 /// Waits until `endpoint` has had `n` requests.
 async fn requested(endpoint: &ScriptedEndpoint, n: usize) {
     while endpoint.requests().len() < n {
@@ -1016,6 +1029,94 @@ async fn a_failed_answer_keeps_what_it_said() {
     assert_eq!(payloads(&sink), [answer("Thinking", None, None)]);
 }
 
+/// A first response with no text and no calls fails the turn, whatever it
+/// thought and whatever stopped it: its node is stored, with its thought and
+/// its usage, and the words say whether it reached its limit. The next message
+/// on the path is answered.
+#[tokio::test]
+async fn a_response_with_no_answer_fails_the_turn() {
+    let at_limit = "The model reached its reply limit while thinking, so no \
+                    answer came back. Try again.";
+    let ended = "The model ended its reply without an answer. Try again.";
+    let cases = [
+        ("length", "Hmm", at_limit),
+        ("stop", "Hmm", ended),
+        ("stop", "", ended),
+    ];
+    for (reason, thought, expected) in cases {
+        let empty = ended_for(reason, Reply::reasoned(thought, ""));
+        let replies = [empty, Reply::text("Done")];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let harness = harness(&endpoint);
+        let computer = computer();
+        let path = asked("Go");
+        let failing = turn(&harness, path.clone(), Mode::Ask);
+        let sink = RecordingSink::default();
+        let (end, sink, _) =
+            run(&harness, failing, &computer, sink, nothing).await;
+        let error = end.unwrap_err();
+        assert!(
+            matches!(error, HarnessError::Unanswered { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), expected);
+        let mut stored = assistant("");
+        if let Payload::Assistant { reasoning, .. } = &mut stored {
+            *reasoning = (!thought.is_empty()).then(|| thought.to_owned());
+        }
+        assert_eq!(payloads(&sink), [stored]);
+        assert_eq!(endpoint.requests().len(), 1);
+
+        let path = asked_after(&sink.path(&path), 0xb0, "And now?");
+        let next = turn(&harness, path, Mode::Ask);
+        let sink = RecordingSink::after(&sink);
+        let (end, sink, _) =
+            run(&harness, next, &computer, sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+        assert_eq!(payloads(&sink).last(), Some(&assistant("Done")));
+    }
+}
+
+/// A response with no text and no calls after one that made a call ends the
+/// turn as done, even cut off at its token limit.
+#[tokio::test]
+async fn an_empty_response_after_a_call_ends_the_turn() {
+    for reason in ["stop", "length"] {
+        let calls = [("c1", "read", &*read("a.txt"))];
+        let empty = ended_for(reason, Reply::text(""));
+        let replies = [Reply::calls("", &calls), empty];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let harness = harness(&endpoint);
+        let computer = computer();
+        let turn = turn(&harness, asked("Go"), Mode::Auto);
+        let sink = RecordingSink::default();
+        let (end, sink, _) =
+            run(&harness, turn, &computer, sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done, "{reason}");
+        let stored = [
+            assistant(""),
+            call("c1", "read", &read("a.txt"), None),
+            result("c1", "A", false),
+            assistant(""),
+        ];
+        assert_eq!(payloads(&sink), stored);
+    }
+}
+
+/// A reply cut off at its token limit is still the answer, if it has text.
+#[tokio::test]
+async fn a_reply_cut_at_its_limit_is_the_answer() {
+    let cut = ended_for("length", Reply::text("Half"));
+    let endpoint = ScriptedEndpoint::start([cut]).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let turn = turn(&harness, asked("Go"), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(payloads(&sink), [assistant("Half")]);
+}
+
 /// A steer that arrives during a call halts the response's calls after it:
 /// each gets a result that says the user sent a message, the message
 /// follows, and the model plans again.
@@ -1304,19 +1405,10 @@ async fn calls_that_cant_run_get_error_results() {
         ("c2", "shell", "{not json"),
         ("c3", "read", &*read("a.txt")),
     ];
-    let Reply::Stream(mut cut) =
-        Reply::calls("", &[("c4", "write", "{\"path\":\"b.txt\",\"con")])
-    else {
-        unreachable!("Streams");
-    };
-    for chunk in &mut cut {
-        if chunk["choices"][0]["finish_reason"] == "tool_calls" {
-            chunk["choices"][0]["finish_reason"] = json!("length");
-        }
-    }
+    let cut = Reply::calls("", &[("c4", "write", "{\"path\":\"b.txt\",\"con")]);
     let replies = [
         Reply::calls("", &calls),
-        Reply::Stream(cut),
+        ended_for("length", cut),
         Reply::text("Done"),
     ];
     let endpoint = ScriptedEndpoint::start(replies).await;

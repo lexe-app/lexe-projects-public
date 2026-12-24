@@ -5290,6 +5290,29 @@ pub(crate) mod test {
         assert_eq!(reloaded.blocks(chat(), 0), log.blocks());
     }
 
+    /// A turn that failed on a thought alone shows the thought, then its
+    /// failure's notice, and no notice of no answer beside it.
+    #[test]
+    fn a_turn_failed_with_only_a_thought_says_why_once() {
+        let mut log = started();
+        let sent = ask_turn(&mut log, message("Hi"));
+        log.user(id(3), "Hi", sent);
+        log.assistant(id(4), "", "Hmm");
+        ack(&mut log, sent, failed("No answer"));
+        let shown = [
+            id(3).to_string(),
+            reasoning_key(id(4)),
+            request_key("end", sent),
+        ];
+        assert_eq!(log.keys()[2..], shown);
+        let last = log.blocks().pop().unwrap().content;
+        let outcome = TurnOutcome::Failed {
+            message: "No answer".to_owned(),
+        };
+        let branches = None;
+        assert_eq!(last, BlockContent::TurnEnd { outcome, branches });
+    }
+
     /// The notices of no answer, by key, with the versions they carry.
     fn no_answers(log: &mut Log) -> Vec<(String, Option<Branches>)> {
         let blocks = log.blocks().into_iter();
