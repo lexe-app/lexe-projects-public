@@ -342,13 +342,116 @@ class _SelfAnsweringState<T> extends State<SelfAnswering<T>> {
   Widget build(BuildContext context) => this.widget.child;
 }
 
+/// The padding of a card in Settings' desktop layout, its outline's width
+/// included.
+const double cardPadding = 25;
+
+/// A card's title, in its type.
+TextStyle cardTitleStyle(BuildContext context) => Fonts.fontUI.copyWith(
+  color: LxPalette.of(context).foreground,
+  fontVariations: [Fonts.weightSemiBold],
+  letterSpacing: -0.24,
+);
+
+/// Around what a card of Settings' desktop layout holds. The card's padding
+/// stands in for the margins that rows, labels and lists have on a page, and
+/// their type is the card's.
+class InCard extends InheritedWidget {
+  InCard({super.key, required Widget child})
+    : super(child: _CardTiles(child: child));
+
+  /// Whether `context` is in a card.
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<InCard>() != null;
+
+  /// `margin`, or none in a card.
+  static EdgeInsets margin(BuildContext context, EdgeInsets margin) =>
+      of(context) ? EdgeInsets.zero : margin;
+
+  /// The weight of a label or a notice's title: bold, but not in a card,
+  /// whose own title alone is.
+  static FontVariation labelWeight(BuildContext context) =>
+      of(context) ? Fonts.weightMedium : Fonts.weightSemiBold;
+
+  @override
+  bool updateShouldNotify(InCard old) => false;
+}
+
+/// Sets a card's words, fields and tiles in its type, a tile as tall as its
+/// words.
+class _CardTiles extends StatelessWidget {
+  const _CardTiles({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final theme = Theme.of(context);
+    final text = theme.textTheme;
+    const even = TextStyle(letterSpacing: 0);
+    return Theme(
+      // The styles that a field, or a box with ink of its own, starts from.
+      data: theme.copyWith(
+        textTheme: text.copyWith(
+          bodyLarge: text.bodyLarge?.merge(even),
+          bodyMedium: text.bodyMedium?.merge(even),
+          bodySmall: text.bodySmall?.merge(even),
+        ),
+      ),
+      child: ListTileTheme.merge(
+        contentPadding: EdgeInsets.zero,
+        minVerticalPadding: 0,
+        minTileHeight: 0,
+        titleTextStyle: Fonts.fontUI.copyWith(
+          color: p.foreground,
+          fontSize: Fonts.size200,
+          height: 1.5,
+        ),
+        child: DefaultTextStyle.merge(
+          style: even,
+          child: _PageTheme(
+            theme: theme,
+            tiles: ListTileTheme.of(context),
+            child: this.child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Gives a dialog opened from a card the page's themes: a dialog takes on
+/// those around what opens it, and the card's are for the card alone.
+class _PageTheme extends InheritedTheme {
+  const _PageTheme({
+    required this.theme,
+    required this.tiles,
+    required super.child,
+  });
+
+  final ThemeData theme;
+  final ListTileThemeData tiles;
+
+  @override
+  Widget wrap(BuildContext context, Widget child) => Theme(
+    data: this.theme,
+    child: ListTileTheme(data: this.tiles, child: child),
+  );
+
+  @override
+  bool updateShouldNotify(_PageTheme old) =>
+      old.theme != this.theme || old.tiles != this.tiles;
+}
+
 /// Opens the page `page` builds: pushed on a phone, and in a dialog on a
 /// wide screen, which `page` is told, as a dialog closes where a page goes
-/// back.
+/// back. The dialog is `width` wide, by the window's width.
 Future<void> openPage(
   BuildContext context,
-  Widget Function(bool inDialog) page,
-) {
+  Widget Function(bool inDialog) page, {
+  double Function(double window) width = _dialogWidth,
+}) {
   final wide = MediaQuery.sizeOf(context).width >= LxBreakpoints.wide;
   if (!wide) {
     return Navigator.of(
@@ -361,7 +464,7 @@ Future<void> openPage(
       clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxWidth: 620,
+          maxWidth: width(MediaQuery.sizeOf(context).width),
           maxHeight: MediaQuery.sizeOf(context).height * 0.85,
         ),
         // A dialog sits clear of the window's insets.
@@ -374,6 +477,8 @@ Future<void> openPage(
     ),
   );
 }
+
+double _dialogWidth(double window) => 620;
 
 /// What a page adds at its sides in a dialog, past its tiles' and labels' own
 /// padding, so that it isn't cramped there.
@@ -586,25 +691,30 @@ class SectionLabel extends StatelessWidget {
 /// The title of a part of a section: a home's "Secrets" in Settings, or
 /// Account's "Password". It has the colour of the rows under it, but is
 /// smaller and bolder, so that it reads as their name and not as one of them.
+/// In a card, it is a heading under the card's title.
 class PartTitle extends StatelessWidget {
   const PartTitle(this.title, {super.key});
 
   final String title;
 
   @override
-  Widget build(BuildContext context) => Text(
-    this.title,
-    style: Fonts.fontUI.copyWith(
-      color: LxPalette.of(context).foreground,
-      fontSize: Fonts.size100,
-      fontVariations: [Fonts.weightSemiBold],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final inCard = InCard.of(context);
+    return Text(
+      this.title,
+      style: Fonts.fontUI.copyWith(
+        color: LxPalette.of(context).foreground,
+        fontSize: inCard ? Fonts.size200 : Fonts.size100,
+        fontVariations: [Fonts.weightSemiBold],
+        letterSpacing: inCard ? -0.21 : null,
+      ),
+    );
+  }
 }
 
 /// A [PartTitle] with the space Settings has around it: the same above each
 /// one but a section's first, so what is above it ends in room of its own, as
-/// a tile does.
+/// a tile does. In a card, it is the label of one of the card's settings.
 class PartHeading extends StatelessWidget {
   const PartHeading(this.title, {super.key, this.first = false});
 
@@ -616,38 +726,62 @@ class PartHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
     header: true,
-    // Nearer to what it names than to what is above it, past a tile's own
-    // padding, or past the space under the section's name.
-    child: Padding(
-      padding: EdgeInsets.fromLTRB(
-        Space.s400,
-        this.first ? Space.s200 : Space.s500,
-        Space.s400,
-        0,
-      ),
-      child: PartTitle(this.title),
-    ),
+    child: InCard.of(context)
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: Space.s200),
+            child: Text(
+              this.title,
+              style: Fonts.fontUI.copyWith(
+                color: LxPalette.of(context).foreground,
+                fontSize: Fonts.size200,
+                fontVariations: [Fonts.weightMedium],
+                height: 1.5,
+              ),
+            ),
+          )
+        // Nearer to what it names than to what is above it, past a tile's own
+        // padding, or past the space under the section's name.
+        : Padding(
+            padding: EdgeInsets.fromLTRB(
+              Space.s400,
+              this.first ? Space.s200 : Space.s500,
+              Space.s400,
+              0,
+            ),
+            child: PartTitle(this.title),
+          ),
   );
 }
 
 /// What Settings says of a setting, or of a section, under its title or in
-/// its row, in `color` if not the secondary one, as a warning is.
+/// its row, in `color` if not the secondary one, as a warning is. In a card
+/// it is smaller than the settings, unless it is the `intro` of a section or
+/// of a card.
 class Description extends StatelessWidget {
-  const Description(this.text, {super.key, this.color});
+  const Description(this.text, {super.key, this.color, this.intro = false});
 
   final String text;
   final Color? color;
+  final bool intro;
 
   @override
   Widget build(BuildContext context) => Text(
     this.text,
-    style: Fonts.fontUI.copyWith(
-      color: this.color ?? LxPalette.of(context).fgSecondary,
-      fontSize: Fonts.size200,
-      height: 1.35,
+    style: hintStyle(context, intro: this.intro).copyWith(
+      color: this.color,
       // The page's own, which a tile's subtitle doesn't inherit.
       letterSpacing: Theme.of(context).textTheme.bodyMedium?.letterSpacing,
     ),
+  );
+}
+
+/// What a [Description] is set in.
+TextStyle hintStyle(BuildContext context, {bool intro = false}) {
+  final inCard = InCard.of(context);
+  return Fonts.fontUI.copyWith(
+    color: LxPalette.of(context).fgSecondary,
+    fontSize: inCard && !intro ? Fonts.size100 : Fonts.size200,
+    height: inCard ? 1.5 : 1.35,
   );
 }
 
@@ -665,6 +799,11 @@ final ButtonStyle smallButton = ButtonStyle(
     RoundedRectangleBorder(borderRadius: BorderRadius.circular(LxRadius.r300)),
   ),
 );
+
+/// [smallButton], or in a card [smallOutlined], the one size of small button
+/// there.
+ButtonStyle smallButtonOf(BuildContext context) =>
+    InCard.of(context) ? smallOutlined() : smallButton;
 
 /// A small, steady spinner.
 class Spinner extends StatelessWidget {
@@ -1697,15 +1836,18 @@ class OptionList<T extends Object> extends StatelessWidget {
     final last = this.options.length - 1;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Space.s400,
-        Space.s200,
-        Space.s400,
-        Space.s300,
+      padding: InCard.margin(
+        context,
+        const EdgeInsets.fromLTRB(
+          Space.s400,
+          Space.s200,
+          Space.s400,
+          Space.s300,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Space.s200,
+        spacing: InCard.of(context) ? Space.s300 : Space.s200,
         children: [
           RadioGroup<T>(
             groupValue: this.value,

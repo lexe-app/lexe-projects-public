@@ -7,7 +7,7 @@ import 'package:lexe_bot/memory.dart'
     show changedLine, memoryCount, memoryIntro;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show PartTitle, confirmForGood, smallButton;
+    show InCard, PartTitle, confirmForGood, hintStyle, smallButtonOf;
 
 /// What `home`'s agent remembers: the text, which the user may edit, save or
 /// clear, and who changed it last. `on` is the account's switch, off of
@@ -139,7 +139,10 @@ class _HomeMemoryState extends State<HomeMemory> {
     );
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
+      padding: InCard.margin(
+        context,
+        const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -159,7 +162,7 @@ class _HomeMemoryState extends State<HomeMemory> {
                   ),
               ],
             ),
-            style: secondary,
+            style: hintStyle(context),
           ),
           if (changedUnder != null) ...[
             const SizedBox(height: Space.s300),
@@ -241,19 +244,19 @@ class _HomeMemoryState extends State<HomeMemory> {
                   if (edited) ...[
                     FilledButton(
                       onPressed: (count?.over ?? false) ? null : this.save,
-                      style: smallButton,
+                      style: smallButtonOf(context),
                       child: const Text("Save"),
                     ),
                     TextButton(
                       onPressed: this.drop,
-                      style: smallButton,
+                      style: smallButtonOf(context),
                       child: const Text("Cancel"),
                     ),
                   ],
                   if (this.kept.isNotEmpty)
                     OutlinedButton(
                       onPressed: this.clear,
-                      style: smallButton,
+                      style: smallButtonOf(context),
                       child: const Text("Clear"),
                     ),
                 ],

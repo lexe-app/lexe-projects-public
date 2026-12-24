@@ -23,7 +23,14 @@ import 'package:lexe_bot/secrets.dart'
     show fieldError, savingWait, secretUses, usesLine;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, PartTitle, confirmForGood, smallButton;
+    show
+        ErrorLine,
+        InCard,
+        PartTitle,
+        confirmForGood,
+        hintStyle,
+        smallButton,
+        smallButtonOf;
 
 /// The secrets `home` keeps for its agent to use by name: each with its
 /// uses and sites, never a value, and the form that adds one or changes
@@ -195,11 +202,14 @@ class _HomeSecretsState extends State<HomeSecrets> {
       fontSize: Fonts.size200,
       height: 1.35,
     );
-    final padding = const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300);
+    final padding = InCard.margin(
+      context,
+      const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
+    );
     if (home.kind != HomeKind.cloud) {
       return Padding(
         padding: padding,
-        child: Text("Only Cloud keeps secrets.", style: secondary),
+        child: Text("Only Cloud keeps secrets.", style: hintStyle(context)),
       );
     }
 
@@ -218,7 +228,7 @@ class _HomeSecretsState extends State<HomeSecrets> {
           Text(
             "Secrets are keys and tokens that your agent uses by name. Add a "
             "secret here, never in a chat.",
-            style: secondary,
+            style: hintStyle(context),
           ),
           if (home.secrets.kept.isEmpty)
             Padding(
@@ -272,7 +282,7 @@ class _HomeSecretsState extends State<HomeSecrets> {
               padding: const EdgeInsets.only(top: Space.s300),
               child: OutlinedButton(
                 onPressed: saving ? null : this.add,
-                style: smallButton,
+                style: smallButtonOf(context),
                 child: const Text("Add a secret"),
               ),
             ),
@@ -294,8 +304,8 @@ class _HomeSecretsState extends State<HomeSecrets> {
   }) {
     final p = LxPalette.of(this.context);
     final edits = this.widget.home.secrets.setsUses;
-    // Both buttons are as wide as `smallButton` makes the narrowest, which
-    // their words fit in.
+    // Both buttons are at most as wide as `smallButton` makes the narrowest,
+    // which their words fit in.
     final button = smallButton.minimumSize!.resolve(const {})!.width;
     // The icon and its gap, then the two buttons, each after a gap.
     final words = width - 18 - 3 * Space.s200 - 2 * button;
@@ -304,14 +314,14 @@ class _HomeSecretsState extends State<HomeSecrets> {
       if (edits) ...[
         OutlinedButton(
           onPressed: saving ? null : () => this.edit(secret),
-          style: smallButton,
+          style: smallButtonOf(this.context),
           child: const Text("Edit"),
         ),
         const SizedBox(width: Space.s200),
       ],
       OutlinedButton(
         onPressed: saving ? null : () => this.delete(secret),
-        style: smallButton,
+        style: smallButtonOf(this.context),
         child: Text(deleting ? "Deleting…" : "Delete"),
       ),
     ];
@@ -484,12 +494,12 @@ class _HomeSecretsState extends State<HomeSecrets> {
           children: [
             FilledButton(
               onPressed: saving ? null : this.save,
-              style: smallButton,
+              style: smallButtonOf(this.context),
               child: Text(saving ? "Saving…" : "Save"),
             ),
             TextButton(
               onPressed: this.cancel,
-              style: smallButton,
+              style: smallButtonOf(this.context),
               child: const Text("Cancel"),
             ),
           ],

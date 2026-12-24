@@ -27,6 +27,7 @@ import 'package:lexe_bot/widget/components.dart'
     show
         Description,
         DoneNote,
+        InCard,
         OptionList,
         PartHeading,
         SectionLabel,
@@ -230,20 +231,26 @@ class _AboutYouState extends State<AboutYou> {
       fontSize: Fonts.size100,
       height: 1.35,
     );
-    const inset = EdgeInsets.symmetric(horizontal: Space.s400);
+    final inCard = InCard.of(context);
+    final inset = InCard.margin(
+      context,
+      const EdgeInsets.symmetric(horizontal: Space.s400),
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const PartHeading("About you"),
+        // A card has the title over this.
+        if (!inCard) const PartHeading("About you"),
         Padding(
-          padding: inset.copyWith(top: Space.s100),
+          padding: inset.copyWith(top: inCard ? 0 : Space.s100),
           child: const Description(
             "Your agent uses this name and time zone in every chat. You can "
             "also tell your agent to change the name or time zone.",
+            intro: true,
           ),
         ),
-        const SizedBox(height: Space.s300),
+        SizedBox(height: inCard ? Space.s400 : Space.s300),
         Padding(
           padding: inset,
           child: TextField(
@@ -266,12 +273,12 @@ class _AboutYouState extends State<AboutYou> {
         ),
         if (this.saved == _Saved.name &&
             about.nameChanged?.by == ChangeAuthor.user)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(Space.s400, Space.s200, Space.s400, 0),
-            child: DoneNote("Name saved"),
+          Padding(
+            padding: inset.copyWith(top: Space.s200),
+            child: const DoneNote("Name saved"),
           ),
         // As much room as the page's other parts end in.
-        const SizedBox(height: Space.s300),
+        SizedBox(height: inCard ? Space.s500 : Space.s300),
         const PartHeading("Time zone"),
         OptionList(
           options: [
@@ -296,27 +303,38 @@ class _AboutYouState extends State<AboutYou> {
         ),
         if (chosen)
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s400,
-              Space.s100,
-              Space.s400,
-              Space.s300,
-            ),
+            padding: inCard
+                ? const EdgeInsets.only(top: Space.s400)
+                : const EdgeInsets.fromLTRB(
+                    Space.s400,
+                    Space.s100,
+                    Space.s400,
+                    Space.s300,
+                  ),
             child: this.zone(tz, quiet),
           ),
         if (this.saved == _Saved.tz && about.tzChanged?.by == ChangeAuthor.user)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s200),
-            child: DoneNote("Time zone saved"),
+          Padding(
+            padding: inCard
+                ? const EdgeInsets.only(top: Space.s200)
+                : const EdgeInsets.fromLTRB(
+                    Space.s400,
+                    0,
+                    Space.s400,
+                    Space.s200,
+                  ),
+            child: const DoneNote("Time zone saved"),
           ),
         for (final line in changed)
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s400,
-              0,
-              Space.s400,
-              Space.s200,
-            ),
+            padding: inCard
+                ? const EdgeInsets.only(top: Space.s200)
+                : const EdgeInsets.fromLTRB(
+                    Space.s400,
+                    0,
+                    Space.s400,
+                    Space.s200,
+                  ),
             child: Text(line, style: quiet),
           ),
       ],

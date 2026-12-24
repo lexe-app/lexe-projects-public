@@ -46,7 +46,8 @@ Future<TestStore> pumpSettings(
   String? homeOf,
   bool about = false,
 }) async {
-  final size = wide ? const Size(1280, 800) : const Size(390, 844);
+  // The dialog of a window without room for the two panes.
+  final size = wide ? const Size(1000, 800) : const Size(390, 844);
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();

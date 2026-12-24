@@ -88,7 +88,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, PartTitle, Spinner, smallButton;
+    show ErrorLine, InCard, PartTitle, Spinner, smallButtonOf;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// A home's flow: busy while it starts, the way back to its sign-in while
@@ -240,20 +240,20 @@ class _ConnectFlowStatusState extends State<ConnectFlowStatus> {
                           unawaited(shown.store.openSignIn(shown.home, flow));
                         }
                       },
-                      style: smallButton,
+                      style: smallButtonOf(context),
                       child: const Text("Open the sign-in"),
                     ),
                     OutlinedButton(
                       onPressed: this.copyState == _Copy.pending
                           ? null
                           : () => unawaited(this.copy(shown)),
-                      style: smallButton,
+                      style: smallButtonOf(context),
                       child: const Text("Copy sign-in link"),
                     ),
                   ],
                   TextButton(
                     onPressed: () => this.cancel(shown),
-                    style: smallButton,
+                    style: smallButtonOf(context),
                     child: const Text("Cancel"),
                   ),
                 ],
@@ -543,7 +543,7 @@ class _ListRow extends StatelessWidget {
         const SizedBox(width: Space.s300),
         OutlinedButton(
           onPressed: this.press,
-          style: smallButton,
+          style: smallButtonOf(context),
           child: Text(this.action, semanticsLabel: this.label),
         ),
       ],
@@ -681,12 +681,12 @@ class _StepState extends State<_Step> {
             children: [
               FilledButton(
                 onPressed: agree == null ? null : () => this.submit(agree),
-                style: smallButton,
+                style: smallButtonOf(context),
                 child: const Text("Agree and continue"),
               ),
               TextButton(
                 onPressed: () => this.finish(cancel),
-                style: smallButton,
+                style: smallButtonOf(context),
                 child: const Text("Cancel"),
               ),
             ],
@@ -992,7 +992,7 @@ class _ServiceFormState extends State<_ServiceForm> {
         child: TextButton(
           focusNode: this.byTokenButton,
           onPressed: () => this.useToken(true),
-          style: smallButton,
+          style: smallButtonOf(this.context),
           child: const Text("Use an API token instead"),
         ),
       );
@@ -1025,7 +1025,7 @@ class _ServiceFormState extends State<_ServiceForm> {
           alignment: Alignment.centerLeft,
           child: TextButton(
             onPressed: () => this.useToken(false),
-            style: smallButton,
+            style: smallButtonOf(this.context),
             child: const Text("Sign in instead"),
           ),
         ),
@@ -1157,7 +1157,10 @@ class _HomeConnectionsState extends State<HomeConnections> {
         why == null;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
+      padding: InCard.margin(
+        context,
+        const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1272,7 +1275,7 @@ class _Connection extends StatelessWidget {
     final disconnect = OutlinedButton(
       onPressed: () =>
           confirmDisconnect(context, this.home, connection, this.dispatch),
-      style: smallButton,
+      style: smallButtonOf(context),
       child: const Text("Disconnect"),
     );
     final (Widget? said, List<Widget> buttons) = switch (connection.state) {
@@ -1283,7 +1286,7 @@ class _Connection extends StatelessWidget {
           if (this.connectAgain case final connectAgain?)
             OutlinedButton(
               onPressed: connectAgain,
-              style: smallButton,
+              style: smallButtonOf(context),
               child: const Text("Connect again"),
             ),
           disconnect,
@@ -1392,7 +1395,7 @@ class _Connector extends StatelessWidget {
       if (signIn && this.signInAgain != null)
         OutlinedButton(
           onPressed: this.signInAgain,
-          style: smallButton,
+          style: smallButtonOf(context),
           child: Text(
             "Sign in again",
             semanticsLabel: "Sign in to $name again",
@@ -1404,7 +1407,7 @@ class _Connector extends StatelessWidget {
               ? null
               : () =>
                     confirmRemove(context, this.home, connector, this.dispatch),
-          style: smallButton,
+          style: smallButtonOf(context),
           child: Text(
             connector.removing ? "$disconnect…" : disconnect,
             semanticsLabel: "$disconnect $name",

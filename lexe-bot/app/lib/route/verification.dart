@@ -28,15 +28,8 @@ import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show ScrollableSinglePageBody, SectionLabel, openPage;
+    show InCard, PartTitle, ScrollableSinglePageBody, SectionLabel;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
-
-/// Opens "Verification": a page on a phone, a dialog on a wide screen.
-Future<void> openVerification(BuildContext context, ClientStore store) =>
-    openPage(
-      context,
-      (inDialog) => VerificationPage(store: store, inDialog: inDialog),
-    );
 
 const verificationIntro =
     "Cloud runs on lexe.cloud inside a confidential VM, whose hardware keeps "
@@ -331,6 +324,76 @@ String _tcbLine(TcbView tcb) => switch (tcb) {
         "accepts${ids.isEmpty ? "" : ": ${listed(ids)}"}.",
 };
 
+/// A subsection of "Verification": its title and what is under it.
+typedef VerificationPart = ({String title, List<Widget> lines});
+
+/// What the page says of `view`, by subsection, under [verificationIntro],
+/// with checks' times read against `now`, or the clock's if null.
+List<VerificationPart> verificationParts(
+  VerificationView view, {
+  DateTime? now,
+}) => [
+  (
+    title: "Cloud",
+    lines: _host(hostLines(view.cloudHome, cloudHomeUnchecked, now: now)),
+  ),
+  (
+    title: "The key service",
+    lines: [
+      const _Paragraph(keyService),
+      ..._host(hostLines(view.keyHost, keyHostUnchecked, now: now)),
+    ],
+  ),
+  (
+    title: "The models",
+    lines: [
+      const _Paragraph(models),
+      ..._models(modelsLines(view, now: now)),
+    ],
+  ),
+  (title: "What Lexe's servers hold", lines: const [_Paragraph(servers)]),
+  if (view.computer)
+    (title: "A computer of yours", lines: const [_Paragraph(computer)]),
+  (
+    title: "Check for yourself",
+    lines: [
+      const _Paragraph(checkYourself),
+      for (final link in verificationLinks(view))
+        ListTile(
+          title: Text(link.label),
+          trailing: const Icon(LxIcons.openElsewhere, size: 18),
+          onTap: () => unawaited(openLink(link.url)),
+        ),
+      if (view.log case final log?)
+        _Closed("What this app trusts", [
+          ("Release log", log.name),
+          ("Public key", log.key),
+        ]),
+    ],
+  ),
+];
+
+List<Widget> _host(HostLines lines) => [
+  if (lines.failed case final failed?) _Paragraph(failed, warning: true),
+  if (lines.checked case final checked?) _Paragraph(checked, muted: false),
+  for (final fact in lines.facts) _FactRow(fact),
+];
+
+List<Widget> _models(ModelsLines lines) => [
+  _Paragraph(lines.reported, muted: false),
+  for (final (i, service) in lines.services.indexed) ...[
+    _Heading(
+      service.heading,
+      afterFacts: i > 0 && lines.services[i - 1].facts.isNotEmpty,
+    ),
+    if (service.state case final state?)
+      _Paragraph(state.text, muted: false, warning: state.warning),
+    for (final fact in service.facts) _FactRow(fact),
+  ],
+];
+
+/// "Verification" as a page of its own, where Settings has one page for all
+/// its sections.
 class VerificationPage extends StatelessWidget {
   const VerificationPage({
     super.key,
@@ -373,87 +436,56 @@ class VerificationPage extends StatelessWidget {
           return ScrollableSinglePageBody(
             useFullWidth: this.inDialog,
             padding: EdgeInsets.zero,
-            body: this._sections(context, view),
+            body: [
+              const _Paragraph(verificationIntro),
+              for (final part in verificationParts(view, now: this.now)) ...[
+                SectionLabel(part.title.toUpperCase()),
+                ...part.lines,
+              ],
+              const SizedBox(height: Space.s600),
+            ],
           );
         },
       ),
     );
   }
-
-  List<Widget> _sections(BuildContext context, VerificationView view) {
-    final now = this.now;
-    return [
-      const _Paragraph(verificationIntro),
-      const SectionLabel("CLOUD"),
-      ...this._host(hostLines(view.cloudHome, cloudHomeUnchecked, now: now)),
-      const SectionLabel("THE KEY SERVICE"),
-      const _Paragraph(keyService),
-      ...this._host(hostLines(view.keyHost, keyHostUnchecked, now: now)),
-      const SectionLabel("THE MODELS"),
-      const _Paragraph(models),
-      ...this._models(modelsLines(view, now: now)),
-      const SectionLabel("WHAT LEXE'S SERVERS HOLD"),
-      const _Paragraph(servers),
-      if (view.computer) ...[
-        const SectionLabel("A COMPUTER OF YOURS"),
-        const _Paragraph(computer),
-      ],
-      const SectionLabel("CHECK FOR YOURSELF"),
-      const _Paragraph(checkYourself),
-      for (final link in verificationLinks(view))
-        ListTile(
-          title: Text(link.label),
-          trailing: const Icon(LxIcons.openElsewhere, size: 18),
-          onTap: () => unawaited(openLink(link.url)),
-        ),
-      if (view.log case final log?)
-        _Closed("What this app trusts", [
-          ("Release log", log.name),
-          ("Public key", log.key),
-        ]),
-      const SizedBox(height: Space.s600),
-    ];
-  }
-
-  List<Widget> _host(HostLines lines) => [
-    if (lines.failed case final failed?) _Paragraph(failed, warning: true),
-    if (lines.checked case final checked?) _Paragraph(checked, muted: false),
-    for (final fact in lines.facts) _FactRow(fact),
-  ];
-
-  List<Widget> _models(ModelsLines lines) => [
-    _Paragraph(lines.reported, muted: false),
-    for (final service in lines.services) ...[
-      _Heading(service.heading),
-      if (service.state case final state?)
-        _Paragraph(state.text, muted: false, warning: state.warning),
-      for (final fact in service.facts) _FactRow(fact),
-    ],
-  ];
 }
 
 /// A service's heading in "The models".
 class _Heading extends StatelessWidget {
-  const _Heading(this.text);
+  const _Heading(this.text, {required this.afterFacts});
 
   final String text;
 
+  /// Whether facts come before it, not a paragraph, which has some of the
+  /// room under it already.
+  final bool afterFacts;
+
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(
-      Space.s400,
-      Space.s200,
-      Space.s400,
-      Space.s100,
-    ),
-    child: Text(
-      this.text,
-      style: Fonts.fontUI.copyWith(
-        fontSize: Fonts.size200,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-  );
+  Widget build(BuildContext context) => InCard.of(context)
+      ? Padding(
+          // Further from what is above it than from its own facts.
+          padding: EdgeInsets.only(
+            top: this.afterFacts ? Space.s300 : Space.s200,
+            bottom: Space.s100,
+          ),
+          child: PartTitle(this.text),
+        )
+      : Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Space.s400,
+            Space.s200,
+            Space.s400,
+            Space.s100,
+          ),
+          child: Text(
+            this.text,
+            style: Fonts.fontUI.copyWith(
+              fontSize: Fonts.size200,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        );
 }
 
 /// A paragraph of the page, muted unless it says what a check found.
@@ -470,19 +502,22 @@ class _Paragraph extends StatelessWidget {
     final color = this.warning
         ? p.warning
         : (this.muted ? p.fgSecondary : p.foreground);
+    final inCard = InCard.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Space.s400,
-        Space.s100,
-        Space.s400,
-        Space.s200,
-      ),
+      padding: inCard
+          ? const EdgeInsets.only(bottom: Space.s100)
+          : const EdgeInsets.fromLTRB(
+              Space.s400,
+              Space.s100,
+              Space.s400,
+              Space.s200,
+            ),
       child: Text(
         this.text,
         style: Fonts.fontUI.copyWith(
           color: color,
           fontSize: Fonts.size200,
-          height: 1.4,
+          height: inCard ? 1.5 : 1.4,
         ),
       ),
     );
@@ -500,19 +535,27 @@ class _FactRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final measurements = this.fact.measurements;
+    final inCard = InCard.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Space.s400,
-        Space.s100,
-        Space.s400,
-        Space.s100,
+      padding: InCard.margin(
+        context,
+        const EdgeInsets.fromLTRB(
+          Space.s400,
+          Space.s100,
+          Space.s400,
+          Space.s100,
+        ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Semantics(
             label: "Passed",
-            child: Icon(LxIcons.approve, size: 18, color: p.fgTertiary),
+            child: Icon(
+              LxIcons.approve,
+              size: 18,
+              color: inCard ? p.fgSecondary : p.fgTertiary,
+            ),
           ),
           const SizedBox(width: Space.s200),
           Expanded(
@@ -523,7 +566,7 @@ class _FactRow extends StatelessWidget {
                   this.fact.text,
                   style: Fonts.fontUI.copyWith(
                     fontSize: Fonts.size200,
-                    height: 1.4,
+                    height: inCard ? 1.5 : 1.4,
                   ),
                 ),
                 if (this.fact.link case final link?)
@@ -538,10 +581,12 @@ class _FactRow extends StatelessWidget {
                       visualDensity: VisualDensity.compact,
                     ),
                   ),
-                if (measurements != null)
+                if (measurements != null) ...[
+                  if (inCard) const SizedBox(height: Space.s100),
                   _Closed("Measurements", [
                     for (final m in measurements) (m.name, m.value),
                   ], inset: false),
+                ],
               ],
             ),
           ),
@@ -565,13 +610,16 @@ class _Closed extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final margin = this.inset ? Space.s400 : 0.0;
+    final inCard = InCard.of(context);
+    final margin = this.inset && !inCard ? Space.s400 : 0.0;
     return ExpansionTile(
       title: Text(
         this.title,
         style: Fonts.fontUI.copyWith(
           color: p.fgSecondary,
           fontSize: Fonts.size200,
+          // As tall as the links above it in a card.
+          height: this.inset && inCard ? 1.5 : null,
         ),
       ),
       tilePadding: EdgeInsets.symmetric(horizontal: margin),

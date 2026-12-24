@@ -14,7 +14,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
-import 'package:lexe_bot/route/verification.dart' show VerificationPage;
+import 'package:lexe_bot/route/verification.dart' show verificationIntro;
+import 'package:lexe_bot/widget/panes.dart' show SectionPanes;
 import 'package:lexe_bot/widget/verified.dart' show hostFailed, hostFailedText;
 
 import 'fixtures.dart';
@@ -121,7 +122,13 @@ void main() {
 
       await tester.tap(find.text(words));
       await tester.pumpAndSettle();
-      expect(find.byType(VerificationPage), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(SectionPanes),
+          matching: find.text(verificationIntro),
+        ),
+        findsOneWidget,
+      );
     });
 
     testWidgets("heads a chat on the cloud home, before its first message", (

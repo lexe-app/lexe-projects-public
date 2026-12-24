@@ -41,9 +41,9 @@ import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/desktop_view.dart' show openDesktopView;
 import 'package:lexe_bot/route/files.dart' show openFilesPage;
 import 'package:lexe_bot/route/live_view.dart' show openLiveView;
-import 'package:lexe_bot/route/settings.dart' show openSettings;
+import 'package:lexe_bot/route/settings.dart'
+    show openSettings, openVerification;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
-import 'package:lexe_bot/route/verification.dart' show openVerification;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;

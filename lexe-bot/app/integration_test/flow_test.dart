@@ -25,6 +25,7 @@ import 'package:lexe_bot/widget/components.dart'
     show asksModelConsent, isDesktop;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu;
+import 'package:lexe_bot/widget/panes.dart' show SectionPanes;
 
 import 'harness.dart';
 
@@ -250,18 +251,46 @@ class Tour {
     await this.h.until(find.text("Delete your account"));
   }
 
+  /// Shows the section `name` of Settings: its page where there is a navbar,
+  /// else its place on the page.
+  Future<void> showSection(String name, {bool up = false}) async {
+    final panes = find.byType(SectionPanes);
+    if (panes.evaluate().isEmpty) {
+      final heading = find.descendant(
+        of: find.byType(SettingsPage),
+        matching: find.text(name),
+      );
+      return this.scrollSettingsTo(heading, up: up);
+    }
+    // The navbar's row, before the page's title.
+    final row = find.descendant(of: panes, matching: find.text(name)).first;
+    await this.h.tap(row);
+    final page = find.descendant(
+      of: panes,
+      matching: find.byType(CustomScrollView),
+    );
+    await this.h.until(find.descendant(of: page, matching: find.text(name)));
+  }
+
   /// Scrolls settings until `finder` is in view: down, or `up`.
   Future<void> scrollSettingsTo(Finder finder, {bool up = false}) =>
       this.scrollPageTo<SettingsPage>(finder, up: up);
 
   /// Scrolls the page of type `T` until `finder` is in view: down, or `up`.
   Future<void> scrollPageTo<T>(Finder finder, {bool up = false}) async {
+    final scrollables = find.descendant(
+      of: find.byType(T),
+      matching: find.byType(Scrollable),
+    );
+    // Beside the page, Settings' navbar scrolls too, and comes first.
+    final navbar = find.descendant(
+      of: find.byType(T),
+      matching: find.byType(SectionPanes),
+    );
     await this.tester.scrollUntilVisible(
       finder,
       up ? -200 : 200,
-      scrollable: find
-          .descendant(of: find.byType(T), matching: find.byType(Scrollable))
-          .first,
+      scrollable: scrollables.at(navbar.evaluate().isEmpty ? 0 : 1),
     );
     await this.h.settle(const Duration(milliseconds: 200));
   }
@@ -443,6 +472,7 @@ class Tour {
     await h.shoot("20-password-changed");
 
     // Lock, then unlock: first with a wrong password.
+    await this.showSection("This device");
     await this.scrollSettingsTo(find.text("Lock"));
     await h.tap(find.text("Lock"));
     await h.until(find.text("Unlock lexe.bot"));
@@ -458,6 +488,7 @@ class Tour {
 
     // Sign out.
     await this.openSettings();
+    await this.showSection("This device");
     await this.scrollSettingsTo(find.text("Sign out"));
     await h.tap(find.text("Sign out"));
     await h.until(find.text("Sign out of this device?"));

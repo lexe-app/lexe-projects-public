@@ -43,10 +43,14 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/widget/components.dart'
     show
         ErrorLine,
+        InCard,
         Spinner,
         UsageBar,
         WarningCallout,
+        cardPadding,
+        cardTitleStyle,
         confirmForGood,
+        hintStyle,
         smallOutlined;
 
 /// What a home is doing, for the user, by the account's `credits` once
@@ -322,7 +326,8 @@ class HomeLine extends StatelessWidget {
 
 /// A home in Settings: its name and state, the action it needs (wake, pair,
 /// credit, or a halted home's start over), an update ready to restart into,
-/// and whether new chats go to it. Tapping it selects it.
+/// and whether new chats go to it. Tapping it selects it. In a card, it is the
+/// card's head, from edge to edge, with the state at the right of the name.
 class HomeTile extends StatelessWidget {
   const HomeTile({
     super.key,
@@ -397,6 +402,71 @@ class HomeTile extends StatelessWidget {
       _ => null,
     };
 
+    final inCard = InCard.of(context);
+    final titleStyle = cardTitleStyle(context);
+    // In a card, one line of the name, and the room above and below the line.
+    final nameHeight =
+        MediaQuery.textScalerOf(context).scale(titleStyle.fontSize!) *
+        titleStyle.height!;
+    const nameGap = Space.s200;
+    // Centers what is beside the name on its line, whatever is under it.
+    Widget beside(Widget child) => inCard
+        ? SizedBox(
+            height: nameHeight + 2 * nameGap,
+            child: Center(widthFactor: 1, child: child),
+          )
+        : child;
+
+    final halt = haltOf(home);
+    final status = Text(
+      homeStatus(home, this.credits),
+      textAlign: inCard ? TextAlign.end : null,
+      // As the credit line says it.
+      style: (inCard ? hintStyle(context) : const TextStyle()).copyWith(
+        color: outOfCreditLine(home, this.credits) == null ? null : p.error,
+        letterSpacing: inCard ? 0 : null,
+      ),
+    );
+    final name = Row(
+      mainAxisSize: inCard ? MainAxisSize.min : MainAxisSize.max,
+      children: [
+        Flexible(child: Text(home.name, overflow: TextOverflow.ellipsis)),
+        HomeDot(state: home.state),
+      ],
+    );
+    // What the tile says under the home's name, each with the gap above it.
+    final lines = [
+      // A halted home's notice stands in place of the rest.
+      if (halt != null)
+        (0.0, HaltNotice(home: home.id, halt: halt, dispatch: this.dispatch))
+      else ...[
+        if (!inCard) (0.0, status),
+        if (unreachableWords(home) case final words?) (Space.s100, Text(words)),
+      ],
+      if (this.note case final note?) (Space.s100, Text(note)),
+      if (home.update case final update? when !removing(home))
+        (Space.s200, UpdateNotice(update: update, onRestart: this.onUpdate)),
+      if (wakeStep != null)
+        (
+          Space.s100,
+          switch (_wakeProgress(wakeStep)) {
+            final progress? => TweenAnimationBuilder(
+              tween: Tween(end: progress),
+              duration: const Duration(milliseconds: 400),
+              builder: (context, value, _) => LinearProgressIndicator(
+                value: value,
+                minHeight: 3,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            null => LinearProgressIndicator(
+              minHeight: 3,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          },
+        ),
+    ];
+
     // Its highlight is ink, which the nearest Material paints. The page's
     // doesn't repaint when the tile moves, as when the lines above it
     // change, and the sidebar's color hides it, so the tile has its own.
@@ -406,79 +476,87 @@ class HomeTile extends StatelessWidget {
         selected: home.selected,
         selectedTileColor: p.foreground.withValues(alpha: 0.05),
         selectedColor: p.foreground,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(LxRadius.r200),
+        shape: inCard
+            ? const RoundedRectangleBorder()
+            : RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(LxRadius.r200),
+              ),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: inCard ? cardPadding : Space.s300,
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: Space.s300),
+        // The name's own room is the rest of the card's padding.
+        minVerticalPadding: inCard ? cardPadding - nameGap : null,
+        titleAlignment: inCard ? ListTileTitleAlignment.top : null,
+        titleTextStyle: inCard ? titleStyle : null,
+        subtitleTextStyle: inCard ? hintStyle(context) : null,
+        horizontalTitleGap: inCard ? Space.s300 : null,
+        minLeadingWidth: inCard ? 0 : null,
+        // A desktop's density would take some of the gaps beside the title.
+        visualDensity: inCard
+            ? VisualDensity(vertical: Theme.of(context).visualDensity.vertical)
+            : null,
         onTap: home.selected
             ? null
             : () => this.dispatch(rs.SelectHomeIntent(home: home.id)),
-        leading: Icon(homeIcon(home), size: 20, color: p.fgSecondary),
-        title: Row(
-          children: [
-            Flexible(child: Text(home.name, overflow: TextOverflow.ellipsis)),
-            HomeDot(state: home.state),
-          ],
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // A halted home's notice stands in place of the rest.
-            if (haltOf(home) case final halt?)
-              HaltNotice(home: home.id, halt: halt, dispatch: this.dispatch)
-            else ...[
-              Text(
-                homeStatus(home, this.credits),
-                // As the credit line says it.
-                style: outOfCreditLine(home, this.credits) == null
-                    ? null
-                    : TextStyle(color: p.error),
-              ),
-              if (unreachableWords(home) case final words?)
-                Padding(
-                  padding: const EdgeInsets.only(top: Space.s100),
-                  child: Text(words),
+        leading: beside(Icon(homeIcon(home), size: 20, color: p.fgSecondary)),
+        title: inCard
+            ? Padding(
+                padding: const EdgeInsets.symmetric(vertical: nameGap),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: Space.s400,
+                  children: [
+                    Flexible(child: name),
+                    if (halt == null)
+                      Flexible(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minHeight: nameHeight),
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            widthFactor: 1,
+                            heightFactor: 1,
+                            child: status,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-            ],
-            if (this.note case final note?)
-              Padding(
-                padding: const EdgeInsets.only(top: Space.s100),
-                child: Text(note),
+              )
+            : name,
+        subtitle: lines.isEmpty
+            ? null
+            : Padding(
+                padding: EdgeInsets.only(bottom: inCard ? nameGap : 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final (i, (gap, line)) in lines.indexed)
+                      Padding(
+                        // The first is as far from the name as its room.
+                        padding: EdgeInsets.only(
+                          top: inCard && i == 0 ? 0 : gap,
+                        ),
+                        child: line,
+                      ),
+                  ],
+                ),
               ),
-            if (home.update case final update? when !removing(home))
-              Padding(
-                padding: const EdgeInsets.only(top: Space.s200),
-                child: UpdateNotice(update: update, onRestart: this.onUpdate),
-              ),
-            if (wakeStep != null)
-              Padding(
-                padding: const EdgeInsets.only(top: Space.s100),
-                child: switch (_wakeProgress(wakeStep)) {
-                  final progress? => TweenAnimationBuilder(
-                    tween: Tween(end: progress),
-                    duration: const Duration(milliseconds: 400),
-                    builder: (context, value, _) => LinearProgressIndicator(
-                      value: value,
-                      minHeight: 3,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  null => LinearProgressIndicator(
-                    minHeight: 3,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                },
-              ),
-          ],
-        ),
-        trailing:
-            action ??
-            (home.selected
-                ? Tooltip(
-                    message: "New chats go here",
-                    child: Icon(LxIcons.approve, size: 18, color: p.foreground),
-                  )
-                : null),
+        trailing: switch (action) {
+          // Clear of the state, which is beside it in a card.
+          final action? when inCard => Padding(
+            padding: const EdgeInsets.only(left: Space.s100),
+            child: beside(action),
+          ),
+          final action? => action,
+          null when home.selected => beside(
+            Tooltip(
+              message: "New chats go here",
+              child: Icon(LxIcons.approve, size: 18, color: p.foreground),
+            ),
+          ),
+          null => null,
+        },
       ),
     );
   }
@@ -522,7 +600,7 @@ class HaltNotice extends StatelessWidget {
           this.halt.title,
           style: text.copyWith(
             color: p.foreground,
-            fontVariations: [Fonts.weightSemiBold],
+            fontVariations: [InCard.labelWeight(context)],
           ),
         ),
         const SizedBox(height: Space.s100),
@@ -652,7 +730,7 @@ class UpdateNotice extends StatelessWidget {
           "Update ready",
           style: text.copyWith(
             color: p.foreground,
-            fontVariations: [Fonts.weightSemiBold],
+            fontVariations: [InCard.labelWeight(context)],
           ),
         ),
         const SizedBox(height: Space.s100),
@@ -715,13 +793,17 @@ class DiskRow extends StatelessWidget {
     final p = LxPalette.of(context);
     final disk = this.disk;
     final warning = disk.warning;
+    final inCard = InCard.of(context);
     final small = Fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size100,
     );
     final text = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
+      padding: InCard.margin(
+        context,
+        const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -730,7 +812,12 @@ class DiskRow extends StatelessWidget {
             children: [
               Text(
                 disk.label,
-                style: small.copyWith(fontVariations: [Fonts.weightSemiBold]),
+                style: inCard
+                    ? text.copyWith(
+                        color: p.foreground,
+                        fontVariations: [Fonts.weightMedium],
+                      )
+                    : small.copyWith(fontVariations: [Fonts.weightSemiBold]),
               ),
               const SizedBox(width: Space.s300),
               Expanded(
@@ -754,7 +841,7 @@ class DiskRow extends StatelessWidget {
                     warning.title,
                     style: text.copyWith(
                       color: p.foreground,
-                      fontVariations: [Fonts.weightSemiBold],
+                      fontVariations: [InCard.labelWeight(context)],
                     ),
                   ),
                   const SizedBox(height: Space.s100),

@@ -5,7 +5,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show ChatView, HomeView, PrivacyLevelView;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/level.dart' show readers, whoCanRead;
-import 'package:lexe_bot/route/verification.dart' show openVerification;
+import 'package:lexe_bot/route/settings.dart' show openVerification;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 

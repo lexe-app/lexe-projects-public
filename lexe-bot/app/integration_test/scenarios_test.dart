@@ -72,6 +72,7 @@ import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
 import 'package:lexe_bot/widget/homes.dart'
     show DiskRow, HaltNotice, HomeTile, UnreachableNotice, haltOf;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
+import 'package:lexe_bot/widget/panes.dart' show CardTitle, SectionPanes;
 
 import '../test/fake.dart' show TestSaver;
 import 'files_test.dart' show drag;
@@ -176,6 +177,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("96-home-removed");
 
     // Signing out clears the device, which the fake takes a moment over.
+    await t.showSection("This device");
     await t.scrollSettingsTo(find.text("Sign out"));
     await h.tap(find.text("Sign out"));
     await h.until(find.text("Sign out of this device?"));
@@ -424,6 +426,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     await t.back();
     await t.openSettings();
+    await t.showSection("Homes");
     final tile = within<SettingsPage>(find.text("Can't reach"));
     await t.scrollSettingsTo(tile);
     await Scrollable.ensureVisible(tile.evaluate().first, alignment: 0.5);
@@ -432,7 +435,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "disk_third_used": (t) async {
     await shootDisk(t, "100-disk-third-used");
     await t.openSettings();
-    await t.scrollSettingsTo(within<SettingsPage>(find.text("Homes")));
+    await t.showSection("Homes");
     await t.h.shoot("100-disk-third-used-settings");
   },
   "disk_almost_full": (t) async {
@@ -471,6 +474,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.back();
     await t.openSettings();
     await h.untilThat("send on", () => send()?.mode == SendMode.auto);
+    await t.showSection("Agent");
     final title = find.text(send()!.label);
     await t.scrollSettingsTo(title);
     await Scrollable.ensureVisible(title.evaluate().first, alignment: 0.5);
@@ -578,10 +582,24 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("62-deposit-kept");
 
     // What this device checked of the hosts, from the fake's checks.
-    await t.scrollSettingsTo(find.text("Verification"));
-    await h.tap(within<SettingsPage>(find.text("Verification")));
-    await h.until(find.byType(VerificationPage));
-    await h.tap(within<VerificationPage>(find.text("Measurements").first));
+    // A section of Settings where it has a navbar, else a page of its own.
+    await t.showSection("Verification");
+    final own = find.byType(SectionPanes).evaluate().isEmpty;
+    if (own) {
+      await h.tap(within<SettingsPage>(find.text("Verification")));
+      await h.until(find.byType(VerificationPage));
+    }
+    Future<void> scrollTo(Finder finder, {bool up = false}) => own
+        ? t.scrollPageTo<VerificationPage>(finder, up: up)
+        : t.scrollSettingsTo(finder, up: up);
+    Finder title(String words) => own
+        ? find.text(words.toUpperCase())
+        : find.descendant(
+            of: find.byType(CardTitle),
+            matching: find.text(words),
+          );
+    await scrollTo(find.text("Measurements").first);
+    await h.tap(find.text("Measurements").first);
     await h.shoot("63-verification");
 
     // The cloud home's report, from the fake's, with the models' and web
@@ -598,18 +616,16 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
       );
     }
 
-    await t.scrollPageTo<VerificationPage>(encrypted);
+    await scrollTo(encrypted);
     await openMeasurements();
-    await t.scrollPageTo<VerificationPage>(
-      find.text("WHAT LEXE'S SERVERS HOLD"),
-    );
-    await t.scrollPageTo<VerificationPage>(
+    await scrollTo(title("What Lexe's servers hold"));
+    await scrollTo(
       find.textContaining("enclave at websearch.tinfoil.sh"),
       up: true,
     );
     await openMeasurements();
     await h.shoot("63-verification-search");
-    await t.scrollPageTo<VerificationPage>(find.text("THE MODELS"), up: true);
+    await scrollTo(title("The models"), up: true);
     await h.shoot("63-verification-models");
   },
   "deposit_earlier": (t) async {
@@ -623,6 +639,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("66-deposit-failed");
 
     // A routine on Cloud, whose key lexe.cloud doesn't keep, waits.
+    await t.showSection("Agent");
     await t.scrollSettingsTo(find.text("Your routines"));
     await h.tap(find.text("Your routines"));
     await addRoutine(t);
@@ -1658,6 +1675,7 @@ Future<void> whileAway(Tour t) async {
   await ready(t);
   await t.back();
   await t.openSettings();
+  await t.showSection("Agent");
   // The last thing over it: how sending asks.
   await t.scrollSettingsTo(find.text("Ask me first").last);
 }
@@ -1667,7 +1685,7 @@ Future<void> homesWith(Tour t, String line) async {
   await ready(t);
   await t.back();
   await t.openSettings();
-  await t.scrollSettingsTo(within<SettingsPage>(find.text("Homes")));
+  await t.showSection("Homes");
   await t.h.until(t.text(line));
 }
 
@@ -1712,6 +1730,7 @@ Future<void> shootUpdate(Tour t, String name) async {
   await h.until(within<HomeTile>(find.text("Update ready")));
   await h.shoot("$name-homes");
   await t.openSettings();
+  await t.showSection("Homes");
   await t.scrollSettingsTo(
     within<SettingsPage>(find.text("Restart to update")),
   );
@@ -1749,6 +1768,7 @@ Future<void> payInvoice(Tour t) async {
 /// Opens Settings, and the dialog that removes the machine home.
 Future<void> openRemoval(Tour t) async {
   await t.openSettings();
+  await t.showSection("Homes");
   await t.scrollSettingsTo(find.text("Remove this home"));
   await t.h.tap(find.text("Remove this home"));
   await t.h.until(find.text("Remove Work laptop?"));
@@ -1790,7 +1810,7 @@ Future<void> shootConnections(
   await t.back();
   await t.openSettings();
   // Under the homes' label, the cloud home's connections come first.
-  await t.scrollSettingsTo(within<SettingsPage>(find.text("Homes")));
+  await t.showSection("Homes");
   final section = within<SettingsPage>(find.text("Connections"));
   await h.until(section);
   await Scrollable.ensureVisible(
@@ -1847,8 +1867,7 @@ Future<void> enterCode(Tour t, String button) async {
 }
 
 /// Scrolls Settings back up to the account's email, as its form closed.
-Future<void> settingsEmail(Tour t) =>
-    t.scrollSettingsTo(within<SettingsPage>(find.text("Account")), up: true);
+Future<void> settingsEmail(Tour t) => t.showSection("Account", up: true);
 
 /// Sends a code to new@example.com from the email's open form.
 Future<void> sendEmailCode(Tour t) async {
