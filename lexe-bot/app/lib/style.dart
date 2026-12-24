@@ -75,6 +75,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     required this.foreground,
     required this.fgSecondary,
     required this.fgTertiary,
+    required this.optionChosen,
     required this.option,
     required this.optionHover,
     required this.fgOption,
@@ -104,10 +105,12 @@ final class LxPalette extends ThemeExtension<LxPalette> {
   final Color fgSecondary;
   final Color fgTertiary;
 
-  /// A setting's options that aren't chosen, darker than the chosen one,
-  /// which is on the [surface]: their fill, the fill under a pointer or a
-  /// press, and their words, the web's `--option-*`; and the line between two
-  /// options.
+  /// A setting's options, the web's `--option-*`: the chosen one's fill,
+  /// which contrasts most with the words; the others' fill, at rest and
+  /// under a pointer or a press; the others' words; and the line between two
+  /// options. The chosen fill is the lightest in the light theme and the
+  /// darkest in the dark one.
+  final Color optionChosen;
   final Color option;
   final Color optionHover;
   final Color fgOption;
@@ -132,6 +135,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     foreground: LxColors.grey200,
     fgSecondary: LxColors.grey450,
     fgTertiary: LxColors.grey650,
+    optionChosen: LxColors.grey1000,
     option: LxColors.grey875,
     optionHover: LxColors.grey900,
     fgOption: LxColors.grey400,
@@ -154,7 +158,8 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     foreground: LxColors.grey900,
     fgSecondary: LxColors.grey650,
     fgTertiary: LxColors.grey450,
-    option: LxColors.grey100,
+    optionChosen: LxColors.grey100,
+    option: LxColors.grey175,
     optionHover: LxColors.grey150,
     fgOption: LxColors.grey700,
     optionLine: LxColors.grey275,
@@ -186,6 +191,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
       foreground: c(this.foreground, other.foreground),
       fgSecondary: c(this.fgSecondary, other.fgSecondary),
       fgTertiary: c(this.fgTertiary, other.fgTertiary),
+      optionChosen: c(this.optionChosen, other.optionChosen),
       option: c(this.option, other.option),
       optionHover: c(this.optionHover, other.optionHover),
       fgOption: c(this.fgOption, other.fgOption),

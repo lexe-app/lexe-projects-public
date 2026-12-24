@@ -90,16 +90,21 @@ void main() {
     ("light", LxTheme.light(), LxPalette.light),
     ("dark", LxTheme.dark(), LxPalette.dark),
   ]) {
-    testWidgets("$name: the chosen row is on the surface with its check, and "
-        "the others recede, less so under a pointer", (tester) async {
+    testWidgets("$name: the chosen row's fill stands out most from the words, "
+        "with its check, and the others recede, less so under a pointer", (
+      tester,
+    ) async {
       await pumpOptions(tester, theme: theme);
       Color? words(String label) =>
           tester.widget<Text>(find.text(label)).style!.color;
       expect(checked(tester), ["Two"]);
       expect(
         [for (final (_, label) in options) fill(tester, label)],
-        [p.option, p.surface, p.option],
+        [p.option, p.optionChosen, p.option],
       );
+      double fromWords(Color fill) =>
+          (fill.computeLuminance() - p.foreground.computeLuminance()).abs();
+      expect(fromWords(p.optionChosen), greaterThan(fromWords(p.option)));
       expect(
         [for (final (_, label) in options) words(label)],
         [p.fgOption, p.foreground, p.fgOption],
@@ -119,7 +124,7 @@ void main() {
       await mouse.moveTo(tester.getCenter(row("Two")));
       await tester.pump();
       expect(fill(tester, "One"), p.option);
-      expect(fill(tester, "Two"), p.surface);
+      expect(fill(tester, "Two"), p.optionChosen);
 
       final lines = tester.widgetList<Divider>(find.byType(Divider));
       expect(

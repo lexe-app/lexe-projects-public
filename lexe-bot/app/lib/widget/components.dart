@@ -1588,7 +1588,7 @@ class _RenderBalanced extends RenderProxyBox {
 }
 
 /// The options of a setting of which one is chosen, as radios without their
-/// circles: a box of rows, where the chosen one is on the surface, with a
+/// circles: a box of rows, where the chosen one has a fill of its own and a
 /// check, and the others recede; and `hints` under it. With the space
 /// Settings has around it, under its [PartHeading].
 class OptionList<T extends Object> extends StatelessWidget {
@@ -1754,7 +1754,7 @@ class _OptionState<T> extends State<_Option<T>> {
       ),
       decoration: BoxDecoration(
         color: chosen
-            ? p.surface
+            ? p.optionChosen
             : hovered || pressed
             ? p.optionHover
             : p.option,
