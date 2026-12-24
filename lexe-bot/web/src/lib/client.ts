@@ -150,6 +150,8 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "Signed in, with the cloud home asleep, and copies here of a few files " +
     "opened there",
   files_change: "Signed in, where each file opened changes a little later",
+  files_fall_asleep:
+    "Signed in, where the cloud home falls asleep after a file is opened",
   model_quiet: "Signed in, where the model says nothing for 25 s each turn",
   secrets_kept:
     "Signed in, with the cloud home asleep, keeping three secrets, one of " +

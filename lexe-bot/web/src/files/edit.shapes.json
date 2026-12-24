@@ -1,0 +1,1505 @@
+[
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "A",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw\no\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "B",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\n\nthree\n",
+    "lines": ["one", "two", "", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "B",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nx\nthree\n",
+    "lines": ["one", "two", "x", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "C",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\n\ntwo\nthree\n",
+    "lines": ["one", "", "two", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "D",
+    "step": "Enter, Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\n\n\nthree\n",
+    "lines": ["one", "two", "", "", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "E",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n\n",
+    "lines": ["one", "two", "three", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "E",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\nx",
+    "lines": ["one", "two", "three", "x"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "F",
+    "step": "Enter",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n\n",
+    "lines": ["one", "two", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "F",
+    "step": "Enter again",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n\n\n",
+    "lines": ["one", "two", "", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "F",
+    "step": "x",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n\nx",
+    "lines": ["one", "two", "", "x"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "G",
+    "step": "x",
+    "start": "one\ntwo\n",
+    "html": "one\ntwox\n",
+    "lines": ["one", "twox"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "H1",
+    "step": "Enter",
+    "start": "",
+    "html": "\n\n",
+    "lines": ["", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "H1",
+    "step": "x",
+    "start": "",
+    "html": "\nx",
+    "lines": ["", "x"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "H2",
+    "step": "a",
+    "start": "",
+    "html": "a",
+    "lines": ["a"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "H2",
+    "step": "Enter",
+    "start": "",
+    "html": "a\n\n",
+    "lines": ["a", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "H2",
+    "step": "b",
+    "start": "",
+    "html": "a\nb",
+    "lines": ["a", "b"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "I",
+    "step": "Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "onetwo\nthree\n",
+    "lines": ["onetwo", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "J",
+    "step": "Enter, Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "K",
+    "step": "Delete",
+    "start": "one\ntwo\nthree\n",
+    "html": "onetwo\nthree\n",
+    "lines": ["onetwo", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "L",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA<div>B</div><div>Co\nthree\n</div>",
+    "lines": ["one", "twA", "B", "Co", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "M",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nA<div>B</div><div>two\nthree\n</div>",
+    "lines": ["one", "A", "B", "two", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "N",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\n<div>B</div><div><br></div>",
+    "lines": ["one", "two", "threeA", "B", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "N",
+    "step": "Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\n<div>B</div>",
+    "lines": ["one", "two", "threeA", "B"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "N",
+    "step": "Backspace again",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\n<div><br></div>",
+    "lines": ["one", "two", "threeA", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "O",
+    "step": "to the start of B",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA<div>B</div><div>Co\nthree\n</div>",
+    "lines": ["one", "twA", "B", "Co", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "O",
+    "step": "Backspace at B",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwAB<div>Co\nthree\n</div>",
+    "lines": ["one", "twAB", "Co", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "O",
+    "step": "to the start of Co",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwAB<div>Co\nthree\n</div>",
+    "lines": ["one", "twAB", "Co", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "O",
+    "step": "Backspace at Co",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwABCo<div>three\n</div>",
+    "lines": ["one", "twABCo", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "P1",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nA\nB\ntwo\nthree\n",
+    "lines": ["one", "A", "B", "two", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "P2",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\nB\n\n",
+    "lines": ["one", "two", "threeA", "B", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "Q",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nSome bold words\nSecond paragraphtwo\nthree\n",
+    "lines": ["one", "Some bold words", "Second paragraphtwo", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "R",
+    "step": "Enter, ArrowUp",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw\no\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "R",
+    "step": "y",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nytw\no\nthree\n",
+    "lines": ["one", "ytw", "o", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "R",
+    "step": "ArrowDown, z",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nytw\noz\nthree\n",
+    "lines": ["one", "ytw", "oz", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "S",
+    "step": "select all, q",
+    "start": "one\ntwo\nthree\n",
+    "html": "q\n",
+    "lines": ["q"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "S",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "q\n\n",
+    "lines": ["q", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "S",
+    "step": "r",
+    "start": "one\ntwo\nthree\n",
+    "html": "q\nr",
+    "lines": ["q", "r"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "T",
+    "step": "select 4 to 14 (script), Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\n\n",
+    "lines": ["one", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "T",
+    "step": "x (extra)",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nx",
+    "lines": ["one", "x"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "U",
+    "step": "undo",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X1",
+    "step": "Shift+Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw\no\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X2",
+    "step": "Shift+Enter",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n\n",
+    "lines": ["one", "two", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X2",
+    "step": "x",
+    "start": "one\ntwo",
+    "html": "one\ntwo\nx",
+    "lines": ["one", "two", "x"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X3",
+    "step": "select all, Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "\n",
+    "lines": [""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X3",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "x",
+    "lines": ["x"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X4",
+    "step": "Backspace",
+    "start": "one\nt\nthree\n",
+    "html": "one\n\nthree\n",
+    "lines": ["one", "", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X5",
+    "step": "Backspace",
+    "start": "one\nt",
+    "html": "one\n<br>",
+    "lines": ["one", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X5",
+    "step": "Backspace again",
+    "start": "one\nt",
+    "html": "one<br>",
+    "lines": ["one"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X6",
+    "step": "Enter, Backspace",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n",
+    "lines": ["one", "two"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X7",
+    "step": "insertText",
+    "start": "",
+    "html": "A<div>B</div><div><br></div>",
+    "lines": ["A", "B", ""]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X7",
+    "step": "x",
+    "start": "",
+    "html": "A<div>B</div><div>x</div>",
+    "lines": ["A", "B", "x"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X8",
+    "step": "insertText",
+    "start": "one\ntwo",
+    "html": "one\ntwoA<div><br></div><div>B</div>",
+    "lines": ["one", "twoA", "", "B"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X9",
+    "step": "insertText, Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA<div>B</div><div>C\no\nthree\n</div>",
+    "lines": ["one", "twA", "B", "C", "o", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X9",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA<div>B</div><div>C\nxo\nthree\n</div>",
+    "lines": ["one", "twA", "B", "C", "xo", "three"]
+  },
+  {
+    "engine": "webkit",
+    "version": "27.2",
+    "case": "X10",
+    "step": "undo",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "A",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw\no\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "B",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\n\nthree\n",
+    "lines": ["one", "two", "", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "B",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nx\nthree\n",
+    "lines": ["one", "two", "x", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "C",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\n\ntwo\nthree\n",
+    "lines": ["one", "", "two", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "D",
+    "step": "Enter, Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\n\n\nthree\n",
+    "lines": ["one", "two", "", "", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "E",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n\n",
+    "lines": ["one", "two", "three", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "E",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\nx",
+    "lines": ["one", "two", "three", "x"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "F",
+    "step": "Enter",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n<br>",
+    "lines": ["one", "two", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "F",
+    "step": "Enter again",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n\n<br>",
+    "lines": ["one", "two", "", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "F",
+    "step": "x",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n\nx",
+    "lines": ["one", "two", "", "x"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "G",
+    "step": "x",
+    "start": "one\ntwo\n",
+    "html": "one\ntwox",
+    "lines": ["one", "twox"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "H1",
+    "step": "Enter",
+    "start": "",
+    "html": "\n<br>",
+    "lines": ["", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "H1",
+    "step": "x",
+    "start": "",
+    "html": "\nx",
+    "lines": ["", "x"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "H2",
+    "step": "a",
+    "start": "",
+    "html": "a",
+    "lines": ["a"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "H2",
+    "step": "Enter",
+    "start": "",
+    "html": "a\n<br>",
+    "lines": ["a", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "H2",
+    "step": "b",
+    "start": "",
+    "html": "a\nb",
+    "lines": ["a", "b"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "I",
+    "step": "Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "onetwo\nthree\n",
+    "lines": ["onetwo", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "J",
+    "step": "Enter, Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "K",
+    "step": "Delete",
+    "start": "one\ntwo\nthree\n",
+    "html": "onetwo\nthree\n",
+    "lines": ["onetwo", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "L",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA\nB\nCo\nthree\n",
+    "lines": ["one", "twA", "B", "Co", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "M",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nA\nB\ntwo\nthree\n",
+    "lines": ["one", "A", "B", "two", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "N",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\nB\n<br>",
+    "lines": ["one", "two", "threeA", "B", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "N",
+    "step": "Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\nB",
+    "lines": ["one", "two", "threeA", "B"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "N",
+    "step": "Backspace again",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\n<br>",
+    "lines": ["one", "two", "threeA", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "O",
+    "step": "to the start of B",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA\nB\nCo\nthree\n",
+    "lines": ["one", "twA", "B", "Co", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "O",
+    "step": "Backspace at B",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwAB\nCo\nthree\n",
+    "lines": ["one", "twAB", "Co", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "O",
+    "step": "to the start of Co",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwAB\nCo\nthree\n",
+    "lines": ["one", "twAB", "Co", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "O",
+    "step": "Backspace at Co",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwABCo\nthree\n",
+    "lines": ["one", "twABCo", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "P1",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nA\nB\ntwo\nthree\n",
+    "lines": ["one", "A", "B", "two", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "P2",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\nB\n<br>",
+    "lines": ["one", "two", "threeA", "B", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "Q",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nSome bold words\n\nSecond paragraphtwo\nthree\n",
+    "lines": ["one", "Some bold words", "", "Second paragraphtwo", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "R",
+    "step": "Enter, ArrowUp",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw\no\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "R",
+    "step": "y",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nytw\no\nthree\n",
+    "lines": ["one", "ytw", "o", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "R",
+    "step": "ArrowDown, z",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nytw\noz\nthree\n",
+    "lines": ["one", "ytw", "oz", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "S",
+    "step": "select all, q",
+    "start": "one\ntwo\nthree\n",
+    "html": "q",
+    "lines": ["q"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "S",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "q\n<br>",
+    "lines": ["q", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "S",
+    "step": "r",
+    "start": "one\ntwo\nthree\n",
+    "html": "q\nr",
+    "lines": ["q", "r"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "T",
+    "step": "select 4 to 14 (script), Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\n<br>",
+    "lines": ["one", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "T",
+    "step": "x (extra)",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nx",
+    "lines": ["one", "x"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "U",
+    "step": "undo",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X1",
+    "step": "Shift+Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw\no\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X2",
+    "step": "Shift+Enter",
+    "start": "one\ntwo",
+    "html": "one\ntwo\n<br>",
+    "lines": ["one", "two", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X2",
+    "step": "x",
+    "start": "one\ntwo",
+    "html": "one\ntwo\nx",
+    "lines": ["one", "two", "x"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X3",
+    "step": "select all, Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "<br>",
+    "lines": [""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X3",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "x",
+    "lines": ["x"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X4",
+    "step": "Backspace",
+    "start": "one\nt\nthree\n",
+    "html": "one\n\nthree\n",
+    "lines": ["one", "", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X5",
+    "step": "Backspace",
+    "start": "one\nt",
+    "html": "one\n<br>",
+    "lines": ["one", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X5",
+    "step": "Backspace again",
+    "start": "one\nt",
+    "html": "one",
+    "lines": ["one"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X6",
+    "step": "Enter, Backspace",
+    "start": "one\ntwo",
+    "html": "one\ntwo",
+    "lines": ["one", "two"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X7",
+    "step": "insertText",
+    "start": "",
+    "html": "A\nB\n<br>",
+    "lines": ["A", "B", ""]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X7",
+    "step": "x",
+    "start": "",
+    "html": "A\nB\nx",
+    "lines": ["A", "B", "x"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X8",
+    "step": "insertText",
+    "start": "one\ntwo",
+    "html": "one\ntwoA\n\nB",
+    "lines": ["one", "twoA", "", "B"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X9",
+    "step": "insertText, Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA\nB\nC\no\nthree\n",
+    "lines": ["one", "twA", "B", "C", "o", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X9",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA\nB\nC\nxo\nthree\n",
+    "lines": ["one", "twA", "B", "C", "xo", "three"]
+  },
+  {
+    "engine": "firefox",
+    "version": "162.0.1",
+    "case": "X10",
+    "step": "undo",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "A",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw<br>o\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "B",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo<br>\nthree\n",
+    "lines": ["one", "two", "", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "B",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo<br>x\nthree\n",
+    "lines": ["one", "two", "x", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "C",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\n<br>two\nthree\n",
+    "lines": ["one", "", "two", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "D",
+    "step": "Enter, Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo<br><br>\nthree\n",
+    "lines": ["one", "two", "", "", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "E",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree<br>\n",
+    "lines": ["one", "two", "three", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "E",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree<br>x",
+    "lines": ["one", "two", "three", "x"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "F",
+    "step": "Enter",
+    "start": "one\ntwo",
+    "html": "one\ntwo<br><br>",
+    "lines": ["one", "two", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "F",
+    "step": "Enter again",
+    "start": "one\ntwo",
+    "html": "one\ntwo<br><br><br>",
+    "lines": ["one", "two", "", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "F",
+    "step": "x",
+    "start": "one\ntwo",
+    "html": "one\ntwo<br><br>x",
+    "lines": ["one", "two", "", "x"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "G",
+    "step": "x",
+    "start": "one\ntwo\n",
+    "html": "one\ntwox\n",
+    "lines": ["one", "twox"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "H1",
+    "step": "Enter",
+    "start": "",
+    "html": "<br><br>",
+    "lines": ["", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "H1",
+    "step": "x",
+    "start": "",
+    "html": "<br>x",
+    "lines": ["", "x"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "H2",
+    "step": "a",
+    "start": "",
+    "html": "a",
+    "lines": ["a"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "H2",
+    "step": "Enter",
+    "start": "",
+    "html": "a<br><br>",
+    "lines": ["a", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "H2",
+    "step": "b",
+    "start": "",
+    "html": "a<br>b",
+    "lines": ["a", "b"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "I",
+    "step": "Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "onetwo\nthree\n",
+    "lines": ["onetwo", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "J",
+    "step": "Enter, Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "K",
+    "step": "Delete",
+    "start": "one\ntwo\nthree\n",
+    "html": "onetwo\nthree\n",
+    "lines": ["onetwo", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "L",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA<br>B<br>Co\nthree\n",
+    "lines": ["one", "twA", "B", "Co", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "M",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nA<br>B<br>two\nthree\n",
+    "lines": ["one", "A", "B", "two", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "N",
+    "step": "insertText",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA<br>B<br><br>",
+    "lines": ["one", "two", "threeA", "B", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "N",
+    "step": "Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA<br>B<br>",
+    "lines": ["one", "two", "threeA", "B"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "N",
+    "step": "Backspace again",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA<br><br>",
+    "lines": ["one", "two", "threeA", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "O",
+    "step": "to the start of B",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA<br>B<br>Co\nthree\n",
+    "lines": ["one", "twA", "B", "Co", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "O",
+    "step": "Backspace at B",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwAB<br>Co\nthree\n",
+    "lines": ["one", "twAB", "Co", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "O",
+    "step": "to the start of Co",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwAB<br>Co\nthree\n",
+    "lines": ["one", "twAB", "Co", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "O",
+    "step": "Backspace at Co",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwABCo\nthree\n",
+    "lines": ["one", "twABCo", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "P1",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nA\nB\ntwo\nthree\n",
+    "lines": ["one", "A", "B", "two", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "P2",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthreeA\nB\n\n",
+    "lines": ["one", "two", "threeA", "B", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "Q",
+    "step": "paste",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nSome bold words\n\nSecond paragraphtwo\nthree\n",
+    "lines": ["one", "Some bold words", "", "Second paragraphtwo", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "R",
+    "step": "Enter, ArrowUp",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw<br>o\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "R",
+    "step": "y",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nytw<br>o\nthree\n",
+    "lines": ["one", "ytw", "o", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "R",
+    "step": "ArrowDown, z",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nytw<br>oz\nthree\n",
+    "lines": ["one", "ytw", "oz", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "S",
+    "step": "select all, q",
+    "start": "one\ntwo\nthree\n",
+    "html": "q\n",
+    "lines": ["q"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "S",
+    "step": "Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "q<br>\n",
+    "lines": ["q", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "S",
+    "step": "r",
+    "start": "one\ntwo\nthree\n",
+    "html": "q<br>r",
+    "lines": ["q", "r"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "T",
+    "step": "select 4 to 14 (script), Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\n\n",
+    "lines": ["one", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "T",
+    "step": "x (extra)",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\nx",
+    "lines": ["one", "x"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "U",
+    "step": "undo",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "W",
+    "step": "composing",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwにo\nthree\n",
+    "lines": ["one", "twにo", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "W",
+    "step": "committed",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwにo\nthree\n",
+    "lines": ["one", "twにo", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X1",
+    "step": "Shift+Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntw<br>o\nthree\n",
+    "lines": ["one", "tw", "o", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X2",
+    "step": "Shift+Enter",
+    "start": "one\ntwo",
+    "html": "one\ntwo<br><br>",
+    "lines": ["one", "two", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X2",
+    "step": "x",
+    "start": "one\ntwo",
+    "html": "one\ntwo<br>x",
+    "lines": ["one", "two", "x"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X3",
+    "step": "select all, Backspace",
+    "start": "one\ntwo\nthree\n",
+    "html": "\n",
+    "lines": [""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X3",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "x",
+    "lines": ["x"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X4",
+    "step": "Backspace",
+    "start": "one\nt\nthree\n",
+    "html": "one\n\nthree\n",
+    "lines": ["one", "", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X5",
+    "step": "Backspace",
+    "start": "one\nt",
+    "html": "one\n<br>",
+    "lines": ["one", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X5",
+    "step": "Backspace again",
+    "start": "one\nt",
+    "html": "one<br>",
+    "lines": ["one"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X6",
+    "step": "Enter, Backspace",
+    "start": "one\ntwo",
+    "html": "one\ntwo<br>",
+    "lines": ["one", "two"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X7",
+    "step": "insertText",
+    "start": "",
+    "html": "A<br>B<br><br>",
+    "lines": ["A", "B", ""]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X7",
+    "step": "x",
+    "start": "",
+    "html": "A<br>B<br>x",
+    "lines": ["A", "B", "x"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X8",
+    "step": "insertText",
+    "start": "one\ntwo",
+    "html": "one\ntwoA<br><br>B",
+    "lines": ["one", "twoA", "", "B"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X9",
+    "step": "insertText, Enter",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA<br>B<br>C<br>o\nthree\n",
+    "lines": ["one", "twA", "B", "C", "o", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X9",
+    "step": "x",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwA<br>B<br>C<br>xo\nthree\n",
+    "lines": ["one", "twA", "B", "C", "xo", "three"]
+  },
+  {
+    "engine": "chromium",
+    "version": "161.0.8219.4",
+    "case": "X10",
+    "step": "undo",
+    "start": "one\ntwo\nthree\n",
+    "html": "one\ntwo\nthree\n",
+    "lines": ["one", "two", "three"]
+  }
+]

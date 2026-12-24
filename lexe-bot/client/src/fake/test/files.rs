@@ -3,6 +3,7 @@
 use std::{sync::mpsc, thread};
 
 use lexe_bot_core::session::MAX_FILE_LEN;
+use tokio::time::Instant;
 
 use super::*;
 use crate::{
@@ -173,19 +174,22 @@ async fn lists_the_odd_cases() {
     };
     let kinds = entries
         .iter()
-        .map(|e| (e.name.as_str(), e.kind, e.size))
+        .map(|e| (e.name.as_str(), e.kind, e.size.is_some()))
         .collect::<Vec<_>>();
     let expected = [
-        ("daily", FileKind::Dir, None),
-        ("drafts", FileKind::Dir, None),
-        ("latest", FileKind::Other, None),
-        (
-            "summary.md",
-            FileKind::File,
-            Some(script::SUMMARY.len() as u64),
-        ),
+        ("daily", FileKind::Dir, false),
+        ("drafts", FileKind::Dir, false),
+        ("locked", FileKind::Dir, false),
+        ("call-notes.txt", FileKind::File, true),
+        ("interview.txt", FileKind::File, true),
+        ("latest", FileKind::Other, false),
+        ("requests.txt", FileKind::File, true),
+        ("summary.md", FileKind::File, true),
+        ("windows.txt", FileKind::File, true),
     ];
     assert_eq!((kinds.as_slice(), more), (expected.as_slice(), false));
+    let summary = entries.iter().find(|e| e.name == "summary.md").unwrap();
+    assert_eq!(summary.size, Some(script::SUMMARY.len() as u64));
 
     let drafts = listing("notes/drafts").await;
     let empty = FolderState::Listed {
@@ -677,6 +681,7 @@ async fn says_that_an_open_file_changed() {
 
     read_file("data.csv");
     ui.until("the data", read("Cloud", "data.csv")).await;
+    assert!(files(&ui.mirror, "Cloud").file.as_ref().unwrap().editable);
     ui.until("gone", newer(Some(Newer::Gone))).await;
 }
 
@@ -774,7 +779,7 @@ async fn a_changed_file_refuses_a_save() {
     let mut ui = Ui::new(&client);
     ui.until("online", online("Cloud")).await;
     let home = home_id(&ui.mirror, "Cloud");
-    let path = "notes/summary.md";
+    let path = "notes/call-notes.txt";
     let read_file = || {
         let (home, path) = (home.clone(), path.to_owned());
         client.dispatch(Intent::ReadFile { home, path });
@@ -793,7 +798,7 @@ async fn a_changed_file_refuses_a_save() {
     };
 
     read_file();
-    ui.until("the summary", read("Cloud", path)).await;
+    ui.until("the notes", read("Cloud", path)).await;
     let (before, base, _) = edited(&ui.mirror, "Cloud");
     ui.until("changed", newer).await;
     save(base.clone());
@@ -814,6 +819,111 @@ async fn a_changed_file_refuses_a_save() {
     save(version);
     ui.until("saved", |m| edited(m, "Cloud").0 == "Mine\n")
         .await;
+}
+
+/// A save shows for a while before it lands, or before its home refuses it,
+/// as it does one in a folder that the agent may not change. A text of more
+/// than half the most that a save takes may be edited too.
+#[tokio::test(start_paused = true)]
+async fn a_save_takes_a_while() {
+    let client = client(Scenario::ConnectionsNone);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let locked = "This computer doesn't give lexe.bot permission to change \
+                  this folder.";
+    for (path, refusal) in [
+        ("notes/call-notes.txt", None),
+        ("notes/requests.txt", None),
+        ("notes/locked/rates.txt", Some(locked)),
+    ] {
+        client.dispatch(Intent::ReadFile {
+            home: home.clone(),
+            path: path.to_owned(),
+        });
+        ui.until("the file", read("Cloud", path)).await;
+        assert!(files(&ui.mirror, "Cloud").file.as_ref().unwrap().editable);
+        let (before, base, _) = edited(&ui.mirror, "Cloud");
+
+        let asked = Instant::now();
+        client.dispatch(Intent::SaveFile {
+            home: home.clone(),
+            path: path.to_owned(),
+            text: "Mine\n".to_owned(),
+            base,
+        });
+        let saving = Some(FileSaveState::Saving { waking: false });
+        ui.until("saving", |m| edited(m, "Cloud").2 == saving).await;
+        ui.until("answered", |m| edited(m, "Cloud").2 != saving)
+            .await;
+        assert!(asked.elapsed() >= Ctx::SAVED_AFTER);
+        let (text, _, save) = edited(&ui.mirror, "Cloud");
+        let failed = refusal.map(|why| FileSaveState::Failed {
+            why: why.to_owned(),
+        });
+        assert_eq!(save, failed);
+        let shown = if refusal.is_some() { &before } else { "Mine\n" };
+        assert_eq!(text, shown);
+    }
+}
+
+/// The cloud home falls asleep a while after a file opens, which then shows
+/// from this device's copy. A save wakes it, says so, and lands, and the home
+/// stays awake.
+#[tokio::test(start_paused = true)]
+async fn a_save_wakes_a_home_that_fell_asleep() {
+    let client = client(Scenario::FilesFallAsleep);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let path = "notes/call-notes.txt";
+    let read_file = || {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ReadFile { home, path });
+    };
+    let asleep = |m: &Mirror| {
+        let home = m.homes.iter().find(|home| home.name == "Cloud");
+        home.unwrap().state == HomeState::Asleep
+    };
+
+    read_file();
+    ui.until("the notes", read("Cloud", path)).await;
+    let (before, base, _) = edited(&ui.mirror, "Cloud");
+    ui.until("asleep", asleep).await;
+    let file = files(&ui.mirror, "Cloud").file.as_ref().unwrap();
+    assert!(file.editable && file.copy.is_some());
+    assert_eq!(edited(&ui.mirror, "Cloud").0, before);
+
+    let asked = Instant::now();
+    client.dispatch(Intent::SaveFile {
+        home: home.clone(),
+        path: path.to_owned(),
+        text: "Mine\n".to_owned(),
+        base,
+    });
+    let saving = |waking| {
+        let saving = Some(FileSaveState::Saving { waking });
+        move |m: &Mirror| edited(m, "Cloud").2 == saving
+    };
+    ui.until("waking", saving(true)).await;
+    ui.until("awake", saving(false)).await;
+    let woke = asked.elapsed();
+    let visible = Duration::from_secs(2)..Duration::from_secs(3);
+    assert!(visible.contains(&woke), "{woke:?}");
+    ui.until("saved", |m| {
+        let (text, _, save) = edited(m, "Cloud");
+        text == "Mine\n" && save.is_none()
+    })
+    .await;
+
+    // The file opened again doesn't have it sleep again.
+    read_file();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    ui.drain();
+    assert!(online("Cloud")(&ui.mirror));
+    let file = files(&ui.mirror, "Cloud").file.as_ref().unwrap();
+    assert_eq!((file.newer, file.copy.is_some()), (None, false));
+    assert_eq!(edited(&ui.mirror, "Cloud").0, "Mine\n");
 }
 
 /// A home with an update to restart into doesn't check a save's base, so its

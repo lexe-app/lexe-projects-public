@@ -1,0 +1,212 @@
+Interview with the operations team, Acme Robotics
+Recorded 12 November, typed up the day after
+
+Part 1
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+Part 2
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+  Q: What would you stop doing first?
+  A: Checking every line twice.
+
+Part 3
+  Q: How would you know it had worked?
+  A: Nobody would write to me on the 26th.
+
+  Q: How do you pay your contractors today?
+  A: By bank transfer, once a month. Two people in finance spend most of a week on it.
+
+Part 4
+  Q: What goes wrong most often?
+  A: Account numbers. Someone changes banks and tells their manager, not us.
+
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+Part 5
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+Part 6
+  Q: What would you stop doing first?
+  A: Checking every line twice.
+
+  Q: How would you know it had worked?
+  A: Nobody would write to me on the 26th.
+
+Part 7
+  Q: How do you pay your contractors today?
+  A: By bank transfer, once a month. Two people in finance spend most of a week on it.
+
+  Q: What goes wrong most often?
+  A: Account numbers. Someone changes banks and tells their manager, not us.
+
+Part 8
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+Part 9
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+  Q: What would you stop doing first?
+  A: Checking every line twice.
+
+Part 10
+  Q: How would you know it had worked?
+  A: Nobody would write to me on the 26th.
+
+  Q: How do you pay your contractors today?
+  A: By bank transfer, once a month. Two people in finance spend most of a week on it.
+
+Part 11
+  Q: What goes wrong most often?
+  A: Account numbers. Someone changes banks and tells their manager, not us.
+
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+Part 12
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+Part 13
+  Q: What would you stop doing first?
+  A: Checking every line twice.
+
+  Q: How would you know it had worked?
+  A: Nobody would write to me on the 26th.
+
+Part 14
+  Q: How do you pay your contractors today?
+  A: By bank transfer, once a month. Two people in finance spend most of a week on it.
+
+  Q: What goes wrong most often?
+  A: Account numbers. Someone changes banks and tells their manager, not us.
+
+Part 15
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+Part 16
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+  Q: What would you stop doing first?
+  A: Checking every line twice.
+
+Part 17
+  Q: How would you know it had worked?
+  A: Nobody would write to me on the 26th.
+
+  Q: How do you pay your contractors today?
+  A: By bank transfer, once a month. Two people in finance spend most of a week on it.
+
+Part 18
+  Q: What goes wrong most often?
+  A: Account numbers. Someone changes banks and tells their manager, not us.
+
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+Part 19
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+Part 20
+  Q: What would you stop doing first?
+  A: Checking every line twice.
+
+  Q: How would you know it had worked?
+  A: Nobody would write to me on the 26th.
+
+Part 21
+  Q: How do you pay your contractors today?
+  A: By bank transfer, once a month. Two people in finance spend most of a week on it.
+
+  Q: What goes wrong most often?
+  A: Account numbers. Someone changes banks and tells their manager, not us.
+
+Part 22
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+Part 23
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+  Q: What would you stop doing first?
+  A: Checking every line twice.
+
+Part 24
+  Q: How would you know it had worked?
+  A: Nobody would write to me on the 26th.
+
+  Q: How do you pay your contractors today?
+  A: By bank transfer, once a month. Two people in finance spend most of a week on it.
+
+Part 25
+  Q: What goes wrong most often?
+  A: Account numbers. Someone changes banks and tells their manager, not us.
+
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+Part 26
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+Part 27
+  Q: What would you stop doing first?
+  A: Checking every line twice.
+
+  Q: How would you know it had worked?
+  A: Nobody would write to me on the 26th.
+
+Part 28
+  Q: How do you pay your contractors today?
+  A: By bank transfer, once a month. Two people in finance spend most of a week on it.
+
+  Q: What goes wrong most often?
+  A: Account numbers. Someone changes banks and tells their manager, not us.
+
+Part 29
+  Q: Which country is the hardest?
+  A: Poland, because the invoices come in zloty and we budget in euros.
+
+  Q: Who notices when a payment is late?
+  A: The contractor does, and then their manager, and then me.
+
+Part 30
+  Q: What have you tried?
+  A: A spreadsheet with a colour for each state. It worked until there were three of us in it.
+
+  Q: What would you stop doing first?
+  A: Checking every line twice.

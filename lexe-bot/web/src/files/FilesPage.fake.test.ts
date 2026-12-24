@@ -342,14 +342,19 @@ describe("the Files page, on the fake", () => {
   }, async () => {
     const { show, all, target } = await start(awake);
     show("notes");
-    await until(() => expect(all(".entries li")).toHaveLength(4));
+    await until(() => expect(all(".entries li")).toHaveLength(9));
     expect(all(".entries li")).toEqual([
       "daily",
       "drafts",
+      "locked",
+      expect.stringMatching(/^call-notes\.txt \d+ bytes$/),
+      expect.stringMatching(/^interview\.txt /),
       "latest Can't be opened here",
+      expect.stringMatching(/^requests\.txt /),
       expect.stringMatching(/^summary\.md \d+ bytes$/),
+      expect.stringMatching(/^windows\.txt \d+ bytes$/),
     ]);
-    const latest = target.querySelectorAll(".entries li")[2];
+    const latest = target.querySelectorAll(".entries li")[5];
     expect(latest.querySelector("a, [title]")).toBeNull();
   });
 
@@ -612,7 +617,7 @@ describe("the Files page, on the fake", () => {
   }, async () => {
     const { show, all, target, click } = await start(awake);
     show("notes");
-    await until(() => expect(all(".entries li")).toHaveLength(4));
+    await until(() => expect(all(".entries li")).toHaveLength(9));
     click("Upload");
     const input = target.querySelector<HTMLInputElement>("input[type=file]")!;
     const chosen = [made("big.bin", 2.5 * MiB), made("small.txt", 5)];
@@ -630,10 +635,15 @@ describe("the Files page, on the fake", () => {
       expect(all(".entries li")).toEqual([
         "daily",
         "drafts",
+        "locked",
         "big.bin 2.6 MB",
+        expect.stringMatching(/^call-notes\.txt/),
+        expect.stringMatching(/^interview\.txt/),
         "latest Can't be opened here",
+        expect.stringMatching(/^requests\.txt/),
         "small.txt 5 bytes",
         expect.stringMatching(/^summary\.md/),
+        expect.stringMatching(/^windows\.txt/),
       ]),
     );
     expect(all(".transfer")).toEqual([]);
@@ -687,7 +697,7 @@ describe("the Files page, on the fake", () => {
   }, async () => {
     const { show, all, click, name } = await start(awake);
     show("notes");
-    await until(() => expect(all(".entries li")).toHaveLength(4));
+    await until(() => expect(all(".entries li")).toHaveLength(9));
     click("New folder");
     expect(document.activeElement?.getAttribute("aria-label")).toBe(
       "New folder's name",
@@ -705,7 +715,7 @@ describe("the Files page, on the fake", () => {
   it("says why a name can't be", { timeout: 30_000 }, async () => {
     const { show, all, click, name } = await start(awake);
     show("notes");
-    await until(() => expect(all(".entries li")).toHaveLength(4));
+    await until(() => expect(all(".entries li")).toHaveLength(9));
     click("New folder");
     name("New folder's name", "a/b");
     expect(all("[role=alert]")).toEqual(["A name can't hold a /. Dismiss"]);
@@ -1097,7 +1107,7 @@ describe("the Trash, on the fake", () => {
   }, async () => {
     const page = await start(awake);
     page.show("notes");
-    await until(() => expect(page.all(".entries li")).toHaveLength(4));
+    await until(() => expect(page.all(".entries li")).toHaveLength(9));
     expect(page.control("Trash")).toBeDefined();
     page.show("", "data.csv");
     await until(() =>
@@ -1145,7 +1155,7 @@ describe("the Trash, on the fake", () => {
     const page = await start(awake);
     const home = page.views.homes.find((h) => h.selected)!.id;
     page.show("notes");
-    await until(() => expect(page.all(".entries li")).toHaveLength(4));
+    await until(() => expect(page.all(".entries li")).toHaveLength(9));
     // Where the router goes, whatever page an earlier test left the window
     // on.
     const went: unknown[] = [];

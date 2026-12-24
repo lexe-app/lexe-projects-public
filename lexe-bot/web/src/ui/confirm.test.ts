@@ -6,8 +6,9 @@ import { confirmDialog } from "./confirm";
 afterEach(() => document.body.replaceChildren());
 
 /** A confirmation, open; its answer to come. */
-function ask() {
-  const answer = confirmDialog({ title: "Delete it?", confirmLabel: "Delete" });
+function ask(settled?: Promise<boolean>) {
+  const title = "Delete it?";
+  const answer = confirmDialog({ title, confirmLabel: "Delete", settled });
   flushSync();
   const dialog = document.querySelector("dialog")!;
   const button = (name: string) =>
@@ -22,6 +23,24 @@ describe("a confirmation", () => {
     const { answer, button } = ask();
     button("Delete").click();
     expect(await answer).toBe(true);
+    expect(document.querySelector("dialog")).toBeNull();
+  });
+
+  it("closes with the answer given in the user's place", async () => {
+    for (const settled of [true, false]) {
+      const { answer } = ask(Promise.resolve(settled));
+      expect(document.querySelector("dialog")).not.toBeNull();
+      expect(await answer).toBe(settled);
+      expect(document.querySelector("dialog")).toBeNull();
+    }
+  });
+
+  it("keeps the user's answer if it came first", async () => {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const { answer, button } = ask(promise);
+    button("Cancel").click();
+    resolve(true);
+    expect(await answer).toBe(false);
     expect(document.querySelector("dialog")).toBeNull();
   });
 

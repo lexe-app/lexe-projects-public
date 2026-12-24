@@ -264,7 +264,37 @@ function follow() {
   router.back = backOf(history.state);
 }
 
-window.addEventListener("popstate", () => {
+/** Asks whether the page may go, before it does. */
+let guard: (() => Promise<boolean>) | null = null;
+
+/** Has `ask` asked before each move to another address, until unset. */
+export function guardLeaving(ask: (() => Promise<boolean>) | null): void {
+  guard = ask;
+}
+
+window.addEventListener("popstate", (e) => {
+  if (guard && !router.viewer) {
+    // The browser has moved already: put the page's entry back, then ask.
+    const url = router.path + router.search + router.hash;
+    if (location.pathname + location.search !== router.path + router.search) {
+      e.stopImmediatePropagation();
+      history.pushState({ back: router.back }, "", url);
+      // Over a question that is open, Back only answers it, to stay: a
+      // second one is never asked on top.
+      const asked =
+        document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+      if (asked.length) {
+        for (const dialog of asked) dialog.close();
+        return;
+      }
+      guard().then((leave) => {
+        if (!leave) return;
+        guard = null;
+        history.back();
+      });
+      return;
+    }
+  }
   // A viewer step leaves the route alone. Other dialogs still hear Back.
   if (last) {
     const here =
@@ -289,6 +319,14 @@ export function navigate(
   { replace = false, back }: { replace?: boolean; back?: string } = {},
 ): void {
   const [where] = path.split("#");
+  if (guard && where !== location.pathname + location.search) {
+    guard().then((leave) => {
+      if (!leave) return;
+      guard = null;
+      navigate(path, { replace, back });
+    });
+    return;
+  }
   if (where === location.pathname + location.search) {
     if (router.viewer) {
       // A jump in this chat leaves the page in place.

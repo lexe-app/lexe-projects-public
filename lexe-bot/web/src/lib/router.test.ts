@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   botPath,
   chatPath,
   filesPath,
+  guardLeaving,
   navigate,
   parseRoute,
   router,
@@ -250,6 +251,69 @@ describe("navigate", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
     expect(router.path).toBe("/settings");
   });
+});
+
+describe("a guard on leaving", () => {
+  const chat = chatPath("ab");
+  beforeEach(() => {
+    navigate("/", { replace: true });
+    navigate("/settings");
+    navigate("/files?path=a", { back: chat });
+  });
+  afterEach(() => {
+    guardLeaving(null);
+    document.body.replaceChildren();
+  });
+
+  /** Checks that the page is where it was, as opened from the chat. */
+  const stayed = () => {
+    expect(location.pathname + location.search).toBe("/files?path=a");
+    expect(router.path + router.search).toBe("/files?path=a");
+    expect(history.state).toEqual({ back: chat });
+    expect(router.back).toBe(chat);
+  };
+
+  it("asks before Back, which goes only once it may", async () => {
+    const ask = vi.fn(async () => false);
+    guardLeaving(ask);
+    history.back();
+    expect(ask).toHaveBeenCalledTimes(1);
+    // All that follows from the answer runs before a timer does.
+    await new Promise((resolve) => setTimeout(resolve));
+    stayed();
+
+    ask.mockResolvedValue(true);
+    history.back();
+    expect(ask).toHaveBeenCalledTimes(2);
+    stayed();
+    await vi.waitFor(() => expect(router.path).toBe("/settings"));
+    expect(location.pathname).toBe("/settings");
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["back", "forward"] as const)(
+    "has %s close an open dialog, and asks nothing",
+    async (way) => {
+      navigate("/credits");
+      history.back();
+      stayed();
+      const ask = vi.fn(async () => false);
+      guardLeaving(ask);
+      const dialog = document.createElement("dialog");
+      document.body.append(dialog);
+      dialog.showModal();
+
+      history[way]();
+      expect(dialog.open).toBe(false);
+      expect(ask).not.toHaveBeenCalled();
+      stayed();
+
+      // With the dialog closed, a move asks again.
+      history.back();
+      expect(ask).toHaveBeenCalledTimes(1);
+      stayed();
+    },
+  );
 });
 
 describe("takeFragment", () => {

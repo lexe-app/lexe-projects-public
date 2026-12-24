@@ -36,6 +36,8 @@ pub(super) struct Tree {
     watched: BTreeMap<String, FileHash>,
     /// The files that [`Scenario::FilesChange`] changed, or is about to.
     edited: BTreeSet<String>,
+    /// [`Scenario::FilesFallAsleep`] put the home to sleep, or is about to.
+    slept: bool,
     /// On the cloud home, what is in its Trash, by id.
     trash: BTreeMap<String, Trashed>,
 }
@@ -66,12 +68,23 @@ enum Content {
     Folder,
     /// A folder the agent may not open.
     Denied,
+    /// A folder the agent may open, but change nothing in.
+    Locked,
     /// A folder whose listing says there are more than it sends: as a home
     /// older than `after` lists one, from its start whatever is asked, and
     /// echoing none.
     Partial,
     /// A link, which a client doesn't open.
     Link,
+}
+
+impl Content {
+    fn is_folder(&self) -> bool {
+        matches!(
+            self,
+            Self::Folder | Self::Denied | Self::Locked | Self::Partial
+        )
+    }
 }
 
 /// An upload under way: the bytes taken so far for the file at `path`.
@@ -116,12 +129,27 @@ fn seed() -> Vec<(&'static str, Content)> {
         ("heatmap.svg", heatmap::content()),
         ("logo.png", bytes(LOGO)),
         ("lost+found", Content::Folder),
+        (
+            "notes/call-notes.txt",
+            text(include_str!("texts/call-notes.txt")),
+        ),
         ("notes/daily", Content::Partial),
         ("notes/daily/2026-11-17.md", text(DAY)),
         ("notes/daily/2026-11-18.md", text(DAY)),
         ("notes/drafts", Content::Folder),
+        (
+            "notes/interview.txt",
+            text(include_str!("texts/interview.txt")),
+        ),
         ("notes/latest", Content::Link),
+        ("notes/locked", Content::Locked),
+        (
+            "notes/locked/rates.txt",
+            text(include_str!("texts/rates.txt")),
+        ),
+        ("notes/requests.txt", server_log::excerpt()),
         ("notes/summary.md", text(script::SUMMARY)),
+        ("notes/windows.txt", text(include_str!("texts/windows.txt"))),
         ("private", Content::Denied),
         (
             "recording.wav",
@@ -142,6 +170,7 @@ fn laptop_seed() -> Vec<(&'static str, Content)> {
     vec![
         ("Documents/acme/brief.md", text(BRIEF)),
         ("Documents/data.csv", text(DATA)),
+        ("Documents/terms.txt", text(include_str!("texts/terms.txt"))),
         ("Downloads/archive.zip", Content::File(ARCHIVE.into())),
         ("lexebot/notes/2026-11-18.md", text(DAY)),
         ("lexebot/todo.md", text(QUESTIONS)),
@@ -365,6 +394,16 @@ mod server_log {
         }
     }
 
+    /// "requests.txt": the first 768 KiB of its lines, which a save carries,
+    /// though they are more than a web page's editor takes.
+    pub(super) fn excerpt() -> Content {
+        Content::Made {
+            size: 768 * 1024 / LINE_LEN * LINE_LEN,
+            make,
+            growth: 0,
+        }
+    }
+
     fn make(range: Range<u64>) -> Vec<u8> {
         let first = range.start / LINE_LEN;
         let last = range.end.div_ceil(LINE_LEN);
@@ -410,14 +449,27 @@ pub(super) fn is_for(message: &ToHome) -> bool {
 impl Ctx {
     /// How long after a file is opened [`Scenario::FilesChange`] changes it.
     const EDITED_AFTER: Duration = Duration::from_secs(4);
+    /// How long a home takes to answer a save: long enough to see that it
+    /// saves.
+    pub(super) const SAVED_AFTER: Duration = Duration::from_millis(800);
+    /// How long after a file is opened the cloud home falls asleep in
+    /// [`Scenario::FilesFallAsleep`].
+    const ASLEEP_AFTER: Duration = Duration::from_secs(8);
 
     /// Answers `message`, a request of this device's session with `home` for
-    /// its files, a moment later. A cancelled upload is gone at once.
+    /// its files, a moment later, and a save a longer one. A cancelled upload
+    /// is gone at once.
     pub(super) fn answer_files(&self, home: HomeId, message: ToHome) {
         let ctx = self.clone();
+        let latency = match &message {
+            ToHome::WriteCancel { .. } => None,
+            ToHome::WriteFile { base: Some(_), .. } => Some(Self::SAVED_AFTER),
+            _ => Some(Self::LATENCY),
+        };
+        let opens = matches!(message, ToHome::ReadFile { .. });
         self.platform.spawn(Box::pin(async move {
-            if !matches!(message, ToHome::WriteCancel { .. }) {
-                ctx.platform.sleep(Self::LATENCY).await;
+            if let Some(latency) = latency {
+                ctx.platform.sleep(latency).await;
             }
             {
                 let now = ctx.platform.now_ms() / 1000;
@@ -431,8 +483,11 @@ impl Ctx {
                 }
                 ctx.report_changes(&mut world, home);
             }
-            if ctx.scenario == Scenario::FilesChange {
-                ctx.edit_watched(home).await;
+            match ctx.scenario {
+                Scenario::FilesChange => ctx.edit_watched(home).await,
+                Scenario::FilesFallAsleep if opens =>
+                    ctx.fall_asleep(home).await,
+                _ => (),
             }
         }));
     }
@@ -456,6 +511,36 @@ impl Ctx {
             world.home(home).files.edit(path);
         }
         self.report_changes(&mut world, home);
+    }
+
+    /// Puts `home`, a cloud home, to sleep a while later, the first time:
+    /// its session ends, and it shows asleep until it is woken.
+    async fn fall_asleep(&self, home: HomeId) {
+        {
+            let mut world = self.lock();
+            let fake = world.home(home);
+            if fake.kind != HomeKind::Cloud || fake.files.slept {
+                return;
+            }
+            fake.files.slept = true;
+        }
+        self.platform.sleep(Self::ASLEEP_AFTER).await;
+        {
+            let mut world = self.lock();
+            let fake = world.home(home);
+            fake.awake = false;
+            fake.session = false;
+            fake.computer = ComputerState::Absent;
+        }
+        // The world is let go first, as a save under way wakes the home,
+        // which takes it.
+        let now = self.platform.now_ms();
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                account.state.session_ended(home, now);
+                account.state.set_home_state(home, HomeState::Asleep);
+            });
+        }
     }
 
     /// Does `job` at once, as the remote backend does in a task.
@@ -846,8 +931,10 @@ impl Tree {
                         (FileKind::File, Some(data.len() as u64)),
                     Content::Made { size, .. } => (FileKind::File, Some(*size)),
                     Content::Link => (FileKind::Other, None),
-                    Content::Folder | Content::Denied | Content::Partial =>
-                        (FileKind::Dir, None),
+                    Content::Folder
+                    | Content::Denied
+                    | Content::Locked
+                    | Content::Partial => (FileKind::Dir, None),
                 };
                 let name = name.to_owned();
                 FileEntry { name, kind, size }
@@ -962,8 +1049,11 @@ impl Tree {
         } = piece;
         self.check_shared(path, false)?;
         let path = resolve(path);
-        if base.is_some() && !self.is_folder(parent(&path)) {
-            return Ok(file_changed());
+        if base.is_some() {
+            if !self.is_folder(parent(&path)) {
+                return Ok(file_changed());
+            }
+            self.check_unlocked(parent(&path))?;
         }
         // The check of the base, at the last piece, is a save's own.
         if offset == 0 && base.is_none() {
@@ -1223,9 +1313,7 @@ impl Tree {
         if !self.is_folder(parent(path)) {
             return Err("This folder doesn't exist.".to_owned());
         }
-        if matches!(self.entries.get(parent(path)), Some(Content::Denied)) {
-            return Err(DENIED.to_owned());
-        }
+        self.check_unlocked(parent(path))?;
         match self.entries.get(path) {
             None => Ok(()),
             Some(Content::File(_) | Content::Made { .. }) if replace => Ok(()),
@@ -1233,12 +1321,23 @@ impl Tree {
         }
     }
 
+    /// Fails if the agent may change nothing in the folder at `path`.
+    fn check_unlocked(&self, path: &str) -> Result<(), String> {
+        match self.entries.get(path) {
+            Some(Content::Denied | Content::Locked) => Err(DENIED.to_owned()),
+            _ => Ok(()),
+        }
+    }
+
     /// Fails unless what is at `path` may be renamed or removed.
     fn check_changeable(&self, path: &str) -> Result<(), String> {
         match self.entries.get(path) {
             None => Err("This file or folder doesn't exist.".to_owned()),
-            Some(Content::Denied) => Err(DENIED_CHANGE.to_owned()),
-            Some(_) => Ok(()),
+            Some(Content::Denied | Content::Locked) =>
+                Err(DENIED_CHANGE.to_owned()),
+            Some(_) => self
+                .check_unlocked(parent(path))
+                .map_err(|_| DENIED_CHANGE.to_owned()),
         }
     }
 
@@ -1246,10 +1345,7 @@ impl Tree {
     /// the tree.
     fn is_folder(&self, path: &str) -> bool {
         path.is_empty()
-            || matches!(
-                self.entries.get(path),
-                Some(Content::Folder | Content::Denied | Content::Partial)
-            )
+            || self.entries.get(path).is_some_and(Content::is_folder)
     }
 
     /// What the folder at `path` holds, by name.
@@ -1267,11 +1363,12 @@ impl Tree {
     }
 }
 
-/// Why the computer refuses a change in a folder the agent may not open.
+/// Why the computer refuses a change in a folder the agent may not change, a
+/// save's too, in `lexebot`'s words.
 const DENIED: &str =
     "This computer doesn't give lexe.bot permission to change this folder.";
 /// Why the computer refuses to rename, remove or trash a folder the agent may
-/// not open, in `lexebot`'s words.
+/// not change, or what is in it, in `lexebot`'s words.
 const DENIED_CHANGE: &str = "This computer doesn't give lexe.bot permission \
                              to change this file or folder.";
 /// Why a change to the list of a computer's shared folders fails.
@@ -1302,13 +1399,8 @@ impl Trashed {
 
     /// Whether it is a folder.
     fn is_folder(&self) -> bool {
-        self.content.iter().any(|(at, content)| {
-            at.is_empty()
-                && matches!(
-                    content,
-                    Content::Folder | Content::Denied | Content::Partial
-                )
-        })
+        let mut content = self.content.iter();
+        content.any(|(at, content)| at.is_empty() && content.is_folder())
     }
 }
 

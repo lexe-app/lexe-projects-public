@@ -105,7 +105,10 @@ function back() {
   onkeydown={(e) => {
     if (e.key !== "Escape" || !drawerOpen) return;
     // A dialog over the drawer, such as a desktop's view, takes its Escape.
-    if (!document.querySelector("dialog[open]")) closeDrawer();
+    if (document.querySelector("dialog[open]")) return;
+    // Taken, so that the page under the drawer doesn't act on it too.
+    e.preventDefault();
+    closeDrawer();
   }}
 />
 

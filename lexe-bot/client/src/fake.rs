@@ -105,8 +105,10 @@
 //!   "Qwen 3.5 Coder" takes some; [`Scenario::ModelQuiet`] starts on that one,
 //!   so its chats have no effort to pick. "Work laptop" is older than efforts
 //!   while it has an update ready, as in [`Scenario::UpdateReady`].
-//! - A file saved lands only if it is still the save's base. "Work laptop"
-//!   doesn't check, so its files can't be edited, while it has an update ready.
+//! - A file saved lands a little under a second later, and only if it is still
+//!   the save's base. "Cloud" refuses a save in `notes/locked`, a folder that
+//!   the agent may not change. "Work laptop" doesn't check, so its files can't
+//!   be edited, while it has an update ready.
 //! - A file attached is sealed and kept in memory at once, and downloads again
 //!   from there. A message's files go into its node, as a home writes them.
 //! - Asking for a reset by email answers at once. The mailed links' tokens are
@@ -577,6 +579,10 @@ pub enum Scenario {
     /// once, a few seconds later: "data.csv" is deleted, and any other gets a
     /// line more.
     FilesChange,
+    /// Signed in, with the cloud home awake, which falls asleep 8 s after the
+    /// first file is opened, as an idle one does. A save then wakes it, in
+    /// 2.5 s, and it stays awake from there.
+    FilesFallAsleep,
     /// Signed in, with the cloud home awake, where the model of each turn
     /// says nothing for 25 s, then answers as usual, so that its chat shows
     /// `model_quiet` for the last 5 s. The settings name a model that takes
@@ -855,7 +861,8 @@ impl Client {
             Scenario::ConnectionsNone
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
-            | Scenario::FilesChange => {
+            | Scenario::FilesChange
+            | Scenario::FilesFallAsleep => {
                 world.wake_cloud();
             }
             Scenario::ModelQuiet => {
@@ -2514,6 +2521,7 @@ impl Ctx {
             | Scenario::DiskAlmostFull
             | Scenario::FilesAsleep
             | Scenario::FilesChange
+            | Scenario::FilesFallAsleep
             | Scenario::ModelQuiet
             | Scenario::SecretsKept
             | Scenario::SecretsFull
@@ -2710,6 +2718,7 @@ impl Ctx {
             | Scenario::DiskAlmostFull
             | Scenario::FilesAsleep
             | Scenario::FilesChange
+            | Scenario::FilesFallAsleep
             | Scenario::ModelQuiet
             | Scenario::SecretsKept
             | Scenario::SecretsFull
@@ -3672,10 +3681,18 @@ impl Ctx {
         // As the real client shows it: starting until `lexebot` is up and its
         // session opens; in [`Scenario::CloudStartFailed`], waiting for a new
         // host that never starts; or in [`Scenario::CloudNoHost`], refused.
+        // [`Scenario::FilesFallAsleep`] is quicker, as its user waits for a
+        // save.
         let steps = match self.scenario {
             Scenario::CloudStartFailed =>
                 &[(WakeStep::Placing, 300), (WakeStep::Booting, 4000)][..],
             Scenario::CloudNoHost => &[(WakeStep::Placing, 300)][..],
+            Scenario::FilesFallAsleep => &[
+                (WakeStep::Placing, 700),
+                (WakeStep::Verifying, 400),
+                (WakeStep::Provisioning, 400),
+                (WakeStep::Starting, 1000),
+            ][..],
             _ => &[
                 (WakeStep::Placing, 1200),
                 (WakeStep::Verifying, 700),
@@ -13272,6 +13289,7 @@ mod test {
             ("disk_almost_full", Scenario::DiskAlmostFull),
             ("files_asleep", Scenario::FilesAsleep),
             ("files_change", Scenario::FilesChange),
+            ("files_fall_asleep", Scenario::FilesFallAsleep),
             ("model_quiet", Scenario::ModelQuiet),
             ("secrets_kept", Scenario::SecretsKept),
             ("secrets_full", Scenario::SecretsFull),

@@ -30,6 +30,28 @@ function narrow() {
   }));
 }
 
+/** The signed-in app on the fake, in a narrow window, with no chat open. */
+async function startMain() {
+  vi.resetModules();
+  narrow();
+  const { views } = await startFake("signed_in");
+  const { flushSync, mount, unmount } = await import("svelte");
+  const Main = (await import("./Main.svelte")).default;
+  await until(() => expect(views.session?.kind).toBe("ready"));
+  await until(() => expect(views.homes).not.toHaveLength(0));
+  const session = views.session;
+  if (session?.kind !== "ready") throw new Error("Not signed in");
+
+  const target = document.body.appendChild(document.createElement("div"));
+  const app = mount(Main, {
+    target,
+    props: { route: { page: "chat", chat: null }, account: session.account },
+  });
+  unmountApp = () => unmount(app);
+  flushSync();
+  return { flushSync, target };
+}
+
 const button = (name: string, within: Element = document.body) =>
   [...within.querySelectorAll<HTMLElement>("button")].find(
     (e) => (e.getAttribute("aria-label") ?? words(e)) === name,
@@ -41,23 +63,7 @@ describe("the sidebar's drawer, in a narrow window", () => {
   it("opens the desktop with no chat open, staying open under it", {
     timeout: 60_000,
   }, async () => {
-    vi.resetModules();
-    narrow();
-    const { views } = await startFake("signed_in");
-    const { flushSync, mount, unmount } = await import("svelte");
-    const Main = (await import("./Main.svelte")).default;
-    await until(() => expect(views.session?.kind).toBe("ready"));
-    await until(() => expect(views.homes).not.toHaveLength(0));
-    const session = views.session;
-    if (session?.kind !== "ready") throw new Error("Not signed in");
-
-    const target = document.body.appendChild(document.createElement("div"));
-    const app = mount(Main, {
-      target,
-      props: { route: { page: "chat", chat: null }, account: session.account },
-    });
-    unmountApp = () => unmount(app);
-    flushSync();
+    const { flushSync, target } = await startMain();
 
     button("Chats and homes", target)!.click();
     flushSync();
@@ -79,6 +85,26 @@ describe("the sidebar's drawer, in a narrow window", () => {
     close.click();
     await until(() => expect(view()).toBeNull());
     expect(document.activeElement).toBe(desktop);
+  });
+
+  it("closes on Escape, which it takes from the page under it", {
+    timeout: 60_000,
+  }, async () => {
+    const { flushSync, target } = await startMain();
+    /** Presses Escape; whether something took it. */
+    const pressEscape = () => {
+      const key = { key: "Escape", bubbles: true, cancelable: true };
+      const e = new KeyboardEvent("keydown", key);
+      document.body.dispatchEvent(e);
+      flushSync();
+      return e.defaultPrevented;
+    };
+    expect(pressEscape()).toBe(false);
+    button("Chats and homes", target)!.click();
+    flushSync();
+    expect(drawer()).not.toBeNull();
+    expect(pressEscape()).toBe(true);
+    expect(drawer()).toBeNull();
   });
 
   it("gives each home one line, which opens it in Settings", {

@@ -212,6 +212,12 @@ export function shownAs(
   return picture ? { kind: "picture", type: picture } : null;
 }
 
+/** Whether the file `name`, if it is text, is shown as text, to edit. */
+export function isEditable(name: string): boolean {
+  const kind = shownAs(name)?.kind;
+  return kind === undefined || kind === "page";
+}
+
 /** Whether the file `name` is a CSV, by its name's ending, as the core reads it. */
 export function isCsv(name: string): boolean {
   return name.toLowerCase().endsWith(".csv");

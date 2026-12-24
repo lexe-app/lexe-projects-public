@@ -15,6 +15,7 @@ import { when } from "../lib/format";
 import {
   filesPath,
   followLink,
+  guardLeaving,
   navigate,
   type Route,
   router,
@@ -28,6 +29,7 @@ import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { toast } from "../ui/toast.svelte";
+import { discardChanges, edits, refocus, stillSaving } from "./edit.svelte";
 import {
   badName,
   baseName,
@@ -35,6 +37,7 @@ import {
   copyNotice,
   crumbs,
   formatSize,
+  isEditable,
   pageCount,
   pageEntries,
   parentPath,
@@ -76,12 +79,21 @@ let {
 const newChats = $derived<HomeView | undefined>(
   views.homes.find((h) => h.selected) ?? views.homes[0],
 );
-/** The home the address names, or where new chats go. */
-const home = $derived(
-  route.home === null
-    ? newChats
-    : views.homes.find((h) => h.id === route.home),
+/** The home of the file being edited, unless the address names another. */
+const editedHome = $derived(
+  edits.home && (route.home ?? edits.home.id) === edits.home.id
+    ? edits.home
+    : null,
 );
+/**
+ * The home the address names, or where new chats go. While a file is edited,
+ * its home, though it has left the account or new chats go elsewhere by now.
+ */
+const home = $derived.by<HomeView | undefined>(() => {
+  const id = editedHome?.id ?? route.home;
+  if (id === null) return newChats;
+  return views.homes.find((h) => h.id === id) ?? editedHome ?? undefined;
+});
 const homeId = $derived(home?.id);
 const path = $derived(route.path);
 const filePath = $derived(route.file);
@@ -105,8 +117,8 @@ const crumbsShown = $derived(trashShown ? parts.slice(0, 1) : parts);
 const notice = $derived(home ? unreachable(home, views.credits) : null);
 /**
  * What shows of the folder or file as this device has it, while what its
- * home has isn't known, and the words of the bar over it, in the notice's
- * place.
+ * home has isn't known, and the words of its bar, in the notice's place:
+ * over it, or under an open text.
  */
 const copy = $derived(
   trashShown ? null : filePath === null ? folder?.copy : home?.files.file?.copy,
@@ -119,12 +131,35 @@ const fromCopy = $derived(!!notice && !!folder?.copy);
 /** The notice's heading, for a home the client can't reach. */
 const away = $derived(home && cantReach(home));
 const action = $derived(home && homeStatus(home, views.credits).action);
+/** Whether the notice shows in the place of the folder, file or Trash. */
+const noticeOnly = $derived(!!notice && !copyWords && !editedHome);
+/** Whether the open file shows as text or is edited: no bar may move it. */
+const asText = $derived(
+  !!editedHome ||
+    (filePath !== null &&
+      !noticeOnly &&
+      home?.files.file?.state.kind === "text" &&
+      isEditable(home.files.file.name)),
+);
+/** What the bars under an open text say of its home. */
+const textNote = $derived(asText ? (copyWords ?? notice) : null);
+/** Whether any bar shows under an open text. */
+const noted = $derived(asText && !!(home?.files.file?.newer || textNote));
+let openFile = $state<OpenFile>();
 const id = $props.id();
 let page = $state<HTMLElement>();
 let head = $state<HTMLElement>();
 let where = $state<HTMLElement>();
 /** Whether the page has scrolled its head away, its path then at the top. */
 let scrolled = $state(false);
+/** The path bar's height, under which an open file's own head stays. */
+let barHeight = $state(0);
+/**
+ * The most height that the bars under the open text have had, at the window's
+ * bottom. They keep that room while the file is open, as the text would move
+ * where the page got shorter, if scrolled to its end.
+ */
+let noteRoom = $state(0);
 /** The home whose pairing form was asked for. */
 let pairing = $state<string>();
 const pairFormShown = $derived(!!home && pairShown(home, pairing === home.id));
@@ -217,6 +252,13 @@ $effect(() => {
   else dispatch({ kind: "read_file", home: homeId, path: filePath });
 });
 
+// Another file's bars start with no room, from before it shows: measured with
+// the last one's, they would keep it.
+$effect.pre(() => {
+  void [homeId, filePath];
+  noteRoom = 0;
+});
+
 // The folder shown, listed again once a change made off the page changed
 // it; or the Trash, which an undone delete changes.
 let changesSeen = changed.count;
@@ -241,6 +283,35 @@ function relistTrash() {
   dispatch({ kind: "list_trash", home: homeId });
 }
 
+/** Whether text may be lost if the page goes. */
+const atStake = $derived(edits.unsaved || edits.saving);
+
+// Edits that aren't saved are asked about before the page goes: within the
+// app by its own question, and as the tab closes by the browser's.
+$effect(() => {
+  if (!atStake) return;
+  guardLeaving(mayLeave);
+  return () => guardLeaving(null);
+});
+
+/**
+ * Asks whether the page may go. An answer that lets it ends the edit, as the
+ * address it goes to may be one that keeps the file open, and its editor.
+ */
+async function mayLeave(): Promise<boolean> {
+  const leave = await (edits.saving ? stillSaving() : discardChanges());
+  if (leave) openFile?.stop();
+  return leave;
+}
+
+/** Shows the file as it is now, once any edits may go, but not mid-save. */
+async function showNew() {
+  if (edits.saving) return;
+  if (edits.unsaved && !(await discardChanges())) return;
+  openFile?.stop();
+  reread();
+}
+
 function reread() {
   if (homeId && filePath !== null) {
     dispatch({ kind: "read_file", home: homeId, path: filePath });
@@ -250,7 +321,7 @@ function reread() {
 function refresh() {
   if (trashShown) relistTrash();
   else if (filePath === null) relist();
-  else reread();
+  else showNew();
 }
 
 /** Follows a link to `to`, then focuses where it went. */
@@ -447,6 +518,9 @@ The viewer itself restores focus. -->
   onpopstate={() => {
     if (!router.lastViewer) focusHere();
   }}
+  onbeforeunload={(e) => {
+    if (atStake) e.preventDefault();
+  }}
 />
 
 <!-- Why the home's files can't be asked of it, in `words`, and what mends
@@ -462,7 +536,12 @@ it. -->
       <button
         type="button"
         class="secondary sm"
-        onclick={() => dispatch({ kind: "wake", home: home.id })}
+        onclick={(e) => {
+          dispatch({ kind: "wake", home: home.id });
+          // The text being edited keeps the focus: this button goes once
+          // the home wakes.
+          if (editedHome) refocus(e.currentTarget);
+        }}
       >
         {action.label}
       </button>
@@ -470,12 +549,31 @@ it. -->
       <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
         See your credit
       </a>
-    {:else if home.state.kind === "unpaired" && !pairFormShown}
+    {:else if home.state.kind === "unpaired" && !pairFormShown && !editedHome}
+      <!-- The form has no place beside a file being edited. -->
       <button type="button" class="secondary sm" onclick={pair}>
         Pair this device
       </button>
     {/if}
   </div>
+{/snippet}
+
+<!-- That the open file is `newer` on its home than what shows. -->
+{#snippet newerNote(newer: "changed" | "gone" | null | undefined)}
+  {#if newer === "changed"}
+    <div class="callout" role="status">
+      <Icon name="refresh" size={16} />
+      <p>This file has changed.</p>
+      <button type="button" class="secondary sm" onclick={showNew}>
+        Show new version
+      </button>
+    </div>
+  {:else if newer === "gone"}
+    <div class="callout warn" role="status">
+      <Icon name="alert" size={16} />
+      <p>This file is no longer there.</p>
+    </div>
+  {/if}
 {/snippet}
 
 <!-- The way back to the chat that linked to the file, if one did. -->
@@ -490,6 +588,8 @@ it. -->
 
 <div
   class="files"
+  style:--bar="{barHeight}px"
+  style:--note="{noted ? noteRoom : 0}px"
   bind:this={page}
   onscroll={(e) =>
     (scrolled = e.currentTarget.scrollTop > (head?.offsetHeight ?? 0))}
@@ -502,14 +602,20 @@ it. -->
         class="home-pick"
         aria-label="Home"
         value={home.id}
-        onchange={(e) => navigate(filesPath(e.currentTarget.value))}
+        onchange={(e) => {
+          // It shows the home that the page is on, which changes only once
+          // the page goes there: a question may hold it here.
+          const picked = e.currentTarget.value;
+          e.currentTarget.value = home.id;
+          navigate(filesPath(picked));
+        }}
       >
         {#each views.homes as each (each.id)}
           <option value={each.id}>{each.name}</option>
         {/each}
       </select>
     {/if}
-    {#if home && (!notice || copy)}
+    {#if home && (!notice || copy || asText)}
       <div class="head-actions">
         {#if changeable}
           <button
@@ -558,10 +664,12 @@ it. -->
             <span class="label">Trash</span>
           </button>
         {/if}
-        {#if !notice}
+        <!-- Over a text, it keeps its room while the home is out of reach, so
+        that the head stays as tall. -->
+        {#if !notice || asText}
           <button
             type="button"
-            class="ghost icon"
+            class={["ghost icon", notice && "away"]}
             aria-label="Refresh"
             title="Refresh"
             onclick={refresh}
@@ -576,7 +684,10 @@ it. -->
   {#if home}
     <!-- Stays at the top as the rest scrolls, so that a long file or folder
     can be left from anywhere in it. -->
-    <div class={["path-bar", scrolled && "scrolled"]}>
+    <div
+      class={["path-bar", scrolled && "scrolled", filePath !== null && "over"]}
+      bind:offsetHeight={barHeight}
+    >
       <!-- The way back to the chat that linked to the file or folder, if one
       did, whatever shows under it. -->
       {#if router.back}
@@ -648,10 +759,10 @@ it. -->
         </div>
       {/if}
 
-      {#if copyWords}
+      {#if copyWords && !asText}
         {@render homeNote(home, copyWords)}
       {/if}
-      {#if notice && !copyWords}
+      {#if notice && noticeOnly}
         {@render homeNote(home, notice)}
         {#if pairFormShown}
           <div class="pair" bind:this={pairBox}><PairForm {home} /></div>
@@ -732,26 +843,33 @@ it. -->
       {:else if filePath !== null}
         {@const newer = home.files.file?.newer}
         {@const back = filesPath(home.id, shownPath, null, route.pageNumber)}
-        {#if newer === "changed"}
-          <div class="callout" role="status">
-            <Icon name="refresh" size={16} />
-            <p>This file has changed.</p>
-            <button type="button" class="secondary sm" onclick={reread}>
-              Show new version
-            </button>
-          </div>
-        {:else if newer === "gone"}
-          <div class="callout warn" role="status">
-            <Icon name="alert" size={16} />
-            <p>This file is no longer there.</p>
-          </div>
-        {/if}
-        <OpenFile
-          {home}
-          name={baseName(filePath)}
-          file={home.files.file}
-          onretry={reread}
-        />
+        <!-- Over a picture; under text, which it mustn't move. -->
+        {#if !asText}{@render newerNote(newer)}{/if}
+        {#key `${home.id} ${filePath}`}
+          <OpenFile
+            {home}
+            name={baseName(filePath)}
+            file={home.files.file}
+            onretry={reread}
+            onsaved={relist}
+            {scrolled}
+            bind:this={openFile}
+          />
+          {#if noted || noteRoom > 0}
+            <div
+              class="under-text"
+              style:min-height="{noteRoom}px"
+              bind:offsetHeight={
+                () => noteRoom, (height) => (noteRoom = Math.max(noteRoom, height))
+              }
+            >
+              {#if noted}
+                {@render newerNote(newer)}
+                {#if textNote}{@render homeNote(home, textNote)}{/if}
+              {/if}
+            </div>
+          {/if}
+        {/key}
         <!-- A file opened from a chat leads back to it, as well as up. -->
         <div class="ways-back">
           {@render backToChat()}
@@ -922,6 +1040,11 @@ it. -->
 
 <style>
   .files {
+    /* Keeps the caret of a text being edited out from under the path and the
+       file's head, 3rem tall, as it moves. */
+    scroll-padding-top: calc(var(--bar) + 3rem);
+    /* And above the bars under the text, which are a space off the bottom. */
+    scroll-padding-bottom: calc(var(--note) + var(--space-4));
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -997,6 +1120,36 @@ it. -->
 
   .path-bar.scrolled {
     box-shadow: 0 1px var(--border);
+  }
+
+  /* An open file's head stays under it, and has the line. */
+  .path-bar.over {
+    box-shadow: none;
+  }
+
+  .away {
+    visibility: hidden;
+  }
+
+  /* What a file's bars say stays in sight under its text, whose place they
+     don't take. */
+  .under-text {
+    position: sticky;
+    z-index: 5;
+    bottom: var(--space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    justify-content: flex-end;
+    /* Its empty room takes no clicks meant for the text under it. */
+    pointer-events: none;
+  }
+
+  .under-text > :global(.callout) {
+    pointer-events: auto;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
   }
 
   /* Keeps its room while hidden, so that the path wraps alike. */

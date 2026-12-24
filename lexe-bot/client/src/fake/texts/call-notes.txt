@@ -1,0 +1,23 @@
+Call with Raj Patel, Acme Robotics
+18 November, 10:00 to 10:40
+
+Agenda
+  1. Pricing for the 9 countries
+  2. Who signs: Acme, or each subsidiary?
+  3. Timeline for the pilot
+
+Notes
+  - Raj wants one price list, not one per country.
+  - Contractors are paid on the 25th. Payouts that land after the 28th are "late" to them, whatever the contract says.
+  - Poland first (18 people), then Germany (42).
+  - Lena Brandt in procurement hasn't seen the draft yet.
+
+Amounts
+	Germany	42	EUR
+	France	31	EUR
+	Poland	18	PLN
+	Sweden	9	SEK
+
+Next
+  Send the pricing sheet by Friday.
+  Ask Dana for an introduction to Lena.

@@ -11,9 +11,12 @@ let {
   title,
   body,
   confirmLabel,
+  cancelLabel = "Cancel",
   danger = true,
   onclose,
-}: ConfirmOptions & { onclose: (confirmed: boolean) => void } = $props();
+}: Omit<ConfirmOptions, "settled"> & {
+  onclose: (confirmed: boolean) => void;
+} = $props();
 
 const id = $props.id();
 let dialog: HTMLDialogElement;
@@ -52,7 +55,7 @@ function closeOnBackdrop(e: MouseEvent) {
         class="ghost"
         onclick={() => dialog.close()}
       >
-        Cancel
+        {cancelLabel}
       </button>
       <button
         type="button"

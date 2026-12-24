@@ -198,44 +198,68 @@ function next(kind: Transfer["kind"]): void {
   moved.finally(() => next(kind));
 }
 
-/** Uploads `transfer`'s file, a piece at a time. */
+/** Uploads `transfer`'s file. */
 async function send(
   transfer: Extract<Transfer, { kind: "upload" }>,
 ): Promise<void> {
   const { id, home, path, file, replace } = transfer;
+  try {
+    const whole = await writeBytes(home, path, file, replace, (done) => {
+      transfer.done = done;
+      return transfer.state.kind !== "cancelling";
+    });
+    drop(id);
+    if (whole) folderChanged(home, parentPath(path));
+  } catch (e) {
+    fail(transfer, e);
+  }
+}
+
+/**
+ * Writes `data` to the file at `path` on `home`, a piece at a time, over the
+ * file that is there if `replace`. After each piece, `wrote` hears how much
+ * the home has, and stops the write there by answering false, unless that
+ * piece was the last. Gives whether all was written. A home that has
+ * gathered part of it is told to drop that, where the write stops or fails.
+ */
+export async function writeBytes(
+  home: string,
+  path: string,
+  data: Blob,
+  replace: boolean,
+  wrote: (done: number) => boolean = () => true,
+): Promise<boolean> {
   const client = await connected();
   let upload: string | null = null;
+  let done = 0;
   try {
     do {
-      const end = Math.min(transfer.done + PIECE, file.size);
-      const piece = file.slice(transfer.done, end);
-      const data = new Uint8Array(await piece.arrayBuffer());
-      const last = end === file.size;
+      const end = Math.min(done + PIECE, data.size);
+      const piece = new Uint8Array(await data.slice(done, end).arrayBuffer());
+      const last = end === data.size;
       const written = await client.writeFile(
         home,
         path,
         upload,
-        transfer.done,
-        data,
+        done,
+        piece,
         last,
         replace,
       );
       upload = written.upload;
-      transfer.done = written.taken;
-      if (transfer.state.kind === "cancelling" && !last) {
+      done = written.taken;
+      if (!wrote(done) && !last) {
         client.cancelUpload(home, upload);
-        drop(id);
-        return;
+        return false;
       }
-    } while (transfer.done < file.size);
-    drop(id);
-    folderChanged(home, parentPath(path));
+    } while (done < data.size);
+    return true;
   } catch (e) {
     // A piece that failed on this side, unanswered or cut off, may have
     // reached the home, which then keeps what it gathered until the upload
     // idles out, unless told now.
     if (upload) client.cancelUpload(home, upload);
-    fail(transfer, e);
+    throw e;
   }
 }
 
