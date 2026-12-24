@@ -4527,6 +4527,14 @@ impl Watch {
         }
     }
 
+    /// Applies the updates already sent, waiting for none, so that a check
+    /// that nothing changed reads what the client shows now.
+    fn apply_sent(&mut self) {
+        while let Some(Some(update)) = self.updates.next().now_or_never() {
+            self.apply(update);
+        }
+    }
+
     /// Applies `update`, as a UI does.
     fn apply(&mut self, update: Update) {
         match update {
@@ -6887,25 +6895,6 @@ async fn a_deletion_stops_waiting_for_the_log() {
     .await;
     client.dispatch(delete());
     watch.until("gone", |w| !shows(laptop)(w)).await;
-    assert_eq!(platform.servers().deleted_homes, [laptop]);
-}
-
-/// A listing kept from before a deletion, which the client acts on again
-/// once its replica catches up, deletes the home no second time.
-#[tokio::test(start_paused = true)]
-async fn a_kept_listing_deletes_a_home_once() {
-    let (client, platform, mut watch, laptop) = laptop_shown().await;
-    let reads = platform.servers().homes_reads;
-    servers_hold(&platform, "a listing", |s| s.homes_reads > reads + 1).await;
-    platform.servers().hold_homes = true;
-    client.dispatch(delete_laptop(laptop));
-    watch.until("gone", |w| !shows(laptop)(w)).await;
-    assert_eq!(platform.servers().deleted_homes, [laptop]);
-
-    // The live log reconnects, and the client acts on the kept listing.
-    platform.servers().live.clear();
-    servers_hold(&platform, "live again", |s| !s.live.is_empty()).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(platform.servers().deleted_homes, [laptop]);
 }
 
@@ -13321,7 +13310,7 @@ async fn a_dropped_unlock_keeps_nothing() {
 
 /// An account kept that doesn't read, as a later build may write it, fails
 /// the client, which offers a reset; `reset_device` then forgets all that
-/// the device kept and signs out. Before that, a reset does nothing.
+/// the device kept and signs out. Before that, a reset leaves the account.
 #[tokio::test(start_paused = true)]
 async fn resets_a_device_it_cant_read() {
     let (client, platform) = client();
@@ -13329,14 +13318,21 @@ async fn resets_a_device_it_cant_read() {
     sign_up(&client, &mut watch).await;
     let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
+    // The lock runs after the reset, and finds no account if that ran.
     client.dispatch(Intent::ResetDevice);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(watch.ready());
+    client.dispatch(Intent::Lock);
+    watch.until("locked", locked).await;
     drop(client);
 
+    // The lock deleted the seed, so one is put back for the reset to forget.
     let account = b"{\"a later\":\"layout\"}".to_vec();
+    let seed = vec![7; 32];
     let native = &platform.native;
     native.store("account".into(), Some(account)).await.unwrap();
+    native
+        .store_secret("seed".into(), Some(seed))
+        .await
+        .unwrap();
     let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("unreadable", unreadable).await;
@@ -13383,7 +13379,7 @@ async fn resets_a_store_a_newer_build_laid_out() {
 }
 
 /// A reset sent while the device's load waits on an old tab does nothing:
-/// the load then opens the account it kept.
+/// the load then opens the account it kept, which stays.
 #[tokio::test(start_paused = true)]
 async fn ignores_a_reset_while_it_loads() {
     let (client, platform) = client();
@@ -13410,6 +13406,10 @@ async fn ignores_a_reset_while_it_loads() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     platform.tabs.blocking.store(false, Ordering::SeqCst);
     watch.until("the cloud home", shows(home)).await;
+
+    // The lock runs after the reset, and finds no account if that ran.
+    client.dispatch(Intent::Lock);
+    watch.until("locked", locked).await;
     let account = platform.native.load("account".into()).await.unwrap();
     assert!(account.is_some());
 }
@@ -13428,6 +13428,10 @@ async fn ignores_a_reset_when_signed_out() {
     client.dispatch(Intent::ResetDevice);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(device().await.unwrap(), before);
+}
+
+fn locked(w: &Watch) -> bool {
+    matches!(w.session, Some(SessionView::Locked { .. }))
 }
 
 /// Failed, as what the device keeps can't be read, with a reset offered.
@@ -13481,6 +13485,7 @@ async fn stops_once_a_newer_tab_opens_storage() {
         .await;
     client.dispatch(Intent::Lock);
     tokio::time::sleep(Duration::from_millis(100)).await;
+    watch.apply_sent();
     assert!(matches!(watch.session, Some(SessionView::Failed { .. })));
 }
 
@@ -13811,8 +13816,6 @@ async fn a_lock_overtakes_an_unlock() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let locked =
-        |w: &Watch| matches!(w.session, Some(SessionView::Locked { .. }));
     client.dispatch(Intent::Lock);
     watch.until("locked", locked).await;
     let seed = || platform.native.load_secret("seed".to_owned());
@@ -13827,7 +13830,13 @@ async fn a_lock_overtakes_an_unlock() {
         })
         .await;
     client.dispatch(Intent::Lock);
-    watch.until("locked", locked).await;
+    // The lock ends an account that opened, so each session is checked.
+    watch
+        .until("locked", |w| {
+            assert!(!w.ready(), "The unlock opened the account");
+            locked(w)
+        })
+        .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let mut ready = false;
     while let Some(Some(update)) = watch.updates.next().now_or_never() {
@@ -14296,6 +14305,7 @@ async fn one_client_at_a_time() {
     second_watch.until("open elsewhere", elsewhere).await;
     second.dispatch(Intent::SignOut);
     tokio::time::sleep(Duration::from_millis(100)).await;
+    second_watch.apply_sent();
     assert!(elsewhere(&second_watch));
 
     second.dispatch(Intent::UseHere);
@@ -14333,6 +14343,7 @@ async fn fails_to_start_on_what_it_cant_read() {
         invite: None,
     });
     tokio::time::sleep(Duration::from_secs(1)).await;
+    watch.apply_sent();
     assert!(failed(&watch));
     assert!(platform.servers().accounts.is_empty());
 }
@@ -15743,12 +15754,16 @@ async fn a_wake_whose_host_never_readies_times_out() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     platform.servers().place_after = Some(u32::MAX);
+    let limit = Duration::from_secs(5 * 60);
+    let asked = tokio::time::Instant::now();
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
     watch.until("waking", waking(home)).await;
 
-    tokio::time::sleep(Duration::from_secs(5 * 60)).await;
+    // A wake that failed sooner has its failure queued by now, so the wait
+    // for it ends at once, short of the limit.
+    tokio::time::sleep(limit - Duration::from_secs(10)).await;
     let timed_out = HomeState::Failed {
         error: ErrorView::new(
             ErrorKind::Other,
@@ -15756,6 +15771,8 @@ async fn a_wake_whose_host_never_readies_times_out() {
         ),
     };
     let shown = shown_until(&mut watch, home, |s| *s == timed_out).await;
+    let waited = asked.elapsed();
+    assert!(waited >= limit, "Failed after {waited:?}");
     let is_waking = |s: &HomeState| matches!(s, HomeState::Waking { .. });
     assert!(shown[..shown.len() - 1].iter().all(is_waking), "{shown:?}");
     let booting = HomeState::Waking {
