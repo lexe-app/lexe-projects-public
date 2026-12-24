@@ -90,7 +90,7 @@ fn failed(words: &'static str) -> impl Fn(&Watch) -> bool {
 /// The card, the wallets, each paying, and what each is picked for show
 /// as the server says them. The plan and extra credits are paid by what
 /// each intent names: a wallet by its id, which the payment then names.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pays_by_the_method_named() {
     let (client, platform, mut watch) = signed_up_with_methods(None).await;
     let methods = shown(&watch).unwrap().clone();
@@ -152,7 +152,7 @@ async fn pays_by_the_method_named() {
 
 /// An intent that the server would refuse sends nothing: a payment shows
 /// the refusal, and a change of what pays shows it as an error.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_what_the_server_would() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_methods(plan).await;
@@ -192,7 +192,7 @@ async fn refuses_what_the_server_would() {
 /// answers it and the account is read again, and another change meanwhile
 /// is ignored. Picking a card when none is saved saves one, by a page that
 /// pays nothing, as adding one does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn changes_what_pays_for_the_plan() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_methods(plan).await;
@@ -254,7 +254,7 @@ async fn changes_what_pays_for_the_plan() {
 /// A retry of what the plan owes whose answer is lost, though it was paid,
 /// is not asked again: the account, read first, shows the plan paid for,
 /// and the payment shows it paid, charged once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_a_lost_retry_before_asking_it_again() {
     let plan = PlanStatus {
         due: Some(PlanDue {
@@ -284,7 +284,7 @@ async fn reads_a_lost_retry_before_asking_it_again() {
 
 /// A wallet removed goes, with what it was picked for; removing one gone
 /// already is no error.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn removes_a_wallet() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_methods(plan).await;
@@ -314,7 +314,7 @@ async fn removes_a_wallet() {
 /// Each way to connect a wallet goes to the routes of several wallets,
 /// saying which it replaces, and the flow shows the wallet it connected:
 /// a new one, or the one replaced, in its place.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connects_a_wallet_each_way() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_methods(plan).await;
@@ -391,7 +391,7 @@ async fn connects_a_wallet_each_way() {
 /// A credit and a wallet's top-up that the version before several ways to
 /// pay kept, with no methods and no wallet's id, show, and the top-up is
 /// asked again as it was, by the wallet a request naming none means.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_what_the_version_before_kept() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
@@ -458,7 +458,7 @@ async fn reads_what_the_version_before_kept() {
 
 /// A payment for the plan that the server refuses shows its words, and
 /// has the credit read again: one refused for a card subscription too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_refused_plan_payment() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
