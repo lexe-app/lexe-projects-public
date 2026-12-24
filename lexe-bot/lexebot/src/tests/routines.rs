@@ -108,6 +108,38 @@ pub(super) fn chat_starting(model: &Model, text: &str) -> Option<ChatId> {
         .map(|chat| chat.id)
 }
 
+/// A routine can neither use a stale account choice for a new chat nor
+/// switch an existing chat to the provider's default.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_never_substitutes_a_model() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let chat = chat_id();
+    world.write_as_home(vec![models::old_chat(&world, chat, "gone", None)]);
+    world
+        .device
+        .write(&world.backend, models::settings(Some("gone")));
+    let endpoint = ScriptedEndpoint::start([]).await;
+    let running = world.start_tapped(&endpoint).await;
+    for chat in [None, Some(chat)] {
+        let daily = Routine {
+            chat,
+            ..routine(world.home, daily_far_off(), "News")
+        };
+        let save = world.request(None, Request::Routine(daily.clone()));
+        world.answered(save).await;
+        let run = run_by_hand(&mut world, &daily).await;
+        world.answered(run.re).await;
+        assert_eq!(
+            ack(&world, run.re),
+            paired::refused("That model isn't available")
+        );
+    }
+    world.assert_clean().await;
+    running.stop().await;
+    assert!(endpoint.requests().is_empty());
+    assert!(endpoint.asides().is_empty());
+}
+
 /// A routine fires while the home is up, and the home leaves the next one's
 /// time as its alarm.
 #[tokio::test(flavor = "multi_thread")]

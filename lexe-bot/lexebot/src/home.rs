@@ -482,7 +482,7 @@ impl Home {
     /// Prefills the provider's cache for `chat`'s next turn, in the
     /// background, once the home's log is checked, unless the home halts or
     /// stops first. A chat of another home gets none, nor one whose turn the
-    /// level's guard would refuse ([`plan::below_level`]). Each prefill is a
+    /// home would refuse ([`Rules::authorize`]). Each prefill is a
     /// charged request, so while one of a chat's prefills waits for the
     /// check, the chat gets no other. One that waited does nothing if a turn
     /// of the chat is under way when the check ends, as that turn's own first
@@ -502,16 +502,16 @@ impl Home {
             let checked = home.log.checked().await;
             let turn = checked.ok().and_then(|()| {
                 home.log.read(|model| {
-                    let ours = model.chat(&chat)?.home == home.id();
+                    let found = model.chat(&chat)?;
+                    let ours = found.home == home.id();
                     let under_way = waits && model.running(&chat);
                     if !ours || under_way {
                         return None;
                     }
                     let turn = home.turn(model, &chat, None);
                     let rules = Rules::of(&home);
-                    let refused =
-                        plan::below_level(model, &rules, chat, &turn.model);
-                    refused.is_none().then_some(turn)
+                    rules.authorize(found, &turn.model).ok()?;
+                    Some(turn)
                 })
             });
             home.waiting_prefills.lock().unwrap().remove(&chat);

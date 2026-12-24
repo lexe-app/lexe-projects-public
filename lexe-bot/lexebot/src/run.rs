@@ -25,6 +25,7 @@ use lexe_bot_core::{
     api::{
         BotErrorKind, HomeConfig, HomeStartResponse, SlowRequest, UsageReport,
     },
+    enclave::PrivacyLevel,
     ids::{HomeId, WriterId},
     keys::MachineKeys,
     mark::MarkKey,
@@ -64,7 +65,7 @@ use crate::{
     secrets::Secrets,
     skills,
     start::{self, Credentials, MachineFiles, Place, RunLock, Search, Start},
-    tap::{SendSlow, SlowReports, Tap},
+    tap::{Route, SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
     update::{Found, Update},
     uploads,
@@ -554,7 +555,12 @@ impl Running {
             proxy.as_ref(),
             search.as_ref(),
         );
-        let route = checkers.level();
+        let route = match (checkers.level(), &place) {
+            (PrivacyLevel::Tee, _) => Route::Checked,
+            (PrivacyLevel::Unchecked, Place::Machine { .. }) =>
+                Route::DirectMachine,
+            _ => Route::UncheckedCloud,
+        };
         let home_key = credentials.home_key(&id);
         let MachineKeys {
             log_key,

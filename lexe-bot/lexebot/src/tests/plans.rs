@@ -268,9 +268,8 @@ async fn an_approval_read_with_a_move_opens_no_gate() {
     reader.stop().await;
 }
 
-/// A plan's turn runs on the model that the level's guard checked: a chat
-/// whose own model isn't served stays on the default, though the account
-/// chooses another model, which its turns fall back to, before it runs.
+/// A chat with no model runs on the default the plan checked, even if
+/// the account chooses another model before the turn runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plans_turn_runs_on_the_model_it_checked() {
     let mut world = World::new(HomeKind::Machine).await;
@@ -280,7 +279,7 @@ async fn a_plans_turn_runs_on_the_model_it_checked() {
         chat: c,
         home: world.home,
         title: "Old".to_owned(),
-        model: Some(ModelId::from("deepseek-v4")),
+        model: None,
         effort: None,
         level: Some(PrivacyLevel::Unchecked),
         re: None,

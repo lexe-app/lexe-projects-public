@@ -268,16 +268,15 @@ async fn an_approved_turn_takes_its_chats_model_and_effort() {
 }
 
 /// An effort is refused, and the chat's record left as it was, where the
-/// model the chat's next turn runs on doesn't take it: the chat's own, or
-/// the default where the provider doesn't serve that. None is taken on any.
+/// chat's model is gone or doesn't take that effort. None is taken on any.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_effort_the_model_lacks_is_refused() {
     let mut world = World::of_efforts().await;
-    let (running, _) = world.start(answers(3)).await;
     let [glm, deepseek, gone] = std::array::from_fn(|_| chat_id());
+    world.write_as_home(vec![models::old_chat(&world, gone, "gone", None)]);
+    let (running, _) = world.start(answers(2)).await;
     world.chat_at(glm, None, Some("max")).await;
     world.chat_at(deepseek, Some(DEEPSEEK), None).await;
-    world.chat_at(gone, Some("gone"), None).await;
 
     for (chat, effort) in [(glm, "low"), (deepseek, "high"), (gone, "low")] {
         let refused = world.set_effort(chat, Some(effort)).await;
@@ -288,7 +287,8 @@ async fn an_effort_the_model_lacks_is_refused() {
     assert_eq!(world.chat_efforts(gone), [None]);
 
     assert_eq!(world.set_effort(deepseek, None).await, Outcome::Done);
-    assert_eq!(world.set_effort(gone, Some("max")).await, Outcome::Done);
+    assert_eq!(world.set_effort(gone, Some("max")).await, not_taken());
+    assert_eq!(world.set_effort(gone, None).await, Outcome::Done);
 
     world.assert_clean().await;
     running.stop().await;

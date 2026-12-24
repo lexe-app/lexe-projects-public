@@ -12,12 +12,13 @@
 //! - A chat's record names the effort it was asked for, whatever its model
 //!   takes, and each record after copies it. A turn runs at the effort if its
 //!   own model takes it, else at the model's default ([`Rules::turn_effort`]).
-//! - A chat's level is recorded by where its first turn goes ([`Tap::level`]):
-//!   in the chat's first record, or, for a chat made without a turn or from
-//!   before levels, in the record its next turn writes first. Each record after
-//!   copies the level, which on a person's own computer is the one its own
-//!   records name ([`HomeLog::level`]). A turn that would go less privately
-//!   than the level is refused, as is a `set_model` to a model that would.
+//! - A chat's level is recorded by where its first turn goes
+//!   ([`Rules::authorize`]): in the chat's first record, or, for a chat made
+//!   without a turn or from before levels, in the record its next turn writes
+//!   first. Each record after copies the level, which on a person's own
+//!   computer is the one its own records name ([`HomeLog::level`]). A turn that
+//!   would go less privately than the level is refused, as is a `set_model` to
+//!   a model that would.
 //! - A `send` that follows it, before any other request that waits for the
 //!   turn's end, joins it as a steer, if the harness takes it before the turn
 //!   ends. Other turn requests wait for their own turn. A turn goes in its
@@ -135,21 +136,33 @@ impl<'a> Rules<'a> {
         sections
     }
 
-    /// The model a turn runs on: the first of `chat_model` and the account's
-    /// setting that the provider serves, else the provider's default. A chat
-    /// keeps naming a model the provider stops serving, as a list that is
-    /// short for a moment must not unpin it for good.
+    /// Defaults apply only to a chat without a choice. A missing model
+    /// must never send a chat to a different one.
     pub fn turn_model(
         &self,
         model: &Model,
-        chat_model: Option<&ModelId>,
+        chosen: Option<&ModelId>,
     ) -> ModelId {
-        let setting = model.settings().and_then(|s| s.model.as_ref());
-        let served = [chat_model, setting]
-            .into_iter()
-            .flatten()
-            .find(|wanted| self.tap.models().contains(wanted));
-        self.tap.model(served)
+        chosen
+            .or_else(|| model.settings()?.model.as_ref())
+            .unwrap_or_else(|| self.tap.default_model())
+            .clone()
+    }
+
+    /// The route must be allowed in its own right and for this history.
+    pub fn authorize(
+        &self,
+        chat: &Chat,
+        model: &ModelId,
+    ) -> Result<PrivacyLevel, &'static str> {
+        let level = self.tap.authorize(model)?;
+        if self.log.level(chat).is_some_and(|prior| level > prior) {
+            return Err(
+                "This chat stays in the enclaves, and this computer's model \
+                 is no longer checked. Start a new chat to go on.",
+            );
+        }
+        Ok(level)
     }
 
     /// The effort a turn on `turn_model` runs at: `chat_effort`, if the
@@ -161,12 +174,6 @@ impl<'a> Rules<'a> {
     ) -> Option<Effort> {
         let takes = self.tap.efforts(turn_model);
         chat_effort.filter(|asked| takes.contains(asked)).cloned()
-    }
-
-    /// Whether a call at `level` is less private than `chat`'s level as the
-    /// home trusts it ([`HomeLog::level`]).
-    pub fn below(&self, chat: &Chat, level: PrivacyLevel) -> bool {
-        self.log.level(chat).is_some_and(|chats| level > chats)
     }
 }
 
@@ -288,30 +295,6 @@ impl TurnPlan {
             sections,
         }
     }
-}
-
-/// Why a turn of `chat` on `turn_model` is refused, if the model from this
-/// home is less private than the chat's level, which would send the chat
-/// where it has never been. Either the home's way to the provider is less
-/// private, which no model changes, or the model is, and another may go on.
-pub fn below_level(
-    model: &Model,
-    rules: &Rules<'_>,
-    chat: ChatId,
-    turn_model: &ModelId,
-) -> Option<&'static str> {
-    let chat = model.chat(&chat)?;
-    if !rules.below(chat, rules.tap.level(turn_model)) {
-        return None;
-    }
-    let why = if rules.below(chat, rules.tap.route()) {
-        "This chat stays in the enclaves, and this computer's model is no \
-         longer checked. Start a new chat to go on."
-    } else {
-        "This chat stays in the enclaves, and its model no longer runs in \
-         one. Pick another model to go on."
-    };
-    Some(why)
 }
 
 /// The effort a new chat's record names: the one its request `asked` for,
@@ -689,32 +672,52 @@ fn turn(
 ) -> Step {
     let head = model.chat(&chat).and_then(|chat| chat.head);
     let (mut prepare, message) =
-        match prepare(model, rules, chat, opener, head, moved, rng) {
+        match prepare(model, chat, opener, head, moved, rng) {
             Ok(prepared) => prepared,
             Err(why) => return Step::Now(helpers::refuse(opener, why)),
         };
-    // The model the turn runs on, picked once, as the guard checks it, and
-    // the effort with it: a new chat's, or the chat's own as this home picks
-    // them.
-    let new = prepare.iter().find_map(|body| match body {
-        Body::Chat {
-            chat: of,
-            model,
+    // A resumed turn takes the chat's current choice, even when the
+    // opener was a new chat. Record the exact model we checked.
+    let (turn_model, effort, record) = if let Some(found) = model.chat(&chat) {
+        let chosen = rules.turn_model(model, found.model.as_ref());
+        let level = match rules.authorize(found, &chosen) {
+            Ok(level) => level,
+            Err(why) => return Step::Now(helpers::refuse(opener, why)),
+        };
+        let record = helpers::keep_model(rules, found, &chosen, level);
+        (chosen, found.effort.clone(), record)
+    } else {
+        let Request::NewChat {
+            text,
+            attachments,
+            model: wanted,
             effort,
             ..
-        } if *of == chat => Some((model.as_ref(), effort.as_ref())),
-        _ => None,
-    });
-    let own = || {
-        let chat = model.chat(&chat)?;
-        Some((chat.model.as_ref(), chat.effort.as_ref()))
+        } = &opener.request
+        else {
+            return Step::Now(helpers::refuse(
+                opener,
+                "That chat doesn't exist",
+            ));
+        };
+        let chosen = rules.turn_model(model, wanted.as_ref());
+        let level = match rules.tap.authorize(&chosen) {
+            Ok(level) => level,
+            Err(why) => return Step::Now(helpers::refuse(opener, why)),
+        };
+        let effort = first_effort(model, effort.as_ref());
+        let record = Body::Chat {
+            chat,
+            home: rules.home,
+            title: title::first(text, attachments),
+            level: Some(level),
+            model: Some(chosen.clone()),
+            effort: effort.clone(),
+            re: None,
+        };
+        (chosen, effort, Some(record))
     };
-    let (wanted, effort) = new.or_else(own).unwrap_or_default();
-    let turn_model = rules.turn_model(model, wanted);
-    let effort = rules.turn_effort(&turn_model, effort);
-    if let Some(why) = below_level(model, rules, chat, &turn_model) {
-        return Step::Now(helpers::refuse(opener, why));
-    }
+    let effort = rules.turn_effort(&turn_model, effort.as_ref());
     let mut steers = steers(model, chat, opener, &BTreeSet::new(), rng);
     steers.splice(0..0, message.map(|message| (opener.re, message)));
 
@@ -773,7 +776,7 @@ fn turn(
 
     // A chat that names no model or no level records its turn's. That record
     // isn't the opener's, so it joins only after the gate's check above.
-    prepare.splice(0..0, helpers::keep_model(model, rules, chat));
+    prepare.splice(0..0, record);
 
     Step::Now(Plan::Turn(Box::new(TurnPlan {
         opener: opener.clone(),
@@ -791,7 +794,6 @@ fn turn(
 /// that the harness closes the call first.
 fn prepare(
     model: &Model,
-    rules: &Rules<'_>,
     chat: ChatId,
     opener: &PendingRequest,
     head: Option<NodeId>,
@@ -832,53 +834,22 @@ fn prepare(
         Request::NewChat {
             text,
             attachments,
-            model: wanted,
-            effort,
             tz,
             ..
-        } => {
-            let tz = helpers::message_zone(model, opener, tz.as_deref());
-            let mut bodies = Vec::new();
-            if model.chat(&chat).is_none() {
-                let chosen = wanted
-                    .clone()
-                    .unwrap_or_else(|| rules.turn_model(model, None));
-                let goes = rules.turn_model(model, Some(&chosen));
-                bodies.push(Body::Chat {
-                    chat,
-                    home: rules.home,
-                    title: title::first(text, attachments),
-                    level: Some(rules.tap.level(&goes)),
-                    model: Some(chosen),
-                    effort: first_effort(model, effort.as_ref()),
-                    re: None,
-                });
-            }
-            if !written && open_call {
-                message = Some(steer(text, attachments, tz, rng));
-            } else if !written {
-                bodies.push(user(head, text, attachments, tz, rng));
-            }
-            bodies
         }
-        Request::Send {
-            text,
-            attachments,
-            tz,
-            ..
-        } if !written && open_call => {
-            let tz = helpers::message_zone(model, opener, tz.as_deref());
-            message = Some(steer(text, attachments, tz, rng));
-            Vec::new()
-        }
-        Request::Send {
+        | Request::Send {
             text,
             attachments,
             tz,
             ..
         } if !written => {
             let tz = helpers::message_zone(model, opener, tz.as_deref());
-            vec![user(head, text, attachments, tz, rng)]
+            if open_call {
+                message = Some(steer(text, attachments, tz, rng));
+                Vec::new()
+            } else {
+                vec![user(head, text, attachments, tz, rng)]
+            }
         }
         Request::Edit {
             node,
@@ -1048,24 +1019,17 @@ mod helpers {
             Request::Rename { title, .. } =>
                 (title.clone(), chat.model.clone()),
             Request::SetModel { model: wanted, .. } => {
-                if !rules.tap.models().contains(wanted) {
-                    return Some(Answers::refused(
-                        [pending.re],
-                        "That model isn't available",
-                    ));
-                }
-                if rules.below(chat, rules.tap.level(wanted)) {
-                    let why = format!(
-                        "This chat stays in the enclaves. Start a new chat \
-                         to use {wanted}."
-                    );
-                    return Some(Answers::refused([pending.re], &why));
+                if let Err(why) = rules.authorize(chat, wanted) {
+                    return Some(Answers::refused([pending.re], why));
                 }
                 (chat.title.clone(), Some(wanted.clone()))
             }
             Request::SetEffort { effort } => {
                 let next = rules.turn_model(model, chat.model.as_ref());
-                if rules.turn_effort(&next, effort.as_ref()) != *effort {
+                if effort.is_some()
+                    && (rules.authorize(chat, &next).is_err()
+                        || rules.turn_effort(&next, effort.as_ref()) != *effort)
+                {
                     return Some(Answers::refused(
                         [pending.re],
                         "This model doesn't take that effort.",
@@ -1122,28 +1086,22 @@ mod helpers {
             .then(|| Answers::refused([pending.re], &log::too_many_files()))
     }
 
-    /// The record that keeps `chat` on the model its turn runs on, if it
-    /// names none yet, and at a level, if it has none yet, as a bot's own
-    /// made without a turn or one from before levels ([`level_so_far`]),
-    /// which takes this turn's otherwise. A chat whose own model isn't
-    /// served keeps naming it.
+    /// Fill in a missing model or level on the first authorized turn.
     pub(super) fn keep_model(
-        model: &Model,
         rules: &Rules<'_>,
-        chat: ChatId,
+        chat: &Chat,
+        turn_model: &ModelId,
+        level: PrivacyLevel,
     ) -> Option<Body> {
-        let chat = model.chat(&chat)?;
         if chat.model.is_some() && rules.log.level(chat).is_some() {
             return None;
         }
-        let turn_model = rules.turn_model(model, chat.model.as_ref());
-        let level = level_so_far(rules, chat)
-            .unwrap_or_else(|| rules.tap.level(&turn_model));
+        let level = level_so_far(rules, chat).unwrap_or(level);
         Some(Body::Chat {
             chat: chat.id,
             home: chat.home,
             title: chat.title.clone(),
-            model: Some(chat.model.clone().unwrap_or(turn_model)),
+            model: Some(turn_model.clone()),
             effort: chat.effort.clone(),
             level: Some(level),
             re: None,
@@ -1195,8 +1153,9 @@ mod helpers {
         // The copy holds what the source's turns sent, so it is no more
         // private than the source.
         let turn_model = rules.turn_model(model, from.model.as_ref());
-        let level =
-            level_so_far(rules, from).max(Some(rules.tap.level(&turn_model)));
+        // A blocked choice hasn't exposed the copy to that model.
+        let level = level_so_far(rules, from)
+            .max(rules.authorize(from, &turn_model).ok());
         let bodies = vec![
             Body::Chat {
                 chat,

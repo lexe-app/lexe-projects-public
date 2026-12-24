@@ -5,7 +5,6 @@ use std::{sync::Arc, time::Duration};
 
 use lexe_bot_agent::provider::{self, Message, Stop};
 use lexe_bot_core::{
-    enclave::PrivacyLevel,
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
         BlobRef, Body, Payload, Request,
@@ -131,20 +130,11 @@ fn due<'a>(
     due
 }
 
-/// The server lists models cheapest first and limits the list on Free.
-/// Only a machine configured to call its provider directly may use an
-/// unchecked model. With no list, that provider gets its default.
+/// A title must respect the chat's level too.
 pub(super) fn writer(rules: &Rules<'_>, chat: &Chat) -> Option<ModelId> {
-    let tap = rules.tap;
-    let writer = if !rules.cloud && tap.route() == PrivacyLevel::Unchecked {
-        tap.model(tap.cheapest())
-    } else {
-        tap.models()
-            .iter()
-            .find(|model| tap.level(model) == PrivacyLevel::Tee)?
-            .clone()
-    };
-    (!rules.below(chat, tap.level(&writer))).then_some(writer)
+    let writer = rules.tap.title_model()?;
+    rules.authorize(chat, writer).ok()?;
+    Some(writer.clone())
 }
 
 /// The first message, the names of its attachments and the visible answer.

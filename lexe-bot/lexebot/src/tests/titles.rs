@@ -179,9 +179,8 @@ async fn a_rename_before_the_call_wins() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rename_during_the_call_wins() {
     let mut world = World::new(HomeKind::Cloud).await;
-    let mut provider = models::provider("kimi-k3", &["kimi-k3", "glm-5.3"]);
+    let provider = models::provider("kimi-k3", &["glm-5.3", "kimi-k3"]);
     let kimi = ModelId::from("kimi-k3");
-    provider.levels.insert(kimi.clone(), PrivacyLevel::Zdr);
     world.backend.set_provider(provider);
     let titles = [Reply::held("Planting", " tomatoes"), Reply::text("Peppers")];
     let scripts = vec![answer(), answer()];
@@ -200,7 +199,7 @@ async fn a_rename_during_the_call_wins() {
     let kept = model.chat(&chat).unwrap();
     assert_eq!(kept.title, "Mine");
     assert_eq!(kept.model, Some(kimi));
-    assert_eq!(world.chat_levels(chat), [Some(PrivacyLevel::Zdr); 2]);
+    assert_eq!(world.chat_levels(chat), [Some(PrivacyLevel::Tee); 2]);
     world.assert_clean().await;
     running.stop().await;
 }
@@ -513,17 +512,21 @@ async fn the_cheapest_tee_model_titles_both_levels() {
     for order in [[kimi, glm, default], [glm, kimi, default]] {
         let mut world = World::new(HomeKind::Cloud).await;
         let mut provider = models::provider(default, &order);
-        let zdr = ModelId::from(kimi);
-        provider.levels.insert(zdr.clone(), PrivacyLevel::Zdr);
+        provider.levels = BTreeMap::from([
+            (ModelId::from(kimi), PrivacyLevel::Zdr),
+            (ModelId::from(glm), PrivacyLevel::Tee),
+            (ModelId::from(default), PrivacyLevel::Tee),
+        ]);
         world.backend.set_provider(provider);
-        let titles = [Reply::text("Tomatoes"), Reply::text("Peppers")];
+        let titles = [Reply::text("Peppers"), Reply::text("Tomatoes")];
         let scripts = vec![answer(), answer()];
+        // Resume a first turn whose chat has already returned to TEE.
+        let b = new_chat_on(&mut world, "Peppers?", Some(ModelId::from(kimi)));
+        recorded_title(&world, b, default, "Peppers?");
         let (running, endpoint) = start(&mut world, scripts, titles).await;
-
+        titled(&world, b, "Peppers").await;
         let a = new_chat_on(&mut world, "Tomatoes?", None);
         titled(&world, a, "Tomatoes").await;
-        let b = new_chat_on(&mut world, "Peppers?", Some(zdr.clone()));
-        titled(&world, b, "Peppers").await;
         world.assert_clean().await;
         running.stop().await;
 
@@ -533,7 +536,10 @@ async fn the_cheapest_tee_model_titles_both_levels() {
         assert!(endpoint.requests().is_empty());
         assert_eq!(world.chat_levels(a), [Some(PrivacyLevel::Tee); 2]);
         assert_eq!(world.chat_levels(b), [Some(PrivacyLevel::Zdr); 2]);
-        assert_eq!(world.model().chat(&b).unwrap().model, Some(zdr));
+        assert_eq!(
+            world.model().chat(&b).unwrap().model,
+            Some(ModelId::from(default))
+        );
     }
 }
 
@@ -550,9 +556,12 @@ async fn without_a_tee_model_the_first_line_stays() {
             (ModelId::from("glm-5.3"), PrivacyLevel::Tee),
         ]);
         world.backend.set_provider(provider);
-        let (running, endpoint) = start(&mut world, vec![answer()], []).await;
+        let chat = chat_id();
+        recorded_title(&world, chat, kimi, "Tomatoes?");
+        let endpoint = ScriptedEndpoint::start([]).await;
+        let running = world.start_tapped(&endpoint).await;
         chat_only::vouch(&running, None);
-        assert_local_title(&mut world, running, endpoint).await;
+        assert_local_title(&mut world, running, endpoint, chat).await;
     }
 }
 
@@ -564,20 +573,35 @@ async fn unchecked_cloud_keeps_the_first_line() {
     endpoint.set_aside(test_utils::is_title);
     world.account.provider_url =
         endpoint.url().replace("127.0.0.1", "localhost");
+    let chat = chat_id();
+    recorded_title(&world, chat, "glm-5.3", "Tomatoes?");
     let running = start_home(&world, vec![answer()]).await;
-    assert_eq!(running.home.tap.route(), PrivacyLevel::Unchecked);
-    assert_local_title(&mut world, running, endpoint).await;
+    assert_local_title(&mut world, running, endpoint, chat).await;
+}
+
+fn recorded_title(world: &World, chat: ChatId, model: &str, first: &str) {
+    let mut record =
+        models::old_chat(world, chat, model, Some(PrivacyLevel::Zdr));
+    let Body::Chat { title, .. } = &mut record else {
+        unreachable!()
+    };
+    *title = first.to_owned();
+    world.write_as_home(vec![record]);
 }
 
 async fn assert_local_title(
     world: &mut World,
     running: Running,
     endpoint: ScriptedEndpoint,
+    chat: ChatId,
 ) {
-    let chat = chat_id();
-    let new = world.new_chat(chat, "Tomatoes?\nMore");
+    let new = world.new_chat(chat_id(), "Tomatoes?\nMore");
     world.answered(new).await;
-    assert_eq!(world.outcome(new), Some(Outcome::Done));
+    assert!(matches!(world.outcome(new), Some(Outcome::Failed { .. })));
+    let send = world.send(chat, "More");
+    world.answered(send).await;
+    assert!(matches!(world.outcome(send), Some(Outcome::Failed { .. })));
+    world.read_by(&running).await;
     assert_no_writer(&running, chat);
     running.stop().await;
 

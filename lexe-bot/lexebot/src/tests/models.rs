@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
     api::Provider,
     enclave::PrivacyLevel,
@@ -22,6 +23,8 @@ use super::{
 const DEEPSEEK: &str = "deepseek-v4";
 const GLM: &str = "glm-5.3";
 const KIMI: &str = "kimi-k3";
+const UNAVAILABLE: &str = "That model isn't available";
+const LOCKED: &str = "Choose a model that runs in an enclave.";
 
 /// The account's settings, with `model` its choice for new chats.
 pub(super) fn settings(model: Option<&str>) -> Body {
@@ -363,10 +366,8 @@ async fn the_providers_default_moves_no_chat() {
     running.stop().await;
 }
 
-/// A chat whose model the provider no longer serves runs on the account's
-/// setting if the provider serves that, else on the provider's default,
-/// and on its own model again once the provider serves it again. Its
-/// record names its own model throughout.
+/// A chat whose model disappears waits for it or an explicit change,
+/// even if the account names another available model.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chat_whose_model_is_gone() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -383,20 +384,19 @@ async fn a_chat_whose_model_is_gone() {
     world.answered(set_model).await;
     running.stop().await;
 
-    // Its model gone, the chat runs on the account's setting if it is
-    // served, else on the provider's default.
     world.backend.set_provider(provider(GLM, &[GLM, DEEPSEEK]));
-    let scripts = (0..3).map(|_| vec![say("Hi")]).collect();
-    let (running, harness) = world.start(scripts).await;
-    let turns = [(Some(DEEPSEEK), DEEPSEEK), (Some(KIMI), GLM), (None, GLM)];
-    for (setting, ran_on) in turns {
+    let endpoint = ScriptedEndpoint::start([]).await;
+    let running = world.start_tapped(&endpoint).await;
+    for setting in [Some(DEEPSEEK), Some(KIMI), None] {
         world.device.write(&world.backend, settings(setting));
         let send = world.send(a, "again");
         world.answered(send).await;
-        assert_eq!(last_model(&harness), ModelId::from(ran_on));
+        assert_eq!(world.outcome(send), refused(UNAVAILABLE));
         assert_eq!(world.chat_model(a), Some(ModelId::from(KIMI)));
     }
     running.stop().await;
+    assert!(endpoint.requests().is_empty());
+    assert!(endpoint.asides().is_empty());
 
     // Back in the list, its model runs it again.
     let every = provider(GLM, &[GLM, KIMI, DEEPSEEK]);
@@ -440,32 +440,114 @@ async fn a_chat_records_where_its_first_turn_goes() {
     }
 }
 
-/// A new chat on a model the provider doesn't serve records the level of
-/// the model its turn runs on: TEE, on the default.
+/// Neither a stale choice nor an unserved default can route a new chat.
+/// A Free list admits only its one model, even with levels for both.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_chat_on_a_model_gone_records_where_it_runs() {
-    let mut world = World::new(HomeKind::Cloud).await;
-    let (running, harness) = world.start(vec![vec![say("Hi")]]).await;
-    let a = chat_id();
-    let new = world.request(
-        None,
-        Request::NewChat {
-            chat: a,
-            text: "first".to_owned(),
-            attachments: Vec::new(),
-            model: Some(ModelId::from(DEEPSEEK)),
-            effort: None,
-            tz: None,
-            opening: None,
-        },
-    );
-    world.answered(new).await;
-    assert_eq!(last_model(&harness), ModelId::from(GLM));
-    assert_eq!(world.chat_levels(a), [Some(PrivacyLevel::Tee)]);
-    assert_eq!(world.chat_model(a), Some(ModelId::from(DEEPSEEK)));
-
+async fn a_new_chat_never_substitutes_a_model() {
+    use PrivacyLevel::{Tee, Zdr};
+    let mut world = World::without_computer().await;
+    let mut free = with_levels(&[(GLM, Tee), (KIMI, Tee)]);
+    free.models.truncate(1);
+    world.backend.set_provider(free);
+    let endpoint = ScriptedEndpoint::start([]).await;
+    let running = world.start_tapped(&endpoint).await;
+    vouch(&running, None);
+    for (setting, chosen) in [(Some(GLM), Some(KIMI)), (Some(KIMI), None)] {
+        world.device.write(&world.backend, settings(setting));
+        let chat = chat_id();
+        let new = world.request(
+            None,
+            Request::NewChat {
+                chat,
+                text: "first".to_owned(),
+                attachments: Vec::new(),
+                model: chosen.map(ModelId::from),
+                effort: None,
+                tz: None,
+                opening: None,
+            },
+        );
+        world.answered(new).await;
+        assert_eq!(world.outcome(new), refused(UNAVAILABLE));
+        assert!(world.model().chat(&chat).is_none());
+    }
     world.assert_clean().await;
     running.stop().await;
+
+    assert!(endpoint.asides().is_empty());
+    world.device.write(&world.backend, settings(None));
+    for (provider, why) in [
+        (provider(DEEPSEEK, &[GLM]), UNAVAILABLE),
+        (with_levels(&[(GLM, Zdr), (KIMI, Tee)]), LOCKED),
+        (with_levels(&[(KIMI, Tee)]), LOCKED),
+        (with_levels(&[(GLM, PrivacyLevel::Unchecked)]), LOCKED),
+    ] {
+        world.backend.set_provider(provider);
+        let running = world.start_tapped(&endpoint).await;
+        vouch(&running, None);
+        let new = world.new_chat(chat_id(), "first");
+        world.answered(new).await;
+        assert_eq!(world.outcome(new), refused(why));
+        world.assert_clean().await;
+        running.stop().await;
+        assert!(endpoint.asides().is_empty());
+    }
+    assert!(endpoint.requests().is_empty());
+}
+
+/// A summary uses the same tap as a turn, even when asked for directly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summary_cannot_use_a_blocked_model() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let chat = chat_id();
+    before_levels(&world, chat, GLM);
+    world
+        .backend
+        .set_provider(with_levels(&[(GLM, PrivacyLevel::Zdr)]));
+    let endpoint = ScriptedEndpoint::start([]).await;
+    let running = world.start_tapped(&endpoint).await;
+    world.read_by(&running).await;
+    let home = &running.home;
+    let turn = home.log.read(|model| home.turn(model, &chat, None));
+    let result = home.harness.compact(turn).await;
+    assert!(matches!(result, Err(HarnessError::Provider(_))));
+    running.stop().await;
+    assert!(endpoint.requests().is_empty());
+    assert!(endpoint.asides().is_empty());
+}
+
+/// A chat that stopped at a gate must still qualify on restart. The
+/// approval can't send its history or run the call on another model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_rechecks_the_model_before_approval() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![gated("c1", "rm a.txt")]]).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "remove it");
+    world
+        .path_is(chat, &["user: remove it", "call c1 (gated)"])
+        .await;
+    world.read_by(&running).await;
+    running.stop().await;
+
+    let call = head(&world.model(), &chat).unwrap();
+    let approve = world.approve(chat, call, true);
+    world.backend.set_provider(with_levels(&[
+        (GLM, PrivacyLevel::Zdr),
+        (KIMI, PrivacyLevel::Tee),
+    ]));
+    let endpoint = ScriptedEndpoint::start([]).await;
+    let running = world.start_tapped(&endpoint).await;
+    world.assert_clean().await;
+    assert_eq!(world.outcome(new), refused(LOCKED));
+    assert_eq!(
+        world.outcome(approve),
+        refused("Nothing waits for this approval")
+    );
+    assert_eq!(head(&world.model(), &chat), Some(call));
+    running.stop().await;
+    assert!(endpoint.requests().is_empty());
+    assert!(endpoint.asides().is_empty());
 }
 
 /// A fork takes the least private of its source's level and its own turn's.
@@ -492,10 +574,9 @@ async fn a_fork_takes_the_least_private_level() {
     running.stop().await;
 }
 
-/// A fork of a chat with no level takes its own turn's on the cloud home,
-/// whether its source has nodes or none: ZDR, on a ZDR model.
+/// A blocked model doesn't expose a fork, even of a pre-level chat.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_fork_of_a_chat_with_no_level_takes_its_turns() {
+async fn a_blocked_fork_records_no_new_exposure() {
     let mut world = World::new(HomeKind::Cloud).await;
     let zdr = PrivacyLevel::Zdr;
     world.backend.set_provider(with_levels(&[(GLM, zdr)]));
@@ -513,7 +594,7 @@ async fn a_fork_of_a_chat_with_no_level_takes_its_turns() {
         };
         let fork = world.request(None, fork);
         world.answered(fork).await;
-        assert_eq!(world.chat_levels(chat), [Some(zdr)]);
+        assert_eq!(world.chat_levels(chat), [None]);
     }
 
     world.assert_clean().await;
@@ -555,11 +636,26 @@ async fn a_tee_chat_goes_nowhere_unchecked() {
         },
     );
     world.answered(set_model).await;
-    let other = "This chat stays in the enclaves. Start a new chat to use \
-                 kimi-k3.";
-    assert_eq!(world.outcome(set_model), refused(other));
+    assert_eq!(world.outcome(set_model), refused(unchecked));
     assert!(harness.turns().is_empty());
     assert_eq!(world.chat_model(a), Some(ModelId::from(GLM)));
+
+    // A copy cannot weaken the guard on the same history.
+    let copy = chat_id();
+    let fork = world.request(
+        None,
+        Request::Fork {
+            chat: copy,
+            from_chat: a,
+            head: None,
+        },
+    );
+    world.answered(fork).await;
+    assert_eq!(world.chat_levels(copy), [tee]);
+    let send = world.send(copy, "again");
+    world.answered(send).await;
+    assert_eq!(world.outcome(send), refused(unchecked));
+    assert!(harness.turns().is_empty());
 
     // Typing in each chat: only the unchecked chat's prefill goes out.
     let home = &running.home;
@@ -579,55 +675,64 @@ async fn a_tee_chat_goes_nowhere_unchecked() {
 }
 
 /// A prefill that waits for the check reads its chat once the check ends,
-/// and meets the same guards then: a TEE chat whose model no longer runs in
-/// an enclave gets none, nor a chat of another home, while a ZDR chat of the
-/// home does.
+/// and checks its model even if its history has already left a TEE.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waiting_prefill_meets_the_guards() {
+    use PrivacyLevel::{Tee, Zdr};
     let mut world = World::without_computer().await;
-    let zdr = PrivacyLevel::Zdr;
-    world.backend.set_provider(with_levels(&[(GLM, zdr)]));
-    let [tee, ours, theirs] = std::array::from_fn(|_| chat_id());
+    world
+        .backend
+        .set_provider(with_levels(&[(GLM, Zdr), (KIMI, Tee)]));
+    let [tee, exposed, stale, ours, theirs] =
+        std::array::from_fn(|_| chat_id());
     let chats = vec![
-        old_chat(&world, tee, GLM, Some(PrivacyLevel::Tee)),
-        old_chat(&world, ours, GLM, Some(zdr)),
+        old_chat(&world, tee, GLM, Some(Tee)),
+        old_chat(&world, exposed, GLM, Some(Zdr)),
+        old_chat(&world, stale, DEEPSEEK, Some(Tee)),
+        old_chat(&world, ours, KIMI, Some(Zdr)),
     ];
     world.write_as_home(chats);
     write_their_chat(&mut world, theirs);
-    let (running, _) = world.start(Vec::new()).await;
+    let endpoint =
+        ScriptedEndpoint::start([Reply::text("Hi").with_usage(1, 1)]).await;
+    let running = world.start_tapped(&endpoint).await;
     world.read_by(&running).await;
 
     // Typing in each chat before the check: each prefill waits.
     let home = &running.home;
-    for chat in [tee, theirs, ours] {
+    for chat in [tee, exposed, stale, theirs, ours] {
         home.prefill(chat);
     }
     assert!(!home.log.is_checked());
-    assert_eq!(home.waiting_prefills.lock().unwrap().len(), 3);
+    assert_eq!(home.waiting_prefills.lock().unwrap().len(), 5);
 
-    // Once each prefill has read its chat, only the ZDR chat's went out.
+    // Once each prefill has read its chat, only KIMI's went out.
     vouch(&running, None);
     prefilled(&running, ours).await;
     let waiting = &home.waiting_prefills;
     let read = |_: &Model| waiting.lock().unwrap().is_empty().then_some(());
     world.until("the prefills to read their chats", read).await;
     assert!(!home.tap.has_prefilled(tee));
+    assert!(!home.tap.has_prefilled(exposed));
+    assert!(!home.tap.has_prefilled(stale));
     assert!(!home.tap.has_prefilled(theirs));
 
     world.assert_clean().await;
     running.stop().await;
+    let requests = endpoint.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["model"], KIMI);
 }
 
-/// A TEE chat whose model no longer runs in an enclave, as the server now
-/// lists it or as the model its turns fall back to, runs no turn until it
-/// moves to a model that does.
+/// A TEE chat whose model left the enclaves or the list needs an
+/// explicit move to a served TEE model.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tee_chat_moves_off_a_model_out_of_the_enclaves() {
     let mut world = World::new(HomeKind::Cloud).await;
-    world
-        .backend
-        .set_provider(with_levels(&[(GLM, PrivacyLevel::Zdr)]));
-    // GLM's chat, and one whose DeepSeek falls back to GLM.
+    world.backend.set_provider(with_levels(&[
+        (GLM, PrivacyLevel::Zdr),
+        (KIMI, PrivacyLevel::Tee),
+    ]));
     let (a, b) = (chat_id(), chat_id());
     let tee = Some(PrivacyLevel::Tee);
     let chats = vec![
@@ -637,15 +742,10 @@ async fn a_tee_chat_moves_off_a_model_out_of_the_enclaves() {
     world.write_as_home(chats);
     let (running, harness) = world.start(vec![vec![say("Hi")]]).await;
 
-    let refused = Some(Outcome::Failed {
-        message: "This chat stays in the enclaves, and its model no longer \
-                  runs in one. Pick another model to go on."
-            .to_owned(),
-    });
-    for chat in [a, b] {
+    for (chat, why) in [(a, LOCKED), (b, UNAVAILABLE)] {
         let send = world.send(chat, "hello");
         world.answered(send).await;
-        assert_eq!(world.outcome(send), refused);
+        assert_eq!(world.outcome(send), refused(why));
     }
     assert!(harness.turns().is_empty());
 
@@ -665,58 +765,55 @@ async fn a_tee_chat_moves_off_a_model_out_of_the_enclaves() {
     running.stop().await;
 }
 
-/// A chat from before levels takes its next turn's level, whatever nodes it
-/// has: moved to a ZDR model for a turn, it stays ZDR once moved back.
+/// Neither missing history nor prior exposure allows a non-TEE model.
+/// An explicit return to TEE leaves the recorded exposure intact.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_chat_from_before_levels_takes_its_next_turns() {
-    use PrivacyLevel::Zdr;
+async fn a_chats_level_is_history_and_never_permission() {
+    use PrivacyLevel::{Tee, Zdr};
     let mut world = World::new(HomeKind::Cloud).await;
-    world.backend.set_provider(with_levels(&[(KIMI, Zdr)]));
-    let a = chat_id();
-    before_levels(&world, a, GLM);
-    let (running, harness) = world.start(vec![vec![say("Two")]]).await;
-
-    let set_model = |world: &mut World, model: &str| {
-        let model = ModelId::from(model);
-        world.request(Some(a), Request::SetModel { model })
-    };
-    let set = set_model(&mut world, KIMI);
-    world.answered(set).await;
-    let send = world.send(a, "again");
-    world.answered(send).await;
-    assert_eq!(last_model(&harness), ModelId::from(KIMI));
-    let set = set_model(&mut world, GLM);
-    world.answered(set).await;
-
-    assert_eq!(world.chat_levels(a), [None, None, Some(Zdr), Some(Zdr)]);
-    assert_eq!(world.model().chat(&a).unwrap().level, Some(Zdr));
-
-    world.assert_clean().await;
-    running.stop().await;
-}
-
-/// A chat from before levels records its next turn's level, naming its own
-/// model: TEE on GLM, and TEE on KIMI, which the provider no longer serves,
-/// as its turn falls back to GLM.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_chat_from_before_levels_keeps_its_model() {
-    let mut world = World::new(HomeKind::Cloud).await;
-    world.backend.set_provider(provider(GLM, &[GLM, DEEPSEEK]));
-    let (a, b) = (chat_id(), chat_id());
-    before_levels(&world, a, GLM);
-    before_levels(&world, b, KIMI);
-    let scripts = vec![vec![say("Two")], vec![say("Two")]];
-    let (running, harness) = world.start(scripts).await;
-
-    let tee = Some(PrivacyLevel::Tee);
-    for (chat, model) in [(a, GLM), (b, KIMI)] {
+    world
+        .backend
+        .set_provider(with_levels(&[(GLM, Tee), (KIMI, Zdr)]));
+    let [old, exposed, gone] = std::array::from_fn(|_| chat_id());
+    before_levels(&world, old, GLM);
+    before_levels(&world, gone, DEEPSEEK);
+    world.write_as_home(vec![old_chat(&world, exposed, KIMI, Some(Zdr))]);
+    let (running, harness) =
+        world.start(vec![vec![say("Hi")], vec![say("Back")]]).await;
+    for chat in [old, exposed] {
+        let set = world.request(
+            Some(chat),
+            Request::SetModel {
+                model: ModelId::from(KIMI),
+            },
+        );
+        world.answered(set).await;
+        assert_eq!(world.outcome(set), refused(LOCKED));
+    }
+    for (chat, why) in [(exposed, LOCKED), (gone, UNAVAILABLE)] {
         let send = world.send(chat, "again");
         world.answered(send).await;
-        assert_eq!(last_model(&harness), ModelId::from(GLM));
-        assert_eq!(world.chat_levels(chat), [None, tee], "{model}");
-        assert_eq!(world.chat_model(chat), Some(ModelId::from(model)));
+        assert_eq!(world.outcome(send), refused(why));
     }
+    assert!(harness.turns().is_empty());
+    assert_eq!(world.chat_levels(gone), [None]);
+    assert_eq!(world.chat_model(gone), Some(ModelId::from(DEEPSEEK)));
 
+    let set = world.request(
+        Some(exposed),
+        Request::SetModel {
+            model: ModelId::from(GLM),
+        },
+    );
+    world.answered(set).await;
+    for chat in [old, exposed] {
+        let send = world.send(chat, "again");
+        world.answered(send).await;
+        assert_eq!(world.outcome(send), Some(Outcome::Done));
+        assert_eq!(last_model(&harness), ModelId::from(GLM));
+    }
+    assert_eq!(world.chat_levels(old), [None, Some(Tee)]);
+    assert_eq!(world.chat_levels(exposed), [Some(Zdr); 2]);
     world.assert_clean().await;
     running.stop().await;
 }
@@ -757,29 +854,22 @@ async fn a_husk_lowers_no_computers_chat() {
     running.stop().await;
 }
 
-/// A cloud home, which takes any device's request, takes the level that
-/// any `chat` record of its own names, a husk's too: a TEE chat whose model
-/// has left the enclaves goes on once a husk names ZDR.
+/// A husk can change a cloud chat's historical level but cannot unlock it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_husk_sets_a_cloud_chats_level() {
+async fn a_husk_cannot_unlock_a_cloud_chat() {
     use PrivacyLevel::{Tee, Zdr};
     let mut world = World::new(HomeKind::Cloud).await;
     world.backend.set_provider(with_levels(&[(GLM, Zdr)]));
     let a = chat_id();
     world.write_as_home(vec![old_chat(&world, a, GLM, Some(Tee))]);
-    let (running, harness) = world.start(vec![vec![say("Hi")]]).await;
+    let (running, harness) = world.start(Vec::new()).await;
     world.prompt_saved(&running).await;
-    let send = world.send(a, "hello");
-    world.answered(send).await;
-    let left = "This chat stays in the enclaves, and its model no longer runs \
-                in one. Pick another model to go on.";
-    assert_eq!(world.outcome(send), refused(left));
-
     husks(&world, world.home, a, &[Zdr]);
     let send = world.send(a, "again");
     world.answered(send).await;
-    assert_eq!(world.outcome(send), Some(Outcome::Done));
-    assert_eq!(last_model(&harness), ModelId::from(GLM));
+    assert_eq!(world.model().chat(&a).unwrap().level, Some(Zdr));
+    assert_eq!(world.outcome(send), refused(LOCKED));
+    assert!(harness.turns().is_empty());
 
     world.assert_clean().await;
     running.stop().await;

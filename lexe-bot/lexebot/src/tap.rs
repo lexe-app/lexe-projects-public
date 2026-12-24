@@ -1,5 +1,5 @@
-//! The inference tap: every model request goes through it. It picks a model
-//! the provider serves, names the provider's prompt cache for the chat,
+//! The inference tap: every model request goes through it. It checks the
+//! model before each try, names the provider's prompt cache for the chat,
 //! takes out what the home holds in confidence, retries what may be
 //! retried, waits for a refill of a key at its cap, counts the tokens each
 //! model used for `home/usage`, and sends prefills. It times each try until
@@ -53,12 +53,9 @@ pub struct Tap {
     default_model: ModelId,
     /// Those of `models` that see images.
     sees_images: Vec<ModelId>,
-    /// The server's level for each of `models`.
-    levels: BTreeMap<ModelId, PrivacyLevel>,
     /// The reasoning efforts of each of `models` that takes any.
     efforts: BTreeMap<ModelId, Vec<Effort>>,
-    /// The level of the home's way to the provider.
-    route: PrivacyLevel,
+    route: Route,
     /// Each model's tokens since the last report.
     usage: Arc<Mutex<BTreeMap<ModelId, Usage>>>,
     /// When each chat was last prefilled.
@@ -74,10 +71,78 @@ pub struct Tap {
     slow: Option<Arc<SlowReports>>,
 }
 
-/// The provider's client, and the key it calls with.
+/// Only a personal machine can be configured to call a provider directly.
+#[derive(Copy, Clone, Eq, PartialEq)]
+pub enum Route {
+    Checked,
+    DirectMachine,
+    UncheckedCloud,
+}
+
+impl Route {
+    fn level(self) -> PrivacyLevel {
+        match self {
+            Self::Checked => PrivacyLevel::Tee,
+            Self::DirectMachine | Self::UncheckedCloud =>
+                PrivacyLevel::Unchecked,
+        }
+    }
+
+    /// A provider from before levels listed only TEE models. A missing
+    /// entry in a populated map has no such guarantee. Free may have
+    /// levels for models outside its list.
+    fn levels(
+        self,
+        provider: &api::Provider,
+    ) -> BTreeMap<ModelId, PrivacyLevel> {
+        if self == Self::DirectMachine && provider.models.is_empty() {
+            return BTreeMap::from([(
+                provider.default_model.clone(),
+                self.level(),
+            )]);
+        }
+        provider
+            .models
+            .iter()
+            .map(|model| {
+                let level = if provider.levels.is_empty() {
+                    PrivacyLevel::Tee
+                } else {
+                    provider
+                        .levels
+                        .get(model)
+                        .copied()
+                        .unwrap_or(PrivacyLevel::Unchecked)
+                };
+                (model.clone(), self.level().max(level))
+            })
+            .collect()
+    }
+}
+
+/// The provider's client, the key it calls with and the models still served.
 struct Client {
     key: String,
     inner: Arc<dyn Provider>,
+    levels: BTreeMap<ModelId, PrivacyLevel>,
+}
+
+impl Client {
+    fn authorize(
+        &self,
+        route: Route,
+        model: &ModelId,
+    ) -> Result<PrivacyLevel, &'static str> {
+        let level =
+            *self.levels.get(model).ok_or("That model isn't available")?;
+        match route {
+            Route::DirectMachine => Ok(level),
+            Route::Checked if level == PrivacyLevel::Tee => Ok(level),
+            Route::Checked => Err("Choose a model that runs in an enclave."),
+            Route::UncheckedCloud =>
+                Err("The cloud home can't verify its model provider."),
+        }
+    }
 }
 
 /// What the backend says of the home's account, whose credit the refills of
@@ -162,13 +227,12 @@ impl Tap {
     };
 
     /// A tap of the client `connect` makes for `provider`, which reports its
-    /// slow requests to `slow` if any. `route` is the level of the home's way
-    /// to the provider.
+    /// slow requests to `slow` if any.
     pub fn new(
         connect: Connect,
         cache: CacheSecret,
         provider: &api::Provider,
-        route: PrivacyLevel,
+        route: Route,
         secrets: Arc<Secrets>,
         funding: Arc<dyn Funding>,
         slow: Option<SlowReports>,
@@ -176,6 +240,7 @@ impl Tap {
         let client = Client {
             key: provider.key.clone(),
             inner: connect(provider),
+            levels: route.levels(provider),
         };
         Self {
             connect,
@@ -184,11 +249,6 @@ impl Tap {
             models: provider.models.clone(),
             default_model: provider.default_model.clone(),
             sees_images: provider.sees_images.clone(),
-            levels: provider
-                .models
-                .iter()
-                .map(|model| (model.clone(), provider.level(model)))
-                .collect(),
             efforts: provider.efforts.clone(),
             route,
             usage: Arc::new(Mutex::new(BTreeMap::new())),
@@ -210,12 +270,17 @@ impl Tap {
             || slow
     }
 
-    /// `wanted` if the provider serves it, else the provider's default.
-    pub fn model(&self, wanted: Option<&ModelId>) -> ModelId {
-        wanted
-            .filter(|model| self.models.contains(model))
-            .unwrap_or(&self.default_model)
-            .clone()
+    pub fn default_model(&self) -> &ModelId {
+        &self.default_model
+    }
+
+    /// Check the exact model, even for a new chat or a chat whose words
+    /// have already left the enclaves.
+    pub fn authorize(
+        &self,
+        model: &ModelId,
+    ) -> Result<PrivacyLevel, &'static str> {
+        self.client.lock().unwrap().authorize(self.route, model)
     }
 
     /// The models the provider serves, which a chat may choose.
@@ -223,9 +288,15 @@ impl Tap {
         &self.models
     }
 
-    /// The cheapest of [`Self::models`], which the server lists first.
-    pub fn cheapest(&self) -> Option<&ModelId> {
-        self.models.first()
+    /// The server lists models cheapest first. A direct provider without
+    /// a list takes its own default.
+    pub fn title_model(&self) -> Option<&ModelId> {
+        if self.route == Route::DirectMachine {
+            return Some(self.models.first().unwrap_or(&self.default_model));
+        }
+        self.models
+            .iter()
+            .find(|model| self.authorize(model).is_ok())
     }
 
     /// Those of [`Self::models`] that see images.
@@ -236,19 +307,6 @@ impl Tap {
     /// The reasoning efforts `model` takes, if any.
     pub fn efforts(&self, model: &ModelId) -> &[Effort] {
         self.efforts.get(model).map_or(&[], Vec::as_slice)
-    }
-
-    /// The level of a turn on `model` from this home: the least private of
-    /// [`Self::route`] and the server's level for `model`, or unchecked if
-    /// the provider doesn't serve `model`.
-    pub fn level(&self, model: &ModelId) -> PrivacyLevel {
-        let level = self.levels.get(model).map(|level| self.route.max(*level));
-        level.unwrap_or(PrivacyLevel::Unchecked)
-    }
-
-    /// The level of the home's way to the provider.
-    pub fn route(&self) -> PrivacyLevel {
-        self.route
     }
 
     /// The key the provider is called with, which a refill may replace.
@@ -364,18 +422,20 @@ impl Tap {
         *total = total.saturating_add(usage);
     }
 
-    /// Calls the provider with `provider`'s key from now on, as a start
-    /// would, and returns whether it is new.
+    /// A refill may withdraw a model or change its level even with the
+    /// same key. Never widen access until the home starts again.
     fn rekey(&self, provider: &api::Provider) -> bool {
         let mut client = self.client.lock().unwrap();
+        let levels = self.route.levels(provider);
+        client
+            .levels
+            .retain(|model, old| levels.get(model) == Some(old));
         if client.key == provider.key {
             return false;
         }
         self.secrets.add(&provider.key);
-        *client = Client {
-            key: provider.key.clone(),
-            inner: (self.connect)(provider),
-        };
+        client.key.clone_from(&provider.key);
+        client.inner = (self.connect)(provider);
         tracing::info!("The backend gave the home a new key");
         true
     }
@@ -445,10 +505,15 @@ impl Tap {
         request: Request,
         wait_at_cap: bool,
     ) -> Result<ResponseStream, ProviderError> {
-        let model = self.model(Some(&request.model));
+        // The provider merges params into the body after writing the model.
+        if request.params.contains_key("model") {
+            return Err(ProviderError::Failed(Some(
+                "Conflicting model selection".to_owned(),
+            )));
+        }
+        let model = request.model.clone();
         let cache_key = self.cache_key(request.cache_key.as_deref());
         let mut request = Request {
-            model: model.clone(),
             cache_key: Some(cache_key),
             cache_secret: Some(self.cache_namespace()),
             ..request
@@ -460,7 +525,13 @@ impl Tap {
         let mut attempt = 0;
         let mut cap_deadline = None;
         let (inner, clock) = loop {
-            let inner = self.client.lock().unwrap().inner.clone();
+            let inner = {
+                let client = self.client.lock().unwrap();
+                client.authorize(self.route, &model).map_err(|why| {
+                    ProviderError::Failed(Some(why.to_owned()))
+                })?;
+                client.inner.clone()
+            };
             attempt += 1;
             let slow = self.slow.clone();
             let mut clock = RequestClock::new(model.clone(), attempt, slow);
@@ -779,7 +850,7 @@ mod test {
     /// after `delay`, and how often it was asked.
     struct Funds {
         funded: bool,
-        key: &'static str,
+        provider: api::Provider,
         delay: Duration,
         asked: Mutex<u32>,
     }
@@ -788,7 +859,7 @@ mod test {
         fn new(funded: bool) -> Self {
             Self {
                 funded,
-                key: "key",
+                provider: provider("key"),
                 delay: Duration::ZERO,
                 asked: Mutex::new(0),
             }
@@ -801,7 +872,7 @@ mod test {
             *self.asked.lock().unwrap() += 1;
             tokio::time::sleep(self.delay).await;
             match self.funded {
-                true => Probe::Funded(provider(self.key)),
+                true => Probe::Funded(self.provider.clone()),
                 false => Probe::NoCredit,
             }
         }
@@ -869,36 +940,94 @@ mod test {
             connect,
             cache,
             &provider("key"),
-            PrivacyLevel::Tee,
+            Route::Checked,
             secrets,
             funding,
             None,
         )
     }
 
-    /// A turn's level is its model's through a checker, and unchecked
-    /// without one or on a model the provider doesn't serve.
-    #[test]
-    fn a_turns_level_is_its_models_and_its_ways() {
+    /// Even helpers that call the tap directly can't ask for a blocked
+    /// model, override one in params or trigger a funding probe.
+    #[tokio::test]
+    async fn a_refused_model_never_reaches_the_provider() {
         use PrivacyLevel::{Tee, Unchecked, Zdr};
         let (glm, kimi) = (ModelId::from("glm-5-3"), ModelId::from("kimi-k3"));
         let provider = api::Provider {
             models: vec![glm.clone(), kimi.clone()],
-            levels: BTreeMap::from([(kimi.clone(), Zdr)]),
+            levels: BTreeMap::from([(glm.clone(), Tee), (kimi.clone(), Zdr)]),
             ..provider("key")
         };
+        let inner = Arc::new(Capped::new(0));
+        let funds = Arc::new(Funds::new(true));
         let tap = |route| {
             let cache =
                 AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
             let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
-            let connect = fixed(Arc::new(Flaky::default()));
-            let funding = Arc::new(Funds::new(true));
-            Tap::new(connect, cache, &provider, route, secrets, funding, None)
+            Tap::new(
+                fixed(inner.clone()),
+                cache,
+                &provider,
+                route,
+                secrets,
+                funds.clone(),
+                None,
+            )
         };
-        let nope = ModelId::from("nope");
-        let levels = |tap: Tap| [&glm, &kimi, &nope].map(|m| tap.level(m));
-        assert_eq!(levels(tap(Tee)), [Tee, Zdr, Unchecked]);
-        assert_eq!(levels(tap(Unchecked)), [Unchecked; 3]);
+        let checked = tap(Route::Checked);
+        assert_eq!(checked.authorize(&glm), Ok(Tee));
+        let direct = tap(Route::DirectMachine);
+        assert_eq!(direct.authorize(&glm), Ok(Unchecked));
+        assert_eq!(direct.authorize(&kimi), Ok(Unchecked));
+        assert!(direct.ask(request("gone", None)).await.is_err());
+        let cloud = tap(Route::UncheckedCloud);
+        assert!(cloud.ask(request("glm-5-3", None)).await.is_err());
+        for (id, model) in [(1, "kimi-k3"), (2, "gone")] {
+            assert!(checked.stream(request(model, None)).await.is_err());
+            assert!(checked.ask(request(model, None)).await.is_err());
+            let chat = ChatId::from_array([id; 16]);
+            checked.prefill(chat, request(model, None)).await;
+        }
+        let mut conflicting = request("glm-5-3", None);
+        conflicting
+            .params
+            .insert("model".to_owned(), "kimi-k3".into());
+        assert!(checked.stream(conflicting).await.is_err());
+        assert_eq!(inner.sent(), 0);
+        assert_eq!(*funds.asked.lock().unwrap(), 0);
+    }
+
+    /// A refill that removes a model or takes it out of the enclave
+    /// allows no second attempt, even if the key hasn't changed.
+    #[tokio::test(start_paused = true)]
+    async fn a_refill_can_only_narrow_the_list() {
+        for key in ["key", NEW_KEY] {
+            for removed in [true, false] {
+                let mut next = provider(key);
+                let glm = next.default_model.clone();
+                if removed {
+                    next.models.clear();
+                } else {
+                    next.levels.insert(glm.clone(), PrivacyLevel::Zdr);
+                }
+                let added = ModelId::from("added");
+                next.models.push(added.clone());
+                next.levels.insert(added.clone(), PrivacyLevel::Tee);
+                let funds = Arc::new(Funds {
+                    provider: next,
+                    ..Funds::new(true)
+                });
+                let inner = Arc::new(Capped::new(1));
+                let tap = capped_tap(fixed(inner.clone()), funds.clone());
+                let result = tap.stream(request("glm-5-3", None)).await;
+                assert!(matches!(result, Err(ProviderError::Failed(_))));
+                assert_eq!(*funds.asked.lock().unwrap(), 1);
+                tap.rekey(&provider(key));
+                assert!(tap.authorize(&glm).is_err());
+                assert!(tap.authorize(&added).is_err());
+                assert_eq!(inner.sent(), 1);
+            }
+        }
     }
 
     /// A key at its cap is sent again until a refill lifts it, while its
@@ -1083,7 +1212,7 @@ mod test {
             })
         };
         let funds = Funds {
-            key: NEW_KEY,
+            provider: provider(NEW_KEY),
             ..Funds::new(true)
         };
         let cache =
@@ -1100,7 +1229,7 @@ mod test {
             connect,
             cache,
             &old_provider,
-            PrivacyLevel::Tee,
+            Route::Checked,
             secrets.clone(),
             funding,
             None,
@@ -1191,7 +1320,7 @@ mod test {
             fixed(inner),
             AgentSecret::new(Secret::new([1; 32])).derive_cache_secret(),
             &provider("key"),
-            PrivacyLevel::Tee,
+            Route::Checked,
             Arc::new(Secrets::new(Vec::<String>::new())),
             Arc::new(Funds::new(true)),
             Some(slow_reports),
@@ -1270,7 +1399,7 @@ mod test {
     }
 
     #[tokio::test]
-    async fn the_tap_picks_names_retries_counts_and_prefills() {
+    async fn the_tap_names_retries_counts_and_prefills() {
         let flaky = Arc::new(Flaky::default());
         let provider = api::Provider {
             key: "key".to_owned(),
@@ -1289,7 +1418,7 @@ mod test {
             connect,
             cache,
             &provider,
-            PrivacyLevel::Tee,
+            Route::Checked,
             secrets,
             funding,
             None,
@@ -1297,7 +1426,9 @@ mod test {
         let a = NodeId::from_array([1; 16]);
         let b = NodeId::from_array([2; 16]);
 
-        for request in [request("kimi-k3", Some(a)), request("nope", Some(b))] {
+        for request in
+            [request("kimi-k3", Some(a)), request("glm-5-3", Some(b))]
+        {
             tap.stream(request).await.unwrap().response().await.unwrap();
         }
         let chat = ChatId::from_array([1; 16]);
@@ -1371,7 +1502,7 @@ mod test {
                 connect,
                 cache,
                 &provider,
-                PrivacyLevel::Tee,
+                Route::Checked,
                 secrets,
                 funding,
                 None,
