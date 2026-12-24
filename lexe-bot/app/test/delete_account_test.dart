@@ -309,16 +309,18 @@ void main() {
     bool enabled(WidgetTester tester, Finder button) =>
         tester.widget<ButtonStyleButton>(button).onPressed != null;
 
-    testWidgets("is last in Settings, apart from the rest", (tester) async {
+    testWidgets("is last in Settings' Account, on the page and not behind a "
+        "menu", (tester) async {
       final t = TestStore()..signIn();
       await settings(tester, t);
-      final tiles = tester.widgetList<ListTile>(find.byType(ListTile));
-      expect((tiles.last.title as Text?)?.data, "Delete account");
-
-      final signOut = tester.getCenter(find.text("Sign out")).dy;
-      final delete = tester.getCenter(find.text("Delete account")).dy;
-      final divider = tester.getCenter(find.byType(Divider).last).dy;
-      expect(signOut < divider && divider < delete, isTrue);
+      double at(Finder finder) => tester.getCenter(finder).dy;
+      final delete = at(find.text("Delete account"));
+      expect(delete, greaterThan(at(find.text("Recovery code"))));
+      // The rule that ends the section, after the one that sets this apart,
+      // and the next section's name.
+      final rule = at(find.byType(Divider).at(1));
+      expect(rule, greaterThan(delete));
+      expect(at(find.text("Agent")), greaterThan(rule));
 
       await tester.tap(find.text("Delete account"));
       await tester.pumpAndSettle();

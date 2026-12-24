@@ -373,7 +373,6 @@ final class Fonts {
 final class LxIcons {
   LxIcons._();
 
-  static const IconData account = Symbols.id_card_rounded;
   static const IconData add = Symbols.add_rounded;
   static const IconData agent = Symbols.smart_toy_rounded;
   static const IconData approve = Symbols.check_rounded;
@@ -418,7 +417,6 @@ final class LxIcons {
   static const IconData laptop = Symbols.laptop_mac_rounded;
   static const IconData lock = Symbols.lock_rounded;
   static const IconData lockOpen = Symbols.lock_open_right_rounded;
-  static const IconData login = Symbols.login_rounded;
   static const IconData logout = Symbols.logout_rounded;
   static const IconData mail = Symbols.mail_rounded;
   static const IconData memory = Symbols.bookmark_rounded;

@@ -102,8 +102,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.back();
     await exportChat(t);
 
-    // Deleting the account, from the end of Settings: what it deletes, and a
-    // wrong password refused, then "Cancel".
+    // Deleting the account, from Settings: what it deletes, and a wrong
+    // password refused, then "Cancel".
     await t.openDeletion(entry: "38-settings-delete");
     await h.shoot("38-delete-account");
     await deleteAccount(t, "wrong password");
@@ -1762,7 +1762,7 @@ Future<void> enterCode(Tour t, String button) async {
 
 /// Scrolls Settings back up to the account's email, as its form closed.
 Future<void> settingsEmail(Tour t) =>
-    t.scrollSettingsTo(find.text("Sign-in"), up: true);
+    t.scrollSettingsTo(within<SettingsPage>(find.text("Account")), up: true);
 
 /// Sends a code to new@example.com from the email's open form.
 Future<void> sendEmailCode(Tour t) async {

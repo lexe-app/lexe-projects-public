@@ -44,23 +44,18 @@ final List<CountryView> _countries = countries();
 /// headings, if any.
 typedef PickerGroups = List<({String? heading, List<String> names})>;
 
-/// What the user set about themselves, under its `heading`: a name, saved
-/// as the user leaves its field or presses Done, and a time zone, picked by
-/// country, then, where its clocks differ, by place, and saved as it is
-/// picked. `deviceZone` is this device's, which the agent goes by while
-/// none is set.
+/// What the user set about themselves, under its title: a name, saved as the
+/// user leaves its field or presses Done, and a time zone, picked by country,
+/// then, where its clocks differ, by place, and saved as it is picked.
+/// `deviceZone` is this device's, which the agent goes by while none is set.
 class AboutYou extends StatefulWidget {
   const AboutYou({
     super.key,
-    required this.heading,
     required this.about,
     required this.dispatch,
     required this.deviceZone,
     this.reveal = false,
   });
-
-  /// Settings' heading of the section, which its menu of sections goes to.
-  final Widget heading;
 
   final AboutView about;
   final ValueChanged<Intent> dispatch;
@@ -240,9 +235,9 @@ class _AboutYouState extends State<AboutYou> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        this.widget.heading,
+        const PartHeading("About you"),
         Padding(
-          padding: inset,
+          padding: inset.copyWith(top: Space.s100),
           child: const Description(
             "Your agent uses this name and time zone in every chat. You can "
             "also tell your agent to change the name or time zone.",

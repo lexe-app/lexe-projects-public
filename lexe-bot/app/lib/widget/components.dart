@@ -516,7 +516,7 @@ class SectionLabel extends StatelessWidget {
 }
 
 /// The title of a part of a section: a home's "Secrets" in Settings, or
-/// Sign-in's "Password". It has the colour of the rows under it, but is
+/// Account's "Password". It has the colour of the rows under it, but is
 /// smaller and bolder, so that it reads as their name and not as one of them.
 class PartTitle extends StatelessWidget {
   const PartTitle(this.title, {super.key});

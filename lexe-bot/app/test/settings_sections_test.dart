@@ -1,7 +1,7 @@
-// Settings' sections, and the menu of them in its app bar: the sections, with
-// Sign-in's parts and each home under theirs, in the page's order, and an
-// entry that scrolls its section to the top and focuses it, as a page on a
-// phone and in a dialog on a desktop, by touch and by keyboard.
+// Settings' sections, and the menu of them in its app bar: the sections, in
+// the page's order, and an entry that scrolls its section to the top and
+// focuses it, as a page on a phone and in a dialog on a desktop, by touch and
+// by keyboard; and Settings opened at a home, or at About you.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show ApprovalMode, CheckingDepositView, SettingsUpdate, SettingsView;
@@ -33,12 +33,15 @@ const SettingsUpdate settings = SettingsUpdate(
 
 /// Settings, signed in with the cloud home and a machine home, and with the
 /// account's settings unless not `read`: a page in a phone's window, or, if
-/// `wide`, a dialog in a desktop's, on a device that asks for `still`ness.
+/// `wide`, a dialog in a desktop's, on a device that asks for `still`ness,
+/// opened at the home `homeOf`, or at About you if `about`.
 Future<TestStore> pumpSettings(
   WidgetTester tester, {
   bool wide = false,
   bool read = true,
   bool still = false,
+  String? homeOf,
+  bool about = false,
 }) async {
   final size = wide ? const Size(1280, 800) : const Size(390, 844);
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
@@ -57,12 +60,22 @@ Future<TestStore> pumpSettings(
         home: wide
             ? Builder(
                 builder: (context) => TextButton(
-                  onPressed: () =>
-                      openSettings(context, t.store, onChat: (_) {}),
+                  onPressed: () => openSettings(
+                    context,
+                    t.store,
+                    onChat: (_) {},
+                    homeOf: homeOf,
+                    about: about,
+                  ),
                   child: const Text("Open"),
                 ),
               )
-            : SettingsPage(store: t.store, onChat: (_) {}),
+            : SettingsPage(
+                store: t.store,
+                onChat: (_) {},
+                homeOf: homeOf,
+                about: about,
+              ),
       ),
     ),
   );
@@ -166,25 +179,18 @@ Future<void> tabToMenu(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets("the menu lists the sections in the page's order, Sign-in's "
-      "parts and each home under theirs, and About you once the settings "
-      "come", (tester) async {
-    final t = await pumpSettings(tester, read: false);
-    await openMenu(tester);
-    expect(names(tester), [
-      "Sign-in",
-      "Account number",
-      "Email",
-      "Password",
-      "Recovery code",
+  testWidgets("the menu lists the five sections alone, in the page's order, "
+      "before and after the settings come", (tester) async {
+    const sections = [
+      "Account",
       "Agent",
       "Homes",
-      "Cloud",
-      "Work laptop",
-      "Verification",
       "This device",
-      "Delete account",
-    ]);
+      "Verification",
+    ];
+    final t = await pumpSettings(tester, read: false);
+    await openMenu(tester);
+    expect(names(tester), sections);
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
     expect(entries, findsNothing);
@@ -192,58 +198,17 @@ void main() {
     t.apply(settings);
     await tester.pump();
     await openMenu(tester);
-    expect(names(tester), [
-      "Sign-in",
-      "Account number",
-      "Email",
-      "Password",
-      "Recovery code",
-      "About you",
-      "Agent",
-      "Homes",
-      "Cloud",
-      "Work laptop",
-      "Verification",
-      "This device",
-      "Delete account",
-    ]);
-
-    // A part's or a home's entry is set in past a section's.
-    double indent(String name) => tester
-        .getTopLeft(find.descendant(of: entries, matching: find.text(name)))
-        .dx;
-    for (final under in [
-      "Account number",
-      "Email",
-      "Password",
-      "Recovery code",
-      "Cloud",
-    ]) {
-      expect(indent(under), greaterThan(indent("Sign-in")), reason: under);
-      expect(indent(under), indent("Work laptop"), reason: under);
-    }
-    for (final section in ["Homes", "Verification", "Delete account"]) {
-      expect(indent(section), indent("Sign-in"), reason: section);
-    }
+    expect(names(tester), sections);
+    // Each with its own icon.
+    final icons = tester.widgetList<Icon>(
+      find.descendant(of: entries, matching: find.byType(Icon)),
+    );
+    expect({for (final icon in icons) icon.icon}, hasLength(sections.length));
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
 
-    // The page's headings are in the same order.
-    final headings = [
-      "Sign-in",
-      "Account number",
-      "Email",
-      "Password",
-      "Recovery code",
-      "About you",
-      "Agent",
-      "Homes",
-      "This device",
-      "Appearance",
-    ];
     final tops = [
-      for (final heading in headings)
-        tester.getTopLeft(find.text(heading).first).dy,
+      for (final name in sections) tester.getTopLeft(find.text(name)).dy,
     ];
     expect(tops, [...tops]..sort());
   });
@@ -254,19 +219,20 @@ void main() {
     double top(Finder finder) => tester.getTopLeft(finder).dy;
     double size(String title) =>
         tester.widget<Text>(find.text(title).first).style!.fontSize!;
-    final named = ["Sign-in", "About you", "Agent", "Homes", "This device"];
+    final named = ["Account", "Agent", "Homes", "This device"];
     for (final name in named) {
       expect(headerOf(find.text(name)), findsOne, reason: name);
       expect(size(name), greaterThan(size("Password")), reason: name);
     }
 
-    // The sections, those of one tile, which names them, too.
+    // The sections, with the untitled rows after Account's and This device's
+    // choices, and the one of one tile, which names it.
     final sections = [
-      ...named.take(4),
-      "Verification",
-      "This device",
-      "Lock",
+      "Account",
       "Delete account",
+      ...named.skip(1),
+      "Lock",
+      "Verification",
     ];
     final tops = [for (final name in sections) top(find.text(name))];
     final rules = [
@@ -280,6 +246,18 @@ void main() {
     }
   });
 
+  testWidgets("Verification is the page's last row, before the version", (
+    tester,
+  ) async {
+    await pumpSettings(tester);
+    final last = tester.widgetList<ListTile>(find.byType(ListTile)).last;
+    expect((last.title! as Text).data, "Verification");
+    expect(
+      tester.getTopLeft(find.text("lexe.bot 0.1.2")).dy,
+      greaterThan(tester.getBottomLeft(find.byWidget(last)).dy),
+    );
+  });
+
   testWidgets("a section's first part is nearer to the section's name than a "
       "later part is to what is above it", (tester) async {
     await pumpSettings(tester);
@@ -290,7 +268,7 @@ void main() {
       find.widgetWithText(OutlinedButton, "Change password"),
       "Recovery code",
     );
-    expect(gap(find.text("Sign-in"), "Account number"), lessThan(later));
+    expect(gap(find.text("Account"), "Account number"), lessThan(later));
     expect(gap(find.text("Agent"), "Model for new chats"), lessThan(later));
     expect(gap(find.text("This device"), "Appearance"), lessThan(later));
   });
@@ -303,6 +281,7 @@ void main() {
       "Email",
       "Password",
       "Recovery code",
+      "About you",
       "Time zone",
       "Model for new chats",
       "Before the agent changes things",
@@ -334,12 +313,13 @@ void main() {
     expect(routines, greaterThan(0));
   });
 
-  testWidgets("Sign-in has the account's number and email, its password, and "
-      "its recovery code, each under its title, and no credit", (tester) async {
+  testWidgets("Account has its number, email, password and recovery code, what "
+      "the user set about themselves, each under its title, then Delete "
+      "account, and no credit", (tester) async {
     await pumpSettings(tester);
     double top(Finder finder) => tester.getTopLeft(finder).dy;
     final order = [
-      find.text("Sign-in"),
+      find.text("Account"),
       find.text("Account number"),
       find.byType(AccountNumber),
       find.text("Email"),
@@ -350,6 +330,11 @@ void main() {
       find.text("Recovery code"),
       find.widgetWithText(OutlinedButton, "Replace recovery code"),
       find.text("About you"),
+      find.widgetWithText(TextField, "Name"),
+      find.text("Time zone"),
+      find.text("A time zone I choose"),
+      find.text("Delete account"),
+      find.text("Agent"),
     ];
     final tops = [for (final finder in order) top(finder)];
     expect(tops, [...tops]..sort());
@@ -372,8 +357,8 @@ void main() {
 
   for (final wide in [false, true]) {
     final layout = wide ? "in a dialog, by keyboard" : "on a phone, by touch";
-    testWidgets("a home's entry scrolls the page until the home's tile is at "
-        "its top, and focuses it ($layout)", (tester) async {
+    testWidgets("an entry scrolls the page until its section's name is at the "
+        "top, and focuses it ($layout)", (tester) async {
       final semantics = tester.ensureSemantics();
       final focused = screenReaderFocus(tester);
       await pumpSettings(tester, wide: wide);
@@ -383,31 +368,48 @@ void main() {
         await tabToMenu(tester);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
-        expect(entries, findsAtLeast(10));
-        // Sign-in, Account number, Email, Password, Recovery code, About you,
-        // Agent, Homes, Cloud, Work laptop.
-        for (var i = 0; i < 10; i++) {
+        // Account, Agent, Homes.
+        for (var i = 0; i < 3; i++) {
           await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
           await tester.pump();
         }
-        expect(hasFocus(tester, entry("Work laptop")), isTrue);
+        expect(hasFocus(tester, entry("Homes")), isTrue);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       } else {
         await openMenu(tester);
-        await tester.tap(entry("Work laptop"));
+        await tester.tap(entry("Homes"));
       }
       await tester.pump();
       // Scrolled smoothly, under way after a frame.
       await tester.pump(const Duration(milliseconds: 100));
-      final under = tester.getTopLeft(tile("Work laptop")).dy;
-      expect(under, greaterThan(viewTop(tester)));
+      final title = find.text("Homes");
+      final heading = headerOf(title);
+      expect(tester.getTopLeft(heading).dy, greaterThan(viewTop(tester)));
       await tester.pumpAndSettle();
 
       expect(entries, findsNothing);
+      expect(tester.getTopLeft(heading).dy, viewTop(tester));
+      expect(hasFocus(tester, title), isTrue);
+      expect(focused, [tester.getSemantics(title).id]);
+      semantics.dispose();
+    });
+
+    testWidgets("Settings opened at a home has the home's tile at the top, "
+        "focused, and at About you, its title (${wide ? "dialog" : "page"})", (
+      tester,
+    ) async {
+      final t = await pumpSettings(tester, wide: wide, homeOf: "laptop");
+      expect(t.store.homes.value.map((home) => home.id), contains("laptop"));
+      await tester.pumpAndSettle();
       expect(tester.getTopLeft(tile("Work laptop")).dy, viewTop(tester));
       expect(hasFocus(tester, tile("Work laptop")), isTrue);
-      expect(focused, [tester.getSemantics(tile("Work laptop")).id]);
-      semantics.dispose();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpSettings(tester, wide: wide, about: true);
+      await tester.pumpAndSettle();
+      final heading = headerOf(find.text("About you"));
+      expect(position(tester).pixels, greaterThan(0));
+      expect(tester.getTopLeft(heading).dy, viewTop(tester));
     });
   }
 
@@ -439,26 +441,12 @@ void main() {
     }
   });
 
-  testWidgets("a part's entry scrolls the page until its title is at the "
-      "top, and focuses it", (tester) async {
-    await pumpSettings(tester);
-    await openMenu(tester);
-    await tester.tap(entry("Recovery code"));
-    await tester.pumpAndSettle();
-
-    final title = find.text("Recovery code");
-    final heading = headerOf(title);
-    expect(position(tester).pixels, greaterThan(0));
-    expect(tester.getTopLeft(heading).dy, viewTop(tester));
-    expect(hasFocus(tester, title), isTrue);
-  });
-
   testWidgets("the last section scrolls the page as far as it goes, at once "
       "where the device asks for less motion", (tester) async {
     for (final still in [false, true]) {
       await pumpSettings(tester, still: still);
       await openMenu(tester);
-      await tester.tap(entry("Delete account"));
+      await tester.tap(entry("Verification"));
       await tester.pump();
       await tester.pump();
       final there = position(tester).pixels == position(tester).maxScrollExtent;
@@ -469,7 +457,7 @@ void main() {
       expect(scrolled.maxScrollExtent, greaterThan(0));
       expect(scrolled.pixels, scrolled.maxScrollExtent);
       expect(
-        hasFocus(tester, find.widgetWithText(ListTile, "Delete account")),
+        hasFocus(tester, find.widgetWithText(ListTile, "Verification")),
         isTrue,
       );
     }
@@ -481,7 +469,7 @@ void main() {
     await tabToMenu(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(entries, findsAtLeast(10));
+    expect(entries, findsExactly(5));
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pump();

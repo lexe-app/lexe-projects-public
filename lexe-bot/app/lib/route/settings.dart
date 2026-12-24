@@ -1,7 +1,7 @@
-// Settings: the account's sign-in (its number, email, password and recovery
-// code), what the user set about themselves, the agent, the homes,
-// verification, this device's appearance, locking or signing out, and
-// deleting the account, with a menu that goes to each section.
+// Settings: the account (its number, email, password and recovery code, what
+// the user set about themselves, and deleting it), the agent, the homes, this
+// device's appearance, locking or signing out, and verification, with a menu
+// that goes to each section.
 
 import 'dart:async' show StreamSubscription, unawaited;
 
@@ -87,7 +87,6 @@ import 'package:lexe_bot/widget/homes.dart'
         DiskRow,
         HomeTile,
         computerDeleted,
-        homeIcon,
         newComputer,
         offeredWake,
         removing,
@@ -158,12 +157,12 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  /// The places the menu of sections goes to, each while it is built.
-  final Set<_PlaceState> places = {};
+  /// The places the menu of sections lists, each while it is built.
+  final Set<_PlaceState> sections = {};
 
-  /// The places, in the page's order.
+  /// Those places, in the page's order.
   List<_PlaceState> get inOrder =>
-      [...this.places]..sort((a, b) => a.top.compareTo(b.top));
+      [...this.sections]..sort((a, b) => a.top.compareTo(b.top));
 
   /// The page around `context`.
   static _SettingsPageState of(BuildContext context) =>
@@ -210,12 +209,8 @@ class _SettingsPageState extends State<SettingsPage> {
             // So a home is built to scroll to, however far down.
             lazy: false,
             body: [
-              const _Heading("Sign-in", LxIcons.login),
-              const _PartHeading(
-                "Account number",
-                icon: LxIcons.account,
-                first: true,
-              ),
+              const _Heading("Account", LxIcons.person),
+              const PartHeading("Account number", first: true),
               ListTile(
                 title: AccountNumber(account.number),
                 trailing: IconButton(
@@ -228,9 +223,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   icon: const Icon(LxIcons.copy, size: 18),
                 ),
               ),
-              const _PartHeading("Email", icon: LxIcons.mail),
+              const PartHeading("Email"),
               EmailSetting(store: store, account: account),
-              const _PartHeading("Password", icon: LxIcons.lock),
+              const PartHeading("Password"),
               Padding(
                 padding: _partPadding,
                 child: ChangePasswordForm(
@@ -238,28 +233,28 @@ class _SettingsPageState extends State<SettingsPage> {
                   changing: account.changingPassword,
                 ),
               ),
-              const _PartHeading("Recovery code", icon: LxIcons.key),
+              const PartHeading("Recovery code"),
               RecoveryCodeSetting(store: store, account: account),
               ValueListenableBuilder(
                 valueListenable: store.settings,
                 builder: (context, settings, _) => settings == null
                     ? const SizedBox.shrink()
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          const _Rule(),
-                          AboutYou(
-                            heading: const _Heading(
-                              "About you",
-                              LxIcons.person,
-                            ),
-                            about: settings.about,
-                            dispatch: store.dispatch,
-                            deviceZone: app_rs.localTimeZone(),
-                            reveal: this.widget.about,
-                          ),
-                        ],
+                    : AboutYou(
+                        about: settings.about,
+                        dispatch: store.dispatch,
+                        deviceZone: app_rs.localTimeZone(),
+                        reveal: this.widget.about,
                       ),
+              ),
+              // Apple requires deleting the account to be findable in the
+              // app, so it is here on the page, at the foot of Account, not
+              // behind a menu. A rule sets it apart from About you's choices,
+              // as one does Lock from This device's.
+              const _Rule(),
+              ListTile(
+                leading: Icon(LxIcons.delete, color: p.error),
+                title: Text("Delete account", style: TextStyle(color: p.error)),
+                onTap: () => confirmDeleteAccount(context, store),
               ),
               const _Rule(),
               const _Heading("Agent", LxIcons.agent),
@@ -298,9 +293,6 @@ class _SettingsPageState extends State<SettingsPage> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             _Place(
-                              name: home.name,
-                              icon: homeIcon(home),
-                              under: true,
                               reveal: home.id == this.widget.homeOf,
                               child: HomeTile(
                                 home: home,
@@ -364,21 +356,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: const Text("Add a computer"),
                 onTap: () => openAddComputer(context, store),
               ),
-              // Verification, a section of its own that its tile names, apart
-              // from the homes.
-              const _Rule(),
-              _Place(
-                name: "Verification",
-                icon: LxIcons.shield,
-                child: ListTile(
-                  leading: const Icon(LxIcons.shield),
-                  title: const Text("Verification"),
-                  subtitle: const Description(
-                    "What this device checked of the hosts",
-                  ),
-                  onTap: () => openVerification(context, store),
-                ),
-              ),
               const _Rule(),
               const _Heading("This device", LxIcons.monitor),
               const PartHeading("Appearance", first: true),
@@ -418,20 +395,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 onTap: () => confirmSignOut(context, store),
               ),
-              // Apple requires deleting the account to be findable in the
-              // app, so it stays here, last and apart from the rest, not
-              // behind a menu.
+              // Verification, a section of its own that its tile names.
               const _Rule(),
               _Place(
-                name: "Delete account",
-                icon: LxIcons.delete,
+                entry: (name: "Verification", icon: LxIcons.shield),
                 child: ListTile(
-                  leading: Icon(LxIcons.delete, color: p.error),
-                  title: Text(
-                    "Delete account",
-                    style: TextStyle(color: p.error),
+                  leading: const Icon(LxIcons.shield),
+                  title: const Text("Verification"),
+                  subtitle: const Description(
+                    "What this device checked of the hosts",
                   ),
-                  onTap: () => confirmDeleteAccount(context, store),
+                  onTap: () => openVerification(context, store),
                 ),
               ),
               ValueListenableBuilder(
@@ -501,8 +475,7 @@ class _Heading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _Place(
-    name: this.name,
-    icon: this.icon,
+    entry: (name: this.name, icon: this.icon),
     child: Semantics(
       header: true,
       child: Padding(
@@ -520,26 +493,6 @@ class _Heading extends StatelessWidget {
         ),
       ),
     ),
-  );
-}
-
-/// The title of a part of a section, as Sign-in's "Password", which the
-/// menu of sections lists under the section by `icon`.
-class _PartHeading extends StatelessWidget {
-  const _PartHeading(this.name, {required this.icon, this.first = false});
-
-  final String name;
-  final IconData icon;
-
-  /// First in its section.
-  final bool first;
-
-  @override
-  Widget build(BuildContext context) => _Place(
-    name: this.name,
-    icon: this.icon,
-    under: true,
-    child: PartHeading(this.name, first: this.first),
   );
 }
 
@@ -565,23 +518,12 @@ class _PartHint extends StatelessWidget {
   );
 }
 
-/// Where the menu of sections goes: `child`, which it lists as `name` by
-/// `icon`.
+/// Where the page can go: to `child`, a section's heading or a home's tile.
 class _Place extends StatefulWidget {
-  const _Place({
-    required this.name,
-    required this.icon,
-    this.under = false,
-    this.reveal = false,
-    required this.child,
-  });
+  const _Place({this.entry, this.reveal = false, required this.child});
 
-  final String name;
-  final IconData icon;
-
-  /// A part of a section, or a home's tile, which the menu lists under the
-  /// section.
-  final bool under;
+  /// How the menu of sections lists it, if it does.
+  final ({String name, IconData icon})? entry;
 
   /// Goes here once built, as Settings opened at it.
   final bool reveal;
@@ -593,16 +535,18 @@ class _Place extends StatefulWidget {
 }
 
 class _PlaceState extends State<_Place> {
-  /// The page's places, this one among them while it is built.
-  late final Set<_PlaceState> places;
+  /// The menu's sections, this one among them while it is built, if the menu
+  /// lists it.
+  late final Set<_PlaceState> sections;
 
-  /// Out of Tab's order: Tab goes on from here once the menu comes here.
+  /// Out of Tab's order: Tab goes on from here once the page goes here.
   final FocusNode focus = FocusNode(skipTraversal: true);
 
   @override
   void initState() {
     super.initState();
-    this.places = _SettingsPageState.of(this.context).places..add(this);
+    this.sections = _SettingsPageState.of(this.context).sections;
+    if (this.widget.entry != null) this.sections.add(this);
     if (!this.widget.reveal) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (this.mounted) unawaited(this.go());
@@ -611,7 +555,7 @@ class _PlaceState extends State<_Place> {
 
   @override
   void dispose() {
-    this.places.remove(this);
+    this.sections.remove(this);
     this.focus.dispose();
     super.dispose();
   }
@@ -654,15 +598,13 @@ class _PlaceState extends State<_Place> {
   );
 }
 
-/// The app bar's menu of the page's sections, with Sign-in's parts and each
-/// home under theirs, which goes to the one picked.
+/// The app bar's menu of the page's sections, which goes to the one picked.
 class _SectionsMenu extends StatelessWidget {
   const _SectionsMenu();
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    const iconSize = 18.0;
     return PopupMenuButton<_PlaceState>(
       tooltip: "Sections",
       icon: const Icon(LxIcons.menu),
@@ -670,29 +612,17 @@ class _SectionsMenu extends StatelessWidget {
       onSelected: (place) => unawaited(place.go()),
       itemBuilder: (context) => [
         for (final place in _SettingsPageState.of(context).inOrder)
-          PopupMenuItem(
-            value: place,
-            // A part's or a home's icon under its section's name.
-            padding: EdgeInsets.only(
-              left: place.widget.under
-                  ? Space.s300 + iconSize + Space.s300
-                  : Space.s300,
-              right: Space.s300,
+          if (place.widget.entry case (:final name, :final icon))
+            PopupMenuItem(
+              value: place,
+              child: Row(
+                children: [
+                  Icon(icon, size: 18, color: p.fgSecondary),
+                  const SizedBox(width: Space.s300),
+                  Flexible(child: Text(name)),
+                ],
+              ),
             ),
-            child: Row(
-              children: [
-                Icon(place.widget.icon, size: iconSize, color: p.fgSecondary),
-                const SizedBox(width: Space.s300),
-                Flexible(
-                  child: Text(
-                    place.widget.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
       ],
     );
   }

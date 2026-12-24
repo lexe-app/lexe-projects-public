@@ -240,8 +240,8 @@ class Tour {
     await this.h.until(find.byType(SettingsPage));
   }
 
-  /// Opens Settings, shoots its end as `entry` if given, and opens the
-  /// confirm screen that deletes the account.
+  /// Opens Settings, shoots the entry that deletes the account as `entry` if
+  /// given, and opens its confirm screen.
   Future<void> openDeletion({String? entry}) async {
     await this.openSettings();
     await this.scrollSettingsTo(find.text("Delete account"));
