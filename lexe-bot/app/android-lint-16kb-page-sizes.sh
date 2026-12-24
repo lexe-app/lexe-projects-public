@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Lint an Android App Bundle (.aab) for 16KiB ELF LOAD segment alignment.
-# 16KiB page-size support is required for Android 15+ targets. Google Play
-# is now rejecting all new apps and soon all app updates that do not comply
-# with this requirement.
+# Check ELF LOAD segment alignment in an Android App Bundle (.aab).
+# Google Play requires 16 KiB page support for apps targeting Android 15 or later.
 #
 # See: <https://developer.android.com/guide/practices/page-sizes>
 
@@ -13,22 +11,19 @@ shopt -s nullglob
 readonly MIN_16KB_ALIGN_POWER=14
 readonly DEFAULT_AAB_PATH="build/app/outputs/bundle/stagingRelease/app-staging-release.aab"
 
-# Print script usage and defaults.
 usage() {
   echo >&2 "usage: $0 [path/to/app.aab]"
   echo >&2 "default path: $DEFAULT_AAB_PATH"
 }
 
 print_use_ndk() {
-  echo >&2 "set ANDROID_NDK_ROOT to the Android SDK's NDK, e.g.:"
+  echo >&2 "Set ANDROID_NDK_ROOT to the directory of an installed NDK."
   echo >&2 ""
   echo >&2 "    export ANDROID_NDK_ROOT=\$ANDROID_HOME/ndk/<version>"
   echo >&2 ""
 }
 
-# Resolve llvm-objdump in precedence order:
-# 1) ANDROID_NDK_ROOT toolchain path
-# 2) llvm-objdump from PATH
+# Look for llvm-objdump in the NDK toolchain under ANDROID_NDK_ROOT, then in PATH.
 find_llvm_objdump() {
   local ndk_root
   local candidate
@@ -58,14 +53,13 @@ find_llvm_objdump() {
   return 1
 }
 
-# Restrict lint checks to ABIs that Google Play requires to be 16KiB-ready.
+# Check the two 64-bit ABIs in the app bundle.
 is_64_bit_abi() {
   local abi="$1"
   [[ $abi == "arm64-v8a" || $abi == "x86_64" ]]
 }
 
-# Accept common alignment formats from llvm-objdump output, and return success
-# only when alignment is >= 16KiB.
+# Parse llvm-objdump alignment values and accept alignments of at least 16 KiB.
 alignment_is_16kb_or_more() {
   local align="$1"
 
@@ -106,7 +100,7 @@ fi
 
 aab_path="${1:-$DEFAULT_AAB_PATH}"
 if [[ ! -f $aab_path ]]; then
-  echo >&2 "error: .aab not found: $aab_path"
+  echo >&2 "error: no Android App Bundle at $aab_path"
   exit 1
 fi
 
@@ -117,7 +111,7 @@ fi
 
 llvm_objdump="$(find_llvm_objdump || true)"
 if [[ -z $llvm_objdump ]]; then
-  echo >&2 "error: couldn't find llvm-objdump in PATH or ANDROID_NDK_ROOT"
+  echo >&2 "error: llvm-objdump was not found in the NDK toolchain or on PATH"
   print_use_ndk
   exit 1
 fi
@@ -134,16 +128,14 @@ unzip -qq "$aab_path" -d "$tmp_dir"
 mapfile -t shared_objects < <(find "$tmp_dir" -type f -path '*/lib/*/*.so' | sort)
 
 if [[ ${#shared_objects[@]} -eq 0 ]]; then
-  echo "FAIL: somehow there are no *.so native libraries in $aab_path"
+  echo "FAIL: no native libraries (*.so) found in $aab_path"
   exit 1
 fi
 
-echo "Checking 16KiB ELF LOAD alignment in: $aab_path"
+echo "Checking for 16 KiB ELF LOAD alignment in $aab_path"
 echo "Using llvm-objdump: $llvm_objdump"
 
-#
-# Lint each shared library's LOAD segment alignments and track failures.
-#
+# Record each 64-bit library with missing or misaligned LOAD segments.
 
 checked_count=0
 failed_count=0
@@ -191,19 +183,15 @@ for so_path in "${shared_objects[@]}"; do
   fi
 done
 
-#
-# Emit a summary and fail when any 64-bit library is under-aligned.
-#
-
 echo
-echo "Checked $checked_count 64-bit libraries; skipped $skipped_count non-64-bit libraries."
+echo "Checked $checked_count 64-bit libraries. Skipped $skipped_count non-64-bit libraries."
 
 if [[ $failed_count -gt 0 ]]; then
-  echo "Found $failed_count unaligned 64-bit libraries:"
+  echo "64-bit libraries that failed the alignment check ($failed_count)"
   for failure in "${failures[@]}"; do
     echo "  - $failure"
   done
   exit 1
 fi
 
-echo "PASS: all checked 64-bit libraries are 16KiB-aligned."
+echo "PASS: all checked 64-bit libraries meet the 16 KiB alignment requirement."

@@ -20,21 +20,21 @@ android {
     }
 
     defaultConfig {
-        // Each flavor but prod suffixes it.
+        // Non-prod flavors append a suffix to this ID.
         applicationId = "bot.lexe.app"
-        // Which `../../../app_rs_dart/hook/build.dart` builds the Rust
-        // library for too.
+        // The Rust build hook in ../../../app_rs_dart/hook/build.dart uses
+        // this minimum Android SDK version too.
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
-    // Staging's and prod's own keys, where CI gives them: for each, the
-    // PKCS12 keystore at $LEXE_BOT_<FLAVOR>_KEYSTORE, whose password is its
-    // key's too, in $LEXE_BOT_<FLAVOR>_KEYSTORE_PASSWORD, with the key under
-    // the flavor's name. Google Play takes it as the app's upload key, and
-    // signs what it installs with a key of its own.
+    // CI can supply a PKCS12 keystore for staging or prod via
+    // LEXE_BOT_<FLAVOR>_KEYSTORE. The key alias is the flavor name. Both
+    // the keystore and key use LEXE_BOT_<FLAVOR>_KEYSTORE_PASSWORD.
+    // Google Play uses this key to verify uploads and signs the apps it
+    // distributes with its own key.
     signingConfigs {
         for (flavor in listOf("staging", "prod")) {
             val env = "LEXE_BOT_${flavor.uppercase()}_KEYSTORE"
@@ -51,12 +51,12 @@ android {
 
     flavorDimensions += "default"
 
-    // Which client the app runs, as `lib/cfg.dart` says. Each flavor installs
-    // apart, under an id and a name of its own; prod's are the store's. A
-    // release is signed with its flavor's key: the debug key, as store
-    // signing is out of scope, but for staging's own where CI gives it, and
-    // prod's, which a prod build can't do without. A debug build has the
-    // debug key.
+    // Each flavor has its own app ID and name and can be installed alongside
+    // the others. See lib/cfg.dart for which client each flavor runs.
+    // Prod uses the store app ID and name and needs its own signing key.
+    // Staging release builds use the staging key if CI supplies it, or the
+    // debug key otherwise. Design and dev use the debug key for releases.
+    // Debug builds use the debug key.
     productFlavors {
         val debugKey = signingConfigs.getByName("debug")
         create("design") {
@@ -88,18 +88,18 @@ android {
     }
 }
 
-// Flutter's Gradle plugin adds an empty CMake build so that AGP fetches the
-// NDK, and AGP shares it among a build type's flavors, tied to one flavor's
-// tasks. So other flavors' builds run some of prod's tasks too. The store's
-// app is signed with prod's key alone, so a build that would package or sign
-// a prod app without it fails before any task runs.
+// Flutter's Gradle plugin adds an empty CMake build to make AGP fetch the NDK.
+// AGP shares that build across flavors of the same build type and ties it to
+// one flavor's tasks, so other flavors can run some prod tasks too. Require
+// the prod key only when the task graph packages or signs the prod app, and
+// fail before any task runs if the key is missing.
 gradle.taskGraph.whenReady {
     val prodPackaging = Regex(
         "(package|sign)Prod(Debug|Profile|Release)(Bundle|UniversalApk)?"
     )
     val packagesProd = allTasks.any { it.name.matches(prodPackaging) }
     if (packagesProd && android.signingConfigs.findByName("prod") == null) {
-        throw GradleException("A prod build needs LEXE_BOT_PROD_KEYSTORE")
+        throw GradleException("Set LEXE_BOT_PROD_KEYSTORE to the keystore path before packaging or signing the prod app")
     }
 }
 

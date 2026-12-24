@@ -1,4 +1,4 @@
-# The app of the flavor that the Google Play recipes name in LEXE_BOT_FLAVOR.
+# Select the Google Play app for the flavor in LEXE_BOT_FLAVOR.
 package_name(
   { "staging" => "bot.lexe.app.staging", "prod" => "bot.lexe.app" }
     .fetch(ENV.fetch("LEXE_BOT_FLAVOR"))

@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs a command with a fresh headless Android emulator of its own, whose
-# serial it exports as `ANDROID_SERIAL`, then deletes the emulator. Its AVD
-# lives in a temporary directory, so the AVDs in `~/.android` are left alone,
-# and only the system image, which is several GiB, is shared.
+# Runs a command with a fresh headless Android emulator and passes its serial
+# number in `ANDROID_SERIAL`. The script shares the system image, which is
+# several GiB, but creates a temporary AVD and removes it on exit. Existing
+# AVDs in `~/.android` are untouched.
 #
-# `just flow android` runs its tours on one, and so does `flow-dev`:
+# Android runs of `just flow` and `just flow-dev` use this script when
+# ANDROID_SERIAL is unset.
 #
 # ```bash
 # $ ./android-emulator.sh just _drive android design android scenarios
 # ```
 #
-# `LEXE_BOT_ANDROID_SYSTEM_IMAGE` names the system image, which the SDK at
-# `ANDROID_SDK_ROOT` must have.
+# To select a system image, set `LEXE_BOT_ANDROID_SYSTEM_IMAGE` to an image
+# installed in the SDK at `ANDROID_SDK_ROOT`.
 
-# A unique AVD name lets us find this run's device on the shared ADB server.
+# The ADB server is shared, so use a unique AVD name to identify this emulator.
 readonly AVD_NAME="lexe-bot-$$"
 readonly BOOT_TIMEOUT_SECONDS=240
 readonly SYSTEM_IMAGE="${LEXE_BOT_ANDROID_SYSTEM_IMAGE:-system-images;android-36;google_apis;arm64-v8a}"
@@ -97,7 +98,7 @@ wait_for_boot() {
   echo "$AVD_NAME booted as $serial"
 }
 
-# Boots an AVD, and runs the command with it.
+# Boot the emulator and run the requested command.
 main() {
   if [[ $# == 0 ]]; then
     echo >&2 "usage: $0 <command> [args...]"
@@ -116,7 +117,7 @@ main() {
   avdmanager="$(find "$ANDROID_SDK_ROOT/cmdline-tools" \
     -path "*/bin/avdmanager" -type f -print -quit)"
   if [[ ! -x $adb || ! -x $emulator || -z $avdmanager ]]; then
-    echo >&2 "error: the SDK at ANDROID_SDK_ROOT lacks the emulator's tools"
+    echo >&2 "error: set ANDROID_SDK_ROOT to an SDK with adb, emulator and avdmanager"
     exit 1
   fi
 
