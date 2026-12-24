@@ -15,7 +15,7 @@
 //! - H2. It names the sequence number it stands at.
 //! - H3. It stands for a `chat`, `node`, `request`, `ack` or `memory`.
 //! - H4. Emptying what it stands for changes nothing. This release checks a
-//!   husk of any list against the one it writes, list 5 ([`HUSK_VERSION`]). A
+//!   husk of any list against the one it writes, list 6 ([`HUSK_VERSION`]). A
 //!   husk of that list or an earlier one must also hold nothing it doesn't
 //!   know, as a record it erases must, and no `device` field, which no release
 //!   writes in a husk and the first releases of lists 1 to 4 don't know; one of
@@ -60,13 +60,15 @@ use crate::{
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`: list 5. List 2 empties what list 1 does and a tool
+/// names as its `v`: list 6. List 2 empties what list 1 does and a tool
 /// call's `preview`, and list 3 the same: it began with a request's `trial`,
 /// which a husk keeps, as the reducer reads it. List 4 began with the
 /// `set_bot` request, and empties its `name` too, but not its ghost, which
 /// holds no words. List 5 began with a chat's `level`, which a husk keeps,
-/// and empties what list 4 does and a new chat's `opening`.
-pub const HUSK_VERSION: u8 = 5;
+/// and empties what list 4 does and a new chat's `opening`. List 6 empties
+/// what list 5 does: it began with a chat's `effort` and a new chat's, which
+/// a husk keeps, and with the `set_effort` request, which holds no content.
+pub const HUSK_VERSION: u8 = 6;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -379,6 +381,7 @@ impl Request {
             | Self::Regenerate { .. }
             | Self::Fork { .. }
             | Self::SetModel { .. }
+            | Self::SetEffort { .. }
             | Self::Routine(_)
             | Self::RunRoutine { .. }
             | Self::Disconnect { .. }
@@ -416,7 +419,7 @@ impl SignedRecord {
         );
         // The first releases of lists 1 to 4 don't know `device`, and every
         // reader must take the same husks of these lists. No release writes
-        // `device` in a husk, so a husk of list 5 holds none either.
+        // `device` in a husk, so one of list 5 or 6 holds none either.
         let known = self.record.device.is_none() && self.is_known();
         let holds = *at == seq
             && content_kind
@@ -481,7 +484,7 @@ mod test {
     use crate::{
         enclave::PrivacyLevel,
         ghost::{GhostColor, GhostShape},
-        ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
+        ids::{ChatId, Effort, HomeId, ModelId, NodeId, RoutineId, WriterId},
         log::{Gate, GateReason, Memory, RecordRef, Usage},
     };
 
@@ -686,6 +689,7 @@ mod test {
                     home,
                     title: "Trip".to_owned(),
                     model: None,
+                    effort: None,
                     level: None,
                     re: Some(re),
                 },
@@ -694,6 +698,7 @@ mod test {
                     home,
                     title: String::new(),
                     model: None,
+                    effort: None,
                     level: None,
                     re: Some(re),
                 },
@@ -704,6 +709,7 @@ mod test {
                     text: "Hi".to_owned(),
                     attachments: vec![file()],
                     model: None,
+                    effort: None,
                     tz: tz(),
                     opening: Some("Hi, I'm your agent.".to_owned()),
                 }),
@@ -712,6 +718,7 @@ mod test {
                     text: String::new(),
                     attachments: vec![],
                     model: None,
+                    effort: None,
                     tz: None,
                     opening: None,
                 }),
@@ -822,6 +829,9 @@ mod test {
                 outcome: Outcome::Done,
             },
             Body::Delete { chat },
+            request(Request::SetEffort {
+                effort: Some(Effort::from("high")),
+            }),
             Body::Usage {
                 chat,
                 node: call,
@@ -865,13 +875,13 @@ mod test {
                 },
             })
         };
-        // A husk of list 5, as this release writes.
+        // A husk of list 6, as this release writes.
         let record = memory("Likes tea");
         let mut emptied = memory("");
         let was = emptied["body"].take();
         emptied["body"] = json!({
             "kind": "purged",
-            "v": 5,
+            "v": 6,
             "seq": 7,
             "hash": "ab".repeat(32),
             "was": was,
@@ -931,7 +941,7 @@ mod test {
 
     /// A husk fetched for a number takes the place of the record held there
     /// only if it is that record's: emptied as this release's list empties
-    /// it, as an older device's of list 1 to 4 is too, or, of a later
+    /// it, as an older device's of list 1 to 5 is too, or, of a later
     /// list, of its kind.
     #[test]
     fn a_husk_replaces_only_its_record() {
@@ -943,6 +953,7 @@ mod test {
             home: HomeId::from_array([3; 16]),
             title: title.to_owned(),
             model: model.map(ModelId::from),
+            effort: None,
             level: None,
             re: None,
         };
@@ -969,8 +980,8 @@ mod test {
         };
         let later = HUSK_VERSION + 1;
 
-        // One of list 1 to 4, as an older device wrote it.
-        for v in [1, 2, 3, 4] {
+        // One of list 1 to 5, as an older device wrote it.
+        for v in [1, 2, 3, 4, 5] {
             let older = sign(of_list(v, chat(2, "", Some("glm-5.3"))));
             assert!(replaces(&pk, 7, &older, &held, held_hash), "{v}");
         }
@@ -1093,6 +1104,7 @@ mod test {
                 home: HomeId::from_array([3; 16]),
                 title: "Trip".to_owned(),
                 model: None,
+                effort: None,
                 level: Some(PrivacyLevel::Tee),
                 re: None,
             },
@@ -1110,8 +1122,67 @@ mod test {
         assert!(replaces(&pk, 7, &sign(husk.clone()), &held, held_hash));
     }
 
+    /// The husks of a chat with an effort and of a new chat's request with
+    /// one keep it, which a reader of list 5, from before efforts, doesn't
+    /// know. So they name list 6, which that reader checks by its kind
+    /// alone, as any later list's. A `set_effort` holds no content, so it
+    /// has no husk.
+    #[test]
+    fn a_husk_with_an_effort_is_of_list_6() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let pk = *account.public_key();
+        let sign = |record: Record| SignedRecord::sign(&account, record);
+        let record = |body| {
+            sign(Record {
+                v: Record::VERSION,
+                epoch: 0,
+                writer: WriterId::from_array([3; 16]),
+                n: 4,
+                at: 5,
+                body,
+                device: None,
+            })
+        };
+        let effort = Some(Effort::from("high"));
+        let chat = |title: &str| Body::Chat {
+            chat: ChatId::from_array([2; 16]),
+            home: HomeId::from_array([3; 16]),
+            title: title.to_owned(),
+            model: None,
+            effort: effort.clone(),
+            level: None,
+            re: None,
+        };
+        let new_chat = |text: &str| {
+            request(Request::NewChat {
+                chat: ChatId::from_array([2; 16]),
+                text: text.to_owned(),
+                attachments: vec![],
+                model: None,
+                effort: effort.clone(),
+                tz: None,
+                opening: None,
+            })
+        };
+        let held_hash = [0xab; 32];
+        let cases = [(chat("Trip"), chat("")), (new_chat("Hi"), new_chat(""))];
+        for (body, emptied) in cases {
+            let held = record(body);
+            let husk = husk(&held, 7, held_hash).unwrap();
+            let Body::Purged { v, was, .. } = &husk.body else {
+                panic!("Not a husk");
+            };
+            assert!(*v > 5);
+            assert_eq!(**was, emptied);
+            assert!(replaces(&pk, 7, &sign(husk.clone()), &held, held_hash));
+        }
+
+        let set_effort = record(request(Request::SetEffort { effort }));
+        assert_eq!(husk(&set_effort, 7, held_hash), None);
+    }
+
     /// A husk of a call's node empties its preview, which list 1 doesn't
-    /// name: one of list 1 to 4, or of this release's list, that keeps
+    /// name: one of list 1 to 5, or of this release's list, that keeps
     /// it doesn't hold, nor take the node's place.
     #[test]
     fn a_husk_of_a_call_empties_its_preview() {
@@ -1146,7 +1217,7 @@ mod test {
         assert_eq!(**was, call("", None));
         assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
 
-        for v in [1, 2, 3, 4, HUSK_VERSION] {
+        for v in [1, 2, 3, 4, 5, HUSK_VERSION] {
             let kept = sign(Record {
                 body: Body::Purged {
                     v,
@@ -1177,6 +1248,7 @@ mod test {
                 text: text.to_owned(),
                 attachments: vec![],
                 model: None,
+                effort: None,
                 tz: None,
                 opening: None,
             },
@@ -1256,6 +1328,7 @@ mod test {
                 text: text.to_owned(),
                 attachments: vec![],
                 model: None,
+                effort: None,
                 tz: None,
                 opening: opening.map(str::to_owned),
             })
@@ -1278,7 +1351,7 @@ mod test {
         assert_eq!(**was, first("", None));
         assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
 
-        for v in [1, 2, 3, 4, HUSK_VERSION] {
+        for v in [1, 2, 3, 4, 5, HUSK_VERSION] {
             let kept = sign(Record {
                 body: Body::Purged {
                     v,

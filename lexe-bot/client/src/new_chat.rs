@@ -308,6 +308,7 @@ mod test {
             text: "Hi".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -343,6 +344,7 @@ mod test {
             text: "Hi".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };

@@ -97,6 +97,12 @@ pub struct FileHash(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
 #[serde(transparent)]
 pub struct ModelId(pub String);
 
+/// A reasoning effort, as the provider names it, e.g. `high`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Effort(pub String);
+
 /// Why a string or number is not an account number.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InvalidAccountNumber {
@@ -219,6 +225,18 @@ impl From<&str> for ModelId {
 }
 
 impl fmt::Display for ModelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for Effort {
+    fn from(effort: &str) -> Self {
+        Self(effort.to_owned())
+    }
+}
+
+impl fmt::Display for Effort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -351,6 +369,11 @@ mod test {
         let json = serde_json::to_string(&model).unwrap();
         assert_eq!(json, "\"deepseek-v4.1-flash\"");
         assert_eq!(serde_json::from_str::<ModelId>(&json).unwrap(), model);
+
+        let effort = Effort::from("high");
+        let json = serde_json::to_string(&effort).unwrap();
+        assert_eq!(json, "\"high\"");
+        assert_eq!(serde_json::from_str::<Effort>(&json).unwrap(), effort);
     }
 
     #[test]

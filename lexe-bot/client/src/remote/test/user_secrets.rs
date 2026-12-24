@@ -76,6 +76,7 @@ fn status(sets_secret_uses: bool) -> ToClient {
         has_trash: false,
         sets_secret_uses,
         stops_through: false,
+        sets_effort: false,
         no_computer: false,
         enclaves: None,
     }

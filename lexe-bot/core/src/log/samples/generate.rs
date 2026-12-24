@@ -21,7 +21,7 @@ use serde_json::Map;
 use super::*;
 use crate::{
     ghost::{Ghost, GhostColor, GhostShape},
-    ids::{BlobHash, ConnectionId, ConnectorId, RoutineId},
+    ids::{BlobHash, ConnectionId, ConnectorId, Effort, RoutineId},
     keys::{AgentSecret, HomeKey},
     log::{
         About, AllowedTool, BlobRef, Connection, ConnectionProvider,
@@ -68,6 +68,7 @@ pub(super) fn logs() -> Vec<Log> {
         usage(),
         device_signatures(),
         levels(),
+        efforts(),
     ]
 }
 
@@ -412,6 +413,7 @@ fn chats() -> Log {
         text: "Pay my invoice".to_owned(),
         attachments: vec![invoice.clone()],
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };
@@ -621,6 +623,7 @@ fn chats() -> Log {
         text: "Later".to_owned(),
         attachments: vec![],
         model: Some(ModelId::from("kimi-k3")),
+        effort: None,
         tz: None,
         opening: None,
     };
@@ -2115,6 +2118,7 @@ fn erasing() -> Log {
         text: text.to_owned(),
         attachments: vec![itinerary.clone()],
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };
@@ -3440,6 +3444,7 @@ fn levels() -> Log {
         home: cloud_home(),
         title: title.to_owned(),
         model: Some(ModelId::from(model)),
+        effort: None,
         level,
         re: None,
     };
@@ -3514,6 +3519,102 @@ fn levels() -> Log {
         "Moved back to a TEE model, its record copies its level: it stays \
          ZDR.",
     );
+    log
+}
+
+fn efforts() -> Log {
+    let mut log = Log::new(
+        "efforts",
+        "Chats' efforts, each the one that the chat's latest record names: \
+         one that its new chat's request named, then changed by a device's \
+         set_effort and put back to the model's default by another, each \
+         answered by an ack after the home's chat record; and the \
+         settings', which a chat that names none starts with.",
+        0x15,
+    );
+    let cloud = log.cloud(cloud_home());
+    let [a, b] = std::array::from_fn(|i| chat_id(0xd1 + i as u8));
+    let effort = |name: &str| Some(Effort::from(name));
+    let chat = |chat, title: &str, effort| Body::Chat {
+        chat,
+        home: cloud_home(),
+        title: title.to_owned(),
+        model: Some(ModelId::from("glm-5.3")),
+        effort,
+        level: Some(PrivacyLevel::Tee),
+        re: None,
+    };
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let asks = Request::NewChat {
+        chat: a,
+        text: "Plan my garden".to_owned(),
+        attachments: vec![],
+        model: None,
+        effort: effort("low"),
+        tz: None,
+        opening: None,
+    };
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, asks),
+        "A new chat on the cloud home, at an effort.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, "Garden", effort("low")),
+        "The home creates it with that effort.",
+    );
+    log.write(cloud_home(), ack(asked, Outcome::Done), "Its turn ends.");
+
+    let set_effort =
+        |effort| request(cloud_home(), Some(a), Request::SetEffort { effort });
+    let asked = log.write(
+        d1(),
+        set_effort(effort("max")),
+        "A device asks for another effort: a set_effort, a kind added after \
+         v1, routed by its record's chat.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, "Garden", effort("max")),
+        "The home records it,",
+    );
+    log.write(
+        cloud_home(),
+        ack(asked, Outcome::Done),
+        "and acks the request, which only an ack answers.",
+    );
+    let asked = log.write(
+        d1(),
+        set_effort(None),
+        "A device asks for the model's default again.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, "Garden", None),
+        "The home's record without an effort takes the chat's away,",
+    );
+    log.write(cloud_home(), ack(asked, Outcome::Done), "and it acks.");
+
+    let mut body = settings(Some("glm-5.3"), Mode::Ask, false, None);
+    let Body::Settings(set) = &mut body else {
+        panic!("Not settings");
+    };
+    set.effort = effort("high");
+    log.write(d1(), body, "The account's settings, with an effort.");
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, new_chat(b, "Name my cat")),
+        "A new chat that names no effort.",
+    );
+    log.write(
+        cloud_home(),
+        chat(b, "Cat", effort("high")),
+        "The home creates it with the settings' effort.",
+    );
+    log.write(cloud_home(), ack(asked, Outcome::Done), "Its turn ends.");
     log
 }
 
@@ -3612,6 +3713,7 @@ fn settings(
     Body::Settings(Settings {
         model: model.map(ModelId::from),
         model_fixed: false,
+        effort: None,
         mode: mode.into(),
         send: Default::default(),
         unattended,
@@ -3694,6 +3796,7 @@ fn new_chat(chat: ChatId, text: &str) -> Request {
         text: text.to_owned(),
         attachments: vec![],
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     }
@@ -3720,6 +3823,7 @@ fn chat(
         home,
         title: title.to_owned(),
         model: model.map(ModelId::from),
+        effort: None,
         level: None,
         re,
     }

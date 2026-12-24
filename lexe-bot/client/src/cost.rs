@@ -411,6 +411,7 @@ mod test {
                 has_trash: false,
                 sets_secret_uses: false,
                 stops_through: false,
+                sets_effort: false,
                 no_computer: false,
                 enclaves: Some(Enclaves {
                     models,

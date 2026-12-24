@@ -140,8 +140,8 @@ use crate::{
     enclave::PrivacyLevel,
     ghost::Ghost,
     ids::{
-        BlobHash, ChatId, ConnectionId, ConnectorId, HomeId, ModelId, NodeId,
-        RoutineId, WriterId,
+        BlobHash, ChatId, ConnectionId, ConnectorId, Effort, HomeId, ModelId,
+        NodeId, RoutineId, WriterId,
     },
     log::{
         About, Body, Connection, ConnectionState, Connector, ConnectorState,
@@ -250,6 +250,9 @@ pub struct Chat {
     pub home: HomeId,
     pub title: String,
     pub model: Option<ModelId>,
+    /// The effort its turns ask the model for; `None` for the model's
+    /// default.
+    pub effort: Option<Effort>,
     /// The least private level that any of its records names; `None` if
     /// none names one, as for a chat recorded before levels.
     pub level: Option<PrivacyLevel>,
@@ -789,6 +792,7 @@ impl Model {
                 home,
                 title,
                 model,
+                effort,
                 level,
                 re,
             } => {
@@ -806,7 +810,7 @@ impl Model {
                 }
                 let answered =
                     self.answer(seq, home, re, Some(chat), Answer::Chat);
-                self.apply_chat(chat, home, title, model, level);
+                self.apply_chat(chat, home, title, model, effort, level);
                 self.erasable.titles.insert(chat, seq);
                 answered
             }
@@ -1174,18 +1178,20 @@ impl Model {
         trial.filter(|_| by_home && run.is_none())
     }
 
-    /// Creates `chat`, or changes its title and model.
+    /// Creates `chat`, or changes its title, model and effort.
     fn apply_chat(
         &mut self,
         chat: ChatId,
         home: HomeId,
         title: String,
         model: Option<ModelId>,
+        effort: Option<Effort>,
         level: Option<PrivacyLevel>,
     ) {
         if let Some(existing) = self.chats.get_mut(&chat) {
             existing.title = title;
             existing.model = model;
+            existing.effort = effort;
             // `None` is below every level, so it changes nothing.
             existing.level = existing.level.max(level);
             return;
@@ -1196,6 +1202,7 @@ impl Model {
             home,
             title,
             model,
+            effort,
             level,
             head: None,
             nodes: Vec::new(),
@@ -2121,6 +2128,7 @@ mod test {
             home,
             title: title.to_owned(),
             model: None,
+            effort: None,
             level: None,
             re,
         }
@@ -2302,6 +2310,7 @@ mod test {
             text: "user 1".to_owned(),
             attachments: vec![],
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -2600,6 +2609,7 @@ mod test {
                 home: home(),
                 title: "Cats".to_owned(),
                 model: Some(ModelId::from("kimi-k3")),
+                effort: None,
                 level: None,
                 re: Some(set_model),
             },
@@ -2673,6 +2683,7 @@ mod test {
             home: home(),
             title: "Greetings".to_owned(),
             model: kimi.clone(),
+            effort: None,
             level: None,
             re: None,
         };
@@ -2699,6 +2710,7 @@ mod test {
             home: home(),
             title: title.to_owned(),
             model: None,
+            effort: None,
             level,
             re: None,
         };
@@ -2721,6 +2733,29 @@ mod test {
         let later = serde_json::from_value::<Body>(later).unwrap();
         log.ok(home(), later);
         assert_eq!(level(&log), Some(PrivacyLevel::Unchecked));
+        assert_eq!(log.model.rejected(), []);
+    }
+
+    /// Each of a chat's records replaces its effort, and one without an
+    /// effort puts it back to none.
+    #[test]
+    fn a_chat_takes_its_latest_effort() {
+        let mut log = Log::new();
+        let c = chat(1);
+        for effort in [None, Some("high"), Some("low"), None, Some("max")] {
+            let effort = effort.map(Effort::from);
+            let body = Body::Chat {
+                chat: c,
+                home: home(),
+                title: "Cats".to_owned(),
+                model: None,
+                effort: effort.clone(),
+                level: None,
+                re: None,
+            };
+            log.ok(home(), body);
+            assert_eq!(log.model.chat(&c).unwrap().effort, effort);
+        }
         assert_eq!(log.model.rejected(), []);
     }
 
@@ -3527,6 +3562,7 @@ mod test {
             Body::Settings(Settings {
                 model: None,
                 model_fixed: false,
+                effort: None,
                 mode: Mode::Auto.into(),
                 send: Default::default(),
                 unattended: true,
@@ -4103,6 +4139,7 @@ mod test {
         let settings = Body::Settings(Settings {
             model: None,
             model_fixed: false,
+            effort: None,
             mode: Mode::Ask.into(),
             send: Default::default(),
             unattended: false,
@@ -4829,6 +4866,64 @@ mod test {
         assert_eq!(pending(&log.model, home()), [opened]);
     }
 
+    /// A `set_effort` is routed by its record's chat, as a kind added after
+    /// v1 is, which may be one that a pending `new_chat` asks for, or none.
+    #[test]
+    fn set_effort_may_name_a_requested_chat() {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let (c, d, gone) = (chat(1), chat(2), chat(3));
+        let set_effort = || Request::SetEffort {
+            effort: Some(Effort::from("high")),
+        };
+        let opened = log.request(new_chat(c));
+        let asked = log.request(request_to(home(), Some(c), set_effort()));
+        let about_none = log.request(request_to(home(), None, set_effort()));
+        let chats = log
+            .model
+            .pending(&home())
+            .map(|pending| pending.chat)
+            .collect::<Vec<_>>();
+        assert_eq!(chats, [Some(c), Some(c), None]);
+        assert_eq!(pending(&log.model, home()), [opened, asked, about_none]);
+
+        log.request(new_chat_on(other_home(), d));
+        log.request(new_chat(gone));
+        log.ok(device(), Body::Delete { chat: gone });
+        let cases = [
+            (d, Rejection::OtherHome),
+            (gone, Rejection::ChatDeleted),
+            (chat(9), Rejection::UnknownChat),
+        ];
+        for (chat, why) in cases {
+            let body = request_to(home(), Some(chat), set_effort());
+            assert_eq!(log.rejects(device(), body), why);
+        }
+    }
+
+    /// Only an `ack` answers a `set_effort`: the `chat` record its home
+    /// writes before it answers nothing.
+    #[test]
+    fn set_effort_is_answered_by_an_ack_only() {
+        let mut log = Log::new();
+        let c = chat(1);
+        let opened = log.request(new_chat(c));
+        let set_effort = Request::SetEffort {
+            effort: Some(Effort::from("high")),
+        };
+        let asked = log.request(request_to(home(), Some(c), set_effort));
+
+        log.ok(home(), chat_body(c, "Cats", Some(asked)));
+        assert_eq!(pending(&log.model, home()), [opened, asked]);
+        let strays = log.model.stray_answers();
+        assert_eq!(
+            strays.last().map(|(_, s)| *s),
+            Some(StrayAnswer::WrongKind)
+        );
+        log.ok(home(), ack(asked));
+        assert_eq!(pending(&log.model, home()), [opened]);
+    }
+
     /// A deleted chat's bot is no bot, and no `bot` record changes it, but
     /// the model remembers it was one. A chat made a chat again before its
     /// delete was none.
@@ -5002,7 +5097,7 @@ mod test {
             chats.clone(),
             homes.clone(),
             nodes.clone(),
-            0u8..8,
+            0u8..9,
             any::<bool>(),
         )
             .prop_map(|(chat, home, node, kind, about)| {
@@ -5012,6 +5107,7 @@ mod test {
                         text: String::new(),
                         attachments: vec![],
                         model: None,
+                        effort: None,
                         tz: None,
                         opening: None,
                     },
@@ -5038,6 +5134,7 @@ mod test {
                     6 => Request::RemoveConnector {
                         connector: ConnectorId::from_array([1; 16]),
                     },
+                    7 => Request::SetEffort { effort: None },
                     _ => Request::Unknown,
                 };
                 request_to(home, about.then_some(chat), request)
@@ -5338,6 +5435,7 @@ mod test {
                         text,
                         attachments,
                         model: None,
+                        effort: None,
                         tz,
                         opening: None,
                     };
@@ -5442,6 +5540,7 @@ mod test {
                                 text,
                                 attachments,
                                 model: None,
+                                effort: None,
                                 tz,
                                 opening: None,
                             };

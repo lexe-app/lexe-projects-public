@@ -53,6 +53,7 @@ fn settings(unattended: bool) -> Body {
     Body::Settings(Settings {
         model: None,
         model_fixed: false,
+        effort: None,
         mode: Mode::Auto.into(),
         send: Default::default(),
         unattended,
@@ -72,6 +73,7 @@ pub(super) fn ask_settings(world: &mut World) {
     let settings = Settings {
         model: None,
         model_fixed: false,
+        effort: None,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: true,
@@ -291,6 +293,7 @@ async fn a_routine_takes_the_users_zone() {
             text: "Remind me".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: Some("Europe/Berlin".to_owned()),
             opening: None,
         },

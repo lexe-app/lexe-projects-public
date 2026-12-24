@@ -224,6 +224,7 @@ impl Connection {
                 text,
                 attachments,
                 model,
+                effort: None,
                 tz: None,
                 opening: None,
             };

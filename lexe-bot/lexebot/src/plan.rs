@@ -419,6 +419,7 @@ pub fn plan(
             Request::Rename { .. }
             | Request::SetModel { .. }
             | Request::SetBot { .. }
+            | Request::SetEffort { .. }
             | Request::Unknown =>
                 match helpers::change(model, rules, pending) {
                     Some(answers) => Step::Now(Plan::Answer(answers)),
@@ -611,6 +612,7 @@ fn joining<'a>(
                 Request::Rename { .. }
                     | Request::SetModel { .. }
                     | Request::SetBot { .. }
+                    | Request::SetEffort { .. }
                     | Request::Unknown
             )
         })
@@ -808,6 +810,7 @@ fn prepare(
                     title: title::first(text, attachments),
                     level: Some(rules.tap.level(&goes)),
                     model: Some(chosen),
+                    effort: None,
                     re: None,
                 });
             }
@@ -997,7 +1000,9 @@ mod helpers {
         rules: &Rules<'_>,
         pending: &PendingRequest,
     ) -> Option<Answers> {
-        if matches!(pending.request, Request::Unknown) {
+        // TODO(ai): Remove once the home sets efforts.
+        let sets_effort = matches!(pending.request, Request::SetEffort { .. });
+        if sets_effort || matches!(pending.request, Request::Unknown) {
             return Some(Answers::refused([pending.re], rules.too_old));
         }
         let chat = model.chat(&pending.chat?)?;
@@ -1034,6 +1039,7 @@ mod helpers {
             home: chat.home,
             title,
             model: wanted,
+            effort: None,
             level: rules.log.level(chat),
             re: Some(pending.re),
         };
@@ -1075,6 +1081,7 @@ mod helpers {
             home: chat.home,
             title: chat.title.clone(),
             model: Some(chat.model.clone().unwrap_or(turn_model)),
+            effort: None,
             level: Some(level),
             re: None,
         })
@@ -1133,6 +1140,7 @@ mod helpers {
                 home: rules.home,
                 title: [&from.title, " (copy)"].concat(),
                 model: from.model.clone(),
+                effort: None,
                 level,
                 re: Some(pending.re),
             },

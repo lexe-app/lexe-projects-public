@@ -382,6 +382,74 @@ fn a_set_bot_husk_keeps_its_ghost() {
     assert_eq!(read.dropped().count, 0);
 }
 
+/// A `set_effort` holds no content, so its chat's delete leaves it, while
+/// the husks of the chat's record and of its `new_chat`, of this release's
+/// list, keep their efforts: a reader of the log erased reads it as the
+/// reader who read along.
+#[test]
+fn husks_keep_efforts() {
+    let mut log = Log::new();
+    let c = chat(1);
+    let effort = Some(Effort::from("high"));
+    let new_chat = Request::NewChat {
+        chat: c,
+        text: "Hi".to_owned(),
+        attachments: vec![],
+        model: None,
+        effort: effort.clone(),
+        tz: None,
+        opening: None,
+    };
+    let (opened, opener, result) =
+        log.write(device(), request_to(home(), None, new_chat));
+    result.unwrap();
+    let set_effort = Request::SetEffort {
+        effort: effort.clone(),
+    };
+    let (set, asked, result) =
+        log.write(device(), request_to(home(), Some(c), set_effort));
+    result.unwrap();
+    let with_effort = Body::Chat {
+        chat: c,
+        home: home(),
+        title: "Trip".to_owned(),
+        model: None,
+        effort: effort.clone(),
+        level: None,
+        re: None,
+    };
+    let (titled, _, result) = log.write(home(), with_effort);
+    result.unwrap();
+    log.ok(home(), ack(asked));
+    log.ok(home(), ack(opener));
+    log.ok(device(), Body::Delete { chat: c });
+    let owed = log.model.owed();
+    assert!(!owed.seqs().contains(&set));
+
+    let (mut records, _) = husked(&log, &owed);
+    for seq in [opened, titled] {
+        let husk = records[seq as usize - 1].as_ref().unwrap();
+        let Body::Purged { v, was, .. } = &husk.record.body else {
+            panic!("Not a husk");
+        };
+        assert_eq!(*v, HUSK_VERSION);
+        let (Body::Chat { effort: kept, .. }
+        | Body::Request {
+            request: Request::NewChat { effort: kept, .. },
+            ..
+        }) = &**was
+        else {
+            panic!("Neither a chat nor a new chat");
+        };
+        assert_eq!(*kept, effort);
+    }
+    log.ok(device(), owed.purge());
+    records.push(log.records.last().unwrap().clone());
+    let read = read(&records);
+    assert_eq!(format!("{read:?}"), format!("{:?}", log.model));
+    assert_eq!(read.dropped().count, 0);
+}
+
 /// A husk that doesn't hold, by H1 to H4, is dropped as a record with a
 /// bad signature is: it counts for nobody, and its entry hashes as its
 /// bytes do. One that holds hashes as what it replaced.
@@ -623,7 +691,7 @@ fn a_husk_of_a_known_list_is_wholly_known() {
         SignedRecord::parse(sig, json).unwrap()
     };
     for (why, body, at_path, field, value) in cases {
-        for v in [1, 2, 3, 4, HUSK_VERSION] {
+        for v in [1, 2, 3, 4, 5, HUSK_VERSION] {
             let mut json = husk_of(&log, body.clone());
             json["body"]["v"] = json!(v);
             json.pointer_mut(at_path).unwrap()[field] = value.clone();
@@ -680,6 +748,7 @@ fn a_replay_is_erased_with_its_chat() {
         text: "Hi".to_owned(),
         attachments: vec![file.clone()],
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };
@@ -772,6 +841,7 @@ fn what_a_log_owes() {
             text: "Hi".to_owned(),
             attachments,
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };

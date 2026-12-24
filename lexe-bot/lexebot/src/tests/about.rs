@@ -46,6 +46,7 @@ fn settings(on: bool) -> Body {
     Body::Settings(Settings {
         model: None,
         model_fixed: false,
+        effort: None,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: false,
@@ -75,6 +76,7 @@ fn sent(text: &str, tz: Option<&str>, new: Option<ChatId>) -> Request {
             text,
             attachments,
             model: None,
+            effort: None,
             tz,
             opening: None,
         },

@@ -620,6 +620,7 @@ pub fn real_provider() -> Option<(String, api::Provider)> {
         default_model: model,
         sees_images: Vec::new(),
         levels: BTreeMap::new(),
+        efforts: BTreeMap::new(),
     };
     Some((url, provider))
 }

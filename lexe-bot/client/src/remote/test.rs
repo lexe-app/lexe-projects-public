@@ -619,6 +619,7 @@ impl FakeLexebot {
             has_trash: false,
             sets_secret_uses: false,
             stops_through: true,
+            sets_effort: false,
             no_computer: false,
             enclaves: None,
         }]
@@ -3728,6 +3729,7 @@ impl Writer {
             text: text.clone(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -3745,6 +3747,7 @@ impl Writer {
             home,
             title,
             model: None,
+            effort: None,
             level: None,
             re: None,
         };
@@ -3856,6 +3859,7 @@ impl Writer {
                         home,
                         title,
                         model: None,
+                        effort: None,
                         level: None,
                         re: None,
                     };
@@ -8181,6 +8185,7 @@ async fn an_answered_chat(
         text: "Hi".to_owned(),
         attachments: Vec::new(),
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };
@@ -12847,6 +12852,7 @@ async fn reads_on_from_what_the_model_read() {
         text: "Hi".to_owned(),
         attachments: Vec::new(),
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };
@@ -14623,6 +14629,7 @@ async fn formats_a_disk_no_device_saw_open() {
         home,
         title: "Written".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     };
@@ -16635,6 +16642,7 @@ async fn a_chat(
         home,
         title: "Typed in".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     };

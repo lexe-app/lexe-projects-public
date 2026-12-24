@@ -253,6 +253,7 @@ async fn write_model_title(
                 home: found.home,
                 title: title.clone(),
                 model: found.model.clone(),
+                effort: None,
                 level: home.log.level(found),
                 re: None,
             };

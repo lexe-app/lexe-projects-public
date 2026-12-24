@@ -414,6 +414,7 @@ async fn a_computers_fork_takes_the_level_its_sources_home_signed() {
         home: other,
         title: "Theirs".to_owned(),
         model: Some(ModelId::from("glm-5.3")),
+        effort: None,
         level: Some(Tee),
         re: None,
     };

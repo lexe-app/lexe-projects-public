@@ -2845,6 +2845,7 @@ impl Ctx {
                 text,
                 attachments: Vec::new(),
                 model: None,
+                effort: None,
                 tz: None,
                 opening: None,
             };
@@ -4411,6 +4412,7 @@ impl Ctx {
                         home,
                         title: title.unwrap_or_else(|| "New chat".to_owned()),
                         model: None,
+                        effort: None,
                         level: level.max(Some(self.level(home))),
                         re: Some(re),
                     },
@@ -4439,6 +4441,7 @@ impl Ctx {
                         home,
                         title,
                         model,
+                        effort: None,
                         level,
                         re: Some(re),
                     },
@@ -4457,6 +4460,7 @@ impl Ctx {
                         home,
                         title,
                         model: Some(model),
+                        effort: None,
                         level,
                         re: Some(re),
                     },
@@ -4476,7 +4480,8 @@ impl Ctx {
                 self.set_bot(home, re, chat(), name, ghost, pin),
             Request::RemoveConnector { connector } =>
                 self.remove_connector(home, re, connector),
-            Request::Unknown => (),
+            // TODO(ai): Remove `SetEffort` once the home sets efforts.
+            Request::SetEffort { .. } | Request::Unknown => (),
         }
     }
 
@@ -4494,6 +4499,7 @@ impl Ctx {
                     text: found.prompt,
                     attachments: Vec::new(),
                     model: None,
+                    effort: None,
                     tz: None,
                     opening: None,
                 };
@@ -4543,6 +4549,7 @@ impl Ctx {
                     home,
                     title,
                     model: found.model.clone(),
+                    effort: None,
                     level: found.level,
                     re: None,
                 });
@@ -4596,6 +4603,7 @@ impl Ctx {
                         home,
                         title: helpers::title(&text),
                         model,
+                        effort: None,
                         level: Some(self.level(home)),
                         re: None,
                     },
@@ -6469,6 +6477,7 @@ impl World {
             Body::Settings(Settings {
                 model: None,
                 model_fixed: false,
+                effort: None,
                 mode: Mode::default().into(),
                 send: Default::default(),
                 unattended: true,
@@ -7554,6 +7563,7 @@ impl World {
         let settings = Settings {
             model: None,
             model_fixed: false,
+            effort: None,
             mode: mode.into(),
             send: send.into(),
             unattended: true,
@@ -8518,6 +8528,7 @@ impl FakeHome {
             has_trash: self.on_computer(),
             sets_secret_uses: self.kind == HomeKind::Cloud,
             stops_through: true,
+            sets_effort: false,
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.
@@ -8616,6 +8627,7 @@ impl<'a> Seeder<'a> {
             text: text.to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -8632,6 +8644,7 @@ impl<'a> Seeder<'a> {
             text: text.clone(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -8660,6 +8673,7 @@ impl<'a> Seeder<'a> {
                 home: self.home,
                 title: title.to_owned(),
                 model: None,
+                effort: None,
                 level: Some(level),
                 re: None,
             },
@@ -10438,6 +10452,7 @@ I'll email this to the team.";
                 list_price: list.map(price),
                 price: list.map(|list| price(list.map(|micro| micro * 3 / 2))),
                 sees_images: id == MODEL,
+                efforts: Vec::new(),
                 free: id == MODEL,
                 level: PrivacyLevel::Tee,
             }

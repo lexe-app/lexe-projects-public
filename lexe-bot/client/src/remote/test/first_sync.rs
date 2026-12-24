@@ -90,6 +90,7 @@ impl Filled {
                 home,
                 title: format!("Chat {i}"),
                 model: None,
+                effort: None,
                 level: None,
                 re: None,
             },

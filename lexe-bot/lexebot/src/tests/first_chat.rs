@@ -26,6 +26,7 @@ fn first_chat(world: &mut World, chat: ChatId, text: &str) -> RecordRef {
         text: text.to_owned(),
         attachments: Vec::new(),
         model: None,
+        effort: None,
         tz: None,
         opening: Some(OPENING.to_owned()),
     };

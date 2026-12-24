@@ -416,6 +416,12 @@ pub enum ToClient {
         // a stop as one of the turn open.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stops_through: bool,
+        /// The home takes `set_effort` and a new chat's `effort`. Absent when
+        /// false.
+        // compat: Absent from a home older than efforts, which refuses the
+        // one and ignores the other.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sets_effort: bool,
         /// The home started without its computer, as on a plan with none:
         /// `computer` stays `absent`, and it takes no file, Trash or desktop
         /// message. Absent when false.
@@ -2453,6 +2459,7 @@ mod test {
             has_trash: true,
             sets_secret_uses: true,
             stops_through: true,
+            sets_effort: true,
             no_computer: false,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
@@ -3203,6 +3210,7 @@ mod test {
                     has_trash: false,
                     sets_secret_uses: false,
                     stops_through: false,
+                    sets_effort: false,
                     no_computer: false,
                     enclaves: None,
                 }),
@@ -3274,6 +3282,7 @@ mod test {
             has_trash: false,
             sets_secret_uses: false,
             stops_through: false,
+            sets_effort: false,
             no_computer: false,
             enclaves: None,
         };
@@ -3978,6 +3987,7 @@ mod test {
                     "has_trash": true,
                     "sets_secret_uses": true,
                     "stops_through": true,
+                    "sets_effort": true,
                     "enclaves": {
                         "models": { "state": "checking" },
                         "search": { "state": "failed" },
@@ -3998,6 +4008,7 @@ mod test {
                     has_trash: false,
                     sets_secret_uses: false,
                     stops_through: false,
+                    sets_effort: false,
                     no_computer: false,
                     enclaves: None,
                 },
@@ -4026,6 +4037,7 @@ mod test {
                     has_trash: false,
                     sets_secret_uses: false,
                     stops_through: false,
+                    sets_effort: false,
                     no_computer: false,
                     enclaves: None,
                 },

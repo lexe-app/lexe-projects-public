@@ -349,6 +349,7 @@ impl FakeBackend {
             default_model: ModelId::from("glm-5.3"),
             sees_images: Vec::new(),
             levels: BTreeMap::new(),
+            efforts: BTreeMap::new(),
         };
         let state = Arc::new(Fake {
             inner: Mutex::new(Inner::default()),

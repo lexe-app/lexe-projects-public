@@ -1,0 +1,64 @@
+{
+  "epoch": 0,
+  "seq": 14,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "d2b691bbf8bcb1e96c14384901e515fa4d76d812528d793bbedecf72f731f572",
+      "retired": false
+    }
+  ],
+  "settings": {
+    "model": "glm-5.3",
+    "effort": "high",
+    "mode": "ask",
+    "unattended": false,
+    "wallet_budget": null
+  },
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Garden",
+      "model": "glm-5.3",
+      "level": "tee",
+      "head": null,
+      "nodes": []
+    },
+    {
+      "chat": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Cat",
+      "model": "glm-5.3",
+      "effort": "high",
+      "level": "tee",
+      "head": null,
+      "nodes": []
+    }
+  ],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 8
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 6
+    }
+  ],
+  "skips": [],
+  "rejected": [],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

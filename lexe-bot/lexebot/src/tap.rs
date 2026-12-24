@@ -807,6 +807,7 @@ mod test {
             default_model: ModelId::from("glm-5-3"),
             sees_images: Vec::new(),
             levels: BTreeMap::new(),
+            efforts: BTreeMap::new(),
         }
     }
 
@@ -1260,6 +1261,7 @@ mod test {
             default_model: ModelId::from("glm-5-3"),
             sees_images: Vec::new(),
             levels: BTreeMap::new(),
+            efforts: BTreeMap::new(),
         };
         let secret = AgentSecret::new(Secret::new([1; 32]));
         let cache = secret.derive_cache_secret();
@@ -1340,6 +1342,7 @@ mod test {
             default_model: ModelId::from("glm-5-3"),
             sees_images: Vec::new(),
             levels: BTreeMap::new(),
+            efforts: BTreeMap::new(),
         };
         let namespace = |agent: [u8; 32]| {
             let cache =

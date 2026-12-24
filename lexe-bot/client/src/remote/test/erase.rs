@@ -210,6 +210,7 @@ fn new_chat(home: HomeId) -> Body {
         text: "Hi".to_owned(),
         attachments: Vec::new(),
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };
@@ -229,6 +230,7 @@ pub(super) fn long_chat(chat: ChatId, home: HomeId, nodes: usize) -> Vec<Body> {
         home,
         title: "Long".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     };
@@ -686,6 +688,7 @@ async fn a_fork_keeps_the_history_it_shows() {
             home,
             title,
             model: None,
+            effort: None,
             level: None,
             re: None,
         };
@@ -802,6 +805,7 @@ async fn a_record_that_cant_be_husked_is_set_aside() {
             home,
             title: title.to_owned(),
             model: None,
+            effort: None,
             level: None,
             re: None,
         };
@@ -811,6 +815,7 @@ async fn a_record_that_cant_be_husked_is_set_aside() {
             text: "Hi".to_owned(),
             attachments: vec![file.clone()],
             model: Some(ModelId("m".repeat(PurgeRequest::MAX_HUSK_LEN))),
+            effort: None,
             tz: None,
             opening: None,
         };

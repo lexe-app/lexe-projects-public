@@ -496,6 +496,7 @@ async fn the_local_socket() {
         text: "hi".to_owned(),
         attachments: Vec::new(),
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };
@@ -576,6 +577,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
             text: "hi".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         },
@@ -627,6 +629,7 @@ async fn the_cli_sends_to_a_chat_being_made() {
         text: "one".to_owned(),
         attachments: Vec::new(),
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };

@@ -409,6 +409,7 @@ impl World {
                 text: text.to_owned(),
                 attachments: Vec::new(),
                 model: None,
+                effort: None,
                 tz: None,
                 opening: None,
             },

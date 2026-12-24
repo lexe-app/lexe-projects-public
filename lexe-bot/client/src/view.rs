@@ -4150,6 +4150,7 @@ mod test {
             }),
             price: None,
             sees_images: false,
+            efforts: Vec::new(),
             free: false,
             level: PrivacyLevel::Tee,
         }

@@ -774,6 +774,7 @@ pub(crate) fn describe(body: &Body) -> String {
             Request::Fork { .. } => "the new chat",
             Request::Rename { .. } => "the new title",
             Request::SetModel { .. } => "the chat's model",
+            Request::SetEffort { .. } => "the chat's effort",
             Request::Approve { .. } => "the approval",
             Request::Routine(_) => "the routine",
             Request::RunRoutine { .. } => "the routine's run",
@@ -1481,6 +1482,7 @@ impl AccountState {
                 has_trash,
                 sets_secret_uses,
                 stops_through: _,
+                sets_effort: _,
                 no_computer: _,
                 enclaves,
             } => {
@@ -3036,6 +3038,7 @@ impl AccountState {
             return Settings {
                 model,
                 model_fixed,
+                effort: None,
                 mode: mode.into(),
                 send: send.into(),
                 unattended: true,
@@ -5164,6 +5167,7 @@ mod helpers {
             Request::Fork { .. } => "Couldn't start the new chat",
             Request::Rename { .. } => "Couldn't rename the chat",
             Request::SetModel { .. } => "Couldn't change the chat's model",
+            Request::SetEffort { .. } => "Couldn't change the chat's effort",
             Request::Approve { .. } => "Couldn't send your answer",
             Request::Routine(routine) if routine.deleted =>
                 "Couldn't delete the routine",
@@ -6048,6 +6052,7 @@ mod test {
                 home: home(),
                 title: "Hi".to_owned(),
                 model: Some(ModelId::from(model)),
+                effort: None,
                 level: None,
                 re: None,
             };
@@ -6113,6 +6118,7 @@ mod test {
             list_price: None,
             price: None,
             sees_images: false,
+            efforts: Vec::new(),
             free,
             level: PrivacyLevel::Tee,
         };
@@ -6129,6 +6135,7 @@ mod test {
             home: home(),
             title: "Hi".to_owned(),
             model: kimi(),
+            effort: None,
             level: None,
             re: None,
         };
@@ -6138,6 +6145,7 @@ mod test {
             text: "Hey".to_owned(),
             attachments: Vec::new(),
             model: kimi(),
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -6219,6 +6227,7 @@ mod test {
                 home: home(),
                 title: "Hi".to_owned(),
                 model: None,
+                effort: None,
                 level,
                 re: None,
             };
@@ -6238,6 +6247,7 @@ mod test {
             has_trash: false,
             sets_secret_uses: false,
             stops_through: true,
+            sets_effort: false,
             no_computer: false,
             enclaves: models.map(|models| Enclaves {
                 models,
@@ -6314,6 +6324,7 @@ mod test {
                 home: home(),
                 title: "Hi".to_owned(),
                 model: Some(ModelId::from(model)),
+                effort: None,
                 level,
                 re: None,
             };
@@ -6371,6 +6382,7 @@ mod test {
             home: home(),
             title: "Later".to_owned(),
             model: None,
+            effort: None,
             level: None,
             re: None,
         };
@@ -6402,6 +6414,7 @@ mod test {
                 home: home(),
                 title: title.to_owned(),
                 model: None,
+                effort: None,
                 level: None,
                 re: None,
             };
@@ -6439,6 +6452,7 @@ mod test {
                 home: home(),
                 title: "Plants".to_owned(),
                 model: None,
+                effort: None,
                 level: None,
                 re: None,
             };
@@ -6544,6 +6558,7 @@ mod test {
             home: home(),
             title: "Shopper".to_owned(),
             model: None,
+            effort: None,
             level: None,
             re: None,
         };

@@ -199,7 +199,7 @@ use serde_with::{DisplayFromStr, serde_as};
 use crate::{
     attach::{AttachFlow, AttachMessage},
     enclave::PrivacyLevel,
-    ids::{AccountNumber, BlobHash, HomeId, ModelId},
+    ids::{AccountNumber, BlobHash, Effort, HomeId, ModelId},
     keys::{
         AuthSecret, BotSeed, KdfParams, RecoveryCode, RecoveryId, SealedSeed,
     },
@@ -2246,6 +2246,12 @@ pub struct Provider {
     // ran in an enclave.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub levels: BTreeMap<ModelId, PrivacyLevel>,
+    /// The reasoning efforts of each of `models` that takes any, as
+    /// [`ModelInfo::efforts`] has them.
+    // compat: Servers before efforts send none, and a home then asks for
+    // none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<ModelId, Vec<Effort>>,
 }
 
 /// `GET /v1/models`: the models a user may choose, from the provider that
@@ -2277,6 +2283,11 @@ pub struct ModelInfo {
     // compat: Servers before images send none.
     #[serde(default)]
     pub sees_images: bool,
+    /// The reasoning efforts it takes, as its provider lists them; empty for
+    /// one that takes none.
+    // compat: Servers before efforts send none.
+    #[serde(default)]
+    pub efforts: Vec<Effort>,
     /// Whether a home on the free tier is given it: the provider's
     /// cheapest. A free account's chats run on it alone.
     // compat: Servers before the free tier send none.
@@ -4318,6 +4329,7 @@ impl fmt::Debug for Provider {
             .field("default_model", &self.default_model)
             .field("sees_images", &self.sees_images)
             .field("levels", &self.levels)
+            .field("efforts", &self.efforts)
             .finish_non_exhaustive()
     }
 }
@@ -5105,6 +5117,7 @@ mod test {
             }),
             price: None,
             sees_images: false,
+            efforts: Vec::new(),
             free: false,
             level: PrivacyLevel::Tee,
         };
@@ -5194,6 +5207,7 @@ mod test {
                 cached_input_micro: Some(675_000),
             }),
             sees_images: false,
+            efforts: Vec::new(),
             free: false,
             level: PrivacyLevel::Tee,
         };
@@ -5245,6 +5259,7 @@ mod test {
             list_price: None,
             price: None,
             sees_images: true,
+            efforts: Vec::new(),
             free: false,
             level: PrivacyLevel::Tee,
         };
@@ -5264,6 +5279,7 @@ mod test {
             default_model: kimi.clone(),
             sees_images: vec![kimi.clone()],
             levels: BTreeMap::new(),
+            efforts: BTreeMap::new(),
         };
         let json = serde_json::to_value(&provider).unwrap();
         assert_eq!(json["sees_images"], json!(["kimi-k3-1-pro"]));
@@ -5303,6 +5319,7 @@ mod test {
             list_price: None,
             price: None,
             sees_images: true,
+            efforts: Vec::new(),
             free: false,
             level: PrivacyLevel::Zdr,
         };
@@ -5321,6 +5338,7 @@ mod test {
             default_model: glm.clone(),
             sees_images: vec![kimi.clone()],
             levels: BTreeMap::from([(kimi.clone(), PrivacyLevel::Zdr)]),
+            efforts: BTreeMap::new(),
         };
         let json = serde_json::to_value(&provider).unwrap();
         assert_eq!(json["levels"], json!({ "kimi-k3": "zdr" }));
@@ -5339,6 +5357,77 @@ mod test {
         assert_eq!(older.level(&glm), PrivacyLevel::Tee);
         let none = serde_json::to_value(&older).unwrap();
         assert!(none.get("levels").is_none());
+    }
+
+    /// Software from before efforts reads a model's efforts and a home's
+    /// provider, and software now reads that from a server before as none: a
+    /// client's models, and a home's provider.
+    #[test]
+    fn efforts_meet_older_software() {
+        /// [`ModelInfo`] as clients before efforts read it.
+        #[derive(Deserialize)]
+        struct ModelBefore {
+            id: ModelId,
+            level: PrivacyLevel,
+        }
+        /// [`Provider`] as homes before efforts read it.
+        #[derive(Deserialize)]
+        struct ProviderBefore {
+            models: Vec<ModelId>,
+            levels: BTreeMap<ModelId, PrivacyLevel>,
+        }
+
+        // Each list keeps the provider's order, not the alphabet's.
+        let efforts = ["low", "high", "max"].map(Effort::from).to_vec();
+        let model = ModelInfo {
+            id: ModelId::from("glm-5-3"),
+            name: "GLM 5.3".to_owned(),
+            list_price: None,
+            price: None,
+            sees_images: false,
+            efforts: efforts.clone(),
+            free: false,
+            level: PrivacyLevel::Tee,
+        };
+        let json = serde_json::to_value(&model).unwrap();
+        assert_eq!(json["efforts"], json!(["low", "high", "max"]));
+        let read = serde_json::from_value::<ModelInfo>(json.clone()).unwrap();
+        assert_eq!(read, model);
+        let before = serde_json::from_value::<ModelBefore>(json).unwrap();
+        assert_eq!((before.id, before.level), (model.id, model.level));
+        let older = json!({ "id": "glm-5-3", "name": "GLM 5.3" });
+        let older = serde_json::from_value::<ModelInfo>(older).unwrap();
+        assert!(older.efforts.is_empty());
+
+        let (glm, llama) =
+            (ModelId::from("glm-5-3"), ModelId::from("llama3-3-70b"));
+        let provider = Provider {
+            key: "sk-secret".to_owned(),
+            models: vec![glm.clone(), llama],
+            default_model: glm.clone(),
+            sees_images: Vec::new(),
+            levels: BTreeMap::from([(glm.clone(), PrivacyLevel::Tee)]),
+            efforts: BTreeMap::from([(glm, efforts)]),
+        };
+        let json = serde_json::to_value(&provider).unwrap();
+        assert_eq!(
+            json["efforts"],
+            json!({ "glm-5-3": ["low", "high", "max"] })
+        );
+        let read = serde_json::from_value::<Provider>(json.clone()).unwrap();
+        assert!(read == provider);
+        let before = serde_json::from_value::<ProviderBefore>(json).unwrap();
+        assert_eq!(before.models, provider.models);
+        assert_eq!(before.levels, provider.levels);
+        let older = json!({
+            "key": "sk-secret",
+            "models": ["glm-5-3"],
+            "default_model": "glm-5-3",
+        });
+        let older = serde_json::from_value::<Provider>(older).unwrap();
+        assert!(older.efforts.is_empty());
+        let none = serde_json::to_value(&older).unwrap();
+        assert!(none.get("efforts").is_none());
     }
 
     /// A client from before wallets read alone reads one's standing as
@@ -5861,6 +5950,7 @@ mod test {
             default_model: ModelId::from("glm-5.3"),
             sees_images: Vec::new(),
             levels: BTreeMap::new(),
+            efforts: BTreeMap::new(),
         };
         assert!(!format!("{provider:?}").contains("sk-secret"));
         // A machine home's config, without `connect_url` or a version, is as
@@ -5980,6 +6070,7 @@ mod test {
                         cached_input_micro: None,
                     }),
                     sees_images: false,
+                    efforts: ["low", "high"].map(Effort::from).to_vec(),
                     free: false,
                     level: PrivacyLevel::Tee,
                 }],
@@ -6000,6 +6091,7 @@ mod test {
                         "cached_input_micro": null,
                     },
                     "sees_images": false,
+                    "efforts": ["low", "high"],
                     "free": false,
                     "level": "tee",
                 }],

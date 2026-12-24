@@ -1536,6 +1536,7 @@ mod bench {
                         home,
                         title: "A chat".to_owned(),
                         model: None,
+                        effort: None,
                         level: None,
                         re: None,
                     }

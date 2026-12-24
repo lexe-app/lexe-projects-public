@@ -119,6 +119,7 @@ pub fn make(
             home,
             title,
             model: found.and_then(|found| found.model.clone()),
+            effort: None,
             level: found.and_then(|found| log.level(found)),
             re: None,
         });
@@ -236,6 +237,7 @@ pub fn set(
                 home: chat.home,
                 title,
                 model: chat.model.clone(),
+                effort: None,
                 level: log.level(chat),
                 re: None,
             });

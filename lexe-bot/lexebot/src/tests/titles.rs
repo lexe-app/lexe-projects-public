@@ -99,6 +99,7 @@ async fn a_first_turn_cut_short_gets_no_title() {
             text: long.clone(),
             attachments: vec![file],
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         },
@@ -554,6 +555,7 @@ fn provider(default: &ModelId, models: Vec<ModelId>) -> Provider {
         default_model: default.clone(),
         sees_images: Vec::new(),
         levels: BTreeMap::new(),
+        efforts: BTreeMap::new(),
     }
 }
 
@@ -569,6 +571,7 @@ fn new_chat_on(
         text: text.to_owned(),
         attachments: Vec::new(),
         model,
+        effort: None,
         tz: None,
         opening: None,
     };

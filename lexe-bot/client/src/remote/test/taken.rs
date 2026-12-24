@@ -90,6 +90,7 @@ impl NewChat {
             has_trash: false,
             sets_secret_uses: false,
             stops_through: false,
+            sets_effort: false,
             no_computer: false,
             enclaves: None,
         };
@@ -126,6 +127,7 @@ impl NewChat {
             has_trash: false,
             sets_secret_uses: false,
             stops_through: false,
+            sets_effort: false,
             no_computer: false,
             enclaves: None,
         };
@@ -143,6 +145,7 @@ impl NewChat {
             home: self.home,
             title: TITLE.to_owned(),
             model: None,
+            effort: None,
             level: None,
             re: None,
         };

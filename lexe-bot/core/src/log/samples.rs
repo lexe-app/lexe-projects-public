@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::{
     enclave::PrivacyLevel,
-    ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
+    ids::{ChatId, Effort, HomeId, ModelId, NodeId, RoutineId, WriterId},
     keys::BotSeed,
     log::{
         Body, RecordRef, RoutineRun,
@@ -145,6 +145,10 @@ struct ChatSummary {
     home: HomeId,
     title: String,
     model: Option<ModelId>,
+    /// Absent while its latest record names none, as in the samples from
+    /// before efforts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<Effort>,
     /// Absent while none of its records names one, as in the samples from
     /// before levels.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -665,6 +669,7 @@ mod helpers {
             home: chat.home,
             title: chat.title.clone(),
             model: chat.model.clone(),
+            effort: chat.effort.clone(),
             level: chat.level,
             head: chat.head,
             nodes,
@@ -875,7 +880,7 @@ mod test {
             "purged",
             "purge",
         ];
-        pub(super) const REQUESTS: [&str; 14] = [
+        pub(super) const REQUESTS: [&str; 15] = [
             "new_chat",
             "send",
             "set_head",
@@ -889,6 +894,7 @@ mod test {
             "run_routine",
             "disconnect",
             "set_bot",
+            "set_effort",
             "remove_connector",
         ];
         pub(super) const PAYLOADS: [&str; 7] = [
@@ -945,6 +951,7 @@ mod test {
                 Request::RunRoutine { .. } => "run_routine",
                 Request::Disconnect { .. } => "disconnect",
                 Request::SetBot { .. } => "set_bot",
+                Request::SetEffort { .. } => "set_effort",
                 Request::RemoveConnector { .. } => "remove_connector",
                 Request::Unknown => "unknown",
             }

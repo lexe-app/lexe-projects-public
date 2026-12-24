@@ -48,6 +48,7 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
         has_trash: false,
         sets_secret_uses: false,
         stops_through: false,
+        sets_effort: false,
         no_computer: false,
         enclaves: None,
     };

@@ -509,6 +509,7 @@ fn new_chat_with(chat: ChatId, attachments: Vec<BlobRef>) -> Request {
         text: "Read this".to_owned(),
         attachments,
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     }

@@ -1707,6 +1707,7 @@ pub(crate) mod test {
             text: "Hi".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -1718,6 +1719,7 @@ pub(crate) mod test {
                 home: home(),
                 title: "Hi".to_owned(),
                 model: None,
+                effort: None,
                 level: None,
                 re: None,
             },
@@ -1781,6 +1783,7 @@ pub(crate) mod test {
                 text: "Water the plants".to_owned(),
                 attachments: Vec::new(),
                 model: None,
+                effort: None,
                 tz: None,
                 opening: None,
             };
@@ -1799,6 +1802,7 @@ pub(crate) mod test {
                     home: home(),
                     title: "Plants".to_owned(),
                     model: None,
+                    effort: None,
                     level: None,
                     re: None,
                 },
@@ -3136,6 +3140,7 @@ pub(crate) mod test {
             text: "Hi there".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -3151,6 +3156,7 @@ pub(crate) mod test {
             home: home(),
             title: title.to_owned(),
             model: None,
+            effort: None,
             level: None,
             re: None,
         };
@@ -3212,6 +3218,7 @@ pub(crate) mod test {
             home: home(),
             title: "Greetings".to_owned(),
             model: None,
+            effort: None,
             level: None,
             re: None,
         };
@@ -3235,6 +3242,7 @@ pub(crate) mod test {
             text: "New".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -3373,6 +3381,7 @@ pub(crate) mod test {
             text: "Later".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };
@@ -4595,6 +4604,7 @@ pub(crate) mod test {
                 text: "No home".to_owned(),
                 attachments: Vec::new(),
                 model: None,
+                effort: None,
                 tz: None,
                 opening: None,
             },
@@ -4923,6 +4933,7 @@ pub(crate) mod test {
             home: home(),
             title: "Fork".to_owned(),
             model: None,
+            effort: None,
             level: None,
             re: None,
         };
@@ -5039,6 +5050,7 @@ pub(crate) mod test {
             has_trash: false,
             sets_secret_uses: false,
             stops_through: false,
+            sets_effort: false,
             no_computer: false,
             enclaves: None,
         };
@@ -5666,6 +5678,7 @@ pub(crate) mod test {
             home: home(),
             title: format!("Chat {n}"),
             model: None,
+            effort: None,
             level: None,
             re: None,
         };

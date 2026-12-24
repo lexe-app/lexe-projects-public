@@ -669,6 +669,7 @@ mod test {
                 home: home(),
                 title: title.to_owned(),
                 model: None,
+                effort: None,
                 level: None,
                 re: None,
             };
@@ -804,6 +805,7 @@ mod test {
             text: "Plan a trip".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         };

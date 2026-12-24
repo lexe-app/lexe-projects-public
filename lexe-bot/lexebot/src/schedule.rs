@@ -1098,6 +1098,7 @@ mod helpers {
                 text,
                 attachments,
                 model: None,
+                effort: None,
                 tz,
                 opening: None,
             },

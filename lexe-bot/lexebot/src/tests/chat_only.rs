@@ -124,6 +124,7 @@ async fn the_device_that_saw_more_halts_the_home() {
             text: "hi".to_owned(),
             attachments: Vec::new(),
             model: None,
+            effort: None,
             tz: None,
             opening: None,
         },

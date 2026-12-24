@@ -1776,6 +1776,7 @@ impl Account {
                     text,
                     attachments,
                     model: model.map(ModelId),
+                    effort: None,
                     tz: tz.map(str::to_owned),
                     opening,
                 };
@@ -2459,6 +2460,7 @@ impl Account {
             | Request::Fork { .. }
             | Request::Rename { .. }
             | Request::SetModel { .. }
+            | Request::SetEffort { .. }
             | Request::SetBot { .. }
             | Request::Approve { .. }
             | Request::RunRoutine { .. } =>
@@ -3126,6 +3128,7 @@ mod test {
                 text: "Other".to_owned(),
                 attachments: Vec::new(),
                 model: None,
+                effort: None,
                 tz: None,
                 opening: None,
             };
@@ -3135,6 +3138,7 @@ mod test {
                 home: home(),
                 title: "Other".to_owned(),
                 model: None,
+                effort: None,
                 level: None,
                 re: None,
             };

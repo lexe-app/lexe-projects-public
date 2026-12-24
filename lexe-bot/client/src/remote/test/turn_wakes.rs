@@ -115,6 +115,7 @@ fn end_stopped(
         home,
         title: "Hi".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     };
@@ -475,6 +476,7 @@ async fn a_held_stop_of_a_refused_request_is_let_go() {
         text: "Hers".to_owned(),
         attachments: Vec::new(),
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };

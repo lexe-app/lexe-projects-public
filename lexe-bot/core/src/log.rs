@@ -5,11 +5,11 @@
 //!
 //! Devices write *requests* (send this, rewind to there, fork here), the
 //! account's homes and settings, and how far their users saw each chat. A
-//! chat's home alone writes the chat: its nodes, its head, its title and
-//! model, whether it is a bot, and what its model calls used that no node
-//! keeps. A home takes the requests addressed to it in the log's order and
-//! answers each exactly once, with a record whose `re` names the request. A
-//! request with no answer after it is pending, and is how a home that just
+//! chat's home alone writes the chat: its nodes, its head, its title, model
+//! and effort, whether it is a bot, and what its model calls used that no
+//! node keeps. A home takes the requests addressed to it in the log's order
+//! and answers each exactly once, with a record whose `re` names the request.
+//! A request with no answer after it is pending, and is how a home that just
 //! woke finds its work:
 //!
 //! - A turn's requests (`new_chat`, `send`, `edit`, `regenerate`) are answered
@@ -65,8 +65,8 @@ use crate::{
     enclave::PrivacyLevel,
     ghost::Ghost,
     ids::{
-        BlobHash, ChatId, ConnectionId, ConnectorId, HomeId, ModelId, NodeId,
-        RoutineId, WriterId,
+        BlobHash, ChatId, ConnectionId, ConnectorId, Effort, HomeId, ModelId,
+        NodeId, RoutineId, WriterId,
     },
     text,
 };
@@ -201,8 +201,8 @@ pub enum Body {
     /// never erased: a husk of it, a kind that older readers don't know,
     /// would be dropped by them ([`erase`]).
     Read { chat: ChatId, seen: u64 },
-    /// From the chat's home: creates the chat or changes its title or
-    /// model. The latest wins, but a chat's home never changes, and its
+    /// From the chat's home: creates the chat or changes its title, model
+    /// or effort. The latest wins, but a chat's home never changes, and its
     /// level is the least private that any of its records names.
     Chat {
         chat: ChatId,
@@ -212,6 +212,11 @@ pub enum Body {
         /// turn and only `set_model` changes. Until then `None`, and the chat
         /// follows the account's default.
         model: Option<ModelId>,
+        /// The effort the chat's turns ask the model for; `None` for the
+        /// model's own default. Each record replaces it.
+        // compat: Chats recorded before efforts have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
         /// Who can read the chat. Its home records the level by where the
         /// chat's first turn goes: in the chat's first record, or, for a
         /// chat made without a turn, in the record its first turn writes.
@@ -431,6 +436,13 @@ pub struct Settings {
     // serializes as before it existed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_fixed: bool,
+    /// The effort a chat starts with unless its request names one; `None`
+    /// for the model's default. A client writes the effort last picked for a
+    /// new chat as it.
+    // compat: An older device's settings lack it, and are `None`, which
+    // serializes as before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
     pub mode: Lossless<Mode>,
     // compat: An older device's settings lack it, and are `ask`, which
     // serializes as before it existed.
@@ -736,6 +748,11 @@ pub enum Request {
         attachments: Vec<BlobRef>,
         /// `None` for the account's default.
         model: Option<ModelId>,
+        /// The effort the chat's turns ask the model for; `None` for the
+        /// account's setting.
+        // compat: Requests from before efforts lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
         /// The device's IANA time zone as the message was sent, if it
         /// knew it.
         // compat: Requests from before zones lack it.
@@ -827,6 +844,13 @@ pub enum Request {
         ghost: Option<Ghost>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pin: Option<bool>,
+    },
+    /// Sets the effort the chat's turns ask the model for, or with `None`
+    /// puts the chat back on the model's default. The home answers with an
+    /// `ack` only, after the `chat` record it writes. A kind added after v1,
+    /// which names its chat.
+    SetEffort {
+        effort: Option<Effort>,
     },
     /// Disconnects `connection`: its home revokes and forgets its token.
     Disconnect {
@@ -1325,6 +1349,7 @@ impl Request {
             | Self::Disconnect { .. } => Some(false),
             Self::RunRoutine { .. }
             | Self::SetBot { .. }
+            | Self::SetEffort { .. }
             | Self::RemoveConnector { .. }
             | Self::Unknown => None,
         }
@@ -1964,6 +1989,7 @@ mod test {
                 Body::Settings(Settings {
                     model: Some(ModelId::from("glm-5.3")),
                     model_fixed: true,
+                    effort: None,
                     mode: Mode::Ask.into(),
                     send: SendMode::Auto.into(),
                     unattended: true,
@@ -2109,6 +2135,7 @@ mod test {
                     home: home(),
                     title: "Cats".to_owned(),
                     model: None,
+                    effort: None,
                     level: None,
                     re: Some(re()),
                 },
@@ -2454,6 +2481,7 @@ mod test {
                         home: home(),
                         title: String::new(),
                         model: None,
+                        effort: None,
                         level: None,
                         re: None,
                     }),
@@ -2809,6 +2837,38 @@ mod test {
         let settings = serde_json::from_value::<Settings>(unfixed).unwrap();
         assert!(!settings.model_fixed);
         assert_eq!(serde_json::to_value(&settings).unwrap(), older);
+    }
+
+    /// Settings without an effort are written byte for byte as before
+    /// efforts, and those with one keep it through an older device's copy.
+    #[test]
+    fn an_older_device_keeps_the_settings_effort() {
+        /// [`Settings`] before efforts, in part.
+        #[derive(Serialize, Deserialize)]
+        struct Older {
+            model: Option<ModelId>,
+            #[serde(flatten)]
+            rest: Map<String, Value>,
+        }
+        let older = r#"{"model":"glm-5.3","model_fixed":true,"mode":"ask","send":"auto","unattended":true,"wallet_budget":null}"#;
+        let settings = serde_json::from_str::<Settings>(older).unwrap();
+        assert_eq!(settings.effort, None);
+        assert_eq!(serde_json::to_string(&settings).unwrap(), older);
+
+        let with_effort = Settings {
+            effort: Some(Effort::from("high")),
+            ..settings
+        };
+        let json = serde_json::to_value(&with_effort).unwrap();
+        assert_eq!(json["effort"], "high");
+        let mut copy = serde_json::from_value::<Older>(json).unwrap();
+        copy.model = None;
+        let copy = serde_json::to_value(&copy).unwrap();
+        let expected = Settings {
+            model: None,
+            ..with_effort
+        };
+        assert_eq!(serde_json::from_value::<Settings>(copy).unwrap(), expected);
     }
 
     /// A copy of a record that a later writer extended, with fields and
@@ -3185,6 +3245,7 @@ mod test {
             home: home(),
             title: "Cats".to_owned(),
             model: None,
+            effort: None,
             level: Some(PrivacyLevel::Tee),
             re: None,
         };
@@ -3210,6 +3271,59 @@ mod test {
         });
         let read = serde_json::from_value::<Body>(older).unwrap();
         assert!(matches!(read, Body::Chat { level: None, .. }));
+    }
+
+    /// A reader from before efforts reads a chat's record without its
+    /// effort, and a reader now reads one from before as naming none.
+    #[test]
+    fn an_older_reader_skips_an_effort() {
+        /// [`Body`] before efforts, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Chat {
+                chat: ChatId,
+                title: String,
+                model: Option<ModelId>,
+                level: Option<PrivacyLevel>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let with_effort = Body::Chat {
+            chat: chat(),
+            home: home(),
+            title: "Cats".to_owned(),
+            model: None,
+            effort: Some(Effort::from("high")),
+            level: Some(PrivacyLevel::Tee),
+            re: None,
+        };
+        let json = serde_json::to_value(with_effort).unwrap();
+        assert_eq!(json["effort"], json!("high"));
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(
+            read,
+            Older::Chat {
+                chat: chat(),
+                title: "Cats".to_owned(),
+                model: None,
+                level: Some(PrivacyLevel::Tee),
+            }
+        );
+
+        let older = json!({
+            "kind": "chat",
+            "chat": "02".repeat(16),
+            "home": "03".repeat(16),
+            "title": "Cats",
+            "model": null,
+            "level": "tee",
+            "re": null,
+        });
+        let read = serde_json::from_value::<Body>(older.clone()).unwrap();
+        assert!(matches!(read, Body::Chat { effort: None, .. }));
+        assert_eq!(serde_json::to_value(read).unwrap(), older);
     }
 
     /// A reader from before `bot_order` takes the record as a kind it
@@ -3514,6 +3628,7 @@ mod test {
             text: text.clone(),
             attachments: vec![blob()],
             model: None,
+            effort: None,
             tz,
             opening: None,
         };
@@ -3590,6 +3705,7 @@ mod test {
             text: "Hi".to_owned(),
             attachments: vec![blob()],
             model: None,
+            effort: None,
             tz: tz.clone(),
             opening: opening.map(str::to_owned),
         };
@@ -3612,6 +3728,52 @@ mod test {
 
         let json = serde_json::to_value(new_chat(None)).unwrap();
         assert!(json.get("opening").is_none());
+        assert_eq!(json, serde_json::to_value(&older).unwrap());
+    }
+
+    /// A new chat's effort, which its request gained, passes both ways
+    /// between readers from before it and after: a reader from before
+    /// ignores it, one after reads its absence as none, and a request
+    /// without one reads the same to both.
+    #[test]
+    fn efforts_pass_between_older_and_newer_readers() {
+        /// A new chat's request as it was before `effort`.
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            NewChat {
+                chat: ChatId,
+                text: String,
+                attachments: Vec<BlobRef>,
+                model: Option<ModelId>,
+            },
+        }
+        let new_chat = |effort: Option<&str>| Request::NewChat {
+            chat: chat(),
+            text: "Hi".to_owned(),
+            attachments: vec![],
+            model: None,
+            effort: effort.map(Effort::from),
+            tz: None,
+            opening: None,
+        };
+        let older = Older::NewChat {
+            chat: chat(),
+            text: "Hi".to_owned(),
+            attachments: vec![],
+            model: None,
+        };
+
+        let json = serde_json::to_value(new_chat(Some("high"))).unwrap();
+        assert_eq!(json["effort"], "high");
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read, older);
+        let back = serde_json::to_value(&read).unwrap();
+        let back = serde_json::from_value::<Request>(back).unwrap();
+        assert_eq!(back, new_chat(None));
+
+        let json = serde_json::to_value(new_chat(None)).unwrap();
+        assert!(json.get("effort").is_none());
         assert_eq!(json, serde_json::to_value(&older).unwrap());
     }
 
@@ -3672,6 +3834,7 @@ mod test {
                     text: "Hi".to_owned(),
                     attachments: vec![],
                     model: Some(ModelId::from("glm-5.3")),
+                    effort: None,
                     tz: None,
                     opening: None,
                 },
@@ -3758,6 +3921,16 @@ mod test {
                     model: ModelId::from("glm-5.3"),
                 },
                 json!({ "kind": "set_model", "model": "glm-5.3" }),
+            ),
+            (
+                Request::SetEffort {
+                    effort: Some(Effort::from("high")),
+                },
+                json!({ "kind": "set_effort", "effort": "high" }),
+            ),
+            (
+                Request::SetEffort { effort: None },
+                json!({ "kind": "set_effort", "effort": null }),
             ),
             (
                 Request::Approve {
@@ -3859,6 +4032,8 @@ mod test {
             pin: None,
         };
         assert_eq!(chat_of(&set_bot), (None, None));
+        let set_effort = Request::SetEffort { effort: None };
+        assert_eq!(chat_of(&set_effort), (None, None));
         let remove = Request::RemoveConnector {
             connector: connector_id(),
         };

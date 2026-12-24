@@ -1882,6 +1882,7 @@ mod test {
                 default_model: model,
                 sees_images: Vec::new(),
                 levels: BTreeMap::new(),
+                efforts: BTreeMap::new(),
             },
             alarm: None,
             connect: ConnectClients::default(),

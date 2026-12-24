@@ -39,6 +39,7 @@ fn settings(on: bool) -> Body {
     Body::Settings(Settings {
         model: None,
         model_fixed: false,
+        effort: None,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: false,

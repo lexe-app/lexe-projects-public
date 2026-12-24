@@ -29,6 +29,7 @@ fn status(why: Option<&str>) -> ToClient {
         has_trash: false,
         sets_secret_uses: false,
         stops_through: false,
+        sets_effort: false,
         no_computer: false,
         enclaves: None,
     }
@@ -68,6 +69,7 @@ fn chat_on(client: &Client, platform: &TestPlatform, home: HomeId) -> ChatId {
         home,
         title: "Older".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     };

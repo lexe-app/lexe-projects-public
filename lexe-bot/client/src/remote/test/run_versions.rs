@@ -120,6 +120,7 @@ fn answered_run(
         text: routine.prompt.clone(),
         attachments: Vec::new(),
         model: None,
+        effort: None,
         tz: None,
         opening: None,
     };

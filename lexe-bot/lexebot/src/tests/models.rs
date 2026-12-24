@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use lexe_bot_core::{
     api::Provider,
     enclave::PrivacyLevel,
-    ids::{ModelId, WriterId},
+    ids::{Effort, ModelId, WriterId},
     log::{Body, HomeKind, Mode, Record, Request, Settings, erase},
 };
 use serde_json::Map;
@@ -28,6 +28,7 @@ pub(super) fn settings(model: Option<&str>) -> Body {
     Body::Settings(Settings {
         model: model.map(ModelId::from),
         model_fixed: false,
+        effort: None,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: false,
@@ -45,6 +46,7 @@ fn provider(default: &str, models: &[&str]) -> Provider {
         default_model: ModelId::from(default),
         sees_images: Vec::new(),
         levels: BTreeMap::new(),
+        efforts: BTreeMap::new(),
     }
 }
 
@@ -92,6 +94,7 @@ pub(super) fn old_chat(
         home: world.home,
         title: "Old".to_owned(),
         model: Some(ModelId::from(model)),
+        effort: None,
         level,
         re: None,
     }
@@ -109,6 +112,7 @@ fn write_their_chat(world: &mut World, chat: ChatId) {
         home: other,
         title: "Theirs".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     };
@@ -201,6 +205,7 @@ async fn a_chat_without_a_model_records_one_once() {
             home: world.home,
             title: "Old".to_owned(),
             model: None,
+            effort: None,
             level: None,
             re: None,
         },
@@ -284,6 +289,53 @@ async fn set_model_changes_its_chat_alone() {
     let send = world.send(b, "in b");
     world.answered(send).await;
     assert_eq!(last_model(&harness), ModelId::from(GLM));
+
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// The home refuses a `set_effort` as it does a kind it doesn't know, and
+/// the chat's record names no effort, whatever its request asked for.
+// TODO(ai): Remove once the home sets efforts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_effort_is_refused() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![say("Hi")]]).await;
+    let a = chat_id();
+    let effort = Some(Effort::from("high"));
+    let new = world.request(
+        None,
+        Request::NewChat {
+            chat: a,
+            text: "a".to_owned(),
+            attachments: vec![],
+            model: None,
+            effort: effort.clone(),
+            tz: None,
+            opening: None,
+        },
+    );
+    world.answered(new).await;
+
+    for chat in [Some(a), None] {
+        let effort = effort.clone();
+        let asked = world.request(chat, Request::SetEffort { effort });
+        world.answered(asked).await;
+        let expected = Some(Outcome::Failed {
+            message: running.home.too_old().to_owned(),
+        });
+        assert_eq!(world.outcome(asked), expected);
+    }
+    let records = test_utils::records(&world.backend, &world.account);
+    let recorded = records
+        .into_iter()
+        .filter_map(|record| match record.body {
+            Body::Chat { effort, .. } => Some(effort),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!recorded.is_empty());
+    assert!(recorded.iter().all(Option::is_none), "{recorded:?}");
 
     world.assert_clean().await;
     running.stop().await;
@@ -444,6 +496,7 @@ async fn a_new_chat_on_a_model_gone_records_where_it_runs() {
             text: "first".to_owned(),
             attachments: Vec::new(),
             model: Some(ModelId::from(DEEPSEEK)),
+            effort: None,
             tz: None,
             opening: None,
         },
@@ -845,6 +898,7 @@ pub(super) fn husks(
             home,
             title: String::new(),
             model: Some(ModelId::from(GLM)),
+            effort: None,
             level: Some(*level),
             re: None,
         };

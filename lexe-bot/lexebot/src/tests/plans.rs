@@ -67,6 +67,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
             text: "hi".to_owned(),
             attachments: Vec::new(),
             model: Some(ModelId::from("kimi-k3")),
+            effort: None,
             tz: None,
             opening: None,
         },
@@ -79,6 +80,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
         home: world.home,
         title: "Old".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     }]);
@@ -115,6 +117,7 @@ async fn only_a_head_move_behind_a_turn_stops_it() {
         home: world.home,
         title: "Chat".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     });
@@ -176,6 +179,7 @@ async fn only_a_joining_message_moves_a_gate() {
         home,
         title: "Chat".to_owned(),
         model: None,
+        effort: None,
         level: None,
         re: None,
     });
@@ -274,6 +278,7 @@ async fn a_plans_turn_runs_on_the_model_it_checked() {
         home: world.home,
         title: "Old".to_owned(),
         model: Some(ModelId::from("deepseek-v4")),
+        effort: None,
         level: Some(PrivacyLevel::Unchecked),
         re: None,
     }]);

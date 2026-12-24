@@ -28,6 +28,7 @@ fn status(disk: Option<DiskUse>, halted: Option<&str>) -> ToClient {
         has_trash: false,
         sets_secret_uses: false,
         stops_through: false,
+        sets_effort: false,
         no_computer: false,
         enclaves: None,
     }
@@ -102,6 +103,7 @@ async fn shows_no_disk_for_a_machine_home() {
         has_trash: false,
         sets_secret_uses: false,
         stops_through: false,
+        sets_effort: false,
         no_computer: false,
         enclaves: None,
     });

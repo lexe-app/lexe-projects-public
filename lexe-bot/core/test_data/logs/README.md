@@ -120,6 +120,11 @@ The keys are test keys, for these logs alone.
   TEE, and a less private one makes ZDR; a level no release knows, read
   as unchecked; and a chat from before levels that its next turn, on a
   ZDR model, makes ZDR, which it stays back on a TEE model.
+- `efforts`: chats' efforts, each the one that the chat's latest `chat`
+  record names. One that a `new_chat` named, changed by a device's
+  `set_effort` and put back to the model's default by another, each
+  answered by an ack after the home's `chat` record; and one that a chat
+  takes from the settings.
 
 ## Adding samples
 
