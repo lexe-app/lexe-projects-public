@@ -34,6 +34,7 @@
 //! wakes the home, and the file's view says how it goes.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     mem,
     time::Duration,
@@ -41,6 +42,7 @@ use std::{
 
 use lexe_bot_core::{
     ids::{FileHash, HomeId, UploadId},
+    log::HomeKind,
     session::{
         FileAfter, FileChangedOutcome, FileEntry, FileKind as WireKind,
         FileOutcome, FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome,
@@ -224,6 +226,10 @@ pub struct FileView {
     /// What its home has in its place, if it said so since: `read_file`
     /// shows it.
     pub newer: Option<Newer>,
+    /// Why an automatic refresh failed. The last readable text stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub refresh_error: Option<String>,
     /// What tells the file as it shows from any other version of it, where
     /// it shows as text: opaque, and the `base` that `save_file` takes. An
     /// editor keeps the one it began from.
@@ -464,6 +470,9 @@ enum Ask {
     Waiting,
     /// The request sent last, if its session is still open.
     Sent(u64),
+    /// A watch reported a change after Files asked. The answer can
+    /// still show, but cannot replace the newer copy.
+    Changed(u64),
     /// Answered, or left unanswered too long.
     Over,
 }
@@ -474,10 +483,14 @@ pub(crate) struct ShownFile {
     asked: Asked<FileState>,
     /// The path as `read_file` was given it.
     asked_path: String,
+    /// Only Cloud resolves input paths relative to its working directory.
+    cloud: bool,
     /// The SHA-256 of what shows, once it is read whole.
     hash: Option<FileHash>,
     /// What the home has in its place since.
     newer: Option<Newer>,
+    /// Only an explicit `open_page` follows changes.
+    page: Option<Page>,
     /// The bytes of one too large for a view, where this device reads it
     /// whole, for its copy: the UI's reads of it are answered from them.
     download: Option<Download>,
@@ -488,6 +501,26 @@ pub(crate) struct ShownFile {
     /// What its saves that got no answer may have left in the file since it
     /// was read, for a save to take for its user's own text.
     maybe_saved: Vec<FileHash>,
+}
+
+#[derive(Default)]
+struct Page {
+    error: Option<String>,
+    refresh: Refresh,
+}
+
+/// A turn ending during the opening read or a previous turn's read needs
+/// one more read. A watch in progress can serve that turn too.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    #[default]
+    Idle,
+    /// The opening read has to finish first.
+    Due,
+    Watch,
+    Turn,
+    /// Another turn ended while the previous check was in flight.
+    Again,
 }
 
 /// A read of a range that waits for a [`Download`].
@@ -771,7 +804,9 @@ impl AccountState {
         for call in ended {
             call.fail(why.clone());
         }
-        if let Some(file) = self.files.shown(home) {
+        if let Some(file) = self.files.shown(home)
+            && file.download.as_ref().is_some_and(|d| d.request.is_some())
+        {
             file.fail_download(why);
         }
         self.saves_unanswered(home);
@@ -787,6 +822,14 @@ impl AccountState {
         self.files_status(home, false, false);
         self.files.no_computer.remove(&home);
         self.watch_ended(home, now);
+        if let Some(file) = self.files.shown(home) {
+            if file.refreshing() {
+                file.asked.ask = Ask::Over;
+                file.stop_refresh(why);
+            } else if file.asked.ask != Ask::Over {
+                file.asked.ask = Ask::Waiting;
+            }
+        }
         // A listing under way starts over in the next session.
         if let Some(files) = self.files.homes.get_mut(&home) {
             files.parts = None;
@@ -834,7 +877,8 @@ impl AccountState {
         download: &mut Download,
         refresh: bool,
     ) {
-        let (path, offset) = (download.path.clone(), download.read());
+        let (path, offset) =
+            (request_path(&download.path).into_owned(), download.read());
         let message = |request| ToHome::ReadFileRange {
             request,
             path,
@@ -869,10 +913,7 @@ impl AccountState {
         };
         let range = match answer {
             Ok(range) => range,
-            Err(error) => {
-                file.download = Some(download);
-                return file.fail_download(error);
-            }
+            Err(error) => return file.fail_download(error),
         };
         match download.take(range) {
             Read::More => {
@@ -936,7 +977,11 @@ impl AccountState {
         reads: Vec<RangeRead>,
     ) {
         for read in reads {
-            self.pass_read(&home.to_string(), path.clone(), read);
+            self.pass_read(
+                &home.to_string(),
+                request_path(&path).into_owned(),
+                read,
+            );
         }
     }
 
@@ -970,9 +1015,82 @@ impl AccountState {
     /// Reads the file at `path` on `home`, in the place of the one shown.
     pub fn read_file(&mut self, home: HomeId, path: String, now: u64) {
         self.close_file(home);
+        let cloud = self.is_cloud(&home);
         let files = self.files.homes.entry(home).or_default();
-        files.file = Some(ShownFile::new(path));
+        files.file = Some(ShownFile::new(path, cloud));
         self.ask_files(home, now);
+    }
+
+    /// Opens a page that follows its home until closed or replaced.
+    pub fn open_page(&mut self, home: HomeId, path: String, now: u64) {
+        let html = path.rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
+        });
+        if !html {
+            return;
+        }
+        self.read_file(home, path, now);
+        if let Some(file) = self.files.shown(home) {
+            file.page = Some(Page::default());
+        }
+    }
+
+    /// Checks the open page at turn end. Never send a personal read to
+    /// Cloud, even to a home too old to watch files.
+    pub fn refresh_page(&mut self, home: HomeId, path: &str) {
+        if !self.is_online(home) {
+            return;
+        }
+        let machine = self
+            .home(&home)
+            .is_some_and(|h| *h.home_kind == HomeKind::Machine);
+        let files = self.files.homes.get_mut(&home);
+        let Some(file) = files
+            .and_then(|f| f.file.as_mut())
+            .filter(|f| f.asked_path == path)
+        else {
+            return;
+        };
+        let Some(page) = &mut file.page else { return };
+        if page.refresh != Refresh::Idle {
+            page.refresh = match page.refresh {
+                Refresh::Watch => Refresh::Turn,
+                Refresh::Turn => Refresh::Again,
+                pending => pending,
+            };
+            return;
+        }
+        if file.asked.ask != Ask::Over {
+            page.refresh = Refresh::Due;
+            return;
+        }
+        if !matches!(file.asked.state, FileState::Text { .. }) {
+            return;
+        }
+        page.refresh = Refresh::Turn;
+        if machine {
+            self.files.requests += 1;
+            let request = self.files.requests;
+            let path = path.to_owned();
+            file.asked.ask = Ask::Sent(request);
+            let message = ToHome::ReadFile { request, path };
+            self.send_request(home, request, message, ANSWER_WAIT);
+        } else {
+            let path = file.resolved();
+            self.queue_refresh(home, &path);
+        }
+    }
+
+    /// Consumes a turn end that arrived while this page was being read.
+    pub fn refresh_again(&mut self, home: HomeId) {
+        if let Some(file) = self.files.shown(home)
+            && let Some(page) = &mut file.page
+            && page.refresh == Refresh::Due
+        {
+            page.refresh = Refresh::Idle;
+            let path = file.asked_path.clone();
+            self.refresh_page(home, &path);
+        }
     }
 
     /// Closes the file shown on `home`.
@@ -981,8 +1099,13 @@ impl AccountState {
         let Some(file) = files.and_then(|files| files.file.take()) else {
             return;
         };
+        let path = file.resolved();
+        // A changed copy still needs its bytes after the page closes.
+        if file.refreshing() && !self.copies.needs_refresh(home, &path) {
+            self.cancel_refresh(home, &path);
+        }
         // A download to save goes on without the page.
-        self.pass_reads(home, file.resolved(), file.reads);
+        self.pass_reads(home, path, file.reads);
         self.watch_files(home);
     }
 
@@ -1033,7 +1156,7 @@ impl AccountState {
         let file = files
             .file
             .as_ref()
-            .filter(|file| matches!(file.asked.state, FileState::Loading))
+            .filter(|file| file.awaits_body())
             .map(|file| (CopyKind::File, file.resolved()));
         for (kind, path) in folder.into_iter().chain(file) {
             self.load_copy(home, kind, path, now);
@@ -1070,11 +1193,11 @@ impl AccountState {
             };
             sends.push((request, message));
         }
-        if let Some(ShownFile { asked: file, .. }) = &mut files.file
-            && file.ask != Ask::Over
+        if let Some(file) = &mut files.file
+            && file.asked.ask == Ask::Waiting
         {
-            let request = next(&mut file.ask);
-            let path = file.path.clone();
+            let request = next(&mut file.asked.ask);
+            let path = file.asked_path.clone();
             sends.push((request, ToHome::ReadFile { request, path }));
         }
         if let Some((_, ask)) = &mut files.trash
@@ -1097,7 +1220,7 @@ impl AccountState {
             return;
         };
         file.asked.ask = Ask::Sent(request);
-        let path = file.asked.path.clone();
+        let path = file.asked_path.clone();
         let message = ToHome::ReadFile { request, path };
         self.send_request(home, request, message, ANSWER_WAIT);
     }
@@ -1198,20 +1321,47 @@ impl AccountState {
         let Some(file) = self.files.shown(home) else {
             return;
         };
+        let changed = matches!(file.asked.ask, Ask::Changed(_));
         if !file.asked.answered(request) {
             return;
         }
+        // A reconnect may answer after the page showed a cached copy.
+        // Keep that text on failure, just as for a machine refresh.
+        let retained = file.shows_page();
         match outcome {
             FileOutcome::Read { path, size, data } => {
                 let hash = FileHash::of(&data);
-                let copy = data.clone();
-                let state = helpers::read_state(&path, size, data);
-                file.show(path, state, now);
-                file.hash = Some(hash);
-                file.download = None;
+                if retained {
+                    if size != data.len() as u64 || path != file.asked.path {
+                        file.refresh_failed(PAGE_FAILED.to_owned());
+                        return self.refresh_again(home);
+                    }
+                    if !file.replace_page(&data, hash, now) {
+                        return self.refresh_again(home);
+                    }
+                } else {
+                    let state = helpers::read_state(&path, size, data.clone());
+                    file.show(path, state, now);
+                    file.hash = Some(hash);
+                    file.download = None;
+                }
                 let path = file.resolved();
-                self.keep_copy(home, CopyKind::File, path, hash, copy, now);
+                if changed {
+                    // A pending transfer will compare when it finishes.
+                    // It may already have finished, failed or been evicted.
+                    if !self.copies.refreshing(home, &path)
+                        && self.copies.current(home, &path, size) != Some(hash)
+                    {
+                        file.outdate(&path, Newer::Changed, now);
+                    }
+                } else {
+                    // A successful open supersedes older copy transfers.
+                    self.cancel_refresh(home, &path);
+                    self.keep_copy(home, CopyKind::File, path, hash, data, now);
+                }
             }
+            FileOutcome::Failed { why } if retained => file.refresh_failed(why),
+            _ if retained => file.refresh_failed(PAGE_FAILED.to_owned()),
             FileOutcome::TooLarge { size, limit } =>
                 self.large_file(home, size, limit, now),
             FileOutcome::Failed { why } => file.asked.failed(why),
@@ -1219,6 +1369,7 @@ impl AccountState {
                 file.asked.failed(helpers::UNKNOWN.to_owned()),
         }
         self.watch_files(home);
+        self.refresh_again(home);
     }
 
     /// The file that shows on `home` is too large to send: `size` bytes, over
@@ -1233,7 +1384,9 @@ impl AccountState {
         };
         let (path, hash) = (file.resolved(), file.hash);
         let state = FileState::TooLarge { size, limit };
-        file.show(file.asked.path.clone(), state, now);
+        // Save passes this back as input. A smaller offline copy may
+        // have replaced it with a resolved name starting with @ or ~.
+        file.show(file.asked_path.clone(), state, now);
         let copy = self.copies.current(home, &path, size);
         if copy.is_some() && copy == hash {
             return;
@@ -1268,11 +1421,16 @@ impl AccountState {
             {
                 *state = TrashState::Failed { why: why() };
             }
-            if let Some(ShownFile { asked: file, .. }) = &mut files.file
-                && file.answered(request)
+            if let Some(file) = &mut files.file
+                && file.asked.answered(request)
             {
-                file.failed(why());
+                if file.shows_page() {
+                    file.refresh_failed(why());
+                } else {
+                    file.asked.failed(why());
+                }
                 self.watch_files(home);
+                self.refresh_again(home);
             }
         }
         let Some(call) = self.take_call(home, request) else {
@@ -1298,13 +1456,11 @@ impl AccountState {
         let Some(file) = self.files.shown(head.home) else {
             return;
         };
-        let loading = matches!(file.asked.state, FileState::Loading);
-        let awaited = file.download.as_ref().is_some_and(Download::is_new);
-        if file.resolved() != head.path || !(loading || awaited) {
+        if !file.awaits_copy(&head.path) {
             return;
         }
         let (path, size) = (head.path.clone(), data.len() as u64);
-        if loading {
+        if file.awaits_body() {
             let state = match size > MAX_FILE_LEN {
                 true => FileState::TooLarge {
                     size,
@@ -1312,7 +1468,14 @@ impl AccountState {
                 },
                 false => helpers::read_state(&path, size, data.clone()),
             };
-            file.show(path.clone(), state, head.matched_at);
+            // A UI reads a large file by passing this path back, even
+            // after closing the view that started the download.
+            let shown = if size > MAX_FILE_LEN {
+                request_path(&path).into_owned()
+            } else {
+                path.clone()
+            };
+            file.show(shown, state, head.matched_at);
             file.asked.stale = true;
         }
         if matches!(file.asked.state, FileState::TooLarge { .. }) {
@@ -1395,6 +1558,7 @@ impl AccountState {
             state: file.asked.state.clone(),
             copy: file.asked.copy(file.hash.is_some()),
             newer: file.newer,
+            refresh_error: file.page.as_ref().and_then(|p| p.error.clone()),
             version: file.text().map(|(hash, _)| hash.to_string()),
             editable: file
                 .text()
@@ -1668,7 +1832,8 @@ impl Ask {
     /// Takes the answer to `request`, if it is the latest sent: whether it
     /// is.
     fn answered(&mut self, request: u64) -> bool {
-        let answered = *self == Self::Sent(request);
+        let answered =
+            *self == Self::Sent(request) || *self == Self::Changed(request);
         if answered {
             *self = Self::Over;
         }
@@ -1676,13 +1841,138 @@ impl Ask {
     }
 }
 
+/// Send a resolved Cloud path back without reinterpreting a literal
+/// first component as a model's @ prefix or the home directory.
+pub(crate) fn request_path(path: &str) -> Cow<'_, str> {
+    if path.starts_with('@') || path == "~" || path.starts_with("~/") {
+        Cow::Owned(format!("./{path}"))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+pub(crate) const PAGE_FAILED: &str =
+    "Couldn't refresh the page. Try again to see the latest version.";
+
 impl ShownFile {
-    fn new(path: String) -> Self {
+    /// A watch can supersede the opening read and then lose the
+    /// connection. Its failure still admits a copy or a later watch.
+    fn awaits_body(&self) -> bool {
+        matches!(self.asked.state, FileState::Loading)
+            || (matches!(self.asked.state, FileState::Failed { .. })
+                && self.page.as_ref().is_some_and(|p| p.error.is_some()))
+    }
+
+    pub fn awaits_copy(&self, path: &str) -> bool {
+        let awaited = self.download.as_ref().is_some_and(Download::is_new);
+        (self.awaits_body() || awaited) && self.resolved() == path
+    }
+
+    fn shows_page(&self) -> bool {
+        self.page.is_some()
+            && matches!(self.asked.state, FileState::Text { .. })
+    }
+
+    /// Records the change and returns whether to update a chat page too.
+    pub fn changed(&mut self, path: &str) -> bool {
+        if self.resolved() != path {
+            return false;
+        }
+        let follows = self.shows_page() || self.awaits_body();
+        let Some(page) = &mut self.page else {
+            if let Ask::Sent(request) = self.asked.ask {
+                self.asked.ask = Ask::Changed(request);
+            }
+            return false;
+        };
+        if !follows {
+            return false;
+        }
+        // A change after dispatch supersedes the opening read, whichever
+        // answer arrives first. A turn waiting on it joins this transfer.
+        self.asked.ask = Ask::Over;
+        self.asked.path = path.to_owned();
+        page.refresh = match page.refresh {
+            Refresh::Idle => Refresh::Watch,
+            Refresh::Due => Refresh::Turn,
+            pending => pending,
+        };
+        true
+    }
+
+    fn refreshing(&self) -> bool {
+        self.page.as_ref().is_some_and(|page| {
+            matches!(
+                page.refresh,
+                Refresh::Turn | Refresh::Again | Refresh::Watch
+            )
+        })
+    }
+
+    pub fn refreshing_at(&self, path: &str) -> bool {
+        self.refreshing() && self.resolved() == path
+    }
+
+    pub fn stop_refresh(&mut self, why: &str) {
+        if self.refreshing() {
+            self.refresh_failed(why.to_owned());
+            if let Some(page) = &mut self.page {
+                page.refresh = Refresh::Idle;
+            }
+        }
+    }
+
+    pub fn refresh_failed(&mut self, why: String) {
+        if let Some(page) = &mut self.page {
+            if matches!(self.asked.state, FileState::Loading) {
+                self.asked.failed(why.clone());
+            }
+            page.error = Some(why);
+            page.finish();
+        }
+    }
+
+    pub fn replace_page(
+        &mut self,
+        data: &[u8],
+        hash: FileHash,
+        now: u64,
+    ) -> bool {
+        let size = data.len() as u64;
+        if size > MAX_FILE_LEN {
+            self.refresh_failed(PAGE_FAILED.to_owned());
+            return false;
+        }
+        if self.hash != Some(hash) {
+            let state =
+                helpers::read_state(&self.asked.path, size, data.to_vec());
+            if !matches!(state, FileState::Text { .. }) {
+                self.refresh_failed(PAGE_FAILED.to_owned());
+                return false;
+            }
+            self.asked.state = state;
+            self.maybe_saved.clear();
+            self.unsaved = None;
+        }
+        self.asked.matched_at = now;
+        self.asked.stale = false;
+        self.newer = None;
+        self.hash = Some(hash);
+        if let Some(page) = &mut self.page {
+            page.error = None;
+            page.finish();
+        }
+        true
+    }
+
+    fn new(path: String, cloud: bool) -> Self {
         Self {
+            cloud,
             asked_path: path.clone(),
             asked: Asked::new(path, FileState::Loading),
             hash: None,
             newer: None,
+            page: None,
             download: None,
             reads: Vec::new(),
             unsaved: None,
@@ -1690,14 +1980,14 @@ impl ShownFile {
         }
     }
 
-    /// Its path, as its cloud home resolves it.
+    /// A computer answers with its own spelling, even for an absolute
+    /// input. On Cloud, resolve only the input: a returned @ may be literal.
     fn resolved(&self) -> String {
-        helpers::resolve(&self.asked.path)
-    }
-
-    /// Whether `path`, a UI's, is its own, as asked for or as answered.
-    fn is_at(&self, path: &str) -> bool {
-        self.asked_path == path || self.resolved() == helpers::resolve(path)
+        if self.cloud {
+            helpers::resolve(&self.asked_path)
+        } else {
+            self.asked.path.clone()
+        }
     }
 
     /// Its text, with its SHA-256, if it shows as text.
@@ -1753,7 +2043,23 @@ impl ShownFile {
     /// The file at `path` is `newer` on its home than what shows, as the
     /// home said at `now`, if it is this one.
     pub fn outdate(&mut self, path: &str, newer: Newer, now: u64) {
-        if self.hash.is_none() || self.resolved() != path {
+        if self.resolved() != path {
+            return;
+        }
+        if newer == Newer::Gone {
+            self.asked.ask = Ask::Over;
+            if self.hash.is_none() {
+                // Neither a late range nor a pending local load can
+                // complete this download once its copy is gone.
+                let why = "This file is no longer there.".to_owned();
+                self.fail_download(helpers::failed(why.clone()));
+                self.asked.state = FileState::Failed { why };
+            }
+            if let Some(page) = &mut self.page {
+                *page = Page::default();
+            }
+        }
+        if self.hash.is_none() {
             return;
         }
         if !self.asked.stale && self.newer.is_none() {
@@ -1802,12 +2108,19 @@ impl ShownFile {
 
     /// Ends a download under way, whose reads fail as `why` says.
     fn fail_download(&mut self, why: ErrorView) {
-        let under_way = |download: &mut Download| download.request.is_some();
-        if self.download.take_if(under_way).is_some() {
-            for read in self.reads.drain(..) {
-                let _ = read.answer.send(Err(why.clone()));
-            }
+        self.download = None;
+        for read in self.reads.drain(..) {
+            let _ = read.answer.send(Err(why.clone()));
         }
+    }
+}
+
+impl Page {
+    fn finish(&mut self) {
+        self.refresh = match self.refresh {
+            Refresh::Due | Refresh::Again => Refresh::Due,
+            _ => Refresh::Idle,
+        };
     }
 }
 

@@ -610,6 +610,18 @@ pub enum Intent {
         text: String,
         base: String,
     },
+    /// Opens an HTML page beside its chat. Like `read_file`, but a watched
+    /// change also replaces the page.
+    OpenPage {
+        home: String,
+        path: String,
+    },
+    /// The chat's turn ended. Check only the page still open there,
+    /// without waking its home or counting as personal activity on Cloud.
+    RefreshPage {
+        home: String,
+        path: String,
+    },
     /// Closes the file that `home`'s `files.file` shows.
     CloseFile {
         home: String,

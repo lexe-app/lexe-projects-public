@@ -5755,6 +5755,8 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    mod pages;
+
     use lexe_bot_core::session::FileOutcome;
     use lexe_crypto::ed25519;
 

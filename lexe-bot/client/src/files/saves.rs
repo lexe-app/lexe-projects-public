@@ -37,8 +37,9 @@ use crate::{
 
 /// A save under way.
 pub(super) struct Save {
-    /// As the home answered it.
-    path: String,
+    /// The opening request. A machine may have answered with another
+    /// spelling, which keys this save.
+    asked_path: String,
     /// What the file held as its user began to edit it, and shows.
     base: FileHash,
     /// What the file was last found to hold, `base` at first: the base that
@@ -123,7 +124,9 @@ impl AccountState {
         else {
             return Err(other("That file isn't open"));
         };
-        if !file.is_at(path) {
+        // The editor returns FileView.path. Treating it as input again
+        // could save a literal @name over a sibling named name.
+        if file.asked.path != path {
             return Err(other("That file isn't open"));
         }
         let at = file.resolved();
@@ -148,7 +151,7 @@ impl AccountState {
         }
 
         let save = Save {
-            path: file.asked.path.clone(),
+            asked_path: file.asked_path.clone(),
             base: hash,
             found: hash,
             maybe_saved: file.maybe_saved.clone(),
@@ -261,6 +264,7 @@ impl AccountState {
         if !self.is_online(home) || self.unheard.contains_key(&home) {
             return;
         }
+        let cloud = self.is_cloud(&home);
         let refusal = self.files.refuses_saves(home);
         let Some(files) = self.files.homes.get_mut(&home) else {
             return;
@@ -268,7 +272,6 @@ impl AccountState {
         let mut sends = Vec::new();
         let mut refused = Vec::new();
         for (at, save) in &mut files.saves {
-            let path = save.path.clone();
             let (step, piece) = match (save.step, refusal) {
                 (Step::Sent | Step::Checking(_), _) => continue,
                 (Step::Unsure(doubt), _) => (Step::Checking(doubt), None),
@@ -280,7 +283,9 @@ impl AccountState {
                 }
             };
             save.step = step;
-            sends.push((at.clone(), path, piece));
+            // Cloud interprets a leading @ or ~ as input syntax.
+            let path = if cloud { &save.asked_path } else { at };
+            sends.push((at.clone(), path.clone(), piece));
         }
         for (at, why) in refused {
             self.save_failed(home, &at, Unsaved::Failed(why.to_owned()));
@@ -397,14 +402,29 @@ impl AccountState {
             return;
         };
         let Some(Save {
-            base, data, hash, ..
+            asked_path,
+            base,
+            data,
+            hash,
+            ..
         }) = files.saves.remove(at)
         else {
             return;
         };
-        let shown = files.file.as_mut().filter(|file| file.resolved() == at);
+        // A machine reopening the original absolute path may still
+        // owe the answer that identifies it as the saved ~/ path.
+        let shown = files.file.as_mut().filter(|file| {
+            file.resolved() == at
+                || (!file.cloud
+                    && file.awaits_body()
+                    && file.asked_path == asked_path)
+        });
         if let Some(file) = shown {
-            if file.hash == Some(base) {
+            if file.hash == Some(base)
+                || (file.page.is_some()
+                    && file.asked.ask == Ask::Over
+                    && file.awaits_body())
+            {
                 let path = file.asked.path.clone();
                 let size = data.len() as u64;
                 let state = read_state(&path, size, data.clone());
@@ -412,10 +432,14 @@ impl AccountState {
                 file.hash = Some(hash);
             }
             // A read under way may answer with what the save replaced.
-            if matches!(file.asked.ask, Ask::Sent(_)) {
+            if let Some(page) = &mut file.page {
+                *page = Default::default();
+            }
+            if matches!(file.asked.ask, Ask::Sent(_) | Ask::Changed(_)) {
                 self.read_anew(home);
             }
         }
+        self.cancel_refresh(home, at);
         self.keep_copy(home, CopyKind::File, at.to_owned(), hash, data, now);
         self.watch_files(home);
     }
@@ -457,7 +481,7 @@ impl AccountState {
         match &mut files.file {
             Some(file) if file.resolved() == at => file.unsaved = Some(why),
             _ => {
-                let name = name(&save.path);
+                let name = name(&save.asked_path);
                 let error = match why {
                     Unsaved::Changed => format!(
                         "Couldn't save {name}: the file changed since you \

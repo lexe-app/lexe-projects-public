@@ -2373,6 +2373,14 @@ impl Account {
                 state.save_file(home, &path, text, &base)?;
                 return Ok(Vec::new());
             }
+            Intent::OpenPage { home, path } => {
+                state.open_page(state.known_home(&home)?, path, now);
+                return Ok(Vec::new());
+            }
+            Intent::RefreshPage { home, path } => {
+                state.refresh_page(state.known_home(&home)?, &path);
+                return Ok(Vec::new());
+            }
             Intent::CloseFile { home } => {
                 state.close_file(state.known_home(&home)?);
                 return Ok(Vec::new());

@@ -11,7 +11,7 @@
 //! While a cloud home's session is open, it watches the files it is told
 //! of: those this device has copies of, and the one that shows. A
 //! copied file that the home says changed is read again, one at a time. The
-//! one that shows isn't replaced: it says that there is a newer one.
+//! one in Files offers the new version. A page opened in a chat takes it.
 
 use std::{
     cmp::Reverse,
@@ -23,7 +23,8 @@ use lexe_bot_core::{
     api::DeletedDesktop,
     ids::{CopyId, FileHash, HomeId},
     session::{
-        FileChange, FilesOutcome, MAX_WATCHED_FILES, ToHome, WatchedFile,
+        FileChange, FilesOutcome, MAX_FILE_LEN, MAX_WATCHED_FILES, ToHome,
+        WatchedFile,
     },
 };
 use lexe_crypto::rng::SysRng;
@@ -34,8 +35,11 @@ use ts_rs::TS;
 use crate::{
     account::AccountState,
     client::Effect,
-    files::{Download, FileRangeView, Newer, Read},
+    files::{Download, FileRangeView, Newer, PAGE_FAILED, Read, request_path},
 };
+
+const MANUAL_REFRESH: &str = "This home doesn't support automatic updates. \
+                              Refresh the page to check for changes.";
 
 /// How often a home is told anew which files to watch, at most.
 pub const WATCH_EVERY: Duration = match cfg!(test) {
@@ -105,7 +109,7 @@ pub(crate) enum CopyJob {
     Keep(Vec<(CopyId, CopyHead, Option<Vec<u8>>)>),
     Remove(Vec<CopyId>),
     /// Give its body to [`AccountState::copy_loaded`].
-    Load(CopyId),
+    Load(CopyId, u64),
 }
 
 /// The copies this device keeps.
@@ -121,6 +125,8 @@ pub(crate) struct Copies {
 struct Kept {
     id: CopyId,
     head: CopyHead,
+    /// Identifies the body a load asked for, even across A → B → A.
+    generation: u64,
     /// The home said that its file has changed, and it wasn't read since.
     differs: bool,
 }
@@ -167,11 +173,16 @@ impl Copies {
         for (id, head) in heads {
             let place = (head.home, head.kind, head.path.clone());
             let differs = false;
-            let kept = Kept { id, head, differs };
+            let kept = Kept {
+                id,
+                head,
+                generation: 0,
+                differs,
+            };
             let earlier = copies.kept.insert(place, kept);
             gone.extend(earlier.map(|copy| copy.id));
         }
-        gone.extend(copies.take_excess());
+        gone.extend(copies.take_excess(|_| {}));
         (copies, gone)
     }
 
@@ -195,6 +206,20 @@ impl Copies {
         current.then_some(copy.head.hash)
     }
 
+    pub fn refreshing(&self, home: HomeId, path: &str) -> bool {
+        self.needs_refresh(home, path)
+            && self.watches.get(&home).is_some_and(|watch| {
+                watch.reading.as_ref().is_some_and(|d| d.path() == path)
+                    || watch.changed.iter().any(|queued| queued == path)
+            })
+    }
+
+    pub fn needs_refresh(&self, home: HomeId, path: &str) -> bool {
+        self.kept
+            .get(&Self::file(home, path))
+            .is_some_and(|copy| copy.differs)
+    }
+
     /// Where the copy of the file at `path` on `home` is kept.
     fn file(home: HomeId, path: &str) -> (HomeId, CopyKind, String) {
         (home, CopyKind::File, path.to_owned())
@@ -202,7 +227,10 @@ impl Copies {
 
     /// Takes out the copies past the cache's size, the ones opened longest
     /// ago first.
-    fn take_excess(&mut self) -> Vec<CopyId> {
+    fn take_excess(
+        &mut self,
+        mut changed: impl FnMut(&CopyHead),
+    ) -> Vec<CopyId> {
         let mut copies = self.kept.values().collect::<Vec<_>>();
         copies.sort_by_key(|copy| Reverse(copy.head.opened_at));
         let mut left = self.cache.size();
@@ -211,7 +239,14 @@ impl Copies {
             left = fits.unwrap_or(0);
             fits.is_none()
         });
-        let excess = excess.map(|copy| copy.id).collect::<Vec<_>>();
+        let excess = excess
+            .map(|copy| {
+                if copy.differs {
+                    changed(&copy.head);
+                }
+                copy.id
+            })
+            .collect::<Vec<_>>();
         self.kept.retain(|_, copy| !excess.contains(&copy.id));
         excess
     }
@@ -316,11 +351,21 @@ impl AccountState {
             None => CopyId::from_rng(&mut SysRng::new()),
         };
         let same = last.is_some_and(|last| last.head.hash == head.hash);
+        let generation =
+            last.map_or(0, |copy| copy.generation + u64::from(!same));
         let body = (!same).then_some(data);
         let keep = CopyJob::Keep(vec![(id, head.clone(), body)]);
         self.effects.push(Effect::Copies(keep));
         let differs = false;
-        self.copies.kept.insert(place, Kept { id, head, differs });
+        self.copies.kept.insert(
+            place,
+            Kept {
+                id,
+                head,
+                generation,
+                differs,
+            },
+        );
         self.drop_excess();
     }
 
@@ -342,7 +387,15 @@ impl AccountState {
     }
 
     fn drop_excess(&mut self) {
-        let excess = self.copies.take_excess();
+        // Eviction ends the comparison even for a file queued behind
+        // another download. Keep its notice in Files.
+        let excess = self.copies.take_excess(|head| {
+            if let Some(file) = self.files.shown(head.home)
+                && !file.refreshing_at(&head.path)
+            {
+                file.outdate(&head.path, Newer::Changed, head.matched_at);
+            }
+        });
         self.remove_copies(excess);
     }
 
@@ -379,7 +432,7 @@ impl AccountState {
         };
         copy.head.opened_at = now;
         let head = CopyJob::Keep(vec![(copy.id, copy.head.clone(), None)]);
-        let jobs = [head, CopyJob::Load(copy.id)];
+        let jobs = [head, CopyJob::Load(copy.id, copy.generation)];
         self.effects.extend(jobs.map(Effect::Copies));
         true
     }
@@ -387,11 +440,30 @@ impl AccountState {
     /// The platform gave copy `id`'s `body`, or none if it is missing or
     /// unreadable, which drops the copy. What loads it shows, unless its
     /// home answered first.
-    pub fn copy_loaded(&mut self, id: CopyId, body: Option<Vec<u8>>) {
+    pub fn copy_loaded(
+        &mut self,
+        id: CopyId,
+        generation: u64,
+        body: Option<Vec<u8>>,
+    ) {
         let copy = self.copies.kept.values().find(|copy| copy.id == id);
-        let Some(head) = copy.map(|copy| copy.head.clone()) else {
+        let Some(copy) = copy else { return };
+        let head = &copy.head;
+        // Replacing the body reuses its id. A delayed load (even a
+        // missing body) belongs only to the version it asked for.
+        if copy.generation != generation {
+            if head.kind == CopyKind::File
+                && self
+                    .files
+                    .shown(head.home)
+                    .is_some_and(|file| file.awaits_copy(&head.path))
+            {
+                self.effects
+                    .push(Effect::Copies(CopyJob::Load(id, copy.generation)));
+            }
             return;
-        };
+        }
+        let head = head.clone();
         let shown = body.is_some_and(|body| match head.kind {
             CopyKind::File => {
                 self.show_file_copy(&head, body);
@@ -413,7 +485,13 @@ impl AccountState {
     pub fn watch_status(&mut self, home: HomeId, watches: bool) {
         match watches && self.is_cloud(&home) {
             true => _ = self.copies.watches.entry(home).or_default(),
-            false => _ = self.copies.watches.remove(&home),
+            false => {
+                if self.copies.watches.remove(&home).is_some()
+                    && let Some(file) = self.files.shown(home)
+                {
+                    file.stop_refresh(MANUAL_REFRESH);
+                }
+            }
         }
         self.watch_files(home);
     }
@@ -437,7 +515,15 @@ impl AccountState {
             return;
         };
         if watch.told != files && (at_once || !watch.told_lately) {
-            watch.told = files.clone();
+            watch.told = files;
+            let files = watch
+                .told
+                .iter()
+                .map(|file| WatchedFile {
+                    path: request_path(&file.path).into_owned(),
+                    hash: file.hash,
+                })
+                .collect();
             let message = ToHome::WatchFiles { files };
             self.effects.push(Effect::Session { home, message });
             if !watch.told_lately {
@@ -479,7 +565,7 @@ impl AccountState {
         });
         let mut len = 0;
         let fits = |file: &WatchedFile| {
-            len += file.path.len();
+            len += request_path(&file.path).len();
             len <= MAX_WATCHED_LEN
         };
         let files = shown.into_iter().chain(copied);
@@ -498,9 +584,11 @@ impl AccountState {
         change: FileChange,
         now: u64,
     ) {
-        let Some(watch) = self.copies.watches.get_mut(&home) else {
+        if !self.copies.watches.contains_key(&home) {
             return;
-        };
+        }
+        // The home echoes the watch's request spelling.
+        let path = path.strip_prefix("./").unwrap_or(path);
         match change {
             FileChange::Changed => (),
             FileChange::Gone => {
@@ -509,13 +597,18 @@ impl AccountState {
                         && copy.kind == CopyKind::File
                         && copy.path == path
                 });
+                self.cancel_refresh(home, path);
                 self.outdate(home, path, Newer::Gone, now);
                 return self.watch_files(home);
             }
             FileChange::Unknown => return,
         }
         let place = Copies::file(home, path);
+        let page = self.files.shown(home).is_some_and(|f| f.changed(path));
         let Some(copy) = self.copies.kept.get_mut(&place) else {
+            if page {
+                return self.queue_refresh(home, path);
+            }
             return self.outdate(home, path, Newer::Changed, now);
         };
         if !copy.differs {
@@ -524,10 +617,31 @@ impl AccountState {
             let head = CopyJob::Keep(vec![(copy.id, copy.head.clone(), None)]);
             self.effects.push(Effect::Copies(head));
         }
+        self.queue_refresh(home, path);
+    }
+
+    /// Share one range transfer between a watched copy and an open page.
+    pub fn queue_refresh(&mut self, home: HomeId, path: &str) {
+        let Some(watch) = self.copies.watches.get_mut(&home) else {
+            if let Some(file) = self.files.shown(home) {
+                file.stop_refresh(MANUAL_REFRESH);
+            }
+            return;
+        };
         if !watch.changed.iter().any(|queued| queued == path) {
             watch.changed.push_back(path.to_owned());
         }
         self.read_changed(home);
+    }
+
+    /// Discard the request number too, even if this path opens again.
+    pub fn cancel_refresh(&mut self, home: HomeId, path: &str) {
+        if let Some(watch) = self.copies.watches.get_mut(&home) {
+            watch.changed.retain(|queued| queued != path);
+            if watch.reading.take_if(|d| d.path() == path).is_some() {
+                self.read_changed(home);
+            }
+        }
     }
 
     /// The file at `path` on `home` is `newer` than what shows, if it shows.
@@ -548,10 +662,12 @@ impl AccountState {
         }
         // One read since, as its user opened it, or dropped, needs no read.
         let kept = &self.copies.kept;
+        let page = self.files.shown(home);
         let next =
             std::iter::from_fn(|| watch.changed.pop_front()).find(|path| {
                 let copy = kept.get(&Copies::file(home, path));
                 copy.is_some_and(|copy| copy.differs)
+                    || page.as_ref().is_some_and(|f| f.refreshing_at(path))
             });
         let Some(path) = next else {
             return;
@@ -578,36 +694,61 @@ impl AccountState {
         let Some(mut reading) = watch.reading.take_if(asked) else {
             return;
         };
-        let read = range.map_or(Read::Changed, |range| reading.take(range));
         let path = reading.path().to_owned();
+        // A watch change after dispatch can invalidate even the first
+        // chunk. Discard that answer and start once from offset zero.
+        if watch.changed.contains(&path) {
+            return self.read_changed(home);
+        }
         let copy = self.copies.kept.get(&Copies::file(home, &path));
-        match (read, copy) {
-            (Read::More, Some(Kept { differs: true, .. })) => {
+        let page = self.files.shown(home).filter(|f| f.refreshing_at(&path));
+        // A personal read may already have replaced this copy.
+        if page.is_none() && copy.is_none_or(|c| !c.differs) {
+            if copy.is_none() {
+                self.outdate(home, &path, Newer::Changed, now);
+            }
+            return self.read_changed(home);
+        }
+        // Only a kept copy warrants reading past the display limit.
+        let range = range.filter(|r| copy.is_some() || r.size <= MAX_FILE_LEN);
+        let read = range.map_or(Read::Changed, |range| reading.take(range));
+        match read {
+            Read::More => {
                 self.read_on(home, &mut reading, true);
                 if let Some(watch) = self.copies.watches.get_mut(&home) {
                     watch.reading = Some(reading);
                 }
                 return;
             }
-            (Read::Whole, Some(Kept { head, .. })) => {
+            Read::Whole => {
                 let data = reading.into_data();
-                let head = CopyHead {
-                    hash: FileHash::of(&data),
-                    size: data.len() as u64,
-                    matched_at: now,
-                    ..head.clone()
-                };
-                if let Some(file) = self.files.shown(home) {
-                    file.compare(&path, head.hash, now);
+                let hash = FileHash::of(&data);
+                if let Some(file) = page {
+                    file.replace_page(&data, hash, now);
+                } else if let Some(file) = self.files.shown(home) {
+                    file.compare(&path, hash, now);
                 }
-                self.put_copy(head, data);
+                if let Some(copy) = copy {
+                    let head = CopyHead {
+                        hash,
+                        size: data.len() as u64,
+                        matched_at: now,
+                        ..copy.head.clone()
+                    };
+                    self.put_copy(head, data);
+                } else {
+                    self.keep_copy(home, CopyKind::File, path, hash, data, now);
+                }
                 self.watch_files(home);
             }
-            // The user opened it since, so what shows is as new.
-            (_, Some(Kept { differs: false, .. })) => (),
-            // It can't be read, but it did change.
-            _ => self.outdate(home, &path, Newer::Changed, now),
+            Read::Changed =>
+                if let Some(file) = page {
+                    file.refresh_failed(PAGE_FAILED.to_owned());
+                } else {
+                    self.outdate(home, &path, Newer::Changed, now);
+                },
         }
+        self.refresh_again(home);
         self.read_changed(home);
     }
 
@@ -720,9 +861,9 @@ mod test {
         let (mut copies, gone) = self::copies(FileCache::Gb1, [30, 50, 40]);
         assert_eq!(gone, vec![]);
         copies.cache = FileCache::Mb100;
-        assert_eq!(copies.take_excess(), vec![id(1)]);
+        assert_eq!(copies.take_excess(|_| {}), vec![id(1)]);
         copies.cache = FileCache::Off;
-        assert_eq!(copies.take_excess().len(), 2);
+        assert_eq!(copies.take_excess(|_| {}).len(), 2);
         assert!(copies.kept.is_empty());
     }
 

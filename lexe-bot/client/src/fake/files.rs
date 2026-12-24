@@ -471,12 +471,12 @@ impl Ctx {
                 },
             CopyJob::Remove(ids) =>
                 kept.copies.retain(|id, _| !ids.contains(id)),
-            CopyJob::Load(id) => {
+            CopyJob::Load(id, generation) => {
                 let body = kept.copies.get(&id).map(|(_, body)| body.clone());
                 drop(kept);
                 if let Some(client) = self.client.upgrade() {
                     client.update_account(|account| {
-                        account.state.copy_loaded(id, body);
+                        account.state.copy_loaded(id, generation, body);
                     });
                 }
             }

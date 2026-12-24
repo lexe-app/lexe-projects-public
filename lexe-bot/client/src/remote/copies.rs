@@ -99,13 +99,15 @@ impl Ctx {
                 kept
             }
             CopyJob::Remove(ids) => self.write(|p| p.remove_copies(ids)).await,
-            CopyJob::Load(id) => {
+            CopyJob::Load(id, generation) => {
                 let body = self.load_body(keys, id).await;
                 let body = body.unwrap_or_else(|e| {
                     tracing::warn!("Couldn't read a copy of a file: {e}");
                     None
                 });
-                self.update_account(|a| a.state.copy_loaded(id, body));
+                self.update_account(|a| {
+                    a.state.copy_loaded(id, generation, body)
+                });
                 Ok(())
             }
         }

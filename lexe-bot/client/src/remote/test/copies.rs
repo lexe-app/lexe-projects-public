@@ -549,3 +549,38 @@ async fn downloads_a_large_picture_once() {
     s.watch.until("the copy", large(true)).await;
     read(&s).await;
 }
+
+/// The session receives one personal open and one background transfer per
+/// change. The same bytes reach both the page and the device's cache.
+#[tokio::test(start_paused = true)]
+async fn a_chat_page_follows_the_watched_copy() {
+    let path = "deck.html";
+    let mut s = Setup::awake(&[(path, b"one")]).await;
+    let home = s.cloud.to_string();
+    s.client.dispatch(Intent::OpenPage {
+        home: home.clone(),
+        path: path.into(),
+    });
+    s.until_shown("one", is_current).await;
+    s.until_watched(&[(path, b"one")]).await;
+    s.write(path, b"two");
+    s.differs(path, FileChange::Changed);
+    s.until_shown("two", is_current).await;
+    s.until_watched(&[(path, b"two")]).await;
+    s.write(path, b"three");
+    s.client.dispatch(Intent::RefreshPage {
+        home,
+        path: path.into(),
+    });
+    s.until_shown("three", is_current).await;
+    s.until_watched(&[(path, b"three")]).await;
+    let personal = s.received(|message| match message {
+        ToHome::ReadFile { .. } => Some(true),
+        ToHome::ReadFileRange { refresh, .. } => Some(!refresh),
+        _ => None,
+    });
+    assert_eq!(personal, [true, false, false]);
+    s.restart().await;
+    s.open(path);
+    s.until_shown("three", is_copy).await;
+}

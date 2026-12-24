@@ -1622,6 +1622,10 @@ copy: CopyView | null,
  */
 newer: Newer | null, 
 /**
+ * Why an automatic refresh failed. The last readable text stays.
+ */
+refresh_error?: string | null, 
+/**
  * What tells the file as it shows from any other version of it, where
  * it shows as text: opaque, and the `base` that `save_file` takes. An
  * editor keeps the one it began from.
@@ -2079,7 +2083,7 @@ first_chat_model?: string | null,
 /**
  * The reasoning effort picked for that chat alone, if any.
  */
-first_chat_effort?: string | null, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "save_file", home: string, path: string, text: string, base: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
+first_chat_effort?: string | null, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "save_file", home: string, path: string, text: string, base: string, } | { "kind": "open_page", home: string, path: string, } | { "kind": "refresh_page", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
 
 /**
  * What a mailed link does.
