@@ -10,7 +10,7 @@ use super::*;
 /// their chats writes the account's first read, after which a turn that
 /// ends in a chat with no read of its own shows unread, and the other
 /// chat from before stays clear, here and on a device signed in after.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_start_with_the_first() {
     let unseen = Unseen::new().await;
     let (chat, first, before) = (&unseen.chat, &unseen.first, &unseen.before);
@@ -31,7 +31,7 @@ async fn reads_start_with_the_first() {
 /// The device sees a reply as it comes, and writes one `read` of each.
 /// While it says the user can't see the chat, though it is open, a reply
 /// stays unread, and it writes nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_each_reply_the_user_sees() {
     let mut unseen = Unseen::new().await;
     let chat = unseen.chat.clone();
@@ -68,7 +68,7 @@ async fn reads_each_reply_the_user_sees() {
 }
 
 /// Seen on another device, the chat shows read on this one too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_read_clears_the_chat_on_every_device() {
     let mut unseen = Unseen::new().await;
     let chat = unseen.chat.clone();
@@ -93,7 +93,7 @@ async fn a_read_clears_the_chat_on_every_device() {
 
 /// A `read` that can't be appended waits in the outbox, which keeps the
 /// chat clear, until it lands.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_offline_read_lands_later() {
     let mut unseen = Unseen::new().await;
     let chat = unseen.chat.clone();
@@ -124,7 +124,7 @@ async fn an_offline_read_lands_later() {
 
 /// A turn the user stopped brings no reply to read, so its chat stays
 /// clear.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stopped_turn_is_no_new_reply() {
     let mut unseen = Unseen::new().await;
     let chat = unseen.chat.clone();
