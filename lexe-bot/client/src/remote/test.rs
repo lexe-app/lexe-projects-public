@@ -4899,7 +4899,7 @@ async fn log_holds(platform: &TestPlatform, number: AccountNumber, len: usize) {
     .await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_up_locks_and_signs_in() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -5020,7 +5020,7 @@ async fn signs_up_locks_and_signs_in() {
 
 /// A lock whose seed can't be deleted, which a restart would open, leaves
 /// the account open, saying why; asked again, it locks.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lock_that_cant_forget_the_seed_stays_open() {
     let (client, platform, mut watch) = signed_up().await;
     let seed_kept = async || {
@@ -5044,7 +5044,7 @@ async fn a_lock_that_cant_forget_the_seed_stays_open() {
 
 /// A lock has lexe.bot end the token it held, and no other: an unlock
 /// asked right after it mints another, whose socket opens.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lock_ends_the_token_it_held() {
     let (client, platform, mut watch) = signed_up().await;
     watch
@@ -5074,7 +5074,7 @@ async fn a_lock_ends_the_token_it_held() {
 
 /// A lock while lexe.bot can't be reached locks all the same, its seed
 /// gone, and an unlock once it can be mints a new token.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lock_while_lexe_bot_is_down_locks() {
     let (client, platform, mut watch) = signed_up().await;
     let minted = platform.servers().tokens.clone();
@@ -5104,7 +5104,7 @@ async fn a_lock_while_lexe_bot_is_down_locks() {
 /// Signing out shows signed out only once the device holds nothing of the
 /// account, and works on it meanwhile, taking no send. A clear that fails
 /// leaves the account open, as a restart opens it, saying why.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_out_once_the_device_is_clear() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -5172,7 +5172,7 @@ async fn signs_out_once_the_device_is_clear() {
 /// A sign-out whose clear fails leaves the account as it was, unlocked or
 /// locked, saying why, and the password still opens it; asked again, it
 /// clears and signs out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sign_out_that_cant_clear_stays_as_it_was() {
     let (client, platform, mut watch) = signed_up().await;
     let kept = async || {
@@ -5224,7 +5224,7 @@ async fn a_sign_out_that_cant_clear_stays_as_it_was() {
 /// A sign-out whose clear went through signs out, saying why, though the
 /// device's new identity then fails to be kept: the device keeps nothing of
 /// the account.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_out_once_cleared_though_renewing_fails() {
     let (client, platform, mut watch) = signed_up().await;
     platform.clearing.keeps_failing.store(1, Ordering::SeqCst);
@@ -5238,7 +5238,7 @@ async fn signs_out_once_cleared_though_renewing_fails() {
 
 /// Signing out has lexe.bot end the device's token, once, while the device
 /// still keeps the account.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signing_out_ends_the_token_before_the_clear() {
     let (client, platform, mut watch) = signed_up().await;
     let minted = platform.servers().tokens.clone();
@@ -5261,7 +5261,7 @@ async fn signing_out_ends_the_token_before_the_clear() {
 /// Signing out signs out, saying nothing of it, whether lexe.bot refuses to
 /// end the token, as an older one or a token it doesn't know does, can't be
 /// reached, or takes too long to answer.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_out_whatever_ending_the_token_answers() {
     let refuse = |servers: &mut Servers, status, kind| {
         let error = ErrorResponse::new(kind, "Refused");
@@ -5286,7 +5286,7 @@ async fn signs_out_whatever_ending_the_token_answers() {
 /// the device keeps all of it; once lexe.bot deletes it, the device forgets
 /// it and says so. One deletion runs at a time, and only a refused one is
 /// dismissed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deletes_the_account_with_its_password() {
     let (client, platform, mut watch) = signed_up().await;
     let kept = || platform.native.load("account".to_owned());
@@ -5324,7 +5324,7 @@ async fn deletes_the_account_with_its_password() {
 /// A deletion refused for a wrong password or a payment under way leaves
 /// the account as it was, saying why until dismissed; once the payment
 /// ends, the next goes through.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_an_account_whose_deletion_was_refused() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
@@ -5371,7 +5371,7 @@ async fn keeps_an_account_whose_deletion_was_refused() {
 /// lexe.bot's answer that the account was deleted counts as done: after a
 /// deletion's lost answer, lexe.bot's next answer forgets the account, and
 /// a deletion asked of an account already deleted is done.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn takes_an_account_already_deleted_as_deleted() {
     let (client, platform, mut watch) = signed_up().await;
     let kept = || platform.native.load("account".to_owned());
@@ -5400,7 +5400,7 @@ async fn takes_an_account_already_deleted_as_deleted() {
 /// it, which says so and then asks the server nothing more. Signing in to it
 /// again is refused as for a wrong password, as lexe.bot answers, and its
 /// recovery code finds no account.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn forgets_an_account_deleted_elsewhere() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -5458,7 +5458,7 @@ async fn forgets_an_account_deleted_elsewhere() {
 /// which says when, and asks the server nothing more, whichever way lexe.bot
 /// tells it: a refused key, or the close of the live log or of a relay
 /// session. The old recovery code then finds no account.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn forgets_an_account_reset_elsewhere() {
     const AT: u64 = 1_795_000_000;
     let reset = || forgotten(ErrorView::account_reset(Some(AT)));
@@ -5517,7 +5517,7 @@ async fn forgets_an_account_reset_elsewhere() {
 /// invite, and where it does, a join is answered and its links confirm and
 /// take off the address, a dead one failing `link_gone`. Where it doesn't,
 /// a join fails `signup_open`.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn joins_the_waiting_list() {
     let (client, platform) = client();
     let kind = |e: ErrorView| e.kind;
@@ -5547,7 +5547,7 @@ async fn joins_the_waiting_list() {
 /// code, and its log starts again, of the next epoch, with the cloud
 /// home's record alone; the device keeps the account's email once it reads
 /// it. A renewal link stops the plan's renewal.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resets_an_account_by_a_mailed_link() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -5645,7 +5645,7 @@ async fn resets_an_account_by_a_mailed_link() {
 /// keeps the reset account in its place; the log gets the cloud home's
 /// record once, after the replica reads the log's epoch. The account's
 /// other device is told of the reset.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn finishes_a_reset_whose_answer_was_lost() {
     let (owner, platform) = client();
     let mut owner_watch = Watch::new(&owner);
@@ -5698,7 +5698,7 @@ async fn finishes_a_reset_whose_answer_was_lost() {
 /// reset in one ends the other's session alone: the other reads, just
 /// before it would clear, that the device keeps an account other than the
 /// one it opened, so it shows the reset account and clears nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_an_account_reset_by_another_client() {
     let (first, platform) = client();
     let mut first_watch = Watch::new(&first);
@@ -5753,7 +5753,7 @@ async fn keeps_an_account_reset_by_another_client() {
 /// A device that locks keeps a deleted account until it unlocks: lexe.bot's
 /// refusals of the session that ended forget nothing, and its first of the
 /// next does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn learns_of_a_deletion_once_unlocked() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -5800,7 +5800,7 @@ async fn learns_of_a_deletion_once_unlocked() {
 /// lexe.bot API that acts on a deletion, so a refusal of any one as deleted
 /// forgets the account. So does the close of the live log or of a relay
 /// session as deleted.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn acts_on_a_deletion_whichever_request_learns_it() {
     type Trigger = fn(HomeId) -> Vec<Intent>;
     let relock: Trigger = |_| {
@@ -5880,7 +5880,7 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
 
 /// Each request to lexe.bot, each of its sockets' first message, and each
 /// session's `Auth` say what the client is. No request to lexe.cloud does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn names_itself_to_lexe_bot_alone() {
     let (client, platform, _watch) = signed_up().await;
     servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
@@ -5915,7 +5915,7 @@ async fn names_itself_to_lexe_bot_alone() {
 /// close, the client stops: it shows lexe.bot's words in place of the
 /// account, and asks nothing more, whatever the user does. Started again,
 /// it opens the account the device kept.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stops_once_told_to_update() {
     // A route's refusal.
     let (client, platform, mut watch) = signed_up().await;
@@ -5952,7 +5952,7 @@ async fn stops_once_told_to_update() {
 /// the client stops as one too old does, and says the account was reset.
 /// Its replica stays as it was, byte for byte, and it takes nothing more of
 /// the log.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stops_on_a_log_of_another_epoch() {
     #[derive(Debug)]
     enum Met {
@@ -6009,7 +6009,7 @@ async fn stops_on_a_log_of_another_epoch() {
 
 /// A replica that a build before epochs kept, with no stamp or with the
 /// stamp it wrote on a rebuild, is of epoch 0 and keeps its records.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_replica_kept_before_epochs_is_of_epoch_0() {
     for stamp in [None, Some(r#"{"version":1,"mark":null}"#)] {
         let (client, platform, watch) = signed_up().await;
@@ -6037,7 +6037,7 @@ async fn a_replica_kept_before_epochs_is_of_epoch_0() {
 
 /// An empty replica, as a sign-in's, takes the epoch of the log it first
 /// reads: it keeps it, appends in it, and holds it after a restart.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_empty_replica_takes_the_epoch_it_reads() {
     let (client, mut watch, platform, writer) = signed_in_at(3).await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -6089,7 +6089,7 @@ async fn an_empty_replica_takes_the_epoch_it_reads() {
 /// A record of another epoch than the replica's, though its writer signed
 /// it, is dropped as not of the log: in a replica of the epoch it was
 /// signed up in, and in one that took its epoch from its first read.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_a_record_of_another_epoch() {
     for adopted in [false, true] {
         let (client, platform) = match adopted {
@@ -6158,13 +6158,11 @@ async fn stays_stopped(
 ) {
     watch.until("told to update", |w| told(w, message)).await;
 
-    tokio::time::pause();
     let asked = platform.servers().requests;
     client.dispatch(Intent::OpenCredits);
     client.dispatch(Intent::Lock);
     tokio::time::sleep(Duration::from_secs(60 * 60)).await;
     assert_eq!(platform.servers().requests, asked);
-    tokio::time::resume();
 }
 
 /// Whether the client shows that it must be updated, saying `message`.
@@ -6178,7 +6176,7 @@ fn told(watch: &Watch, message: &str) -> bool {
 /// A refusal with a code this version doesn't know shows lexe.bot's words,
 /// and is retried as any refusal of its status is: a charge of the wallet
 /// is asked again only after a 5xx, and the log is read again after either.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn takes_an_unknown_code_by_its_status() {
     let words = ErrorView::new(ErrorKind::Other, "Its words");
     let unconfirmed = PaymentState::Unconfirmed { cant_check: false };
@@ -6221,7 +6219,7 @@ async fn takes_an_unknown_code_by_its_status() {
 /// While lexe.bot can't be reached, whether nothing answers or the proxy
 /// in front of it does, the sync says it tries again, and a sign-in says to
 /// try again, in words that name lexe.bot and nothing of the network.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn says_lexe_bot_cant_be_reached_in_plain_words() {
     let unreachable = |words| ErrorView::new(ErrorKind::Network, words);
     let retrying = unreachable("Can't reach lexe.bot. Trying again.");
@@ -6250,10 +6248,9 @@ async fn says_lexe_bot_cant_be_reached_in_plain_words() {
 
 /// While lexe.bot can't be reached, the sync stays offline, with its words,
 /// through each try it makes, and goes live once a try succeeds.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stays_offline_while_the_sync_tries_again() {
     let (_client, platform, mut watch) = signed_up().await;
-    tokio::time::pause();
     platform.servers().kill_bot(Down::Unanswered);
     let offline =
         |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
@@ -6283,7 +6280,7 @@ async fn stays_offline_while_the_sync_tries_again() {
 /// it: an open session's home shows connecting as the session tries again,
 /// and a wake that lexe.bot's absence ends leaves the home asleep, as it
 /// was, through each try of the session that the wake opened.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fails_no_home_for_lexe_bots_absence() {
     let failed = |home: HomeId| {
         move |w: &Watch| {
@@ -6349,7 +6346,7 @@ async fn fails_no_home_for_lexe_bots_absence() {
 /// Once lexe.bot is back, a wake its absence ended is made again if a send
 /// waits on the home, and the home comes up to answer it. One that nobody
 /// waits on is not, and the home stays asleep.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn wakes_again_for_a_send_once_lexe_bot_is_back() {
     for sent in [true, false] {
         let (client, platform, mut watch) = signed_up_with_credit().await;
@@ -6398,7 +6395,7 @@ async fn wakes_again_for_a_send_once_lexe_bot_is_back() {
 
 /// A home's first session, with no failure behind it, shows connecting
 /// until it opens.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_first_session_connecting() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -6413,13 +6410,12 @@ async fn shows_a_first_session_connecting() {
 
 /// A session that lexe.bot's absence left waiting to try again tries at once
 /// when a read lists its home connected, not after its wait.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_session_tries_again_once_lexe_bot_is_back() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     lexebot_up(&platform, &client, home);
     watch.until("online", state_is(home, ONLINE)).await;
-    tokio::time::pause();
     platform.servers().kill_bot(Down::Unanswered);
     watch
         .until("connecting", state_is(home, HomeState::Connecting))
@@ -6439,7 +6435,7 @@ async fn a_session_tries_again_once_lexe_bot_is_back() {
 /// refused, shows connecting until it is online, never asleep, with no read
 /// of the homes to say it is up: whether the relay held that try or refused
 /// it at once, and however long lexe.bot was away.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_that_rejoins_after_lexe_bot_restarts_shows_online() {
     let cases = [
         (false, Duration::ZERO),
@@ -6463,14 +6459,13 @@ async fn a_home_that_rejoins_after_lexe_bot_restarts_shows_online() {
         let shown = shown_until(&mut watch, home, done).await;
         let case = (old_relay, away);
         assert!(!shown.iter().any(asleep), "{case:?}: {shown:?}");
-        tokio::time::resume();
     }
 }
 
 /// A home whose session closes as lexe.bot restarts, and whose `lexebot`
 /// never joins the relay again, is tried for a while, then shows asleep, as
 /// a cloud home not up does, with no failure's words.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_that_does_not_rejoin_shows_asleep_unfailed() {
     let (client, platform, mut watch) = signed_up().await;
     let (home, tries) = lose_the_relay(&client, &platform, &mut watch).await;
@@ -6488,14 +6483,13 @@ async fn a_home_that_does_not_rejoin_shows_asleep_unfailed() {
 /// A cloud home whose computer goes to sleep, or starts to, which closes its
 /// session, shows asleep at once, by a read of its desktop, and its session
 /// tries it no more.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_whose_computer_sleeps_shows_asleep_at_once() {
     for sleeping_reads in [0, 1] {
         let (client, platform, mut watch) = signed_up().await;
         let home = *platform.servers().homes.keys().next().unwrap();
         lexebot_up(&platform, &client, home);
         watch.until("online", state_is(home, ONLINE)).await;
-        tokio::time::pause();
         let tries = platform.servers().relayed[&home];
         {
             let mut servers = platform.servers();
@@ -6508,14 +6502,13 @@ async fn a_home_whose_computer_sleeps_shows_asleep_at_once() {
         assert!(!shown.iter().any(failed), "{sleeping_reads}: {shown:?}");
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert_eq!(platform.servers().relayed[&home], tries);
-        tokio::time::resume();
     }
 }
 
 /// A home whose session closes as lexe.bot goes out of reach, and whose
 /// computer goes to sleep before lexe.bot is back, is woken by this client
 /// for a send that waits on it, with no act of the user's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_that_slept_while_lexe_bot_was_away_wakes_for_a_send() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let (home, _) = lose_the_relay(&client, &platform, &mut watch).await;
@@ -6546,7 +6539,7 @@ async fn a_home_that_slept_while_lexe_bot_was_away_wakes_for_a_send() {
 /// is online, never asleep or failed, and is given no computer and no
 /// provision: whether the wake ran while lexe.bot was away or once it was
 /// back.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_woken_as_it_rejoins_shows_online() {
     for away in [true, false] {
         let (client, platform, mut watch) = signed_up_with_credit().await;
@@ -6578,14 +6571,13 @@ async fn a_home_woken_as_it_rejoins_shows_online() {
             (servers.makes, servers.provisioned.len())
         };
         assert_eq!(made, (0, 0), "{away}");
-        tokio::time::resume();
     }
 }
 
 /// Brings the cloud home online, then takes lexe.bot down, and the home's
 /// `lexebot` off the relay with it, until the home shows connecting, with
-/// the reads of the homes held and time paused. Returns the home, and how
-/// many times a client reached it through the relay by then.
+/// the reads of the homes held. Returns the home, and how many times a
+/// client reached it through the relay by then.
 async fn lose_the_relay(
     client: &Client,
     platform: &TestPlatform,
@@ -6594,7 +6586,6 @@ async fn lose_the_relay(
     let home = *platform.servers().homes.keys().next().unwrap();
     lexebot_up(platform, client, home);
     watch.until("online", state_is(home, ONLINE)).await;
-    tokio::time::pause();
     let tries = {
         let mut servers = platform.servers();
         servers.hold_homes = true;
@@ -6610,10 +6601,9 @@ async fn lose_the_relay(
 /// While lexe.bot is out of reach, focus has the sync try again at once,
 /// though no sooner than 5 s after the last try it made sooner, and the
 /// sync's own tries keep their pace.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn focus_has_the_sync_try_again_sooner() {
     let (client, platform, mut watch) = signed_up().await;
-    tokio::time::pause();
     platform.servers().kill_bot(Down::Unanswered);
     let offline =
         |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
@@ -6648,7 +6638,7 @@ async fn focus_has_the_sync_try_again_sooner() {
 /// wiped, stays signed in with what it keeps, and its sync says so in place
 /// of lexe.bot's "Not found". A restart asks lexe.bot again at once, and
 /// once it has the account again, the sync goes live.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_an_account_lexe_bot_lacks() {
     let (client, platform, watch) = signed_up().await;
     let replica = async || {
@@ -6662,7 +6652,6 @@ async fn keeps_an_account_lexe_bot_lacks() {
     let number = *platform.servers().accounts.keys().next().unwrap();
     let account = platform.servers().accounts.remove(&number).unwrap();
 
-    tokio::time::pause();
     let restart = || {
         let client = Client::new(config(), platform.clone()).unwrap();
         let watch = Watch::new(&client);
@@ -6696,7 +6685,7 @@ async fn keeps_an_account_lexe_bot_lacks() {
 /// after 15 to 30 s, then after 30 to 60 s, however often the homes' poll
 /// asks it for a token meanwhile, as here every 100 ms. Signing out
 /// meanwhile needs nothing of lexe.bot.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_again_for_an_unknown_key_ever_more_rarely() {
     let (client, platform, watch) = signed_up().await;
     drop(watch);
@@ -6704,7 +6693,6 @@ async fn asks_again_for_an_unknown_key_ever_more_rarely() {
     let number = *platform.servers().accounts.keys().next().unwrap();
     platform.servers().accounts.remove(&number);
 
-    tokio::time::pause();
     let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     let offline =
@@ -6753,7 +6741,7 @@ fn an_unknown_keys_wait_doubles_up_to_15_minutes() {
 
 /// A 404 at a route other than `/auth` shows lexe.bot's words, as any
 /// refusal does, and the sync goes live again once the route answers.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_404_elsewhere_in_lexe_bots_words() {
     let (_client, platform, mut watch) = signed_up().await;
     servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
@@ -6822,7 +6810,7 @@ async fn relay_to_lexebot(client: &Client, platform: &TestPlatform) {
 /// A machine home deletes from the log, then from the server, and leaves
 /// the views; one the log retired, but the server still lists, is deleted
 /// at the next read of the homes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deletes_a_machine_home() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -6854,7 +6842,7 @@ async fn deletes_a_machine_home() {
 /// A deletion waits for the log to take the home's retirement, looking less
 /// often as it waits, and fails, saying why, once it has waited too long.
 /// Asking again then deletes the home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_deletion_stops_waiting_for_the_log() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -6893,7 +6881,7 @@ async fn a_deletion_stops_waiting_for_the_log() {
 
 /// A listing kept from before a deletion, which the client acts on again
 /// once its replica catches up, deletes the home no second time.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_kept_listing_deletes_a_home_once() {
     let (client, platform, mut watch, laptop) = laptop_shown().await;
     let reads = platform.servers().homes_reads;
@@ -6912,7 +6900,7 @@ async fn a_kept_listing_deletes_a_home_once() {
 
 /// A listing read before a deletion, which lands after it, deletes the
 /// home no second time; one that no longer names the home ends the wait.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_late_listing_deletes_a_home_once() {
     let (client, platform, _watch, laptop) = laptop_shown().await;
     let reads = platform.servers().homes_reads;
@@ -6939,7 +6927,7 @@ async fn a_late_listing_deletes_a_home_once() {
 /// server lists still, as when its deletion didn't take, is deleted once,
 /// though the homes are acted on as the log goes live, before any read,
 /// and the store answers that late.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_restart_deletes_a_listed_home_once() {
     let (client, platform, mut watch, laptop) = laptop_shown().await;
     platform.servers().keeps_deleted_homes = true;
@@ -6991,7 +6979,7 @@ fn delete_laptop(laptop: HomeId) -> Intent {
 
 /// A device signed in afresh never lists a home that the log retires a page
 /// after naming it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lists_no_removed_home_while_catching_up() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -7057,7 +7045,7 @@ fn machine_home(
 /// and a mode and a `send` it shows as `ask`, until the user picks another.
 /// A `send` turned back to `ask` is written as an older device writes it,
 /// and `unattended` is written `true`, whatever the record said.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_setting_changed_keeps_what_a_later_device_wrote() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -7126,7 +7114,7 @@ async fn a_setting_changed_keeps_what_a_later_device_wrote() {
 /// A routine the user edits keeps what a later device wrote of it and the
 /// user didn't change, as it was read: a field this version doesn't know,
 /// and a schedule with one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_edited_routine_keeps_what_a_later_device_wrote() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -7189,7 +7177,7 @@ async fn an_edited_routine_keeps_what_a_later_device_wrote() {
 
 /// A routine's name is shown as its home wrote it, and one the user gives
 /// is saved as a label: one line, without the characters that mislead.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_routines_name_is_shown_and_saved_as_a_label() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -7251,7 +7239,7 @@ async fn a_routines_name_is_shown_and_saved_as_a_label() {
 
 /// A machine home that a later device wrote with a field this version
 /// doesn't know is retired with it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_deleted_home_keeps_what_a_later_device_wrote() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -7296,7 +7284,7 @@ async fn a_deleted_home_keeps_what_a_later_device_wrote() {
 /// A home's memory shows who changed it last. The user's text holds at once
 /// and wakes nothing, the home's own record shows as the agent's, and the
 /// empty text clears it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sets_a_homes_memory_without_waking_it() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7351,7 +7339,7 @@ async fn sets_a_homes_memory_without_waking_it() {
 
 /// A memory as long as a memory may be is written, and a longer one is
 /// refused.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_memory_over_the_limit() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7383,7 +7371,7 @@ async fn refuses_a_memory_over_the_limit() {
 /// Memory turned off shows at once and is written as `false`; turned on
 /// again, it is written as an older device writes it, without the field.
 /// Neither wakes a home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn turns_memory_off_and_on() {
     let (client, platform, mut watch) = signed_up().await;
     let writer = Writer::of(&client);
@@ -7419,7 +7407,7 @@ async fn turns_memory_off_and_on() {
 
 /// The model fixed for new chats shows at once and is written as `true`,
 /// and stays so through a later change of another setting.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fixes_the_model_for_new_chats() {
     let (client, platform, mut watch) = signed_up().await;
     let writer = Writer::of(&client);
@@ -7463,7 +7451,7 @@ async fn fixes_the_model_for_new_chats() {
 /// the record back and every home sleeps: each field set keeps the other,
 /// and shows who changed it. A home's record shows as the agent's, and a
 /// name too long is refused.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sets_about_the_user_while_the_log_holds_it() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7665,7 +7653,7 @@ async fn sign_up_shown(
 /// home's key with the key host, and pins it in the log with its config's
 /// digest. It checks again daily, never on the homes' poll, and deposits
 /// again once the copy is past half its life.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_the_cloud_homes_key() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     let never_opened = Some(DepositView::NotKept {
@@ -7717,7 +7705,7 @@ async fn keeps_the_cloud_homes_key() {
 /// At the first wake, the device leaves the cloud home's key once its
 /// follower sees the disk open, without waiting for another connect or the
 /// daily check, which this device had just made.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deposits_once_the_first_wakes_disk_opens() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7737,7 +7725,7 @@ async fn deposits_once_the_first_wakes_disk_opens() {
 /// deposit shows as being left, even once the home is online and the check
 /// its session's opening started found the disk never opened. A follower
 /// that ends without seeing the disk open leaves it waiting for a wake.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_the_deposit_left_until_the_first_wakes_disk_opens() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7777,7 +7765,7 @@ async fn shows_the_deposit_left_until_the_first_wakes_disk_opens() {
 
 /// The deposit's line says nothing while a check runs, until it finds
 /// whether this device saw the cloud home's disk open, here that it didn't.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn says_nothing_of_the_deposit_while_a_check_runs() {
     let (_client, _platform, mut watch) = signed_up_to_check().await;
     let never_opened = DepositView::NotKept {
@@ -7797,7 +7785,7 @@ async fn says_nothing_of_the_deposit_while_a_check_runs() {
 
 /// From the start of a wake of this device's, the deposit's line reads as
 /// the copy being left, as the wake lets this device see the disk open.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_the_deposit_left_from_this_devices_wake() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7822,7 +7810,7 @@ async fn shows_the_deposit_left_from_this_devices_wake() {
 
 /// A wake of this device's that fails leaves the deposit's line asking for
 /// a wake again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_for_a_wake_again_once_this_devices_wake_fails() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7860,7 +7848,7 @@ async fn asks_for_a_wake_again_once_this_devices_wake_fails() {
 
 /// The deposit's line goes straight from the copy being left to kept as
 /// the check that left it ends, before the log takes its record.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_the_deposit_kept_before_the_log_has_it() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7896,7 +7884,7 @@ async fn shows_the_deposit_kept_before_the_log_has_it() {
 /// A check asked for while another runs follows it. So the first wake's
 /// disk, which opens as a check that read it never opened ends, gets the
 /// deposit without waiting for the daily check.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn checks_again_when_asked_during_a_check() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7930,7 +7918,7 @@ async fn checks_again_when_asked_during_a_check() {
 
 /// A check before the log takes the last check's record counts that record,
 /// and leaves the deposit no second time.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deposits_once_while_the_log_lacks_the_record() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -7957,7 +7945,7 @@ async fn deposits_once_while_the_log_lacks_the_record() {
 /// A routine's run, or a try of it, that stopped for an approval while its
 /// home sleeps shows waiting for the user, in its chat and its routine, not
 /// working, until this device answers; then the answer is on its way.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_chat_waiting_for_you() {
     for tried in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
@@ -7997,7 +7985,7 @@ async fn shows_a_chat_waiting_for_you() {
 /// A routine that was to run once and never did says, if it is off, that
 /// it won't run. One that is on, which its home runs late, one that ran,
 /// and one whose time is ahead say nothing, and one that ran is done.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn says_what_becomes_of_a_missed_routine() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -8038,7 +8026,7 @@ async fn says_what_becomes_of_a_missed_routine() {
 
 /// Saving a routine that is on wakes its cloud home, which writes it and
 /// leaves its alarm.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn saving_a_routine_wakes_its_home() {
     let (client, platform, _watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -8062,7 +8050,7 @@ async fn saving_a_routine_wakes_its_home() {
 /// A run by hand asks the routine's home for it and wakes the home, as a
 /// message does, whether the routine is on or off; its row reads `running`
 /// until the home answers. One that fails or stops says so.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn running_a_routine_by_hand_wakes_its_home() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -8157,7 +8145,7 @@ async fn running_a_routine_by_hand_wakes_its_home() {
 
 /// The answer a turn waits for wakes the asleep cloud home, which takes it
 /// from the log once up.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_answer_wakes_its_home() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -8238,7 +8226,7 @@ async fn an_answered_chat(
 
 /// A new chat, a send, an edit and a regeneration each wake the asleep
 /// cloud home, with no focus first, and are answered.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_wakes_its_home() {
     for turn in 0..4 {
         let (client, platform, mut watch) = signed_up().await;
@@ -8292,7 +8280,7 @@ async fn a_turn_wakes_its_home() {
 /// A send while the account may spend nothing wakes nothing, as the server
 /// would refuse. Once a read finds that it may, the home is woken once,
 /// though a send then asks too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_send_wakes_its_home_once_the_account_may_spend() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -8334,7 +8322,7 @@ async fn a_send_wakes_its_home_once_the_account_may_spend() {
 /// A send whose read of the credit finds that the account may spend again
 /// wakes the cloud home once: the read wakes it for the send, which asks to
 /// wake it too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_send_that_finds_credit_wakes_once() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -8362,7 +8350,7 @@ async fn a_send_that_finds_credit_wakes_once() {
 
 /// A send while the cloud home wakes joins that wake, and the home never
 /// shows asleep on its way up.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_send_joins_the_wake_under_way() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -8403,7 +8391,7 @@ async fn a_send_joins_the_wake_under_way() {
 
 /// A rename, a model, a rewind, a branch shown or a fork each wake the
 /// asleep cloud home, as none takes effect before the home has answered.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_chat_change_wakes_its_home() {
     for change in 0..5 {
         let (client, platform, mut watch) = signed_up().await;
@@ -8441,7 +8429,7 @@ async fn a_chat_change_wakes_its_home() {
 
 /// A routine waits for a device while its home's alarm finds lexe.cloud
 /// keeping no copy of the cloud home's key.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_routine_waits_for_a_device() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -8475,7 +8463,7 @@ async fn a_routine_waits_for_a_device() {
 /// A key host on a new VM, as after lexe.cloud rolls its hosts, leaves the
 /// copy on the old one an earlier copy, and takes a new one. A later hostd
 /// on the same VM dropped the copy as it started.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn moves_to_a_new_key_host() {
     let (client, platform, mut watch) = signed_up_to_check().await;
     saw_the_disk_open(&platform).await;
@@ -8509,7 +8497,7 @@ async fn moves_to_a_new_key_host() {
 /// Deleting the account takes the deposit back from the key host that holds
 /// it now, which lexe.cloud handed it off to: lexe.cloud keeps a deleted
 /// user's deposit until it expires.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deleting_the_account_withdraws_a_deposit_that_moved() {
     let (client, platform, mut watch) = deposited_then_handed_off().await;
     client.dispatch(Intent::DeleteAccount {
@@ -8526,7 +8514,7 @@ async fn deleting_the_account_withdraws_a_deposit_that_moved() {
 /// A deposit that lexe.cloud handed off to a new key host is followed there,
 /// and kept as it is; past half its life, it is replaced on that key host,
 /// and no earlier copy is left.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replaces_a_deposit_on_the_key_host_it_moved_to() {
     let (client, platform, mut watch) = deposited_then_handed_off().await;
     let here = platform.servers().key_host.host.cert_key();
@@ -8581,7 +8569,7 @@ async fn deposited_then_handed_off() -> (Client, Arc<TestPlatform>, Watch) {
 /// A key host gets nothing when its certificate's key didn't sign its
 /// answers, or when it releases by another policy than the device verified
 /// it by; the device shows why.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_key_host_that_fails_a_check() {
     let (_client, platform, mut watch) = signed_up_to_check().await;
     platform.servers().key_host.forges = true;
@@ -8611,7 +8599,7 @@ async fn refuses_a_key_host_that_fails_a_check() {
 
 /// With a release log pinned, a key host that only fake evidence vouches
 /// for gets nothing, as provisioning refuses such a host.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deposits_only_with_a_key_host_its_log_proves() {
     let config = Config {
         environment: Environment::Staging,
@@ -8650,7 +8638,7 @@ async fn deposits_only_with_a_key_host_its_log_proves() {
 /// A wake's check of the cloud home's host and a deposit's check of the key
 /// host show in Settings, each as its own, and are kept: a restart reads
 /// them back, unless mangled, and a sign-out deletes them.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_its_checks_of_the_hosts() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -8726,7 +8714,7 @@ async fn keeps_its_checks_of_the_hosts() {
 
 /// A device leaves a deposit whose config a later build laid out while the
 /// key host holds it, though its config digests otherwise.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaves_a_later_builds_deposit() {
     let (client, platform, _watch, pin) = deposited().await;
     let later = HeldDeposit {
@@ -8743,14 +8731,14 @@ async fn leaves_a_later_builds_deposit() {
 
 /// A device replaces a deposit an older build left of the same config,
 /// which, laid out before versions, digests otherwise.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replaces_a_deposit_from_before_versions() {
     replaces_an_older_deposit(0).await;
 }
 
 /// A device replaces a deposit of version 1, so that a release starts
 /// `lexebot` with a config that names no provider.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replaces_a_deposit_of_version_1() {
     replaces_an_older_deposit(1).await;
 }
@@ -8787,7 +8775,7 @@ async fn replaces_an_older_deposit(version: u32) {
 
 /// A device leaves a deposit of its own version and config be, though
 /// another device left it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaves_a_deposit_of_its_version_and_config() {
     let (client, platform, _watch, pin) = deposited().await;
     let held = pin.held.clone().unwrap();
@@ -8855,7 +8843,7 @@ async fn checked_again(platform: &TestPlatform) {
 
 /// The account's credit shows as the server says it, in micro-dollars, and
 /// follows it. A failed read keeps the last balance.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_the_accounts_credit() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
