@@ -208,7 +208,7 @@ fn is_current(file: &FileView) -> bool {
 /// What was opened opens again while it sleeps, by this client and the next
 /// one on this device, and the listing marks it. Once the home is awake, its
 /// answer takes the copy's place.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn opens_copies_while_the_home_sleeps() {
     let mut s =
         Setup::awake(&[("notes/a.md", b"one"), ("notes/b.md", b"b")]).await;
@@ -256,7 +256,7 @@ async fn opens_copies_while_the_home_sleeps() {
 
 /// A folder that lists in parts is kept whole, and opens whole from its
 /// copy while the home sleeps.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_a_folder_listed_in_parts_whole() {
     let names = file_names(2345);
     let paths = names.iter().map(|name| format!("big/{name}"));
@@ -287,7 +287,7 @@ async fn keeps_a_folder_listed_in_parts_whole() {
 /// says that there is a newer one, which shows once asked for. One whose
 /// bytes are the same says nothing, and one that is gone says so, and has no
 /// copy.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn follows_what_the_home_says() {
     let mut s = Setup::awake(&[("a.md", b"one"), ("b.md", b"b")]).await;
     s.open("b.md");
@@ -338,7 +338,7 @@ async fn follows_what_the_home_says() {
 /// A file on screen as its home slept stays as it is once the home is awake,
 /// and then says what the home does: that it is current, or that there is a
 /// newer one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_the_open_file_as_the_home_wakes() {
     let mut s = Setup::awake(&[("a.md", b"one")]).await;
     s.open("a.md");
@@ -360,7 +360,7 @@ async fn keeps_the_open_file_as_the_home_wakes() {
 /// With the copies off, the store is empty and stays so, on the next client
 /// too, and what shows still stays as its home sleeps. The setting outlives
 /// a sign-out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_nothing_when_off() {
     let mut s = Setup::awake(&[("a.md", b"one"), ("b.md", b"b")]).await;
     let cache = |w: &Watch| match &w.session {
@@ -395,7 +395,7 @@ async fn keeps_nothing_when_off() {
 
 /// Nothing is left in the store by a sign-out, the account's deletion, its
 /// reset elsewhere or the reset of a device that can't read it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn leaves_no_copies_behind() {
     let copied = async || {
         let mut s = Setup::awake(&[("a.md", b"one")]).await;
@@ -441,7 +441,7 @@ async fn leaves_no_copies_behind() {
 
 /// Once the client reads that the cloud home's computer was deleted, the
 /// copies of its files go, and the file that shows is gone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_a_deleted_computers_copies() {
     let mut s = Setup::awake(&[("a.md", b"one")]).await;
     s.list("");
@@ -458,7 +458,7 @@ async fn drops_a_deleted_computers_copies() {
 
 /// A copy that another account's key sealed, or that is garbage or missing,
 /// is as none, and goes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_no_copy_but_its_own() {
     let mut s = Setup::awake(&[("a.md", b"one"), ("b.md", b"b")]).await;
     for (path, text) in [("a.md", "one"), ("b.md", "b")] {
@@ -499,7 +499,7 @@ async fn reads_no_copy_but_its_own() {
 /// A picture too large to send whole is read from the home once, by ranges,
 /// for both its copy and the page, and by the page from the copy while the
 /// home sleeps.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn downloads_a_large_picture_once() {
     let chunk = MAX_FILE_CHUNK_LEN as usize;
     let picture = bytes(2 * chunk + 1000);
