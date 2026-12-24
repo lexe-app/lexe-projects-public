@@ -34,6 +34,8 @@ async fn a_finished_turn(world: &mut World) -> (ChatId, Vec<u8>) {
     let c = chat_id();
     let new = world.new_chat(c, "hi");
     world.answered(new).await;
+    // The backend can show the ack before the machine has read it.
+    world.read_by(&running).await;
     running.stop().await;
     let replica = world.dir.path().join(MachineFiles::REPLICA);
     (c, fs::read(replica).unwrap())
