@@ -44,7 +44,6 @@ impl Chat {
         let id = id.to_string();
         let opened = |w: &Watch| w.chat.as_ref().is_some_and(|c| c.id == id);
         chat.watch.until("the chat open", opened).await;
-        tokio::time::pause();
         chat
     }
 
@@ -136,7 +135,7 @@ fn quiet(w: &Watch) -> bool {
 /// A thinking run that its home says nothing of for 20 s shows quiet. A
 /// status meanwhile, which lists it again, doesn't restart the count. The
 /// run ending clears it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_run_quiet_for_20s() {
     let mut chat = Chat::new().await;
     let thinking = Instant::now();
@@ -151,7 +150,7 @@ async fn shows_a_run_quiet_for_20s() {
 
 /// A delta restarts the count: one 15 s in shows quiet at 35 s, and one
 /// after clears it until 20 s later.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn counts_from_the_last_delta() {
     let mut chat = Chat::new().await;
     chat.run(RunState::Thinking);
@@ -168,7 +167,7 @@ async fn counts_from_the_last_delta() {
 
 /// A run that runs a tool, or waits for an approval, never shows quiet,
 /// and clears it. Thinking again, it counts afresh.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_quiet_only_while_thinking() {
     let mut chat = Chat::new().await;
     chat.run(RunState::Thinking);
@@ -186,7 +185,7 @@ async fn shows_quiet_only_while_thinking() {
 
 /// The session closing clears the quiet, and the status of the session
 /// after counts afresh for each run it lists as thinking.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn counts_afresh_once_the_session_closes() {
     let mut chat = Chat::new().await;
     chat.run(RunState::Thinking);
@@ -204,7 +203,7 @@ async fn counts_afresh_once_the_session_closes() {
 
 /// A chat opened while its run thinks counts from the opening: until then,
 /// its home streamed nothing of it to this device.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn counts_from_the_chat_opening() {
     let mut chat = Chat::new().await;
     chat.client.dispatch(Intent::OpenChat { chat: None });
@@ -226,13 +225,12 @@ mod fake {
     /// In the fake's `model_quiet`, a turn's chat shows quiet once its model
     /// has said nothing for 20 s, until its answer streams, which ends the
     /// turn as usual.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn fakes_a_quiet_model() {
         let client =
             Client::fake(device(), Scenario::ModelQuiet, Pays::Here, false);
         let mut watch = Watch::new(&client);
         watch.until("ready", Watch::ready).await;
-        tokio::time::pause();
         let sent = Instant::now();
         client.dispatch(Intent::Send {
             chat: None,
