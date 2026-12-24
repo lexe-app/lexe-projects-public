@@ -293,7 +293,7 @@ impl Writer {
 /// The account says whether lexe.bot erases deleted chats as the log's
 /// reads and its live socket say: not until one says so, and no longer
 /// once one doesn't.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_account_says_whether_chats_are_erased() {
     let (_client, platform, mut watch) = signed_up().await;
     watch
@@ -319,7 +319,7 @@ async fn the_account_says_whether_chats_are_erased() {
 /// what it holds, and one signed in later reads the husks as they are. An
 /// erased chat still counts as one the account had, so a new chat starts
 /// from the plain page there too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_deleted_chat_is_erased_on_every_device() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -372,7 +372,7 @@ async fn a_deleted_chat_is_erased_on_every_device() {
 
 /// A device that read another's purge, but restarted before it fetched
 /// the husks, finds what is left to fetch in its replica, and fetches it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_device_fetches_the_husks_after_a_restart() {
     let (client, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -412,7 +412,7 @@ async fn a_device_fetches_the_husks_after_a_restart() {
 
 /// A purge refused as the log moved past it is planned again once the
 /// device read on, and lands.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_purge_the_log_moved_past_is_planned_again() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -445,7 +445,7 @@ async fn a_purge_the_log_moved_past_is_planned_again() {
 /// lexe.bot stopped erasing waits, unshown, for the next connection, and
 /// the first that erases erases the chat, as one deleted before this
 /// release.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_chat_deleted_while_lexe_bot_does_not_erase_is_erased_later() {
     let (a, platform, mut watch) = signed_up().await;
     let writer = Writer::of(&a);
@@ -491,7 +491,7 @@ async fn a_chat_deleted_while_lexe_bot_does_not_erase_is_erased_later() {
 
 /// A purge refused as too many goes again on the same connection once a
 /// random 60 to 120 s have passed, and lands.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_rate_limited_purge_goes_again_after_a_wait() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -506,11 +506,9 @@ async fn a_rate_limited_purge_goes_again_after_a_wait() {
     });
     servers_hold(&platform, "the refusal", |s| purges_sent(s) == 1).await;
     platform.servers().refuse_on = None;
-    tokio::time::pause();
     tokio::time::sleep(Duration::from_secs(59)).await;
     assert_eq!(purges_sent(&platform.servers()), 1);
     tokio::time::sleep(Duration::from_secs(62)).await;
-    tokio::time::resume();
     servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
         .await;
     {
@@ -528,7 +526,7 @@ async fn a_rate_limited_purge_goes_again_after_a_wait() {
 /// A message written while a purge refused as too many waits lets the
 /// purge go, and lands; once the wait ends, a new purge, of a new `n`,
 /// erases the chat.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_record_written_while_a_purge_waits_lets_it_go() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -550,9 +548,7 @@ async fn a_record_written_while_a_purge_waits_lets_it_go() {
     assert_eq!(purges_sent(&platform.servers()), 1);
 
     platform.servers().refuse_on = None;
-    tokio::time::pause();
     tokio::time::sleep(Duration::from_secs(121)).await;
-    tokio::time::resume();
     servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
         .await;
     let records = purge_records(&writer, &platform.servers());
@@ -571,7 +567,7 @@ async fn a_record_written_while_a_purge_waits_lets_it_go() {
 /// A purge refused for good, here as naming a record past the log's end,
 /// stops purges for the connection, and the warning says only the
 /// refusal's kind and code, as its words may name the log's numbers.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_purge_is_logged_by_its_kind_and_code() {
     let (logged, _capture) = Logged::capture();
     let (a, platform, mut watch) = signed_up().await;
@@ -586,9 +582,7 @@ async fn a_refused_purge_is_logged_by_its_kind_and_code() {
         chat: chat.to_string(),
     });
     servers_hold(&platform, "the refusal", |s| purges_sent(s) == 1).await;
-    tokio::time::pause();
     tokio::time::sleep(Duration::from_secs(150)).await;
-    tokio::time::resume();
     assert_eq!(purges_sent(&platform.servers()), 1);
 
     let code = BotErrorKind::Rejection.code();
@@ -604,7 +598,7 @@ async fn a_refused_purge_is_logged_by_its_kind_and_code() {
 
 /// A purge whose husk doesn't stand for the record the device holds there
 /// refuses the log, as one that differs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_husk_of_another_record_refuses_the_log() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -632,7 +626,7 @@ async fn a_husk_of_another_record_refuses_the_log() {
 
 /// A record of this device's that another device erased before this one
 /// read it back is found landed, by its husk.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_record_erased_before_its_writer_read_it_is_found_landed() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -675,7 +669,7 @@ async fn a_record_erased_before_its_writer_read_it_is_found_landed() {
 
 /// Deleting a chat that another was forked from erases none of what the
 /// fork still shows.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_fork_keeps_the_history_it_shows() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -737,7 +731,7 @@ async fn a_fork_keeps_the_history_it_shows() {
 }
 
 /// More owed than one purge takes goes in several.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_long_chat_is_erased_in_several_purges() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -774,7 +768,7 @@ async fn a_long_chat_is_erased_in_several_purges() {
 /// is too long for its husk, is set aside with one warning: the device
 /// erases what else is owed, but not the file the record refers to, and
 /// goes on to erase a chat deleted later.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_record_that_cant_be_husked_is_set_aside() {
     let (logged, _capture) = Logged::capture();
     let (a, platform, mut watch) = signed_up().await;
@@ -917,7 +911,7 @@ async fn landed_late(
 /// A purge whose first send went unanswered, refused when sent again, and
 /// let go as a message is written, lands late, before the message: the
 /// device takes it as landed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_purge_let_go_that_lands_late_is_taken_as_landed() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -932,7 +926,7 @@ async fn a_purge_let_go_that_lands_late_is_taken_as_landed() {
 
 /// The same, with the message written behind the purge while its first
 /// send was on its way.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_purge_let_go_for_a_message_behind_it_is_taken_as_landed() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -969,7 +963,7 @@ async fn a_purge_let_go_for_a_message_behind_it_is_taken_as_landed() {
 /// A purge let go as a message is written, with the device stopped and
 /// started again before the purge lands late: the device knows it from
 /// what it stored, and takes it as landed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_purge_let_go_that_lands_after_a_restart_is_taken_as_landed() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -1023,7 +1017,7 @@ async fn forgotten(
 /// A purge let go that never lands is forgotten once the replica holds the
 /// entry it would have been, and a new purge, of a new `n`, erases the
 /// chat later.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_purge_let_go_that_never_lands_is_forgotten() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
@@ -1038,7 +1032,7 @@ async fn a_purge_let_go_that_never_lands_is_forgotten() {
 
 /// The same, with the device stopped and started again before its append
 /// lands: it knows the purge it let go from what it stored until then.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_purge_let_go_before_a_restart_that_never_lands_is_forgotten() {
     let (a, platform, mut watch) = signed_up().await;
     start_erasing(&platform, &mut watch).await;
