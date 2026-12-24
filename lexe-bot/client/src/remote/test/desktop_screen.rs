@@ -121,11 +121,10 @@ impl Shown {
 /// the client asks for the next update as it shows one, so that the update
 /// comes while the frame shows. An update that paints nothing shows no
 /// frame.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_frame_as_the_screen_changes_at_most_once_a_frame_time() {
     let mut shown = Shown::new(4, 2).await;
     let platform = shown.opened.platform.clone();
-    tokio::time::pause();
     assert!(shown.quiet().await);
 
     let painted_at = platform.now_ms();
@@ -159,7 +158,7 @@ async fn shows_a_frame_as_the_screen_changes_at_most_once_a_frame_time() {
 /// as presses of buttons 4 to 7 a notch, a key as its keysym, released as
 /// it went down, and text a keysym a character. Giving control back lets
 /// go of what is held down.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sends_input_only_in_control() {
     let shown = Shown::new(4, 2).await;
     let reports = || shown.opened.screen(|s| s.reports.len());
@@ -223,11 +222,10 @@ async fn sends_input_only_in_control() {
 /// Control lapses once `CONTROL_LAPSE` passes without input, which each
 /// input starts again: the screen says so, lets go of what is held down,
 /// and the home hears of the give back. Input after goes nowhere.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn control_lapses_after_2_minutes_without_input() {
     let mut shown = Shown::new(4, 2).await;
     let platform = shown.opened.platform.clone();
-    tokio::time::pause();
     shown.screen.set_control(true);
     let shift = key(LiveKeyAct::Down, "Shift", "ShiftLeft");
     shown.screen.input(vec![shift]);
@@ -261,7 +259,7 @@ async fn control_lapses_after_2_minutes_without_input() {
 
 /// A stream the decoder can't read, as one whose server offers no security
 /// type, closes the view as failed, and nothing opens again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stream_it_cannot_read_closes_the_view() {
     let mut shown = Shown::open().await;
     shown.host(0, &[0]);
@@ -277,7 +275,7 @@ async fn a_stream_it_cannot_read_closes_the_view() {
 /// A stream that opens after a drop is read from its own greeting, here of
 /// another size. Input before its handshake goes nowhere, as does what was
 /// queued for the stream that dropped.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_each_new_stream_from_its_greeting() {
     let mut shown = Shown::new(4, 2).await;
     shown.host(0, &filled([0, 0, 4, 2], [9, 8, 7]));
