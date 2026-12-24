@@ -10,7 +10,6 @@ import { makeBot } from "../bots/makeBot";
 import { newBot, startBot } from "../bots/newBot.svelte";
 import { exportChat } from "../chat/export";
 import { FEEDBACK, shareFeedback } from "../chat/feedback";
-import LevelLock from "../chat/LevelLock.svelte";
 import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
 import { creditLine } from "../credits/out";
@@ -214,6 +213,7 @@ function wake(home: HomeView, button: HTMLElement) {
 
 {#snippet markers(chat: ChatSummary)}
   {@const marker = chatMarker(chat)}
+  {@const home = views.homes.find((home) => home.id === chat.home)}
   {#if chat.unread}
     <span class="marker new" title="New reply">
       <span class="dot" aria-hidden="true"></span>
@@ -236,8 +236,12 @@ function wake(home: HomeView, button: HTMLElement) {
       <span class="sr-only">(working)</span>
     </span>
   {/if}
-  {#if chat.level && chat.level !== "tee"}
-    <LevelLock level={chat.level} />
+  <!-- On a computer of the user's, rather than on Cloud. -->
+  {#if home?.kind === "machine"}
+    <span class="marker computer" title={home.name}>
+      <Icon name={homeIcon(home)} size={14} />
+      <span class="sr-only">({home.name})</span>
+    </span>
   {/if}
 {/snippet}
 

@@ -1,5 +1,5 @@
-// A chat's lock: on a row of the chat list that others can read, and beside
-// each chat's title, where it opens "Who can read this chat".
+// A chat's lock, which is beside the open chat's title, where it opens "Who
+// can read this chat", and never on a row of the chat list.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -59,8 +59,8 @@ final pencil = find.ancestor(
 const sheetTitle = "Who can read this chat";
 
 void main() {
-  testWidgets("an open lock marks the chat others can read, and each chat's "
-      "lock says who can, on the fake", (tester) async {
+  testWidgets("no row of the chat list has a lock, and each chat's own lock "
+      "says who can read it, on the fake", (tester) async {
     tester.view.physicalSize =
         const Size(1280, 800) * tester.view.devicePixelRatio;
     addTearDown(tester.view.resetPhysicalSize);
@@ -69,14 +69,15 @@ void main() {
     final report = find.widgetWithText(ChatTile, "Weekly report");
     await untilShown(tester, report);
 
-    // Of the list, only the chat on the computer, which nothing checked,
-    // has a lock.
-    Finder lock(Finder of, IconData icon) =>
-        find.descendant(of: of, matching: find.byIcon(icon));
+    // Not even the chat on the computer, which others can read.
     final rows = find.byType(ChatTile);
-    expect(lock(rows, LxIcons.lockOpen), findsOne);
-    expect(lock(report, LxIcons.lockOpen), findsOne);
-    expect(lock(rows, LxIcons.lock), findsNothing);
+    expect(rows, findsAtLeast(2));
+    for (final icon in [LxIcons.lockOpen, LxIcons.lock]) {
+      expect(
+        find.descendant(of: rows, matching: find.byIcon(icon)),
+        findsNothing,
+      );
+    }
 
     Future<void> openSheet(String chat, String readers) async {
       await tester.tap(find.widgetWithText(ChatTile, chat));

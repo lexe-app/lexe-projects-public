@@ -22,12 +22,12 @@ describe("a chat's lock, on the fake", () => {
     const words = (e: Element | null | undefined) =>
       e?.textContent?.replace(/\s+/g, " ").trim();
 
-    // Only the chat on the laptop, whose model address nothing checks, has
-    // a lock in the list.
-    const locked = rows().filter((row) => row.querySelector(".level"));
-    expect(locked.map(words)).toEqual([
-      "Weekly report (who can read it: you, and whoever runs the model)",
-    ]);
+    // Whatever its level, no chat has a lock in the list.
+    expect(new Set(views.chats.map((chat) => chat.level))).toEqual(
+      new Set(["tee", "unchecked"]),
+    );
+    expect(rows()).toHaveLength(views.chats.length);
+    expect(rows().filter((row) => row.querySelector(".level"))).toEqual([]);
 
     /** Opens the chat `title`, then its sheet; the sheet's words. */
     const sheet = async (title: string) => {
