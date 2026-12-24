@@ -78,7 +78,7 @@ fn updates_sent(received: &Mutex<Vec<ToHome>>) -> usize {
 /// A machine home's update shows while its status names one, and goes with
 /// a status that names none, or as its session closes: what a closed
 /// session last said is not shown.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_an_update_while_the_session_is_open() {
     let (client, platform, mut watch) = signed_up().await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
@@ -109,7 +109,7 @@ async fn shows_an_update_while_the_session_is_open() {
 /// it is asked, and shows the home restarting, through a status the home
 /// sends as it stops, until its session closes, which takes the update with
 /// it. Up again on the new release, the home shows none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn restarts_a_home_into_its_update() {
     let (client, platform, mut watch) = signed_up().await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
@@ -149,7 +149,7 @@ async fn restarts_a_home_into_its_update() {
 /// A home that fails to switch refuses `update_lexebot`, which ends the
 /// restart and tells the user why, in the home's words. The update stays
 /// until a status names none, as once its release is gone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_refused_update() {
     let (client, platform, mut watch) = signed_up().await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
@@ -181,7 +181,7 @@ async fn shows_a_refused_update() {
 
 /// `update_lexebot` on a home that shows no update is refused at once, and
 /// sends nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_an_update_when_none_is_ready() {
     let (client, platform, mut watch) = signed_up().await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
