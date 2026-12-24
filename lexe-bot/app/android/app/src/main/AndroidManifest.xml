@@ -11,10 +11,14 @@
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         tools:targetApi="31">
+        <!-- singleTask, so that a link that another app opens comes to the
+             one running instance, whatever task flags that app sets. Under
+             singleTop, a caller without NEW_TASK would start a second copy
+             in its own task. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
@@ -32,8 +36,10 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- Flutter pushes no link as a route, so a link the app claims,
-                 as staging's /open, only brings it to the front. -->
+            <!-- Flutter pushes no link as a route. MainActivity hands each
+                 link the app claims to lib/code_link.dart, which drops all
+                 but a mailed code's, so /open only brings the app to the
+                 front. -->
             <meta-data
                 android:name="flutter_deeplinking_enabled"
                 android:value="false" />

@@ -1,7 +1,7 @@
 // The app: its themes, its menus and shortcuts, the screen the session calls
 // for, and over it, an update that is ready.
 
-import 'dart:async' show StreamSubscription, Timer;
+import 'dart:async' show StreamSubscription, Timer, unawaited;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
@@ -26,6 +26,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/cfg.dart' as cfg;
+import 'package:lexe_bot/code_link.dart' show CodeLinks, CodeLinksScope;
 import 'package:lexe_bot/places.dart' show placesOf;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
@@ -43,12 +44,14 @@ import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
 import 'package:lexe_bot/updater.dart' show UpdateReady, Updater;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, asksModelConsent, isDesktop;
+import 'package:lexe_bot/widget/mailed_code.dart' show showMailedCode;
 
 class LexeBotApp extends StatelessWidget {
   LexeBotApp({
     super.key,
     required this.store,
     Appearance? appearance,
+    this.codeLinks,
     this.onRestart,
     this.updater,
   }) : this.appearance = appearance ?? Appearance(ThemeMode.system);
@@ -57,6 +60,9 @@ class LexeBotApp extends StatelessWidget {
 
   /// The theme, as chosen on this device.
   final Appearance appearance;
+
+  /// The codes that mails' links bring.
+  final CodeLinks? codeLinks;
 
   /// Starts the client again, as after it `failed`.
   final VoidCallback? onRestart;
@@ -67,28 +73,31 @@ class LexeBotApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AppearanceScope(
     appearance: this.appearance,
-    child: ValueListenableBuilder(
-      valueListenable: this.appearance,
-      builder: (context, themeMode, _) => MaterialApp(
-        title: cfg.appName,
-        debugShowCheckedModeBanner: false,
-        theme: LxTheme.light(),
-        darkTheme: LxTheme.dark(),
-        themeMode: themeMode,
-        builder: (context, child) => _TitleBarInset(
-          child: switch (this.updater) {
-            null => child!,
-            final updater => UpdateGate(
-              store: this.store,
-              updater: updater,
-              child: child!,
-            ),
-          },
-        ),
-        home: SessionGate(
-          store: this.store,
-          onRestart: this.onRestart,
-          updater: this.updater,
+    child: CodeLinksScope(
+      links: this.codeLinks,
+      child: ValueListenableBuilder(
+        valueListenable: this.appearance,
+        builder: (context, themeMode, _) => MaterialApp(
+          title: cfg.appName,
+          debugShowCheckedModeBanner: false,
+          theme: LxTheme.light(),
+          darkTheme: LxTheme.dark(),
+          themeMode: themeMode,
+          builder: (context, child) => _TitleBarInset(
+            child: switch (this.updater) {
+              null => child!,
+              final updater => UpdateGate(
+                store: this.store,
+                updater: updater,
+                child: child!,
+              ),
+            },
+          ),
+          home: SessionGate(
+            store: this.store,
+            onRestart: this.onRestart,
+            updater: this.updater,
+          ),
         ),
       ),
     ),
@@ -126,7 +135,7 @@ class _TitleBarInset extends StatelessWidget {
 /// unlocking, or the chats, after the agreement that a platform may ask for
 /// before an account's first use on a device. Leaving `ready` closes every
 /// page opened over the chats. Errors no view shows appear for a moment at
-/// the bottom.
+/// the bottom, and a mailed code that no code step takes, in a dialog.
 class SessionGate extends StatefulWidget {
   const SessionGate({
     super.key,
@@ -157,11 +166,19 @@ class _SessionGateState extends State<SessionGate> {
   /// The account number of the last lock, for the unlock that follows it.
   String lockedAccount = "";
 
+  late final CodeLinks? codeLinks;
+
+  /// The mailed code that the dialog shows, while it is open.
+  ValueNotifier<String>? shownCode;
+
   late final AppLifecycleListener lifecycle;
 
   @override
   void initState() {
     super.initState();
+    this.codeLinks = CodeLinks.maybeOf(this.context)
+      ?..addListener(this.showCode);
+    this.showCode();
     this.store.session.addListener(this.onSession);
     this.errors = this.store.errors.listen(this.showError);
     this.said = placesOf(this.store).said.listen(this.showSaid);
@@ -172,6 +189,7 @@ class _SessionGateState extends State<SessionGate> {
   @override
   void dispose() {
     this.lifecycle.dispose();
+    this.codeLinks?.removeListener(this.showCode);
     this.store.session.removeListener(this.onSession);
     this.errors.cancel().ignore();
     this.said.cancel().ignore();
@@ -189,6 +207,36 @@ class _SessionGateState extends State<SessionGate> {
       Navigator.of(this.context).popUntil((route) => route.isFirst);
     }
     this.wasReady = ready;
+    this.showCode();
+  }
+
+  /// Shows a mailed code that waits, once the session has a page to show it
+  /// over, the lock screen's too. While the client works, a code step may
+  /// come next, so the code waits, and after the frame that builds the step,
+  /// the step has it.
+  void showCode() {
+    final links = this.codeLinks;
+    if (links == null || !links.waiting) return;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (!this.mounted || !links.waiting) return;
+        if (this.store.session.value
+            case null || StartingSessionView() || WorkingSessionView()) {
+          return;
+        }
+        unawaited(this.openCode(links.take()!));
+      })
+      ..ensureVisualUpdate();
+  }
+
+  /// Shows `code` in the dialog, which may be open on an older one.
+  Future<void> openCode(String code) async {
+    if (this.shownCode case final shown?) {
+      shown.value = code;
+      return;
+    }
+    await showMailedCode(this.context, this.shownCode = ValueNotifier(code));
+    this.shownCode = null;
   }
 
   void showError(ErrorView error) => this.showSaid(error.message);

@@ -26,11 +26,13 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
+import 'package:lexe_bot/code_link.dart' show CodeLinks, CodeLinksScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore, RemoteServer;
 import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
 import 'package:lexe_bot/widget/components.dart' show ErrorLine, Spinner;
 
+import 'code_link_test.dart' show android, arrive, link, origin;
 import 'fake.dart';
 import 'fixtures.dart';
 
@@ -67,16 +69,23 @@ AccountView account({
 );
 
 /// Settings, as wide as the test font needs for the models' names.
-Future<void> pumpSettings(WidgetTester tester, ClientStore store) async {
+Future<void> pumpSettings(
+  WidgetTester tester,
+  ClientStore store, {
+  CodeLinks? links,
+}) async {
   tester.view.physicalSize =
       const Size(1280, 1400) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   await tester.pumpWidget(
     AppearanceScope(
       appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: LxTheme.light(),
-        home: SettingsPage(store: store, onChat: (_) {}, inDialog: true),
+      child: CodeLinksScope(
+        links: links,
+        child: MaterialApp(
+          theme: LxTheme.light(),
+          home: SettingsPage(store: store, onChat: (_) {}, inDialog: true),
+        ),
       ),
     ),
   );
@@ -341,6 +350,31 @@ void main() {
     );
     final code = tester.widget<TextField>(field("Code"));
     expect(code.decoration!.errorText, "That code is wrong or has expired.");
+  });
+
+  testWidgets("a code from its mail's link fills the code's field, and "
+      "nothing is sent", (tester) async {
+    android(tester);
+    final links = CodeLinks(() => origin);
+    await links.open();
+    final t = TestStore()..signIn();
+    await show(
+      t,
+      tester,
+      account(
+        change: const AwaitingCodeEmailChange(
+          email: "new@example.com",
+          mailKept: true,
+        ),
+      ),
+    );
+    await pumpSettings(tester, t.store, links: links);
+    await tester.enterText(field("Code"), "1111-2222");
+    await tester.enterText(field("Password"), typed);
+    await arrive(tester, link);
+    expect(editable(tester, "Code").controller.text, "1234-5678");
+    expect(editable(tester, "Password").controller.text, typed);
+    expect(t.dispatched, isEmpty);
   });
 
   testWidgets("mails a new code, and says so until the next code sent or "

@@ -2,8 +2,10 @@
     <application>
         <activity android:name=".MainActivity">
             <!-- https://staging.lexe.bot/open, where a connection's sign-in
-                 ends, as a verified app link, so that the app comes back to
-                 the front there. Android checks the claim against the site's
+                 ends, and /code/app, which a mail's button opens with its
+                 code, as verified app links, so that the app comes to the
+                 front there. A filter claims each of its paths on each of
+                 its hosts. Android checks the claim against the site's
                  /.well-known/assetlinks.json. Prod's claims its own; other
                  flavors claim nothing. -->
             <intent-filter android:autoVerify="true">
@@ -13,6 +15,7 @@
                 <data android:scheme="https" />
                 <data android:host="staging.lexe.bot" />
                 <data android:path="/open" />
+                <data android:path="/code/app" />
             </intent-filter>
         </activity>
     </application>

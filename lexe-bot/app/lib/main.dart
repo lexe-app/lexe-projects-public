@@ -8,6 +8,7 @@ import 'package:intl/intl_standalone.dart' as intl_standalone;
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/appearance.dart' show Appearance;
 import 'package:lexe_bot/cfg.dart' as cfg;
+import 'package:lexe_bot/code_link.dart' show CodeLinks;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/store.dart' show ClientStore;
@@ -79,6 +80,14 @@ class _MainState extends State<_Main> {
     carried: this.widget.carried,
   );
 
+  late final CodeLinks codeLinks = CodeLinks(() => this.store.server.web);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(this.codeLinks.open());
+  }
+
   void restart() {
     this.store.close();
     this.setState(
@@ -92,6 +101,7 @@ class _MainState extends State<_Main> {
     key: ObjectKey(this.store),
     store: this.store,
     appearance: this.widget.appearance,
+    codeLinks: this.codeLinks,
     onRestart: this.restart,
     updater: this.widget.updater,
   );
