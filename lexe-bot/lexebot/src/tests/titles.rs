@@ -1,11 +1,10 @@
-//! A new chat's title, which the cheapest model writes once the chat's first
-//! turn has run to its end, unless the person renamed the chat first.
+//! Automatic titles after a chat's first turn and the renames that win.
 
 use std::{collections::BTreeMap, path::Path};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{test_utils::endpoint::Reply, tools::Tool};
-use lexe_bot_core::{api::Provider, enclave::PrivacyLevel, ids::Effort};
+use lexe_bot_core::{enclave::PrivacyLevel, ids::Effort};
 
 use super::{
     attachments::helpers,
@@ -14,9 +13,10 @@ use super::{
 };
 use crate::{
     agent::{RealWiring, Site, Watch, Wiring},
+    plan::Rules,
     sandbox::Walls,
     tap::{Connect, Tap},
-    title::INSTRUCTION,
+    title::{self, INSTRUCTION},
 };
 
 /// The answer to each test's first message.
@@ -179,6 +179,10 @@ async fn a_rename_before_the_call_wins() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rename_during_the_call_wins() {
     let mut world = World::new(HomeKind::Cloud).await;
+    let mut provider = models::provider("kimi-k3", &["kimi-k3", "glm-5.3"]);
+    let kimi = ModelId::from("kimi-k3");
+    provider.levels.insert(kimi.clone(), PrivacyLevel::Zdr);
+    world.backend.set_provider(provider);
     let titles = [Reply::held("Planting", " tomatoes"), Reply::text("Peppers")];
     let scripts = vec![answer(), answer()];
     let (running, endpoint) = start(&mut world, scripts, titles).await;
@@ -191,7 +195,12 @@ async fn a_rename_during_the_call_wins() {
     let later = chat_id();
     world.new_chat(later, "When do I plant peppers?");
     titled(&world, later, "Peppers").await;
-    assert_eq!(world.model().chat(&chat).unwrap().title, "Mine");
+    assert_eq!(endpoint.asides()[0]["model"], "glm-5.3");
+    let model = world.model();
+    let kept = model.chat(&chat).unwrap();
+    assert_eq!(kept.title, "Mine");
+    assert_eq!(kept.model, Some(kimi));
+    assert_eq!(world.chat_levels(chat), [Some(PrivacyLevel::Zdr); 2]);
     world.assert_clean().await;
     running.stop().await;
 }
@@ -442,8 +451,9 @@ async fn the_cheapest_model_writes_each_title() {
     let mut world = World::new(HomeKind::Cloud).await;
     let glm = ModelId::from("glm-5.3");
     let kimi = ModelId::from("kimi-k3");
-    let models = vec![glm.clone(), kimi.clone()];
-    world.backend.set_provider(provider(&kimi, models));
+    world
+        .backend
+        .set_provider(models::provider("kimi-k3", &["glm-5.3", "kimi-k3"]));
     let titles = [
         Reply::text("Tomatoes").with_usage(7, 3),
         Reply::text("Peppers").with_usage(5, 2),
@@ -493,54 +503,127 @@ async fn the_cheapest_model_writes_each_title() {
     assert_eq!(used(&world), BTreeMap::from([(glm, (16, 6))]));
 }
 
-/// No title is asked of a model less private than its chat's level: where
-/// the cheapest model is ZDR, a TEE chat keeps its first title, and a ZDR
-/// chat gets the cheapest's.
+/// The first TEE model titles both chats, even when a ZDR model costs
+/// less and the default is a more expensive TEE model.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_title_is_asked_at_its_chats_level() {
-    let mut world = World::new(HomeKind::Cloud).await;
-    let glm = ModelId::from("glm-5.3");
-    let kimi = ModelId::from("kimi-k3");
-    let zdr = BTreeMap::from([(kimi.clone(), PrivacyLevel::Zdr)]);
-    let provider = Provider {
-        levels: zdr,
-        ..provider(&glm, vec![kimi.clone(), glm.clone()])
-    };
-    world.backend.set_provider(provider);
-    let titles = [Reply::text("Peppers")];
-    let scripts = vec![answer(), answer()];
-    let (running, endpoint) = start(&mut world, scripts, titles).await;
+async fn the_cheapest_tee_model_titles_both_levels() {
+    let glm = "glm-5.3";
+    let kimi = "kimi-k3";
+    let default = "deepseek-v4";
+    for order in [[kimi, glm, default], [glm, kimi, default]] {
+        let mut world = World::new(HomeKind::Cloud).await;
+        let mut provider = models::provider(default, &order);
+        let zdr = ModelId::from(kimi);
+        provider.levels.insert(zdr.clone(), PrivacyLevel::Zdr);
+        world.backend.set_provider(provider);
+        let titles = [Reply::text("Tomatoes"), Reply::text("Peppers")];
+        let scripts = vec![answer(), answer()];
+        let (running, endpoint) = start(&mut world, scripts, titles).await;
 
-    let tee = new_chat_on(&mut world, "Tomatoes?", None);
-    let answered = format!("assistant: {ANSWER}");
-    world.path_is(tee, &["user: Tomatoes?", &answered]).await;
-    let zdr = new_chat_on(&mut world, "Peppers?", Some(kimi));
-    titled(&world, zdr, "Peppers").await;
-    world.assert_clean().await;
+        let a = new_chat_on(&mut world, "Tomatoes?", None);
+        titled(&world, a, "Tomatoes").await;
+        let b = new_chat_on(&mut world, "Peppers?", Some(zdr.clone()));
+        titled(&world, b, "Peppers").await;
+        world.assert_clean().await;
+        running.stop().await;
 
-    let asides = endpoint.asides();
-    assert_eq!(asides.len(), 1);
-    assert_eq!(asides[0]["model"], "kimi-k3");
-    assert_eq!(world.model().chat(&tee).unwrap().title, "Tomatoes?");
-    running.stop().await;
+        let asides = endpoint.asides();
+        assert_eq!(asides.len(), 2);
+        assert!(asides.iter().all(|call| call["model"] == glm));
+        assert!(endpoint.requests().is_empty());
+        assert_eq!(world.chat_levels(a), [Some(PrivacyLevel::Tee); 2]);
+        assert_eq!(world.chat_levels(b), [Some(PrivacyLevel::Zdr); 2]);
+        assert_eq!(world.model().chat(&b).unwrap().model, Some(zdr));
+    }
 }
 
-/// A provider that lists no model leaves a title to the chat's model, which
-/// is then the provider's default.
+/// A Free home may know the levels of models outside its one-model list.
+/// Neither those models nor an unlisted default can write a title.
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_list_the_chats_model_writes_its_title() {
+async fn without_a_tee_model_the_first_line_stays() {
+    let kimi = "kimi-k3";
+    for list in [&[kimi][..], &[]] {
+        let mut world = World::without_computer().await;
+        let mut provider = models::provider(kimi, list);
+        provider.levels = BTreeMap::from([
+            (ModelId::from(kimi), PrivacyLevel::Zdr),
+            (ModelId::from("glm-5.3"), PrivacyLevel::Tee),
+        ]);
+        world.backend.set_provider(provider);
+        let (running, endpoint) = start(&mut world, vec![answer()], []).await;
+        chat_only::vouch(&running, None);
+        assert_local_title(&mut world, running, endpoint).await;
+    }
+}
+
+/// A cloud home without a checker gets no exception for direct providers.
+#[tokio::test(flavor = "multi_thread")]
+async fn unchecked_cloud_keeps_the_first_line() {
     let mut world = World::new(HomeKind::Cloud).await;
-    let glm = ModelId::from("glm-5.3");
-    world.backend.set_provider(provider(&glm, Vec::new()));
-    let titles = [Reply::text("Tomatoes").with_usage(7, 3)];
-    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
-    let kimi = Some(ModelId::from("kimi-k3"));
-    let chat = new_chat_on(&mut world, "When do I plant tomatoes?", kimi);
-    titled(&world, chat, "Tomatoes").await;
+    let endpoint = ScriptedEndpoint::start([]).await;
+    endpoint.set_aside(test_utils::is_title);
+    world.account.provider_url =
+        endpoint.url().replace("127.0.0.1", "localhost");
+    let running = start_home(&world, vec![answer()]).await;
+    assert_eq!(running.home.tap.route(), PrivacyLevel::Unchecked);
+    assert_local_title(&mut world, running, endpoint).await;
+}
+
+async fn assert_local_title(
+    world: &mut World,
+    running: Running,
+    endpoint: ScriptedEndpoint,
+) {
+    let chat = chat_id();
+    let new = world.new_chat(chat, "Tomatoes?\nMore");
+    world.answered(new).await;
+    assert_eq!(world.outcome(new), Some(Outcome::Done));
+    assert_no_writer(&running, chat);
     running.stop().await;
 
-    assert_eq!(endpoint.asides()[0]["model"], "glm-5.3");
-    assert_eq!(used(&world), BTreeMap::from([(glm, (7, 3))]));
+    assert!(endpoint.asides().is_empty());
+    assert!(endpoint.requests().is_empty());
+    assert!(used(world).is_empty());
+    assert_eq!(world.model().chat(&chat).unwrap().title, "Tomatoes?");
+}
+
+/// A machine that calls its configured provider directly keeps using
+/// that provider's first model, or its default when the list is empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_provider_keeps_its_title_requests() {
+    let glm = "glm-5.3";
+    let kimi = "kimi-k3";
+    for (list, expected) in [(&[kimi, glm][..], kimi), (&[][..], glm)] {
+        let mut world = World::new(HomeKind::Machine).await;
+        world.backend.set_provider(models::provider(glm, list));
+        let old = chat_id();
+        let tee = Some(PrivacyLevel::Tee);
+        world.write_as_home(vec![models::old_chat(&world, old, glm, tee)]);
+        let titles = [Reply::text("Tomatoes")];
+        let (running, endpoint) =
+            start(&mut world, vec![answer()], titles).await;
+        let chat = new_chat_on(&mut world, "Tomatoes?", None);
+        titled(&world, chat, "Tomatoes").await;
+        // The same route cannot title a chat that began in a TEE.
+        assert_no_writer(&running, old);
+        running.stop().await;
+
+        let unchecked = Some(PrivacyLevel::Unchecked);
+        assert_eq!(world.chat_levels(chat), [unchecked; 2]);
+        let asides = endpoint.asides();
+        assert_eq!(asides.len(), 1);
+        assert_eq!(asides[0]["model"], expected);
+        assert!(endpoint.requests().is_empty());
+    }
+}
+
+/// Check the decision synchronously so a slow request cannot pass unnoticed.
+fn assert_no_writer(running: &Running, chat: ChatId) {
+    let home = &running.home;
+    home.log.read(|model| {
+        let found = model.chat(&chat).unwrap();
+        assert_eq!(title::writer(&Rules::of(home), found), None);
+    });
 }
 
 /// [`TestWiring`], whose tap calls the provider its start names, which
@@ -576,7 +659,7 @@ impl Wiring for Tapped {
     }
 }
 
-/// Starts the cloud home, whose turns play `scripts`, and whose tap calls
+/// Starts the home, whose turns play `scripts`, and whose tap calls
 /// an endpoint that answers its title requests with `titles`.
 async fn start(
     world: &mut World,
@@ -587,23 +670,21 @@ async fn start(
     endpoint.set_aside(test_utils::is_title);
     endpoint.push_aside(titles);
     world.account.provider_url = endpoint.url().to_owned();
+    if matches!(world.kind, HomeKind::Machine) {
+        world.account.write_state_dir(
+            world.dir.path(),
+            &world.backend.url,
+            world.home,
+        );
+    }
+    (start_home(world, scripts).await, endpoint)
+}
+
+async fn start_home(world: &World, scripts: Vec<Vec<Step>>) -> Running {
     let harness = Arc::new(ScriptedHarness::new(scripts));
     let wiring = Tapped(world.wiring(harness));
     let start = world.start_config().await;
-    (Running::start(start, &wiring).await.unwrap(), endpoint)
-}
-
-/// What `home/start` gives for a provider of `models`, whose default is
-/// `default`.
-fn provider(default: &ModelId, models: Vec<ModelId>) -> Provider {
-    Provider {
-        key: "fake-provider-key".to_owned(),
-        models,
-        default_model: default.clone(),
-        sees_images: Vec::new(),
-        levels: BTreeMap::new(),
-        efforts: BTreeMap::new(),
-    }
+    Running::start(start, &wiring).await.unwrap()
 }
 
 /// Creates a chat on `model`, or on none, whose first message is `text`.

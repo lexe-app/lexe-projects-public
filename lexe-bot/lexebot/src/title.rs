@@ -1,13 +1,12 @@
-//! A new chat's title. The home titles a chat by its first message's first
-//! line as it creates it, then once the chat's first turn has run to its
-//! end, has the cheapest model write a better title, unless the person
-//! renamed the chat first.
+//! A new chat starts with its first line as the title. After the first
+//! turn, the home may ask a model for a better title.
 
 use std::{sync::Arc, time::Duration};
 
 use lexe_bot_agent::provider::{self, Message, Stop};
 use lexe_bot_core::{
-    ids::{ChatId, HomeId, NodeId},
+    enclave::PrivacyLevel,
+    ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
         BlobRef, Body, Payload, Request,
         model::{Chat, Model, PendingRequest},
@@ -56,10 +55,8 @@ pub fn first(text: &str, attachments: &[BlobRef]) -> String {
     }
 }
 
-/// Has the cheapest model retitle `chat` in the background, if `opener`,
-/// whose turn has just run to its end, created it. A home that stops or
-/// halts first loses the title, and the first stays, as it does where the
-/// model is less private than the chat's level.
+/// Asks for a title in the background if `opener` created `chat`.
+/// A home that stops or halts first leaves the original title in place.
 pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
     let Request::NewChat {
         text, attachments, ..
@@ -73,11 +70,10 @@ pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
             .read(|model| match due(model, home.id(), chat, &first) {
                 Due::Now(found) | Due::Later(found) => {
                     let rules = Rules::of(home);
+                    let writer = writer(&rules, found)?;
                     let request =
-                        request(model, &rules, found, text, attachments);
-                    let level = rules.tap.level(&request.model);
-                    let below = rules.below(found, level);
-                    (!below).then(|| (request, model.user_node(&opener.re)))
+                        request(model, writer, found, text, attachments);
+                    Some((request, model.user_node(&opener.re)))
                 }
                 Due::Never => None,
             });
@@ -135,13 +131,26 @@ fn due<'a>(
     due
 }
 
-/// The request for `chat`'s title: the person's first message, `text`
-/// with `attachments`, and the answer that the chat's path shows. Any
-/// model writes a few words as well, so it goes to the cheapest, whatever
-/// the chat's model, or to the chat's if the provider lists none.
+/// The server lists models cheapest first and limits the list on Free.
+/// Only a machine configured to call its provider directly may use an
+/// unchecked model. With no list, that provider gets its default.
+pub(super) fn writer(rules: &Rules<'_>, chat: &Chat) -> Option<ModelId> {
+    let tap = rules.tap;
+    let writer = if !rules.cloud && tap.route() == PrivacyLevel::Unchecked {
+        tap.model(tap.cheapest())
+    } else {
+        tap.models()
+            .iter()
+            .find(|model| tap.level(model) == PrivacyLevel::Tee)?
+            .clone()
+    };
+    (!rules.below(chat, tap.level(&writer))).then_some(writer)
+}
+
+/// The first message, the names of its attachments and the visible answer.
 fn request(
     model: &Model,
-    rules: &Rules<'_>,
+    writer: ModelId,
     chat: &Chat,
     text: &str,
     attachments: &[BlobRef],
@@ -173,10 +182,8 @@ fn request(
     }
     let began = cut(&answer, MAX_ANSWER);
     parts.push(format!("The answer began:\n{began}"));
-    let cheapest = rules.tap.cheapest().cloned();
     provider::Request {
-        model: cheapest
-            .unwrap_or_else(|| rules.turn_model(model, chat.model.as_ref())),
+        model: writer,
         messages: vec![
             Message::System {
                 text: INSTRUCTION.to_owned(),
