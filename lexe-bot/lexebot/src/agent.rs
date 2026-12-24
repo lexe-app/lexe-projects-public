@@ -1129,6 +1129,7 @@ pub(crate) mod test {
                 runs: BTreeMap::new(),
                 prompt: harness.prompt(&[]),
                 model: ModelId::from("glm-5-3"),
+                effort: None,
                 mode,
                 unattended: false,
                 sections: Vec::new(),

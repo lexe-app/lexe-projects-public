@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use futures_channel::mpsc;
 use futures_core::Stream;
 use lexe_bot_core::{
-    ids::{ChatId, ModelId, NodeId, WriterId},
+    ids::{ChatId, Effort, ModelId, NodeId, WriterId},
     log::{BlobRef, Mode, Node, Payload, Prompt, RecordRef, Usage},
     session::DeltaField,
 };
@@ -105,6 +105,9 @@ pub struct Turn {
     /// harness's.
     pub prompt: Prompt,
     pub model: ModelId,
+    /// The reasoning effort its responses are asked at, one that `model`
+    /// takes; `None` for the model's default.
+    pub effort: Option<Effort>,
     /// Which tool calls are gated.
     pub mode: Mode,
     /// Whether nobody attends the turn, as in a routine's run, so that a

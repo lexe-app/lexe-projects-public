@@ -5,9 +5,13 @@ use std::{collections::BTreeMap, path::Path};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{test_utils::endpoint::Reply, tools::Tool};
-use lexe_bot_core::{api::Provider, enclave::PrivacyLevel};
+use lexe_bot_core::{api::Provider, enclave::PrivacyLevel, ids::Effort};
 
-use super::{attachments::helpers, *};
+use super::{
+    attachments::helpers,
+    efforts::{effort_setting, with_efforts},
+    *,
+};
 use crate::{
     agent::{RealWiring, Site, Watch, Wiring},
     sandbox::Walls,
@@ -293,6 +297,49 @@ async fn a_title_that_waits_out_a_model_change_logs_its_use_once() {
     });
     let glm = ModelId::from("glm-5.3");
     assert_eq!(used.collect::<Vec<_>>(), [(glm, 100, 10)]);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A title that comes while an effort change of the chat waits, the log slow
+/// to answer it, is written once the change is answered, and keeps the new
+/// effort. The title's own request names no effort, on a model that takes
+/// the chat's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_waits_out_an_effort_change() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_provider(with_efforts());
+    world.device.write(&world.backend, effort_setting("max"));
+    let titles = [Reply::held("Planting", " tomatoes")];
+    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "When do I plant tomatoes?");
+    world.answered(new).await;
+    asked(&world, &endpoint, 1).await;
+    assert_eq!(endpoint.asides()[0]["model"], "glm-5.3");
+    assert_eq!(endpoint.asides()[0].get("reasoning_effort"), None);
+
+    // The log holds the change's answer, so the change waits as the title
+    // comes, whose use then waits in the writer's line.
+    world.backend.hold_after(world.backend.appended());
+    let effort = Some(Effort::from("high"));
+    let request = Request::SetEffort {
+        effort: effort.clone(),
+    };
+    let set = world.request(Some(chat), request);
+    world.backend.wait_held().await;
+    endpoint.release();
+    let log = &running.home.log;
+    world
+        .until("the title's use in the writer's line", |_| {
+            (log.waiting() == 1).then_some(())
+        })
+        .await;
+
+    world.backend.release();
+    world.answered(set).await;
+    titled(&world, chat, "Planting tomatoes").await;
+    assert_eq!(world.model().chat(&chat).unwrap().effort, effort);
     world.assert_clean().await;
     running.stop().await;
 }

@@ -5,12 +5,13 @@ use std::{collections::HashSet, iter};
 use lexe_bot_agent::{harness::RunOf, test_utils::endpoint::Reply};
 use lexe_bot_core::{
     ghost::{Ghost, GhostColor, GhostShape},
-    ids::{RoutineId, WriterId},
+    ids::{Effort, RoutineId, WriterId},
     log::{Body, HomeKind, Outcome, Request, Routine, Schedule},
 };
 use serde_json::json;
 
 use super::{
+    efforts::effort_setting,
     memory::{last, system},
     refusals::{ack, refused},
     routines::{
@@ -50,6 +51,7 @@ fn daily() -> Schedule {
 async fn set_bot_names_and_ends_a_bot() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
+    world.device.write(&world.backend, effort_setting("high"));
     let (running, _) = world.start(vec![vec![say("Hi")]]).await;
     let chat = chat_id();
     world.new_chat(chat, "Hello");
@@ -60,7 +62,9 @@ async fn set_bot_names_and_ends_a_bot() {
     let made = set_bot(&mut world, chat, Some("Shopper"), Some(sky.clone()));
     world.answered(made).await;
     let model = world.model();
-    assert_eq!(model.chat(&chat).unwrap().title, "Shopper");
+    let renamed = model.chat(&chat).unwrap();
+    assert_eq!(renamed.title, "Shopper");
+    assert_eq!(renamed.effort, Some(Effort::from("high")));
     assert_eq!(model.bot(&chat).map(|bot| &bot.ghost), Some(&sky));
     assert_eq!(ack(&world, made), Some(Outcome::Done));
 
@@ -246,8 +250,8 @@ async fn a_one_off_stays_until_its_run_ends() {
 
 /// At the update, routines that repeat in no chat move into bots of their
 /// own (rule C): one that ran into its latest run's chat, which takes its
-/// name, and one that never ran into a new chat titled by its prompt. A
-/// restart then writes nothing.
+/// name and keeps its effort, and one that never ran into a new chat titled
+/// by its prompt, at the account's effort. A restart then writes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_chat_routine_moves_to_its_last_runs_chat() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -258,6 +262,7 @@ async fn a_new_chat_routine_moves_to_its_last_runs_chat() {
         ..routine(home, daily_far_off(), "Read me the news")
     };
     let week = routine(home, daily_far_off(), "Sum up my week");
+    world.choose_effort("high");
     let (running, _) = world.start(vec![vec![say("Here it is")]]).await;
     for routine in [&news, &week] {
         let re = world.request(None, Request::Routine(routine.clone()));
@@ -273,6 +278,7 @@ async fn a_new_chat_routine_moves_to_its_last_runs_chat() {
     ended(&world, ran).await;
     running.stop().await;
 
+    world.choose_effort("max");
     world.backend.set_bots(true);
     let (running, _) = world.start(Vec::new()).await;
     world
@@ -283,10 +289,13 @@ async fn a_new_chat_routine_moves_to_its_last_runs_chat() {
     running.stop().await;
     let model = world.model();
     assert_eq!(model.routine(&news.id).unwrap().chat, Some(ran));
+    let effort = |chat| model.chat(&chat).unwrap().effort.clone();
     assert_eq!(model.chat(&ran).unwrap().title, "Morning news");
+    assert_eq!(effort(ran), Some(Effort::from("high")));
     let made = model.routine(&week.id).unwrap().chat.unwrap();
     assert_ne!(made, ran);
     assert_eq!(model.chat(&made).unwrap().title, "Sum up my week");
+    assert_eq!(effort(made), Some(Effort::from("max")));
     assert!(model.path(&made).is_empty());
 
     let records = world.backend.log().len();

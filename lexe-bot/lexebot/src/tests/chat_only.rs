@@ -158,6 +158,7 @@ async fn status_says_no_computer() {
         watches_files,
         has_trash,
         sets_secret_uses,
+        sets_effort,
         no_computer,
         ..
     } = status
@@ -167,7 +168,7 @@ async fn status_says_no_computer() {
     assert_eq!(computer, ComputerState::Absent);
     assert_eq!(disk, None);
     assert!(!changes_files && !watches_files && !has_trash);
-    assert!(sets_secret_uses && no_computer);
+    assert!(sets_secret_uses && sets_effort && no_computer);
 
     let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
     let client = running.home.hub.connect(tx);

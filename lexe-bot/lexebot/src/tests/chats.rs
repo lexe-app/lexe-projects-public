@@ -9,12 +9,12 @@ use lexe_bot_agent::{
     test_utils::{NOT_APPROVED, ScriptedHarness, Step},
 };
 use lexe_bot_core::{
-    ids::{ModelId, WriterId},
+    ids::{Effort, ModelId, WriterId},
     log::{Body, HomeKind, Outcome, Request},
 };
 use tokio::sync::watch;
 
-use super::*;
+use super::{efforts::effort_setting, *};
 use crate::{home::Home, test_utils::Device};
 
 /// A chat's whole life, on a machine home.
@@ -1603,6 +1603,7 @@ async fn requests_while_an_append_is_held() {
 async fn changes_during_a_turn_and_other_chats_messages() {
     let mut world = World::new(HomeKind::Cloud).await;
     let scripts = vec![vec![say("Hi")], vec![say("Working"), Step::Wait]];
+    world.device.write(&world.backend, effort_setting("high"));
     let (running, _) = world.start(scripts).await;
     let (a, b) = (chat_id(), chat_id());
     let new = world.new_chat(a, "in a");
@@ -1635,6 +1636,8 @@ async fn changes_during_a_turn_and_other_chats_messages() {
     let chat = model.chat(&b).unwrap();
     assert_eq!(chat.title, "Renamed");
     assert_eq!(chat.model, Some(ModelId::from("kimi-k3")));
+    // Each kept the effort.
+    assert_eq!(chat.effort, Some(Effort::from("high")));
     running.home.stop(b, None);
 
     // Chat a's message, edited or regenerated in chat b.

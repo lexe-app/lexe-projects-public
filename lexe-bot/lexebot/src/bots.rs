@@ -31,7 +31,7 @@ use lexe_crypto::rng::{Crng, SysRng};
 use crate::{
     home::Home,
     log::{AppendError, HomeLog},
-    plan::Answers,
+    plan::{self, Answers},
     title,
 };
 
@@ -99,9 +99,8 @@ pub fn rule(model: &Model, routine: &Routine) -> Option<Rule> {
 /// The records that make `chat`, of `home`, a bot: its `chat` record if
 /// the chat is new or takes the name `title`, then its `bot` record, with a
 /// ghost that the account's live bots don't have, as far as one is free. A
-/// new chat takes its level at its first turn ([`plan`]).
-///
-/// [`plan`]: crate::plan
+/// new chat starts at the account's effort, and takes its level at its first
+/// turn ([`plan`]).
 pub fn make(
     model: &Model,
     log: &HomeLog,
@@ -119,7 +118,10 @@ pub fn make(
             home,
             title,
             model: found.and_then(|found| found.model.clone()),
-            effort: None,
+            effort: match found {
+                Some(found) => found.effort.clone(),
+                None => plan::first_effort(model, None),
+            },
             level: found.and_then(|found| log.level(found)),
             re: None,
         });
@@ -237,7 +239,7 @@ pub fn set(
                 home: chat.home,
                 title,
                 model: chat.model.clone(),
-                effort: None,
+                effort: chat.effort.clone(),
                 level: log.level(chat),
                 re: None,
             });

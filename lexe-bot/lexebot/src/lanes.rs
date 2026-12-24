@@ -184,8 +184,7 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
                 schedule::run_now(home, pending.re, routine).await,
             Request::RemoveConnector { connector } =>
                 home.connectors.remove(pending.re, connector).await,
-            // TODO(ai): Remove `SetEffort` once the home sets efforts.
-            Request::SetEffort { .. } | Request::Unknown =>
+            Request::Unknown =>
                 Ok(Answers::refused([pending.re], home.too_old())),
             _ => Ok(home.log.read(|model| {
                 schedule::answer(
@@ -490,9 +489,9 @@ impl ChatLane {
                         }
                         handed.steer(more);
 
-                        // A turn doesn't hold up a rename or a model
-                        // change. One the log refuses waits for the turn
-                        // to end, to be refused then.
+                        // A turn doesn't hold up a rename, or a change of
+                        // the model or the effort. One the log refuses
+                        // waits for the turn to end, to be refused then.
                         let change = home.log.read(|model| {
                             plan::change(model, &rules, chat).filter(|change| {
                                 !change.requests().any(|re| refused.contains(&re))

@@ -1938,6 +1938,7 @@ async fn a_turn_waits_at_a_press_that_pays() {
             runs: BTreeMap::new(),
             prompt: harness.prompt(&[]),
             model: ModelId::from("glm-5-3"),
+            effort: None,
             mode: Mode::Auto,
             unattended,
             sections: Vec::new(),

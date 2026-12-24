@@ -60,12 +60,12 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_core::{
-    ids::{ChatId, ModelId, NodeId},
+    ids::{ChatId, Effort, ModelId, NodeId},
     log::{BlobRef, Gate, GateReason, Mode, Node, Part, Payload, Prompt},
     session::DeltaField,
     text,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{
     agent::{
@@ -379,6 +379,7 @@ impl AgentHarness {
             prompt,
             &self.sections(turn.sections.clone()),
             &turn.model,
+            turn.effort.as_ref(),
             helpers::chat(&turn.path).map(|chat| chat.to_string()),
             config,
             &shown,
@@ -497,6 +498,7 @@ impl Harness for AgentHarness {
             harness: self,
             config: self.models.of_turn(&turn),
             model: turn.model,
+            effort: turn.effort,
             mode: turn.mode,
             unattended: turn.unattended,
             pin_prompt: prompt.is_none(),
@@ -552,6 +554,8 @@ struct Run<'a> {
     /// The turn's model's.
     config: ModelConfig,
     model: ModelId,
+    /// [`Turn::effort`].
+    effort: Option<Effort>,
     mode: Mode,
     unattended: bool,
     /// The prompt the chat runs on.
@@ -1029,6 +1033,7 @@ impl Run<'_> {
                 &self.prompt,
                 &self.sections,
                 &self.model,
+                self.effort.as_ref(),
                 self.chat.map(|chat| chat.to_string()),
                 self.config,
                 &shown,
@@ -1400,13 +1405,14 @@ mod helpers {
     use super::*;
 
     /// The request for the model's next message after `items`, as `config`
-    /// has it, with the images `shown` shows, on `prompt` with `sections`
-    /// after it.
+    /// has it, at `effort`, with the images `shown` shows, on `prompt` with
+    /// `sections` after it.
     pub(super) fn request(
         items: &[Item],
         prompt: &Prompt,
         sections: &[(String, String)],
         model: &ModelId,
+        effort: Option<&Effort>,
         cache_key: Option<String>,
         config: ModelConfig,
         shown: &Shown,
@@ -1418,6 +1424,8 @@ mod helpers {
         for (name, content) in sections {
             add_section(&mut system, name, content);
         }
+        let effort =
+            effort.map(|effort| ("reasoning_effort".to_owned(), json!(effort)));
         Request {
             model: model.clone(),
             messages: history::messages(
@@ -1430,7 +1438,7 @@ mod helpers {
             max_tokens: Some(config.max_tokens),
             cache_key,
             cache_secret: None,
-            params: Map::new(),
+            params: effort.into_iter().collect(),
         }
     }
 

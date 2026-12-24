@@ -101,8 +101,8 @@ pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
 enum Due<'a> {
     /// The chat keeps its first title, and no change of it waits.
     Now(&'a Chat),
-    /// A model change of it waits, whose answer may be on its way with the
-    /// first title.
+    /// A change of its model or effort waits, whose answer may be on its way
+    /// with the first title.
     Later(&'a Chat),
     /// The chat is gone or renamed, or a rename of it waits.
     Never,
@@ -127,7 +127,8 @@ fn due<'a>(
     for pending in changes {
         match pending.request {
             Request::Rename { .. } => return Due::Never,
-            Request::SetModel { .. } => due = Due::Later(found),
+            Request::SetEffort { .. } | Request::SetModel { .. } =>
+                due = Due::Later(found),
             _ => (),
         }
     }
@@ -195,9 +196,9 @@ fn request(
 
 /// Sends `request`, and writes the title it gets as `chat`'s while the
 /// chat keeps its first title, `first`, and no rename of it waits. Waits
-/// out a model change. What the request used is logged naming `message`,
-/// the chat's first, whether or not the title is taken: in the batch that
-/// writes the title, so that no write waits ahead of it, or else handed
+/// out a change of its model or effort. What the request used is logged naming
+/// `message`, the chat's first, whether or not the title is taken: in the batch
+/// that writes the title, so that no write waits ahead of it, or else handed
 /// alone, waiting for nothing.
 async fn write_model_title(
     home: &Home,
@@ -253,7 +254,7 @@ async fn write_model_title(
                 home: found.home,
                 title: title.clone(),
                 model: found.model.clone(),
-                effort: None,
+                effort: found.effort.clone(),
                 level: home.log.level(found),
                 re: None,
             };

@@ -3,11 +3,13 @@
 
 use lexe_bot_core::{
     enclave::PrivacyLevel,
+    ids::Effort,
     log::{Gate, HomeKind, Memory, Outcome, RoutineRun},
 };
 use serde_json::Map;
 
 use super::{
+    efforts::with_efforts,
     models::settings,
     routines::{daily_far_off, routine},
     *,
@@ -24,6 +26,7 @@ use crate::{
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plans_turn_is_the_one_its_preparation_leaves() {
     let mut world = World::new(HomeKind::Machine).await;
+    world.backend.set_provider(with_efforts());
     let (reader, _dir) = reader(&mut world).await;
     let [c, d, e, f, g] = std::array::from_fn(|_| chat_id());
     // Each home's new chats start with its memory, the same for both.
@@ -59,7 +62,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
     world.request(Some(c), Request::Regenerate { node: hi });
     assert_eq!(check(&world, &reader, c).await, ["head"]);
 
-    // A new chat on a model of its own.
+    // A new chat on a model and at an effort of its own.
     world.request(
         None,
         Request::NewChat {
@@ -67,7 +70,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
             text: "hi".to_owned(),
             attachments: Vec::new(),
             model: Some(ModelId::from("kimi-k3")),
-            effort: None,
+            effort: Some(Effort::from("high")),
             tz: None,
             opening: None,
         },
@@ -80,7 +83,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
         home: world.home,
         title: "Old".to_owned(),
         model: None,
-        effort: None,
+        effort: Some(Effort::from("max")),
         level: None,
         re: None,
     }]);

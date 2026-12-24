@@ -39,7 +39,7 @@ pub(super) fn settings(model: Option<&str>) -> Body {
 }
 
 /// A provider of `models`, defaulting to `default`.
-fn provider(default: &str, models: &[&str]) -> Provider {
+pub(super) fn provider(default: &str, models: &[&str]) -> Provider {
     Provider {
         key: "fake-provider-key".to_owned(),
         models: models.iter().copied().map(ModelId::from).collect(),
@@ -52,7 +52,7 @@ fn provider(default: &str, models: &[&str]) -> Provider {
 
 impl World {
     /// The `chat` records the home wrote of `chat`, in order.
-    fn chat_records(&self, chat: ChatId) -> Vec<Record> {
+    pub(super) fn chat_records(&self, chat: ChatId) -> Vec<Record> {
         let home = WriterId::from(self.home);
         test_utils::records(&self.backend, &self.account)
             .into_iter()
@@ -152,7 +152,7 @@ fn with_levels(levels: &[(&str, PrivacyLevel)]) -> Provider {
 }
 
 /// The model of the harness's last turn.
-fn last_model(harness: &ScriptedHarness) -> ModelId {
+pub(super) fn last_model(harness: &ScriptedHarness) -> ModelId {
     harness.turns().last().unwrap().model.clone()
 }
 
@@ -205,7 +205,7 @@ async fn a_chat_without_a_model_records_one_once() {
             home: world.home,
             title: "Old".to_owned(),
             model: None,
-            effort: None,
+            effort: Some(Effort::from("high")),
             level: None,
             re: None,
         },
@@ -230,18 +230,23 @@ async fn a_chat_without_a_model_records_one_once() {
         )
         .await;
 
-    // The account's choice, recorded once, title kept, answering nothing,
-    // ahead of the turn's first node.
+    // The account's choice, recorded once, title and effort kept, answering
+    // nothing, ahead of the turn's first node.
     let records = world.chat_records(a);
     assert_eq!(records.len(), 2);
     let Body::Chat {
-        title, model, re, ..
+        title,
+        model,
+        effort,
+        re,
+        ..
     } = &records[1].body
     else {
         unreachable!()
     };
     assert_eq!(title, "Old");
     assert_eq!(*model, Some(ModelId::from(KIMI)));
+    assert_eq!(*effort, Some(Effort::from("high")));
     assert_eq!(*re, None);
     let hello = user_node(&world.model(), &a, "hello").unwrap();
     let hello = test_utils::records(&world.backend, &world.account)
@@ -289,53 +294,6 @@ async fn set_model_changes_its_chat_alone() {
     let send = world.send(b, "in b");
     world.answered(send).await;
     assert_eq!(last_model(&harness), ModelId::from(GLM));
-
-    world.assert_clean().await;
-    running.stop().await;
-}
-
-/// The home refuses a `set_effort` as it does a kind it doesn't know, and
-/// the chat's record names no effort, whatever its request asked for.
-// TODO(ai): Remove once the home sets efforts.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_set_effort_is_refused() {
-    let mut world = World::new(HomeKind::Cloud).await;
-    let (running, _) = world.start(vec![vec![say("Hi")]]).await;
-    let a = chat_id();
-    let effort = Some(Effort::from("high"));
-    let new = world.request(
-        None,
-        Request::NewChat {
-            chat: a,
-            text: "a".to_owned(),
-            attachments: vec![],
-            model: None,
-            effort: effort.clone(),
-            tz: None,
-            opening: None,
-        },
-    );
-    world.answered(new).await;
-
-    for chat in [Some(a), None] {
-        let effort = effort.clone();
-        let asked = world.request(chat, Request::SetEffort { effort });
-        world.answered(asked).await;
-        let expected = Some(Outcome::Failed {
-            message: running.home.too_old().to_owned(),
-        });
-        assert_eq!(world.outcome(asked), expected);
-    }
-    let records = test_utils::records(&world.backend, &world.account);
-    let recorded = records
-        .into_iter()
-        .filter_map(|record| match record.body {
-            Body::Chat { effort, .. } => Some(effort),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert!(!recorded.is_empty());
-    assert!(recorded.iter().all(Option::is_none), "{recorded:?}");
 
     world.assert_clean().await;
     running.stop().await;

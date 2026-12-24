@@ -381,9 +381,13 @@ impl Home {
     ) -> Turn {
         let path = model.path(chat).into_iter().cloned().collect::<Vec<_>>();
         let runs = plan::runs(model, &path);
-        let wanted = model.chat(chat).and_then(|chat| chat.model.as_ref());
+        let found = model.chat(chat);
+        let wanted = found.and_then(|chat| chat.model.as_ref());
+        let effort = found.and_then(|chat| chat.effort.as_ref());
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt);
         let rules = Rules::of(self);
+        let turn_model = rules.turn_model(model, wanted);
+        let effort = rules.turn_effort(&turn_model, effort);
         let sections = rules.sections(model, *chat, &path);
         let memory = self.log.memory(model);
         let prompt = agent_memory::prompt(
@@ -401,7 +405,8 @@ impl Home {
                 rules.has_computer,
                 prompt,
             ),
-            model: rules.turn_model(model, wanted),
+            model: turn_model,
+            effort,
             mode: Self::turn_mode(model, opener),
             unattended: Self::unattended(opener),
             sections,

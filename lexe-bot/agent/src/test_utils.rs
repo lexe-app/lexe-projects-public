@@ -1108,6 +1108,7 @@ mod test {
                 tools: Vec::new(),
             },
             model: ModelId::from("glm-5.3"),
+            effort: None,
             mode: Mode::Ask,
             unattended: false,
             sections: Vec::new(),

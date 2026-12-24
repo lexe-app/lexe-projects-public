@@ -9,6 +9,9 @@
 //!   the step back of an edit or a regeneration, the user node. A chat keeps
 //!   the model it last used, so a chat that names none first records the model
 //!   its turn runs on.
+//! - A chat's record names the effort it was asked for, whatever its model
+//!   takes, and each record after copies it. A turn runs at the effort if its
+//!   own model takes it, else at the model's default ([`Rules::turn_effort`]).
 //! - A chat's level is recorded by where its first turn goes ([`Tap::level`]):
 //!   in the chat's first record, or, for a chat made without a turn or from
 //!   before levels, in the record its next turn writes first. Each record after
@@ -26,8 +29,11 @@
 //!   the head. Any other `approve` is refused.
 //! - The home never writes a message under a call without a result. It hands
 //!   the message to the harness as a steer, which closes the call first.
-//! - `rename` and `set_model` are answered at once, even while a turn runs, as
-//!   is a request of a kind the home doesn't know, which it refuses.
+//! - `rename`, `set_model` and `set_effort` are answered at once, even while a
+//!   turn runs, as is a request of a kind the home doesn't know, which it
+//!   refuses. A turn's model and effort are settled together each time it is
+//!   planned, at its start and again when it goes on after an approval, and a
+//!   running turn keeps both in between.
 //! - A request that moves the head, a `set_head`, an `edit` or a `regenerate`,
 //!   stops the open turn before it, as the user's stop does, and goes once the
 //!   turn ends. The first such request cuts the turn off: nothing written after
@@ -50,7 +56,7 @@ use jiff::tz::TimeZone;
 use lexe_bot_agent::harness::{Approval, RunOf, Steer, Turn};
 use lexe_bot_core::{
     enclave::PrivacyLevel,
-    ids::{ChatId, HomeId, ModelId, NodeId},
+    ids::{ChatId, Effort, HomeId, ModelId, NodeId},
     log::{
         self, Body, Gate, MAX_ATTACHMENTS, MAX_ZONE_LEN, Node, Outcome,
         Payload, Prompt, RecordRef, Request,
@@ -77,7 +83,8 @@ pub struct Rules<'a> {
     pub cloud: bool,
     /// The account key, which signs signed approvals.
     pub account_pk: &'a ed25519::PublicKey,
-    /// The provider's models, which a chat may choose, and its default.
+    /// The provider's models, which a chat may choose, with the efforts each
+    /// takes, and its default.
     pub tap: &'a Tap,
     /// What the home says to refuse a request of a kind it doesn't know.
     pub too_old: &'static str,
@@ -145,6 +152,17 @@ impl<'a> Rules<'a> {
         self.tap.model(served)
     }
 
+    /// The effort a turn on `turn_model` runs at: `chat_effort`, if the
+    /// model takes it, else none, the model's default.
+    pub fn turn_effort(
+        &self,
+        turn_model: &ModelId,
+        chat_effort: Option<&Effort>,
+    ) -> Option<Effort> {
+        let takes = self.tap.efforts(turn_model);
+        chat_effort.filter(|asked| takes.contains(asked)).cloned()
+    }
+
     /// Whether a call at `level` is less private than `chat`'s level as the
     /// home trusts it ([`HomeLog::level`]).
     pub fn below(&self, chat: &Chat, level: PrivacyLevel) -> bool {
@@ -183,6 +201,8 @@ pub struct TurnPlan {
     pub opener: PendingRequest,
     /// The model it runs on, which the level's guard checked.
     pub model: ModelId,
+    /// The effort it runs at, which the model takes.
+    pub effort: Option<Effort>,
     /// To write first: the chat or its model, a step back, the opener's
     /// user node.
     pub prepare: Vec<Body>,
@@ -262,6 +282,7 @@ impl TurnPlan {
                 prompt,
             ),
             model: self.model.clone(),
+            effort: self.effort.clone(),
             mode: Home::turn_mode(model, Some(&self.opener)),
             unattended: Home::unattended(Some(&self.opener)),
             sections,
@@ -291,6 +312,13 @@ pub fn below_level(
          one. Pick another model to go on."
     };
     Some(why)
+}
+
+/// The effort a new chat's record names: the one its request `asked` for,
+/// else the account's setting, whether or not the chat's model takes it.
+pub fn first_effort(model: &Model, asked: Option<&Effort>) -> Option<Effort> {
+    let setting = || model.settings()?.effort.as_ref();
+    asked.or_else(setting).cloned()
 }
 
 /// The routine of each message of `path` that a routine's run or try sent:
@@ -511,9 +539,9 @@ pub fn zone(tz: Option<&str>) -> Option<String> {
 }
 
 /// The answer to `chat`'s first request that a running turn doesn't hold
-/// up: a `rename`, a `set_model`, a `set_bot` or one of a kind the home
-/// doesn't know; or a message of more files than one may carry, which it
-/// refuses.
+/// up: a `rename`, a `set_model`, a `set_effort`, a `set_bot` or one of a
+/// kind the home doesn't know; or a message of more files than one may
+/// carry, which it refuses.
 pub fn change(
     model: &Model,
     rules: &Rules<'_>,
@@ -589,12 +617,12 @@ pub fn steers(
 
 /// The `send`s after `opener` in `chat` that may join its turn: those
 /// before any request that waits for the turn to end. A `rename`, a
-/// `set_model`, a `set_bot` and a request of a kind the home doesn't know
-/// wait for no turn. An `approve` waits, so that it opens its gate before
-/// the sends after it reach the turn, as the log orders them. A turn goes
-/// in its opener's mode, attended or not as its opener is, so a routine's
-/// run or try waits for a turn of its own, which takes no `send`. A `send`
-/// that is word of a stop of the turn waits too.
+/// `set_model`, a `set_effort`, a `set_bot` and a request of a kind the home
+/// doesn't know wait for no turn. An `approve` waits, so that it opens its
+/// gate before the sends after it reach the turn, as the log orders them. A
+/// turn goes in its opener's mode, attended or not as its opener is, so a
+/// routine's run or try waits for a turn of its own, which takes no `send`.
+/// A `send` that is word of a stop of the turn waits too.
 fn joining<'a>(
     model: &'a Model,
     chat: ChatId,
@@ -664,16 +692,25 @@ fn turn(
             Ok(prepared) => prepared,
             Err(why) => return Step::Now(helpers::refuse(opener, why)),
         };
-    // The model the turn runs on, picked once, as the guard checks it: a
-    // new chat's, or the chat's own as this home picks it.
-    let wanted = prepare.iter().find_map(|body| match body {
+    // The model the turn runs on, picked once, as the guard checks it, and
+    // the effort with it: a new chat's, or the chat's own as this home picks
+    // them.
+    let new = prepare.iter().find_map(|body| match body {
         Body::Chat {
-            chat: of, model, ..
-        } if *of == chat => model.as_ref(),
+            chat: of,
+            model,
+            effort,
+            ..
+        } if *of == chat => Some((model.as_ref(), effort.as_ref())),
         _ => None,
     });
-    let wanted = wanted.or_else(|| model.chat(&chat)?.model.as_ref());
+    let own = || {
+        let chat = model.chat(&chat)?;
+        Some((chat.model.as_ref(), chat.effort.as_ref()))
+    };
+    let (wanted, effort) = new.or_else(own).unwrap_or_default();
     let turn_model = rules.turn_model(model, wanted);
+    let effort = rules.turn_effort(&turn_model, effort);
     if let Some(why) = below_level(model, rules, chat, &turn_model) {
         return Step::Now(helpers::refuse(opener, why));
     }
@@ -740,6 +777,7 @@ fn turn(
     Step::Now(Plan::Turn(Box::new(TurnPlan {
         opener: opener.clone(),
         model: turn_model,
+        effort,
         prepare,
         approval,
         steers,
@@ -794,6 +832,7 @@ fn prepare(
             text,
             attachments,
             model: wanted,
+            effort,
             tz,
             ..
         } => {
@@ -810,7 +849,7 @@ fn prepare(
                     title: title::first(text, attachments),
                     level: Some(rules.tap.level(&goes)),
                     model: Some(chosen),
-                    effort: None,
+                    effort: first_effort(model, effort.as_ref()),
                     re: None,
                 });
             }
@@ -992,17 +1031,15 @@ mod helpers {
         false
     }
 
-    /// The answer to `pending`, if it is a `rename`, `set_model` or
-    /// `set_bot` of a chat that exists, or a refusal if it is of a kind the
-    /// home doesn't know.
+    /// The answer to `pending`, if it is a `rename`, `set_model`,
+    /// `set_effort` or `set_bot` of a chat that exists, or a refusal if it
+    /// is of a kind the home doesn't know.
     pub(super) fn change(
         model: &Model,
         rules: &Rules<'_>,
         pending: &PendingRequest,
     ) -> Option<Answers> {
-        // TODO(ai): Remove once the home sets efforts.
-        let sets_effort = matches!(pending.request, Request::SetEffort { .. });
-        if sets_effort || matches!(pending.request, Request::Unknown) {
+        if matches!(pending.request, Request::Unknown) {
             return Some(Answers::refused([pending.re], rules.too_old));
         }
         let chat = model.chat(&pending.chat?)?;
@@ -1025,6 +1062,30 @@ mod helpers {
                 }
                 (chat.title.clone(), Some(wanted.clone()))
             }
+            Request::SetEffort { effort } => {
+                let next = rules.turn_model(model, chat.model.as_ref());
+                if rules.turn_effort(&next, effort.as_ref()) != *effort {
+                    return Some(Answers::refused(
+                        [pending.re],
+                        "This model doesn't take that effort.",
+                    ));
+                }
+                let body = Body::Chat {
+                    chat: chat.id,
+                    home: chat.home,
+                    title: chat.title.clone(),
+                    model: chat.model.clone(),
+                    effort: effort.clone(),
+                    level: rules.log.level(chat),
+                    re: None,
+                };
+                // Only an ack answers a kind added after v1.
+                let ack = Body::Ack {
+                    re: pending.re,
+                    outcome: Outcome::Done,
+                };
+                return Some(Answers::done(pending.re, vec![body, ack]));
+            }
             Request::SetBot { name, ghost, pin } => {
                 let (name, ghost) = (name.as_deref(), ghost.as_ref());
                 let re = pending.re;
@@ -1039,7 +1100,7 @@ mod helpers {
             home: chat.home,
             title,
             model: wanted,
-            effort: None,
+            effort: chat.effort.clone(),
             level: rules.log.level(chat),
             re: Some(pending.re),
         };
@@ -1081,7 +1142,7 @@ mod helpers {
             home: chat.home,
             title: chat.title.clone(),
             model: Some(chat.model.clone().unwrap_or(turn_model)),
-            effort: None,
+            effort: chat.effort.clone(),
             level: Some(level),
             re: None,
         })
@@ -1140,7 +1201,7 @@ mod helpers {
                 home: rules.home,
                 title: [&from.title, " (copy)"].concat(),
                 model: from.model.clone(),
-                effort: None,
+                effort: from.effort.clone(),
                 level,
                 re: Some(pending.re),
             },

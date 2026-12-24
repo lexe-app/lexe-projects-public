@@ -156,6 +156,7 @@ fn turn(harness: &AgentHarness, path: Vec<Node>, mode: Mode) -> Turn {
         runs: BTreeMap::new(),
         prompt: harness.prompt(&[]),
         model: ModelId::from(MODEL),
+        effort: None,
         mode,
         unattended: false,
         sections: Vec::new(),
@@ -1968,6 +1969,70 @@ async fn a_model_that_sees_images_is_shown_them() {
     assert_eq!(messages(&endpoint, 1), [message]);
 }
 
+/// A turn's requests for the model's next message name its effort, and the
+/// request of its prefill is the same, body for body. A turn without an
+/// effort names none.
+#[tokio::test]
+async fn a_turns_effort_goes_in_its_requests() {
+    let replies = ["Filled", "Hi", "Filled", "Hi"].map(Reply::text);
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let provider = OpenAi::new(endpoint.url(), None);
+    for (at, effort) in [(0, Some("high")), (2, None)] {
+        let turn = Turn {
+            effort: effort.map(Effort::from),
+            ..turn(&harness, asked("Hello"), Mode::Ask)
+        };
+        let prefill = harness.request(&turn, &computer).await.unwrap();
+        let filled = provider.stream(prefill).await.unwrap();
+        filled.response().await.unwrap();
+        let sink = RecordingSink::default();
+        let (end, _, _) = run(&harness, turn, &computer, sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+
+        let requests = endpoint.requests();
+        assert_eq!(requests.len(), at + 2);
+        let named = requests[at].get("reasoning_effort");
+        assert_eq!(named.cloned(), effort.map(|effort| json!(effort)));
+        assert_eq!(requests[at], requests[at + 1]);
+    }
+}
+
+/// The request for a summary names no effort, though its turn has one,
+/// which the turn's response after it names.
+#[tokio::test]
+async fn a_summarys_request_names_no_effort() {
+    let replies = [
+        Reply::text("Hello").with_usage(990, 20),
+        Reply::text("We said hi"),
+        Reply::text("Fine"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let harness = harness_with(&endpoint, Vec::new(), Some(1000));
+    let computer = computer();
+    let high = |path| Turn {
+        effort: Some(Effort::from("high")),
+        ..turn(&harness, path, Mode::Ask)
+    };
+    let asked = asked("Hi");
+    let first = high(asked.clone());
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    let second = high(asked_after(&sink.path(&asked), 0xb0, "And now?"));
+    let sink = RecordingSink::after(&sink);
+    let (end, sink, _) = run(&harness, second, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(sink.asks, [Ask::Summary, Ask::Response]);
+    let requests = endpoint.requests();
+    let named = requests.iter().map(|body| body.get("reasoning_effort"));
+    let high = json!("high");
+    let expected = [Some(&high), None, Some(&high)];
+    assert_eq!(named.collect::<Vec<_>>(), expected);
+}
+
 /// An image attached on the turn that compacts the path is shown to the
 /// summary's writer, and stays shown to the model that answers, with the
 /// message the summary quotes.
@@ -2133,6 +2198,7 @@ fn a_chat_pinned_before_today_gets_the_new_rules() {
             &prompt,
             &[],
             &model,
+            None,
             None,
             models(None).other,
             &none,

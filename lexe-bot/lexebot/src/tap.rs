@@ -22,7 +22,7 @@ use lexe_bot_agent::provider::{
 use lexe_bot_core::{
     api::{self, RequestEnd, SlowRequest, StartTimings},
     enclave::PrivacyLevel,
-    ids::{ChatId, HomeId, ModelId, NodeId},
+    ids::{ChatId, Effort, HomeId, ModelId, NodeId},
     keys::CacheSecret,
     log::Usage,
 };
@@ -55,6 +55,8 @@ pub struct Tap {
     sees_images: Vec<ModelId>,
     /// The server's level for each of `models`.
     levels: BTreeMap<ModelId, PrivacyLevel>,
+    /// The reasoning efforts of each of `models` that takes any.
+    efforts: BTreeMap<ModelId, Vec<Effort>>,
     /// The level of the home's way to the provider.
     route: PrivacyLevel,
     /// Each model's tokens since the last report.
@@ -187,6 +189,7 @@ impl Tap {
                 .iter()
                 .map(|model| (model.clone(), provider.level(model)))
                 .collect(),
+            efforts: provider.efforts.clone(),
             route,
             usage: Arc::new(Mutex::new(BTreeMap::new())),
             prefilled: Mutex::new(BTreeMap::new()),
@@ -228,6 +231,11 @@ impl Tap {
     /// Those of [`Self::models`] that see images.
     pub fn sees_images(&self) -> &[ModelId] {
         &self.sees_images
+    }
+
+    /// The reasoning efforts `model` takes, if any.
+    pub fn efforts(&self, model: &ModelId) -> &[Effort] {
+        self.efforts.get(model).map_or(&[], Vec::as_slice)
     }
 
     /// The level of a turn on `model` from this home: the least private of
@@ -1059,7 +1067,8 @@ mod test {
     const NEW_KEY: &str = "tk_new_0123456789abcdef";
 
     /// A probe's new key, as the backend mints for a key lexerouter lost,
-    /// replaces the one at its cap, and is kept from what the home sends.
+    /// replaces the one at its cap, and is kept from what the home sends. The
+    /// models' efforts stay as the start gave them.
     #[tokio::test]
     async fn a_probes_new_key_replaces_the_old() {
         let old = Arc::new(Capped::new(u32::MAX));
@@ -1081,10 +1090,16 @@ mod test {
             AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
         let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
         let funding = Arc::new(funds);
+        let glm = ModelId::from("glm-5-3");
+        let efforts = ["high", "max"].map(Effort::from);
+        let old_provider = api::Provider {
+            efforts: BTreeMap::from([(glm.clone(), efforts.to_vec())]),
+            ..provider("tk_old_0123456789abcdef")
+        };
         let tap = Tap::new(
             connect,
             cache,
-            &provider("tk_old_0123456789abcdef"),
+            &old_provider,
             PrivacyLevel::Tee,
             secrets.clone(),
             funding,
@@ -1096,6 +1111,8 @@ mod test {
         assert_eq!((old.sent(), new.sent()), (1, 1));
         let sent = format!("key {NEW_KEY}");
         assert_eq!(secrets.scrub(&sent), "key [secret]");
+        assert_eq!(tap.efforts(&glm), efforts);
+        assert!(tap.efforts(&ModelId::from("kimi-k3")).is_empty());
     }
 
     /// The wait ends when the request is dropped, as a stop or shutdown
