@@ -287,7 +287,7 @@ fn pointer(act: LivePointerAct, x: i32, y: i32) -> (LiveInput, BrowserInput) {
 /// it was opened at, each naming the last frame. It shows a frame, and a
 /// change the home says with no newer frame, then closes as the home says,
 /// asking no more. An answer to another request changes nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_frames_until_closed() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
@@ -339,7 +339,7 @@ async fn shows_frames_until_closed() {
 
 /// A home that never answers an ask, as one too old to know it, closes
 /// the view.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closes_unanswered() {
     let o = Opened::new().await;
     let event = o.next_while(async {}).await;
@@ -352,7 +352,7 @@ async fn closes_unanswered() {
 /// A frame that fails the pictures' check is passed over, its `seq` taken,
 /// and the next shown; the third such in a row closes the view. One fails
 /// for its bytes or its viewport.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn passes_over_frames_that_fail_the_check() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
@@ -384,7 +384,7 @@ async fn passes_over_frames_that_fail_the_check() {
 
 /// With no run going and nothing done in it, a view pauses, giving back
 /// control, and asks nothing until it goes on. A run going keeps it on.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pauses_until_it_goes_on() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
@@ -430,7 +430,7 @@ async fn pauses_until_it_goes_on() {
 
 /// A hidden view stops asking at once, but keeps control; shown again, it
 /// asks again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_nothing_while_hidden() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
@@ -451,7 +451,7 @@ async fn asks_nothing_while_hidden() {
 /// Shown again, a view that kept control while hidden says who holds it as
 /// the home's next answer does: still this device, whose input goes, or
 /// nobody, as the home ended control meanwhile, and then no input goes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shown_again_it_says_who_holds_control() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
@@ -482,7 +482,7 @@ async fn shown_again_it_says_who_holds_control() {
 /// Hidden, a view forgets its ask in flight at once, so the frame that
 /// answers it is dropped and none shows while hidden. Closed, likewise, it
 /// says only that it closed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_the_answer_asked_before_hidden_or_closed() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
@@ -501,7 +501,7 @@ async fn drops_the_answer_asked_before_hidden_or_closed() {
 /// as a frame may say so before the take's answer comes. A home that says
 /// this device holds control otherwise, to a view that only watches or
 /// one that gave control back, isn't believed, and no input goes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn holds_control_only_by_its_own_take() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
@@ -542,7 +542,7 @@ async fn holds_control_only_by_its_own_take() {
 /// know fails and is given back. Another device's taking it shows, and
 /// stops the input. Once the last clone of a view in control is dropped,
 /// control goes back.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn control_moves_as_the_home_answers() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
@@ -590,7 +590,7 @@ async fn control_moves_as_the_home_answers() {
 /// 50 ms: each run of moves as its last, and the wheel's turns in a row as
 /// one, the rest whole, at most 64 events a message. Watching, it goes
 /// nowhere.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn input_goes_in_batches_in_control() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
