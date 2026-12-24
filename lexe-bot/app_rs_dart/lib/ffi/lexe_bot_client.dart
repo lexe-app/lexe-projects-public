@@ -269,6 +269,7 @@ class FileView {
   final FileState state;
   final CopyView? copy;
   final Newer? newer;
+  final String? pageChat;
   final String? refreshError;
   final String? version;
   final bool editable;
@@ -280,6 +281,7 @@ class FileView {
     required this.state,
     this.copy,
     this.newer,
+    this.pageChat = null,
     this.refreshError = null,
     this.version = null,
     this.editable = false,
@@ -295,6 +297,7 @@ class FileView {
           state == other.state &&
           copy == other.copy &&
           newer == other.newer &&
+          pageChat == other.pageChat &&
           refreshError == other.refreshError &&
           version == other.version &&
           editable == other.editable &&
@@ -307,6 +310,7 @@ class FileView {
     state,
     copy,
     newer,
+    pageChat,
     refreshError,
     version,
     editable,
@@ -351,6 +355,11 @@ class FfiConverterFileView {
     );
     final newer = newer_lifted.value;
     new_offset += newer_lifted.bytesRead;
+    final pageChat_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final pageChat = pageChat_lifted.value;
+    new_offset += pageChat_lifted.bytesRead;
     final refreshError_lifted = FfiConverterOptionalString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -379,6 +388,7 @@ class FfiConverterFileView {
         state: state,
         copy: copy,
         newer: newer,
+        pageChat: pageChat,
         refreshError: refreshError,
         version: version,
         editable: editable,
@@ -396,6 +406,7 @@ class FfiConverterFileView {
         FfiConverterFileState.allocationSize(value.state) +
         FfiConverterOptionalCopyView.allocationSize(value.copy) +
         FfiConverterOptionalNewer.allocationSize(value.newer) +
+        FfiConverterOptionalString.allocationSize(value.pageChat) +
         FfiConverterOptionalString.allocationSize(value.refreshError) +
         FfiConverterOptionalString.allocationSize(value.version) +
         FfiConverterBool.allocationSize(value.editable) +
@@ -433,6 +444,10 @@ class FfiConverterFileView {
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterOptionalString.write(
+      value.pageChat,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
       value.refreshError,
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -458,6 +473,7 @@ class FfiConverterFileView {
         FfiConverterFileState.allocationSize(value.state) +
         FfiConverterOptionalCopyView.allocationSize(value.copy) +
         FfiConverterOptionalNewer.allocationSize(value.newer) +
+        FfiConverterOptionalString.allocationSize(value.pageChat) +
         FfiConverterOptionalString.allocationSize(value.refreshError) +
         FfiConverterOptionalString.allocationSize(value.version) +
         FfiConverterBool.allocationSize(value.editable) +

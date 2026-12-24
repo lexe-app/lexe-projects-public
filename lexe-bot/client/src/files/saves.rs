@@ -24,7 +24,7 @@ use lexe_bot_core::{
 use lexe_crypto::rng::SysRng;
 
 use super::{
-    Ask, Call, FileSaveState, Files, HomeFiles, ShownFile,
+    Ask, Call, FileSaveState, Files, HomeFiles, Refresh, ShownFile,
     helpers::{name, read_state},
 };
 use crate::{
@@ -432,16 +432,24 @@ impl AccountState {
                 file.hash = Some(hash);
             }
             // A read under way may answer with what the save replaced.
+            let resend =
+                matches!(file.asked.ask, Ask::Sent(_) | Ask::Changed(_));
             if let Some(page) = &mut file.page {
-                *page = Default::default();
+                page.error = None;
+                if resend {
+                    page.refresh = Refresh::Idle;
+                } else {
+                    page.finish();
+                }
             }
-            if matches!(file.asked.ask, Ask::Sent(_) | Ask::Changed(_)) {
+            if resend {
                 self.read_anew(home);
             }
         }
         self.cancel_refresh(home, at);
         self.keep_copy(home, CopyKind::File, at.to_owned(), hash, data, now);
         self.watch_files(home);
+        self.refresh_again(home);
     }
 
     /// No read tells whether the save at `at` on `home` landed, as `why`

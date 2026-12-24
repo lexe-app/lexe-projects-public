@@ -41,7 +41,7 @@ use std::{
 };
 
 use lexe_bot_core::{
-    ids::{FileHash, HomeId, UploadId},
+    ids::{ChatId, FileHash, HomeId, UploadId},
     log::HomeKind,
     session::{
         FileAfter, FileChangedOutcome, FileEntry, FileKind as WireKind,
@@ -226,7 +226,12 @@ pub struct FileView {
     /// What its home has in its place, if it said so since: `read_file`
     /// shows it.
     pub newer: Option<Newer>,
-    /// Why an automatic refresh failed. The last readable text stays.
+    /// The chat that opened this page. Absent for a read from Files,
+    /// even if the path is the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub page_chat: Option<String>,
+    /// Why the last update failed. The last readable text stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub refresh_error: Option<String>,
@@ -505,6 +510,9 @@ pub(crate) struct ShownFile {
 
 #[derive(Default)]
 struct Page {
+    chat: Option<ChatId>,
+    /// At least one turn ended in the stretch of log being applied.
+    ended: bool,
     error: Option<String>,
     refresh: Refresh,
 }
@@ -515,7 +523,7 @@ struct Page {
 enum Refresh {
     #[default]
     Idle,
-    /// The opening read has to finish first.
+    /// Waiting for the opening read, machine session or Cloud watch.
     Due,
     Watch,
     Turn,
@@ -660,6 +668,11 @@ impl AccountState {
             return Err(ErrorView::new(ErrorKind::Other, why));
         }
         Ok(home)
+    }
+
+    pub fn is_machine(&self, home: HomeId) -> bool {
+        self.home(&home)
+            .is_some_and(|h| *h.home_kind == HomeKind::Machine)
     }
 
     fn is_online(&self, home: HomeId) -> bool {
@@ -822,12 +835,22 @@ impl AccountState {
         self.files_status(home, false, false);
         self.files.no_computer.remove(&home);
         self.watch_ended(home, now);
+        let machine = self.is_machine(home);
         if let Some(file) = self.files.shown(home) {
             if file.refreshing() {
+                // Only a later turn still needs its first read.
                 file.asked.ask = Ask::Over;
-                file.stop_refresh(why);
+                if machine {
+                    file.refresh_failed(why.to_owned());
+                } else {
+                    file.stop_refresh(why);
+                }
             } else if file.asked.ask != Ask::Over {
                 file.asked.ask = Ask::Waiting;
+                // The resend starts after any turn the first read missed.
+                if let Some(page) = &mut file.page {
+                    page.refresh = Refresh::Idle;
+                }
             }
         }
         // A listing under way starts over in the next session.
@@ -1026,24 +1049,82 @@ impl AccountState {
         let html = path.rsplit_once('.').is_some_and(|(_, ext)| {
             ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
         });
-        if !html {
+        let chat = self.open;
+        if !html || chat.is_some_and(|id| self.chat_home(&id) != Some(home)) {
+            return;
+        }
+        // A personal retry is still the same opening. Keep its text and
+        // watch hash, including while the request waits for a session.
+        if let Some(file) = self.files.shown(home)
+            && file.asked_path == path
+            && file.shows_page()
+            && let Some(page) = &mut file.page
+            && page.chat == chat
+        {
+            if matches!(page.refresh, Refresh::Idle | Refresh::Due)
+                && file.asked.ask == Ask::Over
+            {
+                page.refresh = Refresh::Idle;
+                page.error = None;
+                file.newer = None;
+                file.asked.ask = Ask::Waiting;
+                self.ask_files(home, now);
+            }
             return;
         }
         self.read_file(home, path, now);
         if let Some(file) = self.files.shown(home) {
-            file.page = Some(Page::default());
+            file.page = Some(Page {
+                chat,
+                ..Page::default()
+            });
+        }
+    }
+
+    /// The home acks each request that joined the turn. Any remaining
+    /// request with a user node joined it too. A queued send has none.
+    pub fn page_turn_ended(&mut self, home: HomeId, chat: ChatId) {
+        if self.open == Some(chat)
+            && let Some(file) = self.files.shown(home)
+            && let Some(page) = &mut file.page
+            && page.chat == Some(chat)
+            && !self.model.open_turn(&chat).any(|p| p.user_node.is_some())
+        {
+            page.ended = true;
+        }
+    }
+
+    /// One check at the end of a live batch or the whole catch-up.
+    pub fn refresh_after_sync(&mut self) {
+        if let Some(chat) = self.open
+            && let Some(home) = self.model.chat(&chat).map(|c| c.home)
+            && let Some(file) = self.files.shown(home)
+            && let Some(page) = &mut file.page
+            && page.chat == Some(chat)
+            && mem::take(&mut page.ended)
+        {
+            let path = file.asked_path.clone();
+            self.refresh_page(home, &path);
+        }
+    }
+
+    /// Leave the page with its chat, even before the UI sees the switch.
+    /// A deleted chat may no longer have a home in the model.
+    pub fn close_chat_page(&mut self, chat: ChatId) {
+        let home = self.files.homes.iter().find_map(|(home, files)| {
+            let page = files.file.as_ref()?.page.as_ref()?;
+            (page.chat == Some(chat)).then_some(*home)
+        });
+        if let Some(home) = home {
+            self.close_file(home);
         }
     }
 
     /// Checks the open page at turn end. Never send a personal read to
     /// Cloud, even to a home too old to watch files.
     pub fn refresh_page(&mut self, home: HomeId, path: &str) {
-        if !self.is_online(home) {
-            return;
-        }
-        let machine = self
-            .home(&home)
-            .is_some_and(|h| *h.home_kind == HomeKind::Machine);
+        let online = self.is_online(home);
+        let machine = self.is_machine(home);
         let files = self.files.homes.get_mut(&home);
         let Some(file) = files
             .and_then(|f| f.file.as_mut())
@@ -1052,6 +1133,20 @@ impl AccountState {
             return;
         };
         let Some(page) = &mut file.page else { return };
+        if page.chat != self.open {
+            return;
+        }
+        if !online {
+            // The account log can catch up before the machine reconnects.
+            // Its next read covers every turn and any retry in the gap.
+            if machine
+                && file.asked.ask == Ask::Over
+                && matches!(file.asked.state, FileState::Text { .. })
+            {
+                page.refresh = Refresh::Due;
+            }
+            return;
+        }
         if page.refresh != Refresh::Idle {
             page.refresh = match page.refresh {
                 Refresh::Watch => Refresh::Turn,
@@ -1081,9 +1176,10 @@ impl AccountState {
         }
     }
 
-    /// Consumes a turn end that arrived while this page was being read.
+    /// A read or the first status may have held up a turn's check.
     pub fn refresh_again(&mut self, home: HomeId) {
         if let Some(file) = self.files.shown(home)
+            && file.asked.ask == Ask::Over
             && let Some(page) = &mut file.page
             && page.refresh == Refresh::Due
         {
@@ -1558,7 +1654,19 @@ impl AccountState {
             state: file.asked.state.clone(),
             copy: file.asked.copy(file.hash.is_some()),
             newer: file.newer,
-            refresh_error: file.page.as_ref().and_then(|p| p.error.clone()),
+            page_chat: file
+                .page
+                .as_ref()
+                .and_then(|p| p.chat)
+                .map(|c| c.to_string()),
+            refresh_error: file.page.as_ref().and_then(|page| {
+                let manual = page.refresh == Refresh::Due
+                    && file.asked.ask == Ask::Over
+                    && self.copies.no_watch.contains(&home);
+                page.error
+                    .clone()
+                    .or_else(|| manual.then(|| MANUAL_REFRESH.to_owned()))
+            }),
             version: file.text().map(|(hash, _)| hash.to_string()),
             editable: file
                 .text()
@@ -1851,6 +1959,9 @@ pub(crate) fn request_path(path: &str) -> Cow<'_, str> {
     }
 }
 
+const MANUAL_REFRESH: &str = "This home doesn't support automatic updates. \
+                              Refresh the page to check for changes.";
+
 pub(crate) const PAGE_FAILED: &str =
     "Couldn't refresh the page. Try again to see the latest version.";
 
@@ -1913,7 +2024,19 @@ impl ShownFile {
         self.refreshing() && self.resolved() == path
     }
 
-    pub fn stop_refresh(&mut self, why: &str) {
+    /// An open session may not have reported its capabilities yet.
+    /// Keep the turn due without overwriting a real read error.
+    pub fn await_watch(&mut self) {
+        if !self.shows_page() {
+            self.stop_refresh(MANUAL_REFRESH);
+        } else if self.refreshing()
+            && let Some(page) = &mut self.page
+        {
+            page.refresh = Refresh::Due;
+        }
+    }
+
+    fn stop_refresh(&mut self, why: &str) {
         if self.refreshing() {
             self.refresh_failed(why.to_owned());
             if let Some(page) = &mut self.page {
@@ -2056,7 +2179,8 @@ impl ShownFile {
                 self.asked.state = FileState::Failed { why };
             }
             if let Some(page) = &mut self.page {
-                *page = Page::default();
+                page.refresh = Refresh::Idle;
+                page.error = None;
             }
         }
         if self.hash.is_none() {

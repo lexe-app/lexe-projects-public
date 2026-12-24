@@ -1965,6 +1965,7 @@ impl Account {
             Intent::Delete { chat } => {
                 let chat = state.known_chat(&chat)?;
                 if state.open == Some(chat) {
+                    state.close_chat_page(chat);
                     state.open = None;
                 }
                 let record =
@@ -2739,6 +2740,9 @@ impl AccountState {
     ) -> Vec<Effect> {
         if self.open == chat {
             return Vec::new();
+        }
+        if let Some(previous) = self.open {
+            self.close_chat_page(previous);
         }
         self.open = chat;
         let Some((chat, home)) =

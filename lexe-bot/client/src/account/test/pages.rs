@@ -2,10 +2,12 @@
 
 use futures_channel::oneshot;
 use lexe_bot_core::{
-    ids::{CopyId, FileHash, HomeId},
+    ids::{ChatId, CopyId, FileHash, HomeId},
+    log::{Body, HomeKind, Outcome, Payload, RecordRef, Request},
     session::{
-        FileChange, FileOutcome, FileRangeOutcome, FileWrittenOutcome,
-        MAX_COPY_LEN, MAX_FILE_CHUNK_LEN, MAX_FILE_LEN, ToHome,
+        ComputerState, FileChange, FileOutcome, FileRangeOutcome,
+        FileWrittenOutcome, MAX_COPY_LEN, MAX_FILE_CHUNK_LEN, MAX_FILE_LEN,
+        ToClient, ToHome,
     },
 };
 use lexe_byte_array::ByteArray;
@@ -13,10 +15,11 @@ use lexe_byte_array::ByteArray;
 use super::with_homes;
 use crate::{
     account::AccountState,
+    blocks::test::{Log, asks, chat, home, id, other_device, started_on},
     client::Effect,
     copies::{Copies, CopyHead, CopyJob, CopyKind, FileCache},
     files::{FileSaveState, FileState, FileView, Newer},
-    view::{ComputerView, HomeState},
+    view::{ComputerView, HomeState, RunView, SyncState},
 };
 
 const ASKED: &str = "~/pages/a.html";
@@ -102,6 +105,589 @@ fn cloud_page(cache: FileCache, watches: bool) -> (AccountState, HomeId) {
     let request = whole(&mut state, home);
     answer(&mut state, home, request, "old");
     (state, home)
+}
+
+fn signed_page(kind: HomeKind) -> Log {
+    let mut log = started_on(Log::with_home(kind));
+    let state = &mut log.state;
+    state.set_file_cache(FileCache::Off);
+    state.session_opened(home());
+    state.set_home_state(
+        home(),
+        HomeState::Online {
+            computer: ComputerView::Ready,
+        },
+    );
+    state.watch_status(home(), kind == HomeKind::Cloud);
+    state.open_page(home(), ASKED.into(), 0);
+    let request = whole(state, home());
+    answer(state, home(), request, "old");
+    log
+}
+
+fn send(log: &mut Log) -> RecordRef {
+    let request = Request::Send {
+        text: "Change the page".to_owned(),
+        attachments: Vec::new(),
+        tz: None,
+        after_stop: None,
+    };
+    log.write(other_device(), asks(Some(chat()), request))
+}
+
+fn take(log: &mut Log, from: RecordRef, n: u8) {
+    let user = Payload::User {
+        text: "Change the page".to_owned(),
+        attachments: Vec::new(),
+        author: from.writer,
+        from: Some(from),
+        tz: None,
+    };
+    log.node_at(id(n), 0, user, None);
+}
+
+fn ack(log: &mut Log, re: RecordRef, outcome: Outcome) {
+    log.write(
+        home().into(),
+        Body::Ack {
+            re,
+            outcome,
+            cut: false,
+        },
+    );
+}
+
+fn complete(log: &mut Log, n: u8) {
+    let turn = send(log);
+    take(log, turn, n);
+    ack(log, turn, Outcome::Done);
+}
+
+fn end_offline(kind: HomeKind) -> Log {
+    let mut log = signed_page(kind);
+    log.state.session_ended(home(), 1);
+    let offline = if kind == HomeKind::Machine {
+        HomeState::Offline
+    } else {
+        HomeState::Asleep
+    };
+    log.state.set_home_state(home(), offline);
+    for n in 3..5 {
+        complete(&mut log, n);
+        log.state.set_sync(SyncState::Live);
+        shown(&log.state, home(), "old");
+        assert!(reads(&mut log.state, home()).is_empty());
+    }
+    log
+}
+
+#[test]
+fn a_machine_checks_once_when_it_reconnects_after_a_turn() {
+    for retry in [false, true] {
+        let mut log = end_offline(HomeKind::Machine);
+        let state = &mut log.state;
+        if retry {
+            state.open_page(home(), ASKED.into(), 2);
+            assert!(reads(state, home()).is_empty());
+        }
+        state.session_opened(home());
+        let request = whole(state, home());
+        answer(state, home(), request, "new");
+        shown(state, home(), "new");
+        assert!(reads(state, home()).is_empty());
+    }
+}
+
+#[test]
+fn a_reconnect_read_belongs_only_to_the_open_machine_page() {
+    let mut log = end_offline(HomeKind::Machine);
+    log.state.close_file(home());
+    log.state.session_opened(home());
+    assert!(reads(&mut log.state, home()).is_empty());
+
+    let mut log = end_offline(HomeKind::Machine);
+    let state = &mut log.state;
+    state.read_file(home(), ASKED.into(), 2);
+    state.session_opened(home());
+    let request = whole(state, home());
+    answer(state, home(), request, "files");
+    assert_eq!(shown(state, home(), "files").page_chat, None);
+    assert!(reads(state, home()).is_empty());
+
+    let mut log = end_offline(HomeKind::Cloud);
+    log.state.session_opened(home());
+    log.state.watch_status(home(), true);
+    assert!(reads(&mut log.state, home()).is_empty());
+}
+
+#[test]
+fn a_disconnect_keeps_only_the_machine_check_not_yet_sent() {
+    for (again, leave) in [(true, false), (true, true), (false, false)] {
+        let mut log = signed_page(HomeKind::Machine);
+        complete(&mut log, 3);
+        log.state.set_sync(SyncState::Live);
+        let late = whole(&mut log.state, home());
+        if again {
+            complete(&mut log, 4);
+            log.state.set_sync(SyncState::Live);
+        }
+        let state = &mut log.state;
+        assert!(reads(state, home()).is_empty());
+        state.session_ended(home(), 1);
+        state.set_home_state(home(), HomeState::Offline);
+        let file = shown(state, home(), "old");
+        assert!(file.refresh_error.is_some());
+        assert_eq!(file.version, Some(FileHash::of(b"old").to_string()));
+        if leave {
+            state.open_chat(None, 2);
+        }
+        assert!(reads(state, home()).is_empty());
+        state.session_opened(home());
+        answer(state, home(), late, "late");
+        if leave {
+            assert!(state.home_files_view(home()).file.is_none());
+        } else {
+            let retained = shown(state, home(), "old");
+            assert_eq!(retained.refresh_error, file.refresh_error);
+            assert_eq!(retained.version, file.version);
+            if again {
+                let request = whole(state, home());
+                answer(state, home(), request, "new");
+                assert_eq!(shown(state, home(), "new").refresh_error, None);
+            }
+        }
+        assert!(reads(state, home()).is_empty());
+    }
+}
+
+#[test]
+fn only_a_personal_read_survives_another_disconnect() {
+    for offline in [true, false] {
+        for retry in [false, true] {
+            let mut log = signed_page(HomeKind::Machine);
+            if !offline {
+                complete(&mut log, 3);
+                log.state.set_sync(SyncState::Live);
+                whole(&mut log.state, home());
+            } else {
+                log.state.session_ended(home(), 1);
+                log.state.set_home_state(home(), HomeState::Offline);
+            }
+            complete(&mut log, 4);
+            let state = &mut log.state;
+            state.set_sync(SyncState::Live);
+            if !offline {
+                state.session_ended(home(), 1);
+                state.set_home_state(home(), HomeState::Offline);
+            }
+            if retry {
+                state.open_page(home(), ASKED.into(), 2);
+            }
+            assert!(reads(state, home()).is_empty());
+            state.session_opened(home());
+            let late = whole(state, home());
+
+            // No further turn ended before this connection broke.
+            state.session_ended(home(), 3);
+            state.set_home_state(home(), HomeState::Offline);
+            state.session_opened(home());
+            answer(state, home(), late, "late");
+            let file = shown(state, home(), "old");
+            if retry {
+                let request = whole(state, home());
+                answer(state, home(), request, "new");
+                shown(state, home(), "new");
+            } else {
+                assert!(file.refresh_error.is_some());
+            }
+            assert!(reads(state, home()).is_empty());
+        }
+    }
+}
+
+#[test]
+fn resending_an_interrupted_open_covers_the_turn_it_missed() {
+    let mut log = signed_page(HomeKind::Machine);
+    log.state.close_file(home());
+    log.state.open_page(home(), ASKED.into(), 1);
+    let stale = whole(&mut log.state, home());
+    complete(&mut log, 3);
+    let state = &mut log.state;
+    state.set_sync(SyncState::Live);
+    assert!(reads(state, home()).is_empty());
+    state.session_ended(home(), 2);
+    state.set_home_state(home(), HomeState::Offline);
+    assert!(reads(state, home()).is_empty());
+    state.session_opened(home());
+    let request = whole(state, home());
+    answer(state, home(), stale, "old");
+    answer(state, home(), request, "new");
+    shown(state, home(), "new");
+    assert!(reads(state, home()).is_empty());
+}
+
+fn cloud_status(state: &mut AccountState, watches_files: bool) {
+    let status = ToClient::Status {
+        computer: ComputerState::Ready,
+        runs: Vec::new(),
+        sandbox: None,
+        lexebot: None,
+        update: None,
+        halted: None,
+        disk: None,
+        changes_files: true,
+        checks_writes: true,
+        watches_files,
+        has_trash: false,
+        sets_secret_uses: false,
+        stops_through: true,
+        sets_effort: true,
+        no_computer: false,
+        enclaves: None,
+    };
+    state.on_message(home(), status, 1);
+}
+
+#[test]
+fn a_turn_before_cloud_status_waits_for_watch_support() {
+    for watches in [true, false] {
+        let mut log = signed_page(HomeKind::Cloud);
+        log.state.session_ended(home(), 1);
+        log.state.session_opened(home());
+        complete(&mut log, 3);
+        let state = &mut log.state;
+        state.set_sync(SyncState::Live);
+        assert!(reads(state, home()).is_empty());
+        assert_eq!(shown(state, home(), "old").refresh_error, None);
+
+        cloud_status(state, watches);
+        cloud_status(state, watches);
+        if watches {
+            let request = range(state, home(), 0);
+            state.file_range_read(home(), request, piece(0, 3, b"old"), 2);
+            assert_eq!(shown(state, home(), "old").refresh_error, None);
+        } else {
+            let error = shown(state, home(), "old").refresh_error.unwrap();
+            assert!(error.contains("automatic updates"));
+            assert!(reads(state, home()).is_empty());
+            state.open_page(home(), ASKED.into(), 2);
+            let retry = whole(state, home());
+            answer(state, home(), retry, "old");
+            assert_eq!(shown(state, home(), "old").refresh_error, None);
+        }
+        assert!(reads(state, home()).is_empty());
+    }
+}
+
+#[test]
+fn status_alone_cannot_clear_a_read_failure() {
+    let mut log = signed_page(HomeKind::Cloud);
+    let state = &mut log.state;
+    state.open_page(home(), ASKED.into(), 1);
+    let retry = whole(state, home());
+    let failure = FileOutcome::Failed {
+        why: "Missing".into(),
+    };
+    state.file_read(home(), retry, failure, 2);
+    state.session_ended(home(), 3);
+    state.session_opened(home());
+    for watches in [false, true] {
+        cloud_status(state, watches);
+        let file = shown(state, home(), "old");
+        assert_eq!(file.refresh_error.as_deref(), Some("Missing"));
+        assert!(reads(state, home()).is_empty());
+    }
+}
+
+#[test]
+fn a_files_save_keeps_the_chat_and_its_turns() {
+    let mut log = signed_page(HomeKind::Cloud);
+    let state = &mut log.state;
+    cloud_status(state, true);
+    let file = open_for_save(state, home(), ASKED, PATH);
+    assert_eq!(file.page_chat, None);
+    state
+        .save_file(home(), PATH, "new".into(), &file.version.unwrap())
+        .unwrap();
+    let messages = reads(state, home());
+    let [ToHome::WriteFile { request: save, .. }] = &messages[..] else {
+        panic!("Expected one save")
+    };
+    state.open_page(home(), ASKED.into(), 2);
+    let opening = whole(state, home());
+    answer(state, home(), opening, "old");
+    complete(&mut log, 3);
+    // The save lands between accepting the ack and finishing the batch.
+    let state = &mut log.state;
+    state.file_written(
+        home(),
+        *save,
+        FileWrittenOutcome::Written { taken: 3 },
+        3,
+    );
+    assert_eq!(
+        shown(state, home(), "new").page_chat,
+        Some(chat().to_string())
+    );
+    assert!(reads(state, home()).is_empty());
+    state.set_sync(SyncState::Live);
+    let request = range(state, home(), 0);
+    state.file_range_read(home(), request, piece(0, 3, b"new"), 4);
+    assert!(reads(state, home()).is_empty());
+
+    complete(&mut log, 4);
+    let state = &mut log.state;
+    state.set_sync(SyncState::Live);
+    let late = range(state, home(), 0);
+    state.open_chat(None, 5);
+    state.file_range_read(home(), late, piece(0, 4, b"late"), 6);
+    assert!(state.home_files_view(home()).file.is_none());
+    assert!(reads(state, home()).is_empty());
+}
+
+#[test]
+fn a_turn_ends_with_a_follow_up_still_pending() {
+    let mut log = signed_page(HomeKind::Machine);
+    let first = send(&mut log);
+    take(&mut log, first, 3);
+    let next = send(&mut log);
+    assert_eq!(log.state.run(&chat()), RunView::Thinking);
+    ack(&mut log, first, Outcome::Done);
+    log.state.set_sync(SyncState::Live);
+    assert_eq!(log.state.run(&chat()), RunView::Thinking);
+    let request = whole(&mut log.state, home());
+    let ended = log.state.seqs[&chat()].turn_ended;
+
+    // The stop may follow a write, but adds no unread reply.
+    take(&mut log, next, 4);
+    ack(&mut log, next, Outcome::Stopped);
+    log.state.set_sync(SyncState::Live);
+    assert_eq!(log.state.seqs[&chat()].turn_ended, ended);
+    assert_eq!(log.state.run(&chat()), RunView::Idle);
+    assert!(reads(&mut log.state, home()).is_empty());
+    answer(&mut log.state, home(), request, "first");
+    let request = whole(&mut log.state, home());
+    answer(&mut log.state, home(), request, "second");
+    shown(&log.state, home(), "second");
+    assert!(reads(&mut log.state, home()).is_empty());
+}
+
+#[test]
+fn joined_acks_and_a_catch_up_each_read_once() {
+    let mut log = signed_page(HomeKind::Cloud);
+    let first = send(&mut log);
+    take(&mut log, first, 3);
+    let steer = send(&mut log);
+    take(&mut log, steer, 4);
+    // The acks can arrive in different batches.
+    ack(&mut log, first, Outcome::Done);
+    log.state.set_sync(SyncState::Live);
+    assert!(reads(&mut log.state, home()).is_empty());
+    ack(&mut log, steer, Outcome::Done);
+    log.state.set_sync(SyncState::Live);
+    let request = range(&mut log.state, home(), 0);
+    log.state
+        .file_range_read(home(), request, piece(0, 3, b"one"), 1);
+    shown(&log.state, home(), "one");
+    assert!(reads(&mut log.state, home()).is_empty());
+
+    log.state.set_sync(SyncState::Connecting);
+    for n in 5..9 {
+        let turn = send(&mut log);
+        take(&mut log, turn, n);
+        ack(&mut log, turn, Outcome::Done);
+    }
+    assert!(reads(&mut log.state, home()).is_empty());
+    log.state.set_sync(SyncState::Live);
+    log.state.set_sync(SyncState::Live);
+    let request = range(&mut log.state, home(), 0);
+    log.state
+        .file_range_read(home(), request, piece(0, 3, b"two"), 2);
+    shown(&log.state, home(), "two");
+    assert!(reads(&mut log.state, home()).is_empty());
+}
+
+#[test]
+fn only_the_opening_that_saw_the_ack_follows_it() {
+    let mut log = signed_page(HomeKind::Cloud);
+    let turn = send(&mut log);
+    take(&mut log, turn, 3);
+    ack(&mut log, turn, Outcome::Done);
+    let state = &mut log.state;
+    state.close_file(home());
+    state.open_page(home(), ASKED.into(), 1);
+    let opening = whole(state, home());
+    state.set_sync(SyncState::Live);
+    answer(state, home(), opening, "fresh");
+    assert!(reads(state, home()).is_empty());
+
+    // A refresh in progress belongs to that chat, even at the same path.
+    let turn = send(&mut log);
+    take(&mut log, turn, 4);
+    ack(&mut log, turn, Outcome::Done);
+    let state = &mut log.state;
+    state.set_sync(SyncState::Live);
+    let late = range(state, home(), 0);
+    state.open_chat(None, 2);
+    assert!(state.home_files_view(home()).file.is_none());
+    state.read_file(home(), ASKED.into(), 3);
+    let request = whole(state, home());
+    answer(state, home(), request, "files");
+    state.file_range_read(home(), late, piece(0, 4, b"late"), 4);
+    shown(state, home(), "files");
+    state.open_chat(Some(chat()), 5);
+    let turn = send(&mut log);
+    take(&mut log, turn, 5);
+    ack(&mut log, turn, Outcome::Done);
+    log.state.set_sync(SyncState::Live);
+    assert!(reads(&mut log.state, home()).is_empty());
+}
+
+#[test]
+fn switching_chats_discards_a_pending_page_read() {
+    let mut log = signed_page(HomeKind::Machine);
+    let other = ChatId::from_array([0xc2; 16]);
+    let request = Request::NewChat {
+        chat: other,
+        text: "Hello".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+        effort: None,
+        tz: None,
+        opening: None,
+    };
+    let re = log.write(other_device(), asks(None, request));
+    log.write(
+        home().into(),
+        Body::Chat {
+            chat: other,
+            home: home(),
+            title: "Other".to_owned(),
+            model: None,
+            effort: None,
+            level: None,
+            re: None,
+        },
+    );
+    ack(&mut log, re, Outcome::Done);
+    log.state.set_sync(SyncState::Live);
+    let state = &mut log.state;
+    state.open_page(HomeId::from_array([0xab; 16]), ASKED.into(), 0);
+    assert!(reads(state, home()).is_empty());
+    state.refresh_page(home(), ASKED);
+    let late = whole(state, home());
+    state.open_chat(Some(other), 1);
+    state.open_page(home(), ASKED.into(), 2);
+    let fresh = whole(state, home());
+    answer(state, home(), fresh, "second chat");
+    answer(state, home(), late, "first chat");
+    let file = shown(state, home(), "second chat");
+    assert_eq!(file.page_chat, Some(other.to_string()));
+    let turn = send(&mut log);
+    ack(&mut log, turn, Outcome::Stopped);
+    log.state.set_sync(SyncState::Live);
+    assert!(reads(&mut log.state, home()).is_empty());
+}
+
+#[test]
+fn files_text_is_not_the_chat_page_at_the_same_path() {
+    for large in [false, true] {
+        let mut log = signed_page(HomeKind::Cloud);
+        let state = &mut log.state;
+        state.read_file(home(), ASKED.into(), 1);
+        let request = whole(state, home());
+        answer(state, home(), request, "files");
+        assert_eq!(shown(state, home(), "files").page_chat, None);
+        state.open_page(home(), ASKED.into(), 2);
+        let request = whole(state, home());
+        let file = state.home_files_view(home()).file.unwrap();
+        assert_eq!(file.page_chat, Some(chat().to_string()));
+        assert_eq!(file.state, FileState::Loading);
+        let outcome = if large {
+            FileOutcome::TooLarge {
+                size: MAX_FILE_LEN + 1,
+                limit: MAX_FILE_LEN,
+            }
+        } else {
+            FileOutcome::Read {
+                path: PATH.into(),
+                size: 1,
+                data: vec![0xff],
+            }
+        };
+        state.file_read(home(), request, outcome, 3);
+        let file = state.home_files_view(home()).file.unwrap();
+        assert_eq!(file.page_chat, Some(chat().to_string()));
+        assert!(matches!(
+            (large, file.state),
+            (true, FileState::TooLarge { .. })
+                | (false, FileState::Binary { .. })
+        ));
+        assert!(reads(state, home()).is_empty());
+    }
+}
+
+#[test]
+fn a_failed_manual_retry_keeps_the_hash_for_the_next_change() {
+    for kind in [HomeKind::Cloud, HomeKind::Machine] {
+        let mut log = signed_page(kind);
+        let state = &mut log.state;
+        state.refresh_page(home(), ASKED);
+        let failed = if kind == HomeKind::Machine {
+            whole(state, home())
+        } else {
+            range(state, home(), 0)
+        };
+        state.files_unanswered(home(), failed, 1);
+        assert!(shown(state, home(), "old").refresh_error.is_some());
+        state.open_page(home(), ASKED.into(), 2);
+        let retry = whole(state, home());
+        state.open_page(home(), ASKED.into(), 3);
+        assert!(reads(state, home()).is_empty());
+        let failure = FileOutcome::Failed {
+            why: "Missing".into(),
+        };
+        state.file_read(home(), retry, failure, 4);
+        let file = shown(state, home(), "old");
+        assert_eq!(file.refresh_error.as_deref(), Some("Missing"));
+        let watch = state.files.shown(home()).unwrap().to_watch().unwrap();
+        assert_eq!(watch.hash, FileHash::of(b"old"));
+        if kind == HomeKind::Cloud {
+            state.file_differs(home(), PATH, FileChange::Changed, 5);
+            let request = range(state, home(), 0);
+            state.file_range_read(home(), request, piece(0, 3, b"new"), 6);
+        } else {
+            let turn = send(&mut log);
+            take(&mut log, turn, 3);
+            ack(&mut log, turn, Outcome::Done);
+            log.state.set_sync(SyncState::Live);
+            let request = whole(&mut log.state, home());
+            answer(&mut log.state, home(), request, "new");
+        }
+        assert_eq!(shown(&log.state, home(), "new").refresh_error, None);
+        assert!(reads(&mut log.state, home()).is_empty());
+    }
+}
+
+#[test]
+fn old_cloud_reads_only_on_a_personal_retry() {
+    let mut log = signed_page(HomeKind::Cloud);
+    log.state.watch_status(home(), false);
+    let turn = send(&mut log);
+    ack(&mut log, turn, Outcome::Stopped);
+    let state = &mut log.state;
+    state.set_sync(SyncState::Live);
+    assert!(reads(state, home()).is_empty());
+    assert!(shown(state, home(), "old").refresh_error.is_some());
+    state.open_page(home(), ASKED.into(), 1);
+    let request = whole(state, home());
+    state.files_unanswered(home(), request, 2);
+    assert!(shown(state, home(), "old").refresh_error.is_some());
+    state.open_page(home(), ASKED.into(), 3);
+    let request = whole(state, home());
+    answer(state, home(), request, "back");
+    assert_eq!(shown(state, home(), "back").refresh_error, None);
+    assert!(reads(state, home()).is_empty());
 }
 
 #[test]
@@ -288,8 +874,8 @@ fn a_retry_offline_waits_for_the_session_without_waking_it() {
     state.set_home_state(home, HomeState::Asleep);
     state.open_page(home, ASKED.into(), 3);
     state.refresh_page(home, ASKED);
-    let file = state.home_files_view(home).file.unwrap();
-    assert_eq!(file.state, FileState::Loading);
+    let file = shown(&state, home, "old");
+    assert!(file.copy.is_some());
     assert!(file.refresh_error.is_none());
     assert!(reads(&mut state, home).is_empty());
     state.session_opened(home);
@@ -622,6 +1208,7 @@ fn load(state: &AccountState) -> (CopyId, u64) {
 fn a_change_during_open_wins_in_either_answer_order() {
     for opening_first in [false, true] {
         let (mut state, home) = cloud_page(FileCache::Mb100, true);
+        state.close_file(home);
         state.open_page(home, ASKED.into(), 2);
         let opening = whole(&mut state, home);
         state.file_differs(home, PATH, FileChange::Changed, 3);
@@ -648,6 +1235,7 @@ fn a_deleted_file_cannot_return_with_a_late_opening_answer() {
         [(false, false), (true, false), (false, true), (true, true)]
     {
         let (mut state, home) = cloud_page(FileCache::Mb100, true);
+        state.close_file(home);
         if cached {
             state.session_ended(home, 2);
             state.set_home_state(home, HomeState::Asleep);
@@ -683,6 +1271,7 @@ fn a_deleted_file_cannot_return_with_a_late_opening_answer() {
 fn a_delayed_load_cannot_install_or_drop_a_newer_copy() {
     for body in [Some(b"old".to_vec()), None] {
         let (mut state, home) = cloud_page(FileCache::Mb100, true);
+        state.close_file(home);
         state.session_ended(home, 2);
         state.set_home_state(home, HomeState::Asleep);
         state.open_page(home, ASKED.into(), 3);
@@ -912,6 +1501,7 @@ fn files_keeps_the_readers_version_and_the_newer_copy() {
 fn an_interrupted_open_can_show_the_copy_and_resume_watching() {
     for load_first in [true, false] {
         let (mut state, home) = cloud_page(FileCache::Mb100, true);
+        state.close_file(home);
         state.open_page(home, ASKED.into(), 2);
         let opening = whole(&mut state, home);
         state.file_differs(home, PATH, FileChange::Changed, 3);
@@ -945,6 +1535,7 @@ fn an_interrupted_open_can_show_the_copy_and_resume_watching() {
 #[test]
 fn a_missing_body_cannot_remove_its_identical_replacement() {
     let (mut state, home) = cloud_page(FileCache::Mb100, true);
+    state.close_file(home);
     state.session_ended(home, 2);
     state.set_home_state(home, HomeState::Asleep);
     state.open_page(home, ASKED.into(), 3);

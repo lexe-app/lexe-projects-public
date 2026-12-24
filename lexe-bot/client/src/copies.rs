@@ -38,9 +38,6 @@ use crate::{
     files::{Download, FileRangeView, Newer, PAGE_FAILED, Read, request_path},
 };
 
-const MANUAL_REFRESH: &str = "This home doesn't support automatic updates. \
-                              Refresh the page to check for changes.";
-
 /// How often a home is told anew which files to watch, at most.
 pub const WATCH_EVERY: Duration = match cfg!(test) {
     true => Duration::from_millis(50),
@@ -119,6 +116,8 @@ pub(crate) struct Copies {
     kept: BTreeMap<(HomeId, CopyKind, String), Kept>,
     /// What each home watches, while its session is open and it can.
     watches: BTreeMap<HomeId, Watch>,
+    /// Homes whose status says they cannot watch files this session.
+    pub no_watch: BTreeSet<HomeId>,
 }
 
 /// A copy kept.
@@ -483,13 +482,21 @@ impl AccountState {
 
     /// `home`'s status said whether it watches files.
     pub fn watch_status(&mut self, home: HomeId, watches: bool) {
-        match watches && self.is_cloud(&home) {
-            true => _ = self.copies.watches.entry(home).or_default(),
+        if !self.is_cloud(&home) {
+            return;
+        }
+        match watches {
+            true => {
+                self.copies.no_watch.remove(&home);
+                self.copies.watches.entry(home).or_default();
+                self.refresh_again(home);
+            }
             false => {
+                self.copies.no_watch.insert(home);
                 if self.copies.watches.remove(&home).is_some()
                     && let Some(file) = self.files.shown(home)
                 {
-                    file.stop_refresh(MANUAL_REFRESH);
+                    file.await_watch();
                 }
             }
         }
@@ -624,7 +631,7 @@ impl AccountState {
     pub fn queue_refresh(&mut self, home: HomeId, path: &str) {
         let Some(watch) = self.copies.watches.get_mut(&home) else {
             if let Some(file) = self.files.shown(home) {
-                file.stop_refresh(MANUAL_REFRESH);
+                file.await_watch();
             }
             return;
         };
@@ -765,6 +772,7 @@ impl AccountState {
     /// but for what it said changed.
     pub fn watch_ended(&mut self, home: HomeId, now: u64) {
         self.home_matched(home, now);
+        self.copies.no_watch.remove(&home);
         let Some(watch) = self.copies.watches.remove(&home) else {
             return;
         };

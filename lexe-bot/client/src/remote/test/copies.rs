@@ -556,9 +556,10 @@ async fn downloads_a_large_picture_once() {
 async fn a_chat_page_follows_the_watched_copy() {
     let path = "deck.html";
     let mut s = Setup::awake(&[(path, b"one")]).await;
-    let home = s.cloud.to_string();
+    let (chat, ..) =
+        an_answered_chat(&s.client, &s.platform, &mut s.watch, s.cloud).await;
     s.client.dispatch(Intent::OpenPage {
-        home: home.clone(),
+        home: s.cloud.to_string(),
         path: path.into(),
     });
     s.until_shown("one", is_current).await;
@@ -567,11 +568,26 @@ async fn a_chat_page_follows_the_watched_copy() {
     s.differs(path, FileChange::Changed);
     s.until_shown("two", is_current).await;
     s.until_watched(&[(path, b"two")]).await;
+    // The turn acknowledgement in the log is the only signal for this edit.
     s.write(path, b"three");
-    s.client.dispatch(Intent::RefreshPage {
-        home,
-        path: path.into(),
-    });
+    let writer = Writer::of(&s.client);
+    {
+        let mut servers = s.platform.servers();
+        let body = Body::Request {
+            home: s.cloud,
+            chat: Some(chat),
+            request: Request::Send {
+                text: "Change it".to_owned(),
+                attachments: Vec::new(),
+                tz: None,
+                after_stop: None,
+            },
+            run: None,
+            trial: None,
+        };
+        writer.write(&mut servers, Writer::device(), body);
+        writer.answer(&mut servers, s.cloud);
+    }
     s.until_shown("three", is_current).await;
     s.until_watched(&[(path, b"three")]).await;
     let personal = s.received(|message| match message {

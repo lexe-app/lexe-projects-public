@@ -6396,6 +6396,7 @@ impl Ctx {
                 for (seq, signed) in (from as u64 + 1..).zip(records) {
                     let _ = account.state.apply(seq, Some(signed), None, true);
                 }
+                account.state.refresh_after_sync();
             });
         }
     }

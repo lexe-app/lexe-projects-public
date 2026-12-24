@@ -1059,6 +1059,7 @@ impl AccountState {
         self.caught_up |= live;
         let mut effects = Vec::new();
         if live {
+            self.refresh_after_sync();
             effects.extend(self.open_held_link());
         }
         if first_ended {
@@ -1144,6 +1145,10 @@ impl AccountState {
             (&record.body, answered)
         {
             if let Some(chat) = answered.chat {
+                // A stopped turn can have written the page too.
+                if answered.request.is_turn() {
+                    self.page_turn_ended(answered.home, chat);
+                }
                 let live = self.live.iter_mut();
                 for live in live.filter(|live| live.chat == chat) {
                     live.answered = true;
@@ -1793,6 +1798,7 @@ impl AccountState {
     /// their errors' words, and the search's hits in it.
     fn forget_chat(&mut self, chat: ChatId) {
         self.titles.clear();
+        self.close_chat_page(chat);
         self.forget_live(chat);
         self.turn_ends.remove(&chat);
         self.seqs.remove(&chat);
@@ -1925,6 +1931,9 @@ impl AccountState {
         self.set_home_state(home, HomeState::Online { computer });
         self.unheard.insert(home, shown);
         self.send_files(home);
+        if self.is_machine(home) {
+            self.refresh_again(home);
+        }
     }
 
     /// Stores how `home` shows. A start over asked of it rides the session,

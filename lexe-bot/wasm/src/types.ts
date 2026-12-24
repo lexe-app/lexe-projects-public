@@ -1622,7 +1622,12 @@ copy: CopyView | null,
  */
 newer: Newer | null, 
 /**
- * Why an automatic refresh failed. The last readable text stays.
+ * The chat that opened this page. Absent for a read from Files,
+ * even if the path is the same.
+ */
+page_chat?: string | null, 
+/**
+ * Why the last update failed. The last readable text stays.
  */
 refresh_error?: string | null, 
 /**
