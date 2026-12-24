@@ -95,7 +95,7 @@ async fn start_over_sent(received: &Mutex<Vec<ToHome>>) {
 /// A home shows halted while its status says so, and so does the run of
 /// each request that waits for it, a new chat's and a message's. A status
 /// that no longer says so shows the home online, and the requests thinking.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_halted_home_as_halted() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -123,7 +123,7 @@ async fn shows_a_halted_home_as_halted() {
 
 /// A cloud home that wakes halted shows so, and once asleep again, asleep:
 /// the device knows nothing of a halt until the home wakes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_home_that_wakes_halted() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -140,7 +140,7 @@ async fn shows_a_home_that_wakes_halted() {
 
 /// A halted home whose session closes never shows online: the update that
 /// forgets its halt shows it connecting.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn never_shows_a_halted_home_online_as_it_closes() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -163,7 +163,7 @@ async fn never_shows_a_halted_home_online_as_it_closes() {
 /// `start_over` goes on the halted home's open session, and the home shows
 /// connecting until it is up again, not asleep while its `lexebot` starts
 /// again. A message sent before the halt then runs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn starts_a_halted_home_over() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -207,7 +207,7 @@ async fn starts_a_halted_home_over() {
 /// A start over asked of a cloud home asleep wakes it, and goes once its
 /// session opens. Refused, it shows nothing, and the home shows as its next
 /// status says; the session it ends is then as any other's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_refused_start_over_as_the_home_is() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -236,7 +236,7 @@ async fn shows_a_refused_start_over_as_the_home_is() {
 
 /// A start over asked of a cloud home asleep rides the wake that it asks
 /// for: once that wake fails, a later one, by a focus, sends none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_a_start_over_whose_wake_failed() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -264,7 +264,7 @@ async fn drops_a_start_over_whose_wake_failed() {
 /// A start over that its home neither refuses nor acts on, as a `lexebot`
 /// that doesn't know it, shows connecting for the start's grace, then the
 /// home as its status says.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ends_a_start_over_its_home_ignores() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -292,7 +292,7 @@ async fn ends_a_start_over_its_home_ignores() {
 /// Each act that would ask something new of a halted home is refused in the
 /// halt's words, and writes nothing; a watch, a stop, a listing of its
 /// files, a disconnect and a connector's removal still go.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_new_acts_on_a_halted_home() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
