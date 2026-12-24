@@ -1,5 +1,5 @@
 <script lang="ts">
-import { onDestroy } from "svelte";
+import { onDestroy, untrack } from "svelte";
 import { takeToken } from "../reset/token";
 import { copyWithToast } from "../ui/clipboard";
 import Spinner from "../ui/Spinner.svelte";
@@ -10,14 +10,19 @@ import { handOver, parseCode } from "./mailedCode";
  * The page a code mail's link opens, `/code#<code>`, signed in or out: it
  * hands the code to the tab of this browser that waits for it, or, where
  * none answers, shows it to be entered where the user asked for it, until a
- * tab takes it after all.
+ * tab takes it after all. For a code that the app asked for, `/code/app#...`,
+ * it hands nothing over, as a tab at a code step of its own would spend a
+ * try on it: it only shows the code.
  */
+let { app }: { app: boolean } = $props();
 
 const code = parseCode(takeToken() ?? "");
+/** Whether the code goes to a waiting tab, which it does for the page's life. */
+const toTab = untrack(() => !app);
 /** Whether a waiting tab took the code; null until one does or time is up. */
-let taken = $state<boolean | null>(null);
+let taken = $state<boolean | null>(toTab ? null : false);
 
-if (code) onDestroy(handOver(code, (settled) => (taken = settled)));
+if (code && toTab) onDestroy(handOver(code, (settled) => (taken = settled)));
 </script>
 
 <AuthLayout>
@@ -57,8 +62,12 @@ if (code) onDestroy(handOver(code, (settled) => (taken = settled)));
         </button>
       </div>
       <p class="lead">
-        Enter the code where you asked for it. If that was another tab of
-        this browser, the tab enters the code by itself.
+        {#if toTab}
+          Enter the code where you asked for it. If that was another tab of
+          this browser, the tab enters the code by itself.
+        {:else}
+          Enter the code in the app, where you asked for it.
+        {/if}
       </p>
     {/if}
   </div>
@@ -78,6 +87,7 @@ if (code) onDestroy(handOver(code, (settled) => (taken = settled)));
 
   .lead {
     color: var(--text-2);
+    text-wrap: pretty;
   }
 
   .handing {

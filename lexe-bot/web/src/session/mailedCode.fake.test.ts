@@ -41,6 +41,15 @@ describe("a mailed code handed over, on the fake", () => {
     expect(makeClient).not.toHaveBeenCalled();
   });
 
+  it("opens the app's page signed in, starting no client", {
+    timeout: 30_000,
+  }, async () => {
+    makeClient.mockClear();
+    const { shows } = await startApp("signed_in", "/code/app#abcd-2345");
+    await shows("Enter the code in the app, where you asked for it.");
+    expect(makeClient).not.toHaveBeenCalled();
+  });
+
   it("signs in a tab that reloads into its step after the link's page", {
     timeout: 30_000,
   }, async () => {

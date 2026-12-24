@@ -38,7 +38,8 @@ describe("parseRoute", () => {
       page: "waitlist_confirm",
     });
     expect(parseRoute("/waitlist/leave")).toEqual({ page: "waitlist_leave" });
-    expect(parseRoute("/code")).toEqual({ page: "code" });
+    expect(parseRoute("/code")).toEqual({ page: "code", app: false });
+    expect(parseRoute("/code/app")).toEqual({ page: "code", app: true });
     expect(parseRoute("/add")).toEqual({ page: "add" });
     expect(parseRoute("/debug")).toEqual({ page: "debug" });
   });
@@ -54,6 +55,8 @@ describe("parseRoute", () => {
     expect(parseRoute("/chat/ab/more")).toEqual({ page: "not_found" });
     expect(parseRoute("/bot/")).toEqual({ page: "not_found" });
     expect(parseRoute("/bot/NOT-HEX")).toEqual({ page: "not_found" });
+    expect(parseRoute("/code/tab")).toEqual({ page: "not_found" });
+    expect(parseRoute("/code/app/more")).toEqual({ page: "not_found" });
     expect(parseRoute("/nope")).toEqual({ page: "not_found" });
   });
 

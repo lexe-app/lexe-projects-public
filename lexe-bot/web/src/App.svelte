@@ -300,7 +300,7 @@ $effect(() => {
   <CheckoutDone />
 {:else if route.page === "code"}
   {#key fragments}
-    <CodePage />
+    <CodePage app={route.app} />
   {/key}
 {:else if handedBack}
   <main class="splash" id="main">

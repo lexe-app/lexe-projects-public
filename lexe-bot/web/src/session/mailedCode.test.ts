@@ -73,7 +73,13 @@ const record = () => JSON.parse(localStorage.getItem(KEY) ?? "null");
 /** The page that a link to `/code#<fragment>` opens. */
 function open(fragment: string) {
   history.replaceState(null, "", `/code#${fragment}`);
-  return render(CodePage, {});
+  return render(CodePage, { app: false });
+}
+
+/** The page that a link to `/code/app#<fragment>` opens. */
+function openApp(fragment: string) {
+  history.replaceState(null, "", `/code/app#${fragment}`);
+  return render(CodePage, { app: true });
 }
 
 describe("the page that a code mail's link opens", () => {
@@ -161,6 +167,36 @@ describe("the page that a code mail's link opens", () => {
     expect(status?.querySelector("h1")?.textContent).toBe("Code entered");
     expect(text()).not.toContain("abcd-2345");
   });
+});
+
+describe("the page that the app's code mail's link opens", () => {
+  it("shows the code at once, and hands it to no tab", async () => {
+    const taken = waitingTab();
+    const page = linkPage();
+    const { target, lines, text } = openApp("ABCD2345");
+    expect(location.href).toBe(`${location.origin}/code/app`);
+    expect(target.querySelector("h1")?.textContent).toBe("Your code");
+    expect(text()).toContain("abcd-2345 Copy");
+    expect(lines()).toContain(
+      "Enter the code in the app, where you asked for it.",
+    );
+
+    await turns();
+    window.dispatchEvent(new Event("pageshow"));
+    expect(page.heard).toEqual([]);
+    expect(record()).toBeNull();
+    expect(taken).toEqual([]);
+  });
+
+  for (const fragment of ["", "abcd-234"]) {
+    it(`finds no code in "#${fragment}"`, () => {
+      const { target, lines } = openApp(fragment);
+      expect(target.querySelector("h1")?.textContent).toBe("No code here");
+      expect(lines()).toContain(
+        "This link holds no code. Use the code in your mail.",
+      );
+    });
+  }
 });
 
 describe("a code's hand-over", () => {

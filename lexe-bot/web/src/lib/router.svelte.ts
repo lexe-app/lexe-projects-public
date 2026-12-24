@@ -43,8 +43,11 @@ export type Route =
   /** A waiting list mail's link, the token in the fragment. */
   | { page: "waitlist_confirm" }
   | { page: "waitlist_leave" }
-  /** A code mail's link, the code in the fragment, for the tab that waits. */
-  | { page: "code" }
+  /**
+   * A code mail's link, the code in the fragment: for the app if `app`, else
+   * for the tab that waits.
+   */
+  | { page: "code"; app: boolean }
   /** Where Stripe sends the user back to, with no account open. */
   | { page: "checkout_done" }
   /** Where an NWC wallet's page sends the user back to, approved or not. */
@@ -75,7 +78,8 @@ const PAGES: Record<string, Route> = {
   "/waitlist": { page: "waitlist" },
   "/waitlist/confirm": { page: "waitlist_confirm" },
   "/waitlist/leave": { page: "waitlist_leave" },
-  "/code": { page: "code" },
+  "/code": { page: "code", app: false },
+  "/code/app": { page: "code", app: true },
   "/checkout/done": { page: "checkout_done" },
   "/connect/nwc/return": { page: "wallet_return" },
   "/add": { page: "add" },
