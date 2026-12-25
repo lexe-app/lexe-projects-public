@@ -108,6 +108,10 @@ pub struct ProofView {
     pub tcb: TcbView,
     /// Its live measurements, named as lexe.cloud's pages name them.
     pub measurements: Vec<MeasurementView>,
+    /// Whether the check proved a desktop reservation for this account on
+    /// that boot. A legacy desktop check gives `false`. Older records and
+    /// non-desktop checks give `None`.
+    pub desktop_wake: Option<bool>,
 }
 
 /// A lexe.cloud release, as its log names it.
@@ -487,13 +491,20 @@ impl Proof {
             let name = name.to_owned();
             MeasurementView { name, value }
         });
+        let vtpm = matches!(self.measurements, Measurements::AzureCvm(_));
+        let desktop_wake = self.desktop_wake.filter(|&reserved| {
+            host == Host::CloudHome
+                && !self.key_host_role
+                && (!reserved || (vtpm && release.is_some()))
+        });
         ProofView {
-            vtpm: matches!(self.measurements, Measurements::AzureCvm(_)),
+            vtpm,
             key_host_role: host == Host::KeyHost && self.key_host_role,
             version: self.version.clone(),
             release,
             tcb,
             measurements: measurements.collect(),
+            desktop_wake,
         }
     }
 
@@ -834,7 +845,7 @@ mod test {
     use crate::view::ErrorKind;
 
     #[test]
-    fn older_checks_distinguish_neither_kind_of_desktop_check() {
+    fn only_the_cloud_home_shows_a_recorded_desktop_check() {
         for wake in [None, Some(false), Some(true)] {
             let mut checks = HostChecks::default();
             checks.pass(1_000, Some(Proof::of(&verified(), wake)));
@@ -843,7 +854,23 @@ mod test {
             assert_eq!(field.is_some(), wake.is_some());
             let read = HostChecks::kept(&serde_json::to_vec(&json).unwrap());
             assert_eq!(read, checks);
+            let shown = |host| {
+                let passed = read.view(host).passed.unwrap();
+                passed.proof.unwrap().desktop_wake
+            };
+            assert_eq!(shown(Host::CloudHome), wake);
+            assert_eq!(shown(Host::KeyHost), None);
         }
+    }
+
+    #[test]
+    fn hides_a_reservation_inconsistent_with_the_kept_proof() {
+        let mut proof = Proof::of(&verified(), Some(true));
+        proof.key_host_role = true;
+        assert_eq!(proof.view(Host::CloudHome).desktop_wake, None);
+        proof.key_host_role = false;
+        proof.release = None;
+        assert_eq!(proof.view(Host::CloudHome).desktop_wake, None);
     }
 
     /// A good check keeps what its `Verified` proved, as the page shows it.
@@ -888,9 +915,10 @@ mod test {
             rtmr2: digest,
             rtmr3: digest,
         });
-        let proof = Proof::of(&verified, None).view(Host::CloudHome);
+        let proof = Proof::of(&verified, Some(true)).view(Host::CloudHome);
 
         assert!(!proof.vtpm);
+        assert_eq!(proof.desktop_wake, None);
         let ids = vec!["INTEL-SA-00837".to_owned()];
         assert_eq!(proof.tcb, TcbView::Advisories { ids });
         let names = proof.measurements.iter().map(|m| m.name.as_str());

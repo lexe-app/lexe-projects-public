@@ -1917,6 +1917,7 @@ class ProofView {
   final ReleaseView? release;
   final TcbView tcb;
   final List<MeasurementView> measurements;
+  final bool? desktopWake;
   const ProofView({
     required this.vtpm,
     required this.keyHostRole,
@@ -1924,6 +1925,7 @@ class ProofView {
     this.release,
     required this.tcb,
     required this.measurements,
+    this.desktopWake,
   });
   @override
   operator ==(other) =>
@@ -1934,7 +1936,8 @@ class ProofView {
           version == other.version &&
           release == other.release &&
           tcb == other.tcb &&
-          _uniffiDeepEquals(measurements, other.measurements);
+          _uniffiDeepEquals(measurements, other.measurements) &&
+          desktopWake == other.desktopWake;
   @override
   get hashCode => (
     vtpm,
@@ -1943,6 +1946,7 @@ class ProofView {
     release,
     tcb,
     _uniffiDeepHash(measurements),
+    desktopWake,
   ).hashCode;
 }
 
@@ -1983,6 +1987,11 @@ class FfiConverterProofView {
     );
     final measurements = measurements_lifted.value;
     new_offset += measurements_lifted.bytesRead;
+    final desktopWake_lifted = FfiConverterOptionalBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final desktopWake = desktopWake_lifted.value;
+    new_offset += desktopWake_lifted.bytesRead;
     return LiftRetVal(
       ProofView(
         vtpm: vtpm,
@@ -1991,6 +2000,7 @@ class FfiConverterProofView {
         release: release,
         tcb: tcb,
         measurements: measurements,
+        desktopWake: desktopWake,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -2004,6 +2014,7 @@ class FfiConverterProofView {
         FfiConverterOptionalReleaseView.allocationSize(value.release) +
         FfiConverterTcbView.allocationSize(value.tcb) +
         FfiConverterSequenceMeasurementView.allocationSize(value.measurements) +
+        FfiConverterOptionalBool.allocationSize(value.desktopWake) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -2036,6 +2047,10 @@ class FfiConverterProofView {
       value.measurements,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalBool.write(
+      value.desktopWake,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -2046,6 +2061,7 @@ class FfiConverterProofView {
         FfiConverterOptionalReleaseView.allocationSize(value.release) +
         FfiConverterTcbView.allocationSize(value.tcb) +
         FfiConverterSequenceMeasurementView.allocationSize(value.measurements) +
+        FfiConverterOptionalBool.allocationSize(value.desktopWake) +
         0;
   }
 }

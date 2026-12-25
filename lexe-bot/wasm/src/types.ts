@@ -2832,7 +2832,13 @@ release: ReleaseView | null, tcb: TcbView,
 /**
  * Its live measurements, named as lexe.cloud's pages name them.
  */
-measurements: Array<MeasurementView>, };
+measurements: Array<MeasurementView>, 
+/**
+ * Whether the check proved a desktop reservation for this account on
+ * that boot. A legacy desktop check gives `false`. Older records and
+ * non-desktop checks give `None`.
+ */
+desktop_wake: boolean | null, };
 
 /**
  * A QR code's modules, without the quiet zone: the UI leaves a margin of 4

@@ -33,6 +33,7 @@ export function proof(change: Partial<ProofView> = {}): ProofView {
   return {
     vtpm: true,
     key_host_role: false,
+    desktop_wake: null,
     version: "0.4.2",
     release: {
       date: "2026-12-01",
