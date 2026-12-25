@@ -12,10 +12,12 @@ use clap::{Args, Parser};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_attest::{
     Expect, ReleasePolicy, Verified,
+    desktop::{self, Policy, Requirement},
     fetch::{self, INTEL_PCS_URL},
     inspect,
 };
 use lexe_cloud_core::{
+    admission::DesktopWake,
     attest::{AttestationDoc, Nonce},
     log::{LogPolicy, ReleaseProof},
     measure::{Measurements, Sha256Digest},
@@ -74,6 +76,15 @@ struct VerifyArgs {
     /// Require a KMS host: one whose TPM records that it is one.
     #[arg(long)]
     kms_host: bool,
+    /// Require measured desktop mode on this boot. Does not verify a wake.
+    #[arg(long, requires = "release_proof")]
+    #[arg(conflicts_with_all = ["manifest", "kms_host", "desktop_wake", "allow_debug"])]
+    desktop_mode: bool,
+    /// Require this boot's exact reservation. Supply the expected DesktopWake
+    /// JSON with owner, container_id, instance_id and data_disk_id.
+    #[arg(long, requires = "release_proof")]
+    #[arg(conflicts_with_all = ["manifest", "kms_host", "allow_debug"])]
+    desktop_wake: Option<PathBuf>,
     /// Collateral from `fetch-collateral`, instead of fetching it.
     #[arg(long, conflicts_with = "pccs")]
     collateral: Option<PathBuf>,
@@ -133,27 +144,59 @@ fn run_inspect(path: &Path) -> anyhow::Result<ExitCode> {
 async fn run_verify(args: VerifyArgs) -> anyhow::Result<ExitCode> {
     let doc = read_json::<AttestationDoc>(&args.doc)?;
     let trust = Trust::read(&args)?;
+    let requirement = match &args.desktop_wake {
+        Some(path) => Some(Requirement::Wake(
+            read_json::<DesktopWake>(path)?,
+            Policy::Required,
+        )),
+        None if args.desktop_mode => Some(Requirement::Mode),
+        None => None,
+    };
     let collateral = match &args.collateral {
         Some(path) => read_json::<QuoteCollateralV3>(path)?,
         None => fetch(&args.pccs, doc.evidence.td_quote()).await?,
     };
 
-    let expect = match args.kms_host {
-        true => Expect::KmsHost,
-        false => Expect::AnyHost,
+    let policy = trust.policy();
+    let now = SystemTime::now();
+    let result = if let Some(requirement) = requirement {
+        desktop::verify(
+            &doc,
+            &args.nonce,
+            &args.tls_cert,
+            policy,
+            requirement,
+            &collateral,
+            now,
+        )
+        .map(|(host, _)| host)
+    } else {
+        let expect = if args.kms_host {
+            Expect::KmsHost
+        } else {
+            Expect::AnyHost
+        };
+        lexe_cloud_attest::verify(
+            &doc,
+            &args.nonce,
+            &args.tls_cert,
+            policy,
+            expect,
+            &collateral,
+            now,
+        )
+        .map_err(desktop::Error::from)
     };
-    let result = lexe_cloud_attest::verify(
-        &doc,
-        &args.nonce,
-        &args.tls_cert,
-        trust.policy(),
-        expect,
-        &collateral,
-        SystemTime::now(),
-    );
     match result {
         Ok(verified) => {
             print_verified(&verified);
+            match requirement {
+                Some(Requirement::Mode) =>
+                    println!("desktop mode verified for this boot"),
+                Some(_) =>
+                    println!("desktop reservation verified for this boot"),
+                None => (),
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(e) => {
@@ -279,4 +322,35 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
         .with_context(|| format!("Failed to read {}", path.display()))?;
     serde_json::from_str(&json)
         .with_context(|| format!("Failed to parse {}", path.display()))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn desktop_checks_are_logged_and_exclusive() {
+        let hex = "01".repeat(32);
+        let parse = |args: &str| {
+            let line = format!(
+                "attest verify doc --nonce {hex} --tls-cert {hex} {args}"
+            );
+            Command::try_parse_from(line.split_whitespace())
+        };
+        let log = "--release-proof proof --log-policy policy";
+        for desktop in ["--desktop-mode", "--desktop-wake wake"] {
+            assert!(parse(&format!("{log} {desktop}")).is_ok());
+            assert!(parse(&format!("{log} {desktop} --kms-host")).is_err());
+            assert!(parse(&format!("{log} {desktop} --allow-debug")).is_err());
+            assert!(
+                parse(&format!("--release-proof proof {desktop}")).is_err()
+            );
+            assert!(parse(&format!("--manifest manifest {desktop}")).is_err());
+        }
+        assert!(
+            parse(&format!("{log} --desktop-mode --desktop-wake wake"))
+                .is_err()
+        );
+        assert!(parse("--manifest manifest --kms-host").is_ok());
+    }
 }

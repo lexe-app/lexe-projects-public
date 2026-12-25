@@ -17,7 +17,7 @@ use anyhow::{Context, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::{Parser, Subcommand, ValueEnum};
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::{Expect, fetch::INTEL_PCS_URL};
+use lexe_cloud_attest::{Expect, ReleasePolicy, fetch::INTEL_PCS_URL};
 use lexe_cloud_client::{
     Collateral, HostClient,
     browser::{
@@ -44,7 +44,7 @@ use lexe_cloud_core::{
         self, CachedKey, CertKey, KmsHostId, RecordsRequest, SealingKeyRequest,
         TargetPolicy,
     },
-    log::LogPolicy,
+    log::{LogPolicy, ReleaseProof},
     release::{ReleaseManifest, VmPolicy},
 };
 use lexe_crypto::rng::SysRng;
@@ -575,6 +575,9 @@ struct DesktopArgs {
     /// with a loopback `--url`.
     #[arg(long, conflicts_with = "log_policy")]
     allow_fake_host: bool,
+    /// Require a fresh measured reservation on this boot for every open.
+    #[arg(long, conflicts_with = "allow_fake_host")]
+    require_admission: bool,
 }
 
 #[derive(clap::Args)]
@@ -651,14 +654,20 @@ struct CacheArgs {
 /// A host, and what it must prove before the client talks to it.
 #[derive(clap::Args)]
 struct HostArgs {
-    /// hostd's URL, e.g. `https://10.3.1.7:7443`.
-    url: String,
+    #[command(flatten)]
+    endpoint: EndpointArgs,
     /// The release manifest (`releases.json`) whose releases to trust.
     #[arg(long)]
     manifest: PathBuf,
     /// Also trust debug releases. Development only.
     #[arg(long)]
     allow_debug: bool,
+}
+
+#[derive(clap::Args)]
+struct EndpointArgs {
+    /// hostd's URL, e.g. `https://10.3.1.7:7443`.
+    url: String,
     /// Collateral from `lexe-cloud-attest fetch-collateral`, instead of
     /// fetching it.
     #[arg(long, conflicts_with = "pccs")]
@@ -671,7 +680,26 @@ struct HostArgs {
 #[derive(clap::Args)]
 struct ProvisionArgs {
     #[command(flatten)]
-    host: HostArgs,
+    endpoint: EndpointArgs,
+    /// Legacy provisioning without a measured reservation.
+    #[arg(
+        long,
+        required_unless_present = "release_proof",
+        conflicts_with_all = ["release_proof", "log_policy", "revocations"]
+    )]
+    manifest: Option<PathBuf>,
+    /// Also trust debug releases. Development only.
+    #[arg(long, conflicts_with = "release_proof")]
+    allow_debug: bool,
+    /// Require a measured desktop reservation using this logged release proof.
+    #[arg(long, requires = "log_policy")]
+    release_proof: Option<PathBuf>,
+    /// The caller's trusted release log keys, witnesses and floor.
+    #[arg(long, requires = "release_proof")]
+    log_policy: Option<PathBuf>,
+    /// Proven revocations from `lexe-cloud-log revocations`.
+    #[arg(long, requires = "release_proof")]
+    revocations: Option<PathBuf>,
     /// The user's root secret, hex, as `keygen` writes it.
     #[arg(long)]
     root_secret_file: PathBuf,
@@ -1068,11 +1096,41 @@ async fn provision(args: ProvisionArgs) -> anyhow::Result<()> {
         )
     };
 
-    let host = connect(&args.host, Expect::AnyHost).await?;
-    let status = host
-        .provision(&request)
-        .await
-        .context("Failed to provision")?;
+    let status = match (args.manifest, args.release_proof, args.log_policy) {
+        (Some(manifest), None, None) => {
+            let host = HostArgs {
+                endpoint: args.endpoint,
+                manifest,
+                allow_debug: args.allow_debug,
+            };
+            let host = connect(&host, Expect::AnyHost).await?;
+            host.provision(&request).await
+        }
+        (None, Some(proof), Some(policy)) => {
+            let policy = read_json::<LogPolicy>(&policy)?;
+            let proof = read_json::<ReleaseProof>(&proof)?;
+            let revocations = args
+                .revocations
+                .as_deref()
+                .map(read_json::<Vec<ReleaseProof>>)
+                .transpose()?
+                .unwrap_or_default();
+            let trust = ReleasePolicy::Logged {
+                policy: &policy,
+                proof: &proof,
+                revocations: &revocations,
+            };
+            HostClient::provision_desktop(
+                &args.endpoint.url,
+                trust,
+                args.endpoint.collateral()?,
+                &request,
+            )
+            .await
+        }
+        _ => unreachable!("clap requires one source of trust"),
+    }
+    .context("Failed to provision")?;
     print_json(&status)
 }
 
@@ -1715,7 +1773,13 @@ fn desktop(args: &DesktopArgs) -> anyhow::Result<DesktopClient> {
         })?),
     };
     let cloud = CloudClient::new(url)?;
-    DesktopClient::new(cloud, root_secret, trust, cache::default_path()?)
+    let client =
+        DesktopClient::new(cloud, root_secret, trust, cache::default_path()?)?;
+    Ok(if args.require_admission {
+        client.require_admission()
+    } else {
+        client
+    })
 }
 
 /// The policy built in for the release log of lexe.cloud at `url`, if `url`
@@ -1834,6 +1898,17 @@ impl FromStr for TabNumber {
     }
 }
 
+impl EndpointArgs {
+    fn collateral(&self) -> anyhow::Result<Collateral> {
+        Ok(match &self.collateral {
+            Some(path) => Collateral::Given(read_json(path)?),
+            None => Collateral::Fetch {
+                pccs_url: self.pccs.clone(),
+            },
+        })
+    }
+}
+
 /// Verifies the host as a host of the role `expect` names, and says what it
 /// proved on stderr.
 async fn connect(
@@ -1845,15 +1920,14 @@ async fn connect(
         allow_debug: args.allow_debug,
         ..VmPolicy::from_manifest(&manifest)
     };
-    let collateral = match &args.collateral {
-        Some(path) => Collateral::Given(read_json(path)?),
-        None => Collateral::Fetch {
-            pccs_url: args.pccs.clone(),
-        },
-    };
-
-    let host =
-        HostClient::connect(&args.url, &policy, expect, collateral).await?;
+    let endpoint = &args.endpoint;
+    let host = HostClient::connect(
+        &endpoint.url,
+        &policy,
+        expect,
+        endpoint.collateral()?,
+    )
+    .await?;
     let verified = host.verified();
     let version = &verified.version;
     let tcb_status = &verified.quote.tcb_status;
@@ -1968,6 +2042,29 @@ mod test {
         Args::command().debug_assert();
     }
 
+    #[test]
+    fn provision_uses_a_manifest_or_a_logged_wake() {
+        let id = "01".repeat(16);
+        let parse = |trust: &str| {
+            let line = format!(
+                "lexe-cloud provision https://host --tenant-id {id} \
+                 --instance-id {id} --data-disk-id {id} --root-secret-file r {trust}"
+            );
+            Args::try_parse_from(line.split_whitespace())
+        };
+        let log = "--release-proof proof --log-policy policy";
+        assert!(parse("--manifest m --allow-debug").is_ok());
+        assert!(parse(log).is_ok());
+        assert!(parse(&format!("{log} --revocations revoked")).is_ok());
+        assert!(parse(&format!("{log} --manifest m")).is_err());
+        assert!(parse(&format!("{log} --allow-debug")).is_err());
+        assert!(parse("--release-proof proof").is_err());
+        assert!(parse("--log-policy policy").is_err());
+        assert!(parse("--manifest m --revocations revoked").is_err());
+        assert!(parse("--manifest m --log-policy policy").is_err());
+        assert!(parse("").is_err());
+    }
+
     /// `withdraw` and `records` take the KMS host's identity, or none, in
     /// which case they can't know of a cached key made elsewhere.
     #[test]
@@ -2049,6 +2146,8 @@ mod test {
         };
         assert!(parse(&[]).is_ok());
         assert!(parse(&["--allow-fake-host"]).is_ok());
+        assert!(parse(&["--require-admission"]).is_ok());
+        assert!(parse(&["--require-admission", "--allow-fake-host"]).is_err());
         assert!(parse(&["--log-policy", "p.json"]).is_ok());
         let both = ["--allow-fake-host", "--log-policy", "p.json"];
         assert!(parse(&both).is_err());

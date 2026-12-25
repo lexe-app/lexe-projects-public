@@ -25,9 +25,11 @@ use std::{
 
 use anyhow::{Context, anyhow, bail};
 use dcap_qvl::QuoteCollateralV3;
-use lexe_cloud_attest::{Expect, Verified, fetch};
+use lexe_cloud_attest::{
+    Expect, ReleasePolicy, Verified, desktop as admission, fetch,
+};
 use lexe_cloud_core::{
-    admission::Admission,
+    admission::{Admission, DesktopWake},
     attest::{AttestationDoc, Nonce},
     hostd_api::{
         ContainerStatus, ControlToken, DataDiskLun, Empty, ErrorResponse,
@@ -111,6 +113,40 @@ pub enum ConnectError {
     Failed(#[from] anyhow::Error),
 }
 
+enum Purpose<'a> {
+    Host(&'a VmPolicy, Expect),
+    Desktop(ReleasePolicy<'a>, DesktopWake),
+}
+
+impl Purpose<'_> {
+    fn verify(
+        self,
+        doc: &AttestationDoc,
+        nonce: &Nonce,
+        cert: &Sha256Digest,
+        collateral: &QuoteCollateralV3,
+        now: SystemTime,
+    ) -> anyhow::Result<Verified> {
+        match self {
+            Self::Host(policy, expect) => lexe_cloud_attest::verify(
+                doc, nonce, cert, policy, expect, collateral, now,
+            )
+            .context("The host failed attestation"),
+            Self::Desktop(policy, wake) => {
+                let require = admission::Requirement::Wake(
+                    wake,
+                    admission::Policy::Required,
+                );
+                let (host, _) = admission::verify(
+                    doc, nonce, cert, policy, require, collateral, now,
+                )
+                .context("The host failed desktop admission")?;
+                Ok(host)
+            }
+        }
+    }
+}
+
 impl HostClient {
     /// Verifies the host at `url` (`https://<host>:7443`) against `policy`,
     /// as a host of the role `expect` names.
@@ -131,6 +167,28 @@ impl HostClient {
         url: &str,
         policy: &VmPolicy,
         expect: Expect,
+        collateral: Collateral,
+    ) -> Result<(Self, HostReport), ConnectError> {
+        Self::connect_for(url, Purpose::Host(policy, expect), collateral).await
+    }
+
+    /// Verify a fresh logged reservation for this very request and send
+    /// it on the resulting pinned connection. No caller-supplied report
+    /// or cached client can be substituted between the two steps.
+    pub async fn provision_desktop(
+        url: &str,
+        policy: ReleasePolicy<'_>,
+        collateral: Collateral,
+        request: &ProvisionRequest,
+    ) -> anyhow::Result<ContainerStatus> {
+        let purpose = Purpose::Desktop(policy, request.wake());
+        let (host, _) = Self::connect_for(url, purpose, collateral).await?;
+        host.send_provision(request).await
+    }
+
+    async fn connect_for(
+        url: &str,
+        purpose: Purpose<'_>,
         collateral: Collateral,
     ) -> Result<(Self, HostReport), ConnectError> {
         let url = url.trim_end_matches('/').to_owned();
@@ -170,16 +228,13 @@ impl HostClient {
             }
             Collateral::Given(collateral) => collateral,
         };
-        let verified = lexe_cloud_attest::verify(
+        let verified = purpose.verify(
             &doc,
             &nonce,
             &tls_cert,
-            policy,
-            expect,
             &collateral,
             SystemTime::now(),
-        )
-        .context("The host failed attestation")?;
+        )?;
 
         let client = build_client(Arc::new(PinnedVerifier::new(tls_cert)))?;
         let client = Self {
@@ -221,6 +276,14 @@ impl HostClient {
 
     /// Starts a container, or returns it if it runs already.
     pub async fn provision(
+        &self,
+        request: &ProvisionRequest,
+    ) -> anyhow::Result<ContainerStatus> {
+        admission::check_legacy(&self.verified)?;
+        self.send_provision(request).await
+    }
+
+    async fn send_provision(
         &self,
         request: &ProvisionRequest,
     ) -> anyhow::Result<ContainerStatus> {
@@ -540,9 +603,69 @@ fn create_private(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod test {
-    use lexe_cloud_core::attest::{Evidence, TdxEvidence};
+    use lexe_byte_array::ByteArray;
+    use lexe_cloud_core::{
+        attest::{Evidence, TdxEvidence},
+        ids::InstanceId,
+        keys::RootSecret,
+        release::ImageRelease,
+    };
 
     use super::*;
+
+    #[test]
+    fn direct_desktop_needs_a_logged_wake_on_this_connection() {
+        let doc = serde_json::from_str::<AttestationDoc>(include_str!(
+            "../../attest/tests/fixtures/azure-3-doc.json"
+        ))
+        .unwrap();
+        let image = serde_json::from_str::<ImageRelease>(include_str!(
+            "../../attest/tests/fixtures/azure-3-manifest.json"
+        ))
+        .unwrap();
+        let collateral = serde_json::from_str(include_str!(
+            "../../attest/tests/fixtures/azure-collateral.json"
+        ))
+        .unwrap();
+        let now = UNIX_EPOCH + Duration::from_secs(1_794_027_600);
+        let policy = VmPolicy {
+            allow_debug: false,
+            trusted_releases: Some([(doc.release.clone(), image)].into()),
+        };
+        let request = ProvisionRequest::new(
+            ContainerId::from_array([2; 16]),
+            InstanceId::from_array([3; 16]),
+            DataDiskId::from_array([4; 16]),
+            &RootSecret::from_rng(&mut SysRng::new()),
+        );
+        let host = Purpose::Host(&policy, Expect::AnyHost)
+            .verify(&doc, &doc.nonce, &doc.tls_cert, &collateral, now)
+            .unwrap();
+        admission::check_legacy(&host).unwrap();
+        let verify = |nonce, cert| {
+            Purpose::Desktop((&policy).into(), request.wake())
+                .verify(&doc, &nonce, &cert, &collateral, now)
+                .unwrap_err()
+                .downcast::<admission::Error>()
+                .unwrap()
+        };
+        assert!(matches!(
+            verify(doc.nonce, doc.tls_cert),
+            admission::Error::NotEnforcing
+        ));
+        assert!(matches!(
+            verify(Nonce::new([7; 32]), doc.tls_cert),
+            admission::Error::Verification(
+                lexe_cloud_attest::VerifyError::NonceMismatch
+            )
+        ));
+        assert!(matches!(
+            verify(doc.nonce, Sha256Digest::new([7; 32])),
+            admission::Error::Verification(
+                lexe_cloud_attest::VerifyError::TlsCertMismatch
+            )
+        ));
+    }
 
     #[test]
     fn admission_requires_the_same_certificate_and_challenge() {
