@@ -83,7 +83,21 @@ fn publish_and_verify_a_release() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../attest/tests/fixtures/azure-3-manifest.json");
     let manifest = manifest.to_str().unwrap();
-    run(&[&["append", &dir, manifest][..], &keys].concat());
+    let append = [
+        &["append", &dir, manifest][..],
+        &keys,
+        &["--expected-image-id"],
+    ]
+    .concat();
+    let wrong = "00".repeat(32);
+    let expected =
+        "3bf11f63ca4daa99cda13c1614b3c49b20668ef936080ababc9b8a9868aa26a2";
+    let error = fails(&[&append[..], &[&wrong]].concat());
+    assert!(
+        error.contains(&format!("Expected image {wrong}, got {expected}")),
+        "{error}"
+    );
+    run(&[&append[..], &[expected]].concat());
     run(&["cosign-with", &dir, url]);
     let proof = run(&["bundle", &dir, "0.1.0"]);
     let proof = serde_json::from_str::<ReleaseProof>(&proof).unwrap();

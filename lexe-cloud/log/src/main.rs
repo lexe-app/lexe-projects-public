@@ -62,6 +62,9 @@ enum Command {
     Append {
         dir: PathBuf,
         manifest: PathBuf,
+        /// Sign only if the manifest names this image (UKI SHA-256).
+        #[arg(long)]
+        expected_image_id: Option<Sha256Digest>,
         #[command(flatten)]
         keys: Keys,
     },
@@ -185,9 +188,17 @@ async fn main() -> anyhow::Result<ExitCode> {
         Command::Append {
             dir,
             manifest,
+            expected_image_id,
             keys,
         } => {
             let Manifest { version, image } = read_json(&manifest)?;
+            if let Some(expected) = expected_image_id {
+                let actual = image.image_id;
+                ensure!(
+                    actual == expected,
+                    "Expected image {expected}, got {actual}"
+                );
+            }
             let mut log = LogDir::open(&dir)?;
             let (log_key, release_key) = keys.read(&log)?;
             let now = unix_now();

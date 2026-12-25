@@ -167,6 +167,10 @@ them and `lexe-cloud-log` publishes them.
   newest release, and the largest checkpoint, it accepted before. `verify`
   prints the new floor to keep.
 
+When signing, pass `--expected-image-id <sha256>` to `lexe-cloud-log append`
+to check the manifest against an independent rebuild. A mismatch stops
+the command before it reads either key.
+
 A client trusts one log, by its `policy.json`. Each environment's image
 carries its log's policy, `nix/hosts/<env>-log-policy.json`, by which its
 KMS trusts hosts:
