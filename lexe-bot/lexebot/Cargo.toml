@@ -1,6 +1,6 @@
 [package]
 name = "lexebot"
-version = "0.1.3-nightly.20261224"
+version = "0.1.3-nightly.20261225"
 license = "PolyForm-Noncommercial-1.0.0"
 description = "lexe.bot: the agent's daemon, lexebot, and its CLI"
 authors = { workspace = true }

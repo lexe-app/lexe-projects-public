@@ -1,6 +1,6 @@
 [package]
 name = "lexe-bot-wasm"
-version = "0.1.3-nightly.20261224"
+version = "0.1.3-nightly.20261225"
 license = "PolyForm-Noncommercial-1.0.0"
 description = "lexe.bot: the clients' core, built for the web client"
 authors = { workspace = true }
