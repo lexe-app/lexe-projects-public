@@ -151,6 +151,7 @@ use crate::{
     },
 };
 
+mod admission;
 mod apple;
 mod attach;
 mod blobs;
@@ -363,6 +364,7 @@ struct Servers {
     /// Signs the host's provision key with a key other than its attested
     /// one.
     other_key_signs: bool,
+    change_key_request: Option<fn(&mut ProvisionKeyRequest)>,
     /// Holds the relay's refusals of a home whose `lexebot` isn't connected
     /// until cleared, though it may connect meanwhile.
     hold_refusals: bool,
@@ -2994,7 +2996,10 @@ impl Servers {
         if let Some(refusal) = self.refuse_provision.clone() {
             return Err(refusal);
         }
-        let request = parse::<ProvisionKeyRequest>(body)?;
+        let mut request = parse::<ProvisionKeyRequest>(body)?;
+        if let Some(change) = self.change_key_request {
+            change(&mut request);
+        }
         let host = self.host.as_mut().unwrap();
         let disk = self.disk.unwrap_or(DataDiskState::Blank);
         let key = ProvisionKey::new(&mut SysRng::new(), request, disk);
@@ -12331,7 +12336,11 @@ async fn wakes_and_provisions_the_cloud_home() {
             *account.keys.account.public_key(),
         )
     });
+    let host = servers.host.as_ref().unwrap();
     assert_eq!(provisioned.owner, keys.0);
+    assert_eq!(provisioned.container_id, host.tenant);
+    assert_eq!(provisioned.instance_id, host.instance);
+    assert_eq!(provisioned.data_disk_id, host.data_disk);
     assert!(!provisioned.expect_existing);
     let service = serde_json::to_value(&provisioned.service).unwrap();
     assert_eq!(service["name"], "lexe-bot");
@@ -14407,20 +14416,28 @@ impl TestLog {
 
     /// A proof of release `version`, the first of a log of `size` entries.
     fn proof(&self, version: &str, size: u64) -> ReleaseProof {
+        let image = ImageRelease {
+            image_id: Sha256Digest::new([1; 32]),
+            revision: "0".repeat(40),
+            release_date: "2026-11-13".to_owned(),
+            release_url: "https://example.com".to_owned(),
+            debug: false,
+            azure_cvm: None,
+            tdx: None,
+        };
+        self.entry(
+            LogEvent::Release {
+                version: version.parse().unwrap(),
+                image,
+            },
+            size,
+        )
+    }
+
+    fn entry(&self, event: LogEvent, size: u64) -> ReleaseProof {
         let entry = CloudLogEntry {
             published_at: 0,
-            event: LogEvent::Release {
-                version: version.parse().unwrap(),
-                image: ImageRelease {
-                    image_id: Sha256Digest::new([1; 32]),
-                    revision: "0".repeat(40),
-                    release_date: "2026-11-13".to_owned(),
-                    release_url: "https://example.com".to_owned(),
-                    debug: false,
-                    azure_cvm: None,
-                    tdx: None,
-                },
-            },
+            event,
         };
         let text = format!("{}\n", serde_json::to_string(&entry).unwrap());
         let entry =
@@ -16197,12 +16214,11 @@ async fn a_host_that_fails_a_check_is_sent_nothing() {
     }
 }
 
-/// A wake that finds its tenant running already leaves it to start without
-/// waiting for the host's attestation.
+/// The relay cannot suppress verification by reporting a running tenant.
 #[tokio::test(start_paused = true)]
-async fn a_running_tenant_doesnt_wait_for_its_attestation() {
+async fn a_running_tenant_still_needs_a_verified_desktop() {
     let (client, platform, mut watch) = signed_up().await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     {
         let mut servers = platform.servers();
         servers.tenant = Some(ContainerState::Running);
@@ -16211,11 +16227,23 @@ async fn a_running_tenant_doesnt_wait_for_its_attestation() {
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
-    let starting = HomeState::Waking {
-        step: WakeStep::Starting,
+    servers_hold(&platform, "status and outstanding check", |s| {
+        s.held.iter().any(|u| route_ends(u, "/attest"))
+            && s.urls.iter().any(|u| route_ends(u, "/tenant"))
+    })
+    .await;
+    {
+        let mut servers = platform.servers();
+        servers.misattest = true;
+        servers.hold_attestations = false;
+    }
+    let shown = shown_until(&mut watch, home, failed).await;
+    let Some(HomeState::Failed { error }) = shown.last() else {
+        panic!("Expected a failed check");
     };
-    shown_until(&mut watch, home, |s| *s == starting).await;
+    assert!(error.message.contains("failed a check"), "{error:?}");
     assert!(!sent_the_host_secret(&platform.servers()));
+    assert!(!knows_disk(&platform).await);
 }
 
 /// Whether `url` is of a request to a route that ends `end`.

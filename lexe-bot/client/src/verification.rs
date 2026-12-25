@@ -280,6 +280,10 @@ pub(crate) struct Proof {
     /// an older record, which reads as not recorded.
     #[serde(default)]
     key_host_role: bool,
+    /// Historical desktop check on that boot only. Legacy is false.
+    /// Older records and non-desktop checks say nothing about admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    desktop_wake: Option<bool>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -419,7 +423,7 @@ impl HostChecks {
 
 impl Proof {
     /// What `verified` proved of its host.
-    pub fn of(verified: &Verified) -> Self {
+    pub fn of(verified: &Verified, desktop_wake: Option<bool>) -> Self {
         let quote = &verified.quote;
         let tcb = match quote.tcb_status {
             TcbStatus::UpToDate => Tcb::UpToDate,
@@ -449,6 +453,7 @@ impl Proof {
             tcb,
             measurements: verified.measurements,
             key_host_role: verified.role == Some(key_host),
+            desktop_wake,
         }
     }
 
@@ -671,6 +676,7 @@ impl Verification {
                 pcr11: Sha256Digest::new([0xb1; 32]),
             }),
             key_host_role,
+            desktop_wake: None,
         };
         let advisories = Tcb::Advisories {
             ids: vec!["INTEL-SA-00837".to_owned()],
@@ -827,11 +833,24 @@ mod test {
     use super::*;
     use crate::view::ErrorKind;
 
+    #[test]
+    fn older_checks_distinguish_neither_kind_of_desktop_check() {
+        for wake in [None, Some(false), Some(true)] {
+            let mut checks = HostChecks::default();
+            checks.pass(1_000, Some(Proof::of(&verified(), wake)));
+            let json = serde_json::to_value(&checks).unwrap();
+            let field = json["passed"]["proof"].get("desktop_wake");
+            assert_eq!(field.is_some(), wake.is_some());
+            let read = HostChecks::kept(&serde_json::to_vec(&json).unwrap());
+            assert_eq!(read, checks);
+        }
+    }
+
     /// A good check keeps what its `Verified` proved, as the page shows it.
     #[test]
     fn a_good_check_keeps_what_the_host_proved() {
         let mut checks = HostChecks::default();
-        checks.pass(1_000, Some(Proof::of(&verified())));
+        checks.pass(1_000, Some(Proof::of(&verified(), None)));
 
         let passed = checks.view(Host::CloudHome).passed.unwrap();
         assert_eq!(passed.at, 1_000);
@@ -869,7 +888,7 @@ mod test {
             rtmr2: digest,
             rtmr3: digest,
         });
-        let proof = Proof::of(&verified).view(Host::CloudHome);
+        let proof = Proof::of(&verified, None).view(Host::CloudHome);
 
         assert!(!proof.vtpm);
         let ids = vec!["INTEL-SA-00837".to_owned()];
@@ -915,7 +934,7 @@ mod test {
         let shown = |role, host| {
             let mut verified = verified();
             verified.role = role;
-            Proof::of(&verified).view(host).key_host_role
+            Proof::of(&verified, None).view(host).key_host_role
         };
         let key_host = Some(RecordedRole::Role(Role::KmsHost));
         assert!(shown(key_host, Host::KeyHost));
@@ -934,7 +953,7 @@ mod test {
         let mut verified = verified();
         verified.role = Some(RecordedRole::Role(Role::KmsHost));
         let mut checks = HostChecks::default();
-        checks.pass(1_000, Some(Proof::of(&verified)));
+        checks.pass(1_000, Some(Proof::of(&verified, None)));
         let json = serde_json::to_vec(&checks).unwrap();
         assert_eq!(HostChecks::kept(&json), checks);
 
@@ -954,7 +973,7 @@ mod test {
         let link = |url: &str| {
             let mut verified = verified();
             verified.release.as_mut().unwrap().release_url = url.to_owned();
-            let proof = Proof::of(&verified).view(Host::CloudHome);
+            let proof = Proof::of(&verified, None).view(Host::CloudHome);
             proof.release.unwrap().link
         };
         let https = "https://example.com/v0.4.2";
@@ -980,7 +999,7 @@ mod test {
     fn reads_back_what_it_kept_and_a_bad_record_as_none() {
         let error = ErrorView::new(ErrorKind::Other, "It failed a check");
         let mut checks = HostChecks::default();
-        checks.pass(1_000, Some(Proof::of(&verified())));
+        checks.pass(1_000, Some(Proof::of(&verified(), None)));
         checks.fail(2_000, &error);
         let json = serde_json::to_vec(&checks).unwrap();
         assert_eq!(HostChecks::kept(&json), checks);
@@ -1004,7 +1023,7 @@ mod test {
     fn reads_an_earlier_failure_as_none() {
         let error = ErrorView::new(ErrorKind::Other, "It failed a check");
         let mut checks = HostChecks::default();
-        checks.pass(2_000, Some(Proof::of(&verified())));
+        checks.pass(2_000, Some(Proof::of(&verified(), None)));
         checks.fail(2_500, &error);
         for at in [1_000, 2_000] {
             let mut earlier = serde_json::to_value(&checks).unwrap();

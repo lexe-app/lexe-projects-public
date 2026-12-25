@@ -41,6 +41,7 @@ use lexe_bot_core::{
     session::{MAX_FILE_CHUNK_LEN, ToHome},
     text,
 };
+use lexe_cloud_core::admission::DesktopWake;
 use lexe_crypto::rng::{RngExt, SysRng};
 use serde_json::Map;
 
@@ -308,6 +309,8 @@ pub(crate) enum Effect {
     // answers.
     /// Attests the desktop's host for a fresh nonce, once it is placed.
     DesktopHost {
+        epoch: u64,
+        expected: Option<DesktopWake>,
         answer: DesktopAnswer<DesktopHost>,
     },
     /// Agrees a session with the desktop's `host`, and opens the screen

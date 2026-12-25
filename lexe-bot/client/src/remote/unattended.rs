@@ -26,7 +26,6 @@ use lexe_bot_core::{
     log::{Body, Deposit as DepositRecord, HeldDeposit, HomeKind, KeyHost},
 };
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::Expect;
 use lexe_cloud_core::{
     attest::Nonce,
     keys::UserPk,
@@ -44,9 +43,8 @@ use crate::{
     account::Working,
     remote::{
         Ctx, KeptError, TaskError,
-        cloud::{Attested, Desktop},
+        cloud::{Attested, Desktop, Target},
     },
-    verification::Host,
     view::AccountDeletion,
 };
 
@@ -251,9 +249,8 @@ impl Ctx {
         }
 
         let nonce = Nonce::new(SysRng::new().gen_bytes());
-        let host = Host::KeyHost;
         let attested = self
-            .verify_relayed("/keys/attest", nonce, host, Expect::KmsHost)
+            .verify_relayed("/keys/attest", nonce, Target::Kms, None)
             .await?;
         let here = KeyHost {
             cert_key: attested.host_pk.clone(),

@@ -448,6 +448,9 @@ async fn each_stream_opens_under_a_new_session() {
             panic!("Two sessions");
         };
         assert_ne!(first.id, second.id);
+        assert_ne!(first.request.nonce, second.request.nonce);
+        assert_ne!(first.request.client_pk, second.request.client_pk);
+        assert_eq!(first.request.container_id, second.request.container_id);
         assert!(first.key.is_none() && second.key.is_none());
     });
 
@@ -467,6 +470,55 @@ async fn each_stream_opens_under_a_new_session() {
     let why = opened.closed(DesktopClosed::Failed).await;
     assert_eq!(why, "Can't reach lexe.cloud. Try again.");
     assert_eq!(opened.screen(|s| s.agreed.len()), 1);
+}
+
+/// A dropped screen cannot silently move to a different wake. Even an
+/// unchanged placement must answer another fresh challenge.
+#[tokio::test(start_paused = true)]
+async fn reconnect_checks_the_original_wake_before_another_session() {
+    let cases: [fn(&mut Servers); 4] = [
+        |s| s.host.as_mut().unwrap().instance = InstanceId::from_array([8; 16]),
+        |s| {
+            s.host.as_mut().unwrap().data_disk = DataDiskId::from_array([8; 16])
+        },
+        |s| s.host.as_mut().unwrap().tenant = ContainerId::from_array([8; 16]),
+        |s| s.misattest = true,
+    ];
+    for change in cases {
+        let mut opened = Opened::new().await;
+        opened.open().await;
+        change(&mut opened.platform.servers());
+        opened.screen(|s| s.streams[0] = None);
+        opened.closed(DesktopClosed::Untrusted).await;
+        assert_eq!(opened.screen(|s| s.asked.len()), 1);
+
+        opened.platform.servers().misattest = false;
+        let home = cloud_home(&opened.platform).await;
+        opened.view = opened.client.desktop_view(&home.to_string());
+        opened.open().await;
+        assert_eq!(opened.screen(|s| s.asked.len()), 2);
+    }
+}
+
+/// Even a matching digest of a malformed certificate proves no host.
+#[tokio::test(start_paused = true)]
+async fn a_bad_certificate_leaves_no_passed_check() {
+    let opened = Opened::with(|s| {
+        s.host.get_or_insert_with(FakeHost::new).cert_der.clear();
+    })
+    .await;
+    let why = opened.closed(DesktopClosed::Untrusted).await;
+    assert!(why.contains("malformed certificate"), "{why}");
+    let stored = opened
+        .platform
+        .load("host-checks:cloud-home".into())
+        .await
+        .unwrap()
+        .unwrap();
+    let checks = serde_json::from_slice::<Value>(&stored).unwrap();
+    assert!(checks["passed"].is_null());
+    assert_eq!(checks["failed"]["error"], why);
+    assert!(opened.screen(|s| s.asked.is_empty()));
 }
 
 /// Input is reported once a keepalive has passed since the stream opened,

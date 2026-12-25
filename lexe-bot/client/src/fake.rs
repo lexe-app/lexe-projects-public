@@ -1511,13 +1511,13 @@ impl Backend for FakeBackend {
             } => Box::pin(async move {
                 let _ = answer.send(Ok(ctx.apple(transactions).await));
             }),
-            Effect::DesktopHost { answer }
+            Effect::DesktopHost { answer, .. }
                 if matches!(
                     ctx.scenario,
                     Scenario::DesktopShown | Scenario::Demo
                 ) =>
                 Box::pin(async move { ctx.desktop_host(answer).await }),
-            Effect::DesktopHost { answer } =>
+            Effect::DesktopHost { answer, .. } =>
                 return helpers::no_desktop(answer),
             Effect::DesktopStream { answer, .. } if self.demo.is_some() => {
                 if let Some(demo) = &self.demo {

@@ -53,7 +53,7 @@
 use std::{
     collections::VecDeque,
     fmt, mem,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 
@@ -67,8 +67,9 @@ use futures_util::{
 };
 use lexe_bot_core::{ids::HomeId, session::ToHome};
 use lexe_cloud_core::{
+    admission::DesktopWake,
     attest::Nonce,
-    ids::{ContainerId, InstanceId},
+    log::Floor,
     session::{Direction, Opener, Sealer, SessionKey},
 };
 use serde::{Deserialize, Serialize};
@@ -233,6 +234,9 @@ struct View {
     /// The home, and the unlock the view opened under, as `Account::epoch`
     /// names it: `None` for a view closed as it opened.
     opened: Option<(HomeId, u64)>,
+    /// Only an established stream pins the wake. Initial refusals and
+    /// sleeps may still lead to the first usable placement.
+    wake: OnceLock<DesktopWake>,
     shared: Mutex<Shared>,
 }
 
@@ -303,8 +307,11 @@ enum Attempt {
 /// A cloud home's desktop's host, attested for a fresh nonce: what a session
 /// with it needs.
 pub(crate) struct DesktopHost {
-    pub instance: InstanceId,
-    pub container: ContainerId,
+    /// The unlock that asked, and its proposed reservation. Never restored
+    /// from the checks kept for display.
+    pub epoch: u64,
+    pub wake: DesktopWake,
+    pub floor: Option<Floor>,
     /// The nonce it was attested for, which the session request names.
     pub nonce: Nonce,
     /// Its attested certificate's key, an uncompressed P-256 point, which
@@ -375,6 +382,7 @@ impl DesktopView {
         let view = Arc::new(View {
             client,
             opened,
+            wake: OnceLock::new(),
             shared: Mutex::new(shared),
         });
         if let Some((home, _)) = opened {
@@ -710,18 +718,27 @@ impl View {
             }
         };
         step(DesktopStep::Checking);
-        let host = match self.ask(|answer| Effect::DesktopHost { answer }).await
-        {
+        let Some((_, epoch)) = self.opened else {
+            return Attempt::Closed(locked());
+        };
+        let check = |answer| Effect::DesktopHost {
+            epoch,
+            expected: self.wake.get().copied(),
+            answer,
+        };
+        let host = match self.ask(check).await {
             Ok(host) => host,
             Err(ended) => return ended,
         };
         step(DesktopStep::Connecting);
+        let wake = host.wake;
         let effect = |answer| Effect::DesktopStream { host, answer };
         let stream = match self.ask(effect).await {
             Ok(stream) => stream,
             Err(ended) => return ended,
         };
 
+        self.wake.get_or_init(|| wake);
         let key = stream.key;
         let opened_at = self.now();
         let sealer = Sealer::new(&key, Direction::ClientToHost);
@@ -772,9 +789,9 @@ impl View {
         let (answer, answered) = oneshot::channel();
         self.client.run(vec![effect(answer)]);
         match answered.await {
-            Ok(answer) => answer.map_err(Attempt::from),
+            Ok(answer) if self.unlocked() => answer.map_err(Attempt::from),
             // The account locked, or the client stopped.
-            Err(_) => Err(Attempt::Closed(locked())),
+            _ => Err(Attempt::Closed(locked())),
         }
     }
 

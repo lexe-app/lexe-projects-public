@@ -7,9 +7,9 @@
 //!
 //! A client whose config says so lets lexe.bot wake the home without its
 //! computer instead, on the day's free credits: `lexebot` alone, in a slot
-//! of a host's own, with no desktop and no disk. The client verifies that
-//! host as it does a desktop's, and provisions the same service there,
-//! with the secret the desktop's would get.
+//! of a host's own, with no desktop and no disk. The client checks the
+//! host's release without asking for a desktop reservation, and provisions
+//! the same service there with the secret the desktop's would get.
 //!
 //! The relay is untrusted: what it relays is verified here, and the host
 //! secret goes sealed to a key the attested host signed.
@@ -17,11 +17,10 @@
 use std::{
     collections::btree_map::Entry,
     sync::Arc,
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use dcap_qvl::QuoteCollateralV3;
-use der::Decode;
 use futures_util::{FutureExt, TryFutureExt, future};
 use lexe_bot_core::{
     api::{
@@ -32,8 +31,12 @@ use lexe_bot_core::{
     ids::HomeId,
 };
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::{Expect, ReleasePolicy};
+use lexe_cloud_attest::{
+    Expect, ReleasePolicy, Verified,
+    desktop::{self, Assurance, Policy, Requirement},
+};
 use lexe_cloud_core::{
+    admission::DesktopWake,
     api::{
         AttestRequest, AuthRequest, AuthResponse, Placement,
         ServiceOnlyPlacement, SignedPayload, SignedRequest, WakeFailure,
@@ -57,11 +60,11 @@ use lexe_cloud_core::{
 use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_sha256::sha256;
 use serde::Deserialize;
-use x509_cert::Certificate;
 
 use crate::{
     account::{Credits, ReadyWake, RefusedWake},
     config::Environment,
+    desktop_view::DesktopHost,
     platform::BoxFuture,
     remote::{
         Ctx, TaskError, Token, fresh,
@@ -106,6 +109,14 @@ impl Desktop {
     pub fn asleep(&self) -> bool {
         matches!(self.state, DesktopState::Asleep | DesktopState::Sleeping)
     }
+
+    pub(super) fn placed(self) -> Option<PlacedDesktop> {
+        Some(PlacedDesktop {
+            instance_id: self.instance_id,
+            data_disk_id: self.data_disk_id,
+            placement: self.placement?,
+        })
+    }
 }
 
 /// lexe.cloud's `ServiceOnlyHome`, as `GET /api/v1/service-only` answers:
@@ -148,18 +159,13 @@ struct Reading {
 
 impl From<Desktop> for Reading {
     fn from(desktop: Desktop) -> Self {
-        let ready = desktop.placement.filter(|p| p.host_ready);
-        let ready = ready.map(|placement| {
-            Slot::Desktop(PlacedDesktop {
-                instance_id: desktop.instance_id,
-                data_disk_id: desktop.data_disk_id,
-                placement,
-            })
-        });
         Self {
             state: desktop.state,
-            ready,
             wake_failure: desktop.wake_failure,
+            ready: desktop
+                .placed()
+                .filter(|p| p.placement.host_ready)
+                .map(Slot::Desktop),
         }
     }
 }
@@ -209,8 +215,19 @@ enum Placed {
 #[derive(Deserialize)]
 struct TenantStatus {
     tenant_id: ContainerId,
+    // Some hosts omit these. Never follow a conflicting tuple.
+    instance_id: Option<InstanceId>,
+    data_disk_id: Option<DataDiskId>,
     #[serde(flatten)]
     state: TenantState,
+}
+
+impl TenantStatus {
+    fn matches(&self, wake: DesktopWake) -> bool {
+        self.tenant_id == wake.container_id
+            && self.instance_id.is_none_or(|id| id == wake.instance_id)
+            && self.data_disk_id.is_none_or(|id| id == wake.data_disk_id)
+    }
 }
 
 /// hostd's `TenantState`, or its `ServiceOnlyState`, which never waits for
@@ -229,6 +246,61 @@ enum TenantState {
     Unknown,
 }
 
+/// Which check this operation needs. Only the client chooses the policy.
+#[derive(Clone, Copy)]
+pub(super) enum Target {
+    Desktop(DesktopWake, Policy),
+    ServiceOnly,
+    Kms,
+}
+
+impl Target {
+    fn host(self) -> Host {
+        match self {
+            Self::Desktop(..) | Self::ServiceOnly => Host::CloudHome,
+            Self::Kms => Host::KeyHost,
+        }
+    }
+
+    /// Only an exact desktop check can add admission evidence to a proof.
+    pub(super) fn verify(
+        self,
+        doc: &AttestationDoc,
+        nonce: &Nonce,
+        tls_cert: &Sha256Digest,
+        policy: ReleasePolicy<'_>,
+        collateral: &QuoteCollateralV3,
+        now: SystemTime,
+    ) -> Result<(Verified, Option<bool>), desktop::Error> {
+        let expect = match self {
+            Self::Desktop(wake, admission) => {
+                let (verified, assurance) = desktop::verify(
+                    doc,
+                    nonce,
+                    tls_cert,
+                    policy,
+                    Requirement::Wake(wake, admission),
+                    collateral,
+                    now,
+                )?;
+                let reserved = match assurance {
+                    Assurance::Wake(found) if found == wake => true,
+                    Assurance::Legacy if admission == Policy::Compatible =>
+                        false,
+                    _ => return Err(desktop::Error::Wake),
+                };
+                return Ok((verified, Some(reserved)));
+            }
+            Self::ServiceOnly => Expect::AnyHost,
+            Self::Kms => Expect::KmsHost,
+        };
+        let verified = lexe_cloud_attest::verify(
+            doc, nonce, tls_cert, policy, expect, collateral, now,
+        )?;
+        Ok((verified, None))
+    }
+}
+
 /// A host that passed verification.
 pub(super) struct Attested {
     /// The nonce it was verified with, which provisioning names.
@@ -239,9 +311,12 @@ pub(super) struct Attested {
     pub vm: Option<Sha256Digest>,
     /// What it was verified by, which a key host must release deposits by.
     pub trusted: TargetPolicy,
+    floor: Option<Floor>,
 }
 
 impl Ctx {
+    pub(super) const ADMISSION: Policy = Policy::Compatible;
+
     /// The service hostd runs for the cloud home.
     const SERVICE: &str = "lexe-bot";
     /// How long a desktop may take to reach a host, which may have to boot.
@@ -684,6 +759,14 @@ impl Ctx {
         };
         self.time_wake(home, |t| &mut t.host_ready_ms);
         if self.is_online(home) {
+            // A session joined while placement was pending. Do not start
+            // it again, but still check any proposed desktop.
+            if let Slot::Desktop(placed) = slot {
+                let wake = self.desktop_wake(&placed)?;
+                let nonce = Nonce::new(SysRng::new().gen_bytes());
+                self.verify_desktop(Some(home), wake, nonce, Self::ADMISSION)
+                    .await?;
+            }
             return Ok(Woken::Up);
         }
 
@@ -709,31 +792,30 @@ impl Ctx {
         placed: PlacedDesktop,
         step: &impl Fn(WakeStep),
     ) -> Result<(), TaskError> {
-        // A tenant provisioned already, by this device or another, has the
-        // host secret and starts by itself. Provisioning it again would find
-        // its disk only as its start left it, blank if the start formatted
-        // it, which reads as the home's disk gone missing.
-        let (instance, tenant) =
-            (placed.instance_id, placed.placement.container_id);
-        let key_request = ProvisionKeyRequest {
-            container_id: tenant,
-            instance_id: instance,
-            data_disk_id: placed.data_disk_id,
-            nonce: Nonce::new(SysRng::new().gen_bytes()),
-        };
-        let attest = format!("/relay/{instance}/attest");
-        self.provision_host(
-            home,
-            self.verify_host(home, &attest, key_request.nonce),
-            self.provision_key(&key_request),
-            self.provisioned(instance, tenant),
-            async |key, attested| {
-                self.provision(home, &key_request, key, &attested).await
-            },
+        let wake = self.desktop_wake(&placed)?;
+        let nonce = Nonce::new(SysRng::new().gen_bytes());
+        let request = ProvisionKeyRequest::for_wake(wake, nonce);
+
+        // Check the reservation even if the relay says the tenant runs.
+        // Only the wrapping key is then unnecessary. Reprovisioning could
+        // mistake a disk just formatted by this start for a missing disk.
+        let verify =
+            self.verify_desktop(Some(home), wake, nonce, Self::ADMISSION);
+        let key = self.unless_running(
+            self.provisioned(wake),
+            self.provision_key(&request).inspect_ok(|_| {
+                self.time_wake(home, |t| &mut t.provision_key_ms);
+            }),
             step,
-        )
-        .await?;
-        self.follow_tenant(home, instance, tenant, placed.data_disk_id);
+        );
+        let (host, key) = future::try_join(verify, key).await?;
+        if let Some(key) = key {
+            step(WakeStep::Provisioning);
+            self.provision(home, key, &host).await?;
+            self.time_wake(home, |t| &mut t.sealed_ms);
+        }
+        self.check_desktop(&host).await?;
+        self.follow_tenant(home, host.wake);
         Ok(())
     }
 
@@ -745,62 +827,57 @@ impl Ctx {
         id: ServiceOnlyId,
         step: &impl Fn(WakeStep),
     ) -> Result<(), TaskError> {
-        let key_request = ServiceOnlyKeyRequest {
+        let request = ServiceOnlyKeyRequest {
             id,
             nonce: Nonce::new(SysRng::new().gen_bytes()),
         };
-        self.provision_host(
-            home,
-            self.verify_host(home, "/service-only/attest", key_request.nonce),
-            self.service_only_key(&key_request),
-            self.runs_without_computer(id),
-            async |key, attested| {
-                let request = &key_request;
-                self.provision_without_computer(home, request, key, &attested)
-                    .await
-            },
-            step,
-        )
-        .await
+        let verify = self.verify_relayed(
+            "/service-only/attest",
+            request.nonce,
+            Target::ServiceOnly,
+            Some(home),
+        );
+        let key = self
+            .service_only_key(&request)
+            .inspect_ok(|_| self.time_wake(home, |t| &mut t.provision_key_ms));
+        let reads = future::try_join(verify, key);
+        let running = async { Ok(self.runs_without_computer(id).await) };
+        let Some((host, key)) =
+            self.unless_running(running, reads, step).await?
+        else {
+            return Ok(());
+        };
+        step(WakeStep::Provisioning);
+        self.provision_without_computer(home, &request, key, &host)
+            .await?;
+        self.time_wake(home, |t| &mut t.sealed_ms);
+        self.check_current()
     }
 
-    /// Has `home`'s host run `lexebot`, unless `running` finds it provisioned
-    /// there already, by this device or another: once `verify` verified the
-    /// host, `provision` seals what it needs to the key that `key` fetches.
-    /// Few wakes find it running, so the host is verified and its key
-    /// fetched while `running` reads, and both are dropped if it runs.
-    async fn provision_host<K>(
+    /// Start the reads needed only for provisioning alongside the status.
+    /// A running service needs neither read, a running desktop still needs
+    /// its independent attestation.
+    async fn unless_running<T>(
         &self,
-        home: HomeId,
-        verify: impl Future<Output = Result<Attested, TaskError>>,
-        key: impl Future<Output = Result<K, TaskError>>,
-        running: impl Future<Output = bool>,
-        provision: impl AsyncFnOnce(K, Attested) -> Result<(), TaskError>,
+        running: impl Future<Output = Result<bool, TaskError>>,
+        reads: impl Future<Output = Result<T, TaskError>>,
         step: &impl Fn(WakeStep),
-    ) -> Result<(), TaskError> {
-        let key = key
-            .inspect_ok(|_| self.time_wake(home, |t| &mut t.provision_key_ms));
-        let (host_reads, dropper) =
-            future::abortable(future::try_join(verify, key));
-        let running = async {
+    ) -> Result<Option<T>, TaskError> {
+        let (reads, dropper) = future::abortable(reads);
+        let status = async {
             let running = running.await;
-            match running {
-                true => dropper.abort(),
-                false => step(WakeStep::Verifying),
+            if matches!(running, Ok(false)) {
+                step(WakeStep::Verifying);
+            } else {
+                dropper.abort();
             }
             running
         };
-        let (running, host_reads) = future::join(running, host_reads).await;
-        if running {
-            return Ok(());
+        let (running, reads) = future::join(status, reads).await;
+        if running? {
+            return Ok(None);
         }
-        // Only a running `lexebot` drops the host's reads.
-        let (attested, key) = host_reads.map_err(|_| TaskError::Stopped)??;
-
-        step(WakeStep::Provisioning);
-        provision(key, attested).await?;
-        self.time_wake(home, |t| &mut t.sealed_ms);
-        self.check_current()
+        reads.map_err(|_| TaskError::Stopped)?.map(Some)
     }
 
     /// Where `woken`, a wake's answer, says the home runs, if its host is
@@ -983,35 +1060,86 @@ impl Ctx {
         Err(TaskError::other("Cloud's server took too long to start"))
     }
 
-    /// Verifies `home`'s host, whose attestation lexe.cloud relays at
-    /// `path`, for `nonce`, against the pinned release log.
-    async fn verify_host(
+    /// The placement proposes the IDs. Only the local root names the owner.
+    pub(super) fn desktop_wake(
         &self,
-        home: HomeId,
-        path: &str,
-        nonce: Nonce,
-    ) -> Result<Attested, TaskError> {
-        let relayed = self.relayed_attestation(path, nonce).await?;
-        self.time_wake(home, |t| &mut t.attestation_ms);
-        let host = Host::CloudHome;
-        let attested = self
-            .verify_attestation(relayed, nonce, host, Expect::AnyHost)
-            .await?;
-        self.time_wake(home, |t| &mut t.verified_ms);
-        Ok(attested)
+        placed: &PlacedDesktop,
+    ) -> Result<DesktopWake, TaskError> {
+        self.check_current()?;
+        Ok(DesktopWake {
+            owner: self.with_keys(|keys| keys.root.derive_user_pk())?,
+            container_id: placed.placement.container_id,
+            instance_id: placed.instance_id,
+            data_disk_id: placed.data_disk_id,
+        })
     }
 
-    /// Verifies the host whose attestation lexe.cloud relays at `path`, for
-    /// `nonce`, as [`Self::verify_attestation`] does.
+    /// Carry one report's challenge, certificate and exact target together
+    /// through provisioning or the handoff to the screen task.
+    pub(super) async fn verify_desktop(
+        &self,
+        home: Option<HomeId>,
+        wake: DesktopWake,
+        nonce: Nonce,
+        policy: Policy,
+    ) -> Result<DesktopHost, TaskError> {
+        let epoch = self.me.as_ref().ok_or(TaskError::Stopped)?.epoch;
+        let path = format!("/relay/{}/attest", wake.instance_id);
+        let target = Target::Desktop(wake, policy);
+        let checked = self.verify_relayed(&path, nonce, target, home).await?;
+        Ok(DesktopHost {
+            epoch,
+            wake,
+            nonce: checked.nonce,
+            cert_key: checked.host_pk,
+            floor: checked.floor,
+        })
+    }
+
+    /// A different unlock, owner or newer accepted release invalidates a
+    /// check still waiting on the relay. Never consult the display record.
+    pub(super) async fn check_desktop(
+        &self,
+        host: &DesktopHost,
+    ) -> Result<(), TaskError> {
+        if let Some(log) = &self.config.release_log {
+            let verification = self.lock().verification.clone();
+            let _guard = verification.lock().await;
+            if host.floor.is_none() || self.floor(log).await? != host.floor {
+                return Err(TaskError::other(
+                    "Cloud's server check is out of date",
+                ));
+            }
+        }
+        self.check_epoch(host.epoch)?;
+        self.check_owner(host.wake)
+    }
+
+    fn check_owner(&self, wake: DesktopWake) -> Result<(), TaskError> {
+        self.check_current()?;
+        if self.with_keys(|keys| keys.root.derive_user_pk())? != wake.owner {
+            return Err(TaskError::other("The desktop owner changed"));
+        }
+        Ok(())
+    }
+
+    /// Verify the relay's answer, timing the two steps for a wake.
     pub(super) async fn verify_relayed(
         &self,
         path: &str,
         nonce: Nonce,
-        host: Host,
-        expect: Expect,
+        target: Target,
+        home: Option<HomeId>,
     ) -> Result<Attested, TaskError> {
         let relayed = self.relayed_attestation(path, nonce).await?;
-        self.verify_attestation(relayed, nonce, host, expect).await
+        if let Some(home) = home {
+            self.time_wake(home, |t| &mut t.attestation_ms);
+        }
+        let attested = self.verify_attestation(relayed, nonce, target).await?;
+        if let Some(home) = home {
+            self.time_wake(home, |t| &mut t.verified_ms);
+        }
+        Ok(attested)
     }
 
     /// The attestation that lexe.cloud relays at `path`, for `nonce`.
@@ -1047,15 +1175,23 @@ impl Ctx {
         &self,
         relayed: RelayedAttestation,
         nonce: Nonce,
-        host: Host,
-        expect: Expect,
+        target: Target,
     ) -> Result<Attested, TaskError> {
-        let checked =
-            self.check_attestation(relayed, nonce, host, expect).await;
+        // The floor read, log verification and write must be one operation.
+        // A later check cannot accept an older version or checkpoint, or
+        // race an earlier check's update of the display record.
+        let verification = self.lock().verification.clone();
+        let _guard = verification.lock().await;
+        match target {
+            Target::Desktop(wake, _) => self.check_owner(wake)?,
+            Target::Kms | Target::ServiceOnly => self.check_current()?,
+        }
+        let checked = self.check_attestation(relayed, nonce, target).await;
         // Only the checks fail as `Other`, not the device's storage.
         if let Err(TaskError::Other(error)) = &checked {
-            self.check_failed(host, error).await;
+            self.check_failed(target.host(), error).await;
         }
+        self.check_current()?;
         checked
     }
 
@@ -1065,86 +1201,88 @@ impl Ctx {
         &self,
         relayed: RelayedAttestation,
         nonce: Nonce,
-        host: Host,
-        expect: Expect,
+        target: Target,
     ) -> Result<Attested, TaskError> {
         let tls_cert =
             Sha256Digest::new(sha256::digest(&relayed.tls_cert).to_array());
         let doc = &relayed.doc;
-        let untrusted = |e: lexe_cloud_attest::VerifyError| {
+        let host = target.host();
+        let untrusted = |e: desktop::Error| {
             let host = host.name();
             TaskError::other(&format!("{host} failed a check: {e}"))
         };
+        // Parse the very certificate bound by the quote before recording
+        // any success, including for an already running desktop.
+        let host_pk =
+            lexe_cloud_attest::cert_key(&relayed.tls_cert).map_err(|e| {
+                TaskError::other(&format!("A malformed certificate: {e}"))
+            })?;
+        if !matches!(host_pk.as_slice(), [4, ..]) || host_pk.len() != 65 {
+            return Err(TaskError::other("Invalid host certificate key"));
+        }
 
-        let trusted = match (&self.config.release_log, relayed.policy) {
-            // Only a dev stack's hosts have fake evidence, which proves
-            // nothing but the binding.
-            (None, _) if self.config.environment == Environment::Dev => {
-                lexe_cloud_attest::check_binding(doc, &nonce, &tls_cert)
-                    .map_err(untrusted)?;
-                self.check_passed(host, None).await;
-                TargetPolicy::Fake
-            }
-            (None, _) =>
-                return Err(TaskError::other("No release log is pinned")),
-            (
-                Some(pinned),
-                TrustPolicy::Log {
-                    proof, revocations, ..
-                },
-            ) => {
-                // The floor the config pins, raised by what this device saw.
-                let mut policy = pinned.clone();
-                let stored = self.floor(pinned).await?;
-                policy.floor = match (pinned.floor.clone(), stored) {
-                    (Some(pinned), Some(stored)) => Some(Floor {
-                        tree_size: pinned.tree_size.max(stored.tree_size),
-                        version: pinned.version.max(stored.version),
-                    }),
-                    (pinned, stored) => pinned.or(stored),
-                };
-                let collateral = relayed.collateral.ok_or_else(|| {
-                    TaskError::other("The relay sent no collateral")
-                })?;
-                let release_policy = ReleasePolicy::Logged {
-                    policy: &policy,
-                    proof: &proof,
-                    revocations: &revocations,
-                };
-                let now =
-                    UNIX_EPOCH + Duration::from_millis(self.platform.now_ms());
-                let verified = lexe_cloud_attest::verify(
-                    doc,
-                    &nonce,
-                    &tls_cert,
-                    release_policy,
-                    expect,
-                    &collateral,
-                    now,
-                )
-                .map_err(untrusted)?;
-                if let Some(floor) = &verified.floor {
-                    self.set_floor(pinned, floor).await?;
+        let (trusted, floor, proof) =
+            match (&self.config.release_log, relayed.policy) {
+                (None, _) if self.config.environment == Environment::Dev => {
+                    lexe_cloud_attest::check_binding(doc, &nonce, &tls_cert)
+                        .map_err(|e| untrusted(e.into()))?;
+                    if let Target::Desktop(_, policy) = target {
+                        policy.legacy().map_err(untrusted)?;
+                    }
+                    (TargetPolicy::Fake, None, None)
                 }
-                self.check_passed(host, Some(Proof::of(&verified))).await;
-                TargetPolicy::Log(pinned.clone())
-            }
-            (Some(_), _) => {
-                let error = "The relay proved no release from the log";
-                return Err(TaskError::other(error));
-            }
-        };
-
-        let cert = Certificate::from_der(&relayed.tls_cert).map_err(|e| {
-            TaskError::other(&format!("A malformed certificate: {e}"))
-        })?;
-        let spki = cert.tbs_certificate().subject_public_key_info();
-        let host_pk = spki.subject_public_key.raw_bytes().to_vec();
+                (None, _) =>
+                    return Err(TaskError::other("No release log is pinned")),
+                (
+                    Some(pinned),
+                    TrustPolicy::Log {
+                        proof, revocations, ..
+                    },
+                ) => {
+                    let policy = self.release_policy(pinned).await?;
+                    let collateral = relayed.collateral.ok_or_else(|| {
+                        TaskError::other("The relay sent no collateral")
+                    })?;
+                    let release_policy = ReleasePolicy::Logged {
+                        policy: &policy,
+                        proof: &proof,
+                        revocations: &revocations,
+                    };
+                    let now = UNIX_EPOCH
+                        + Duration::from_millis(self.platform.now_ms());
+                    let (verified, desktop_wake) = target
+                        .verify(
+                            doc,
+                            &nonce,
+                            &tls_cert,
+                            release_policy,
+                            &collateral,
+                            now,
+                        )
+                        .map_err(untrusted)?;
+                    let proof = Proof::of(&verified, desktop_wake);
+                    if let Some(floor) = &verified.floor {
+                        self.set_floor(pinned, floor).await?;
+                    }
+                    (
+                        TargetPolicy::Log(pinned.clone()),
+                        verified.floor,
+                        Some(proof),
+                    )
+                }
+                (Some(_), _) =>
+                    return Err(TaskError::other(
+                        "The relay proved no release from the log",
+                    )),
+            };
+        self.check_current()?;
+        self.check_passed(host, proof).await;
         Ok(Attested {
             nonce,
             host_pk,
             vm: doc.evidence.vm(),
             trusted,
+            floor,
         })
     }
 
@@ -1161,18 +1299,17 @@ impl Ctx {
     }
 
     /// Gives the attested host the cloud home's host secret, sealed to the
-    /// `key` it gave for `key_request`, which its attested key must have
-    /// signed, and has it run `lexebot` with its config.
+    /// `key` it signed for this wake, and has it run `lexebot` with its config.
     async fn provision(
         &self,
         home: HomeId,
-        key_request: &ProvisionKeyRequest,
         key: ProvisionKeyResponse,
-        attested: &Attested,
+        host: &DesktopHost,
     ) -> Result<(), TaskError> {
         // A blank disk where this device saw one opened before is not a new
         // home but a missing one.
-        let disk = Self::disk_key(key_request.data_disk_id);
+        let wake = host.wake;
+        let disk = Self::disk_key(wake.data_disk_id);
         let knows_disk = self.platform.load(disk).await?.is_some();
         if knows_disk && key.data_disk == DataDiskState::Blank {
             let error = "Cloud's server found only a blank disk, so Cloud's \
@@ -1180,14 +1317,19 @@ impl Ctx {
             return Err(TaskError::other(error));
         }
 
+        let token = self.cloud_token().await?;
+        self.check_desktop(host).await?;
         let service = self.home_service(home)?;
         let sealed = self.with_keys(|keys| {
             let mut request = ProvisionRequest::new(
-                key_request.container_id,
-                key_request.instance_id,
-                key_request.data_disk_id,
+                wake.container_id,
+                wake.instance_id,
+                wake.data_disk_id,
                 &keys.root,
             );
+            if request.wake() != wake {
+                return Err(TaskError::other("The desktop owner changed"));
+            }
             // A disk is formatted only for a home whose disk this device
             // never saw open, if the host finds it blank or not yet there;
             // sealing adds the host's finding one with data.
@@ -1196,39 +1338,35 @@ impl Ctx {
             request.wait = ProvisionWait::Claimed;
             key.seal(
                 &mut SysRng::new(),
-                key_request,
-                &attested.host_pk,
+                &ProvisionKeyRequest::for_wake(wake, host.nonce),
+                &host.cert_key,
                 request,
             )
             .map_err(|e| {
                 TaskError::other(&format!("Not sealing to the host: {e}"))
             })
         })??;
-        let token = self.cloud_token().await?;
-        let path = format!("/relay/{}/provision", key_request.instance_id);
+        let path = format!("/relay/{}/provision", wake.instance_id);
         self.cloud
             .post::<_, serde_json::Value>(&path, &sealed, Some(&token))
             .await?;
         Ok(())
     }
 
-    /// Whether desktop `instance`'s host has `tenant` provisioned, and not
-    /// failed, as the relay says.
-    async fn provisioned(
-        &self,
-        instance: InstanceId,
-        tenant: ContainerId,
-    ) -> bool {
-        let status = self.tenant(instance).await;
-        status.is_ok_and(|status| {
-            status.tenant_id == tenant
-                && matches!(
-                    status.state,
-                    TenantState::WaitingForDisk
-                        | TenantState::Starting
-                        | TenantState::Running
-                )
-        })
+    /// Whether this wake's tenant is already starting or running.
+    async fn provisioned(&self, wake: DesktopWake) -> Result<bool, TaskError> {
+        let Ok(status) = self.tenant(wake.instance_id).await else {
+            return Ok(false);
+        };
+        if !status.matches(wake) {
+            return Err(TaskError::other("The desktop placement changed"));
+        }
+        Ok(matches!(
+            status.state,
+            TenantState::WaitingForDisk
+                | TenantState::Starting
+                | TenantState::Running
+        ))
     }
 
     /// Follows `home`'s tenant, provisioned to wait only for its claim,
@@ -1236,13 +1374,7 @@ impl Ctx {
     /// fails, which the home shows. Ends, knowing nothing more, when the
     /// home sleeps, another follower takes over, the session ends, or past
     /// [`Self::FOLLOW_BOUND`].
-    fn follow_tenant(
-        &self,
-        home: HomeId,
-        instance: InstanceId,
-        tenant: ContainerId,
-        disk: DataDiskId,
-    ) {
+    fn follow_tenant(&self, home: HomeId, wake: DesktopWake) {
         let token = Arc::new(());
         self.lock().following.insert(home, token.clone());
         self.show_waking(home);
@@ -1250,14 +1382,23 @@ impl Ctx {
         self.spawn_task(Box::pin(async move {
             let polls =
                 Self::FOLLOW_BOUND.as_millis() / Self::FOLLOW_POLL.as_millis();
+            let current = || {
+                ctx.lock()
+                    .following
+                    .get(&home)
+                    .is_some_and(|ours| Arc::ptr_eq(ours, &token))
+            };
             for _ in 0..polls {
                 ctx.platform.sleep(Self::FOLLOW_POLL).await;
-                let ours = ctx.lock().following.get(&home).cloned();
-                if !ours.is_some_and(|ours| Arc::ptr_eq(&ours, &token)) {
+                if !current() {
                     return;
                 }
-                let state = match ctx.tenant(instance).await {
-                    Ok(status) if status.tenant_id == tenant => status.state,
+                let status = ctx.tenant(wake.instance_id).await;
+                if !current() {
+                    return;
+                }
+                let state = match status {
+                    Ok(status) if status.matches(wake) => status.state,
                     // Slept, or another's since.
                     Ok(_) | Err(TaskError::Api(ApiError::Refused { .. })) =>
                         break,
@@ -1269,7 +1410,7 @@ impl Ctx {
                     | TenantState::Starting
                     | TenantState::Unknown => continue,
                     TenantState::Running => {
-                        let mark = Self::disk_key(disk);
+                        let mark = Self::disk_key(wake.data_disk_id);
                         let stored =
                             ctx.write(|p| p.store(mark, Some(vec![1])));
                         match stored.await {
@@ -1526,15 +1667,18 @@ impl Ctx {
 
     /// lexe.cloud's bearer token for the user key.
     pub(super) async fn cloud_token(&self) -> Result<String, TaskError> {
+        let epoch = self.me.as_ref().ok_or(TaskError::Stopped)?.epoch;
         let now = self.now_secs();
-        let cached = self
-            .lock()
-            .cloud_token
-            .as_ref()
-            .filter(|t| fresh(t, now))
-            .map(|token| token.token.clone());
-        if let Some(token) = cached {
-            return Ok(token);
+        {
+            let shared = self.lock();
+            if shared.epoch != epoch {
+                return Err(TaskError::Stopped);
+            }
+            if let Some(token) =
+                shared.cloud_token.as_ref().filter(|t| fresh(t, now))
+            {
+                return Ok(token.token.clone());
+            }
         }
         let signed = self.with_keys(|keys| {
             let user_key = keys.root.derive_user_key_pair();
@@ -1550,18 +1694,38 @@ impl Ctx {
             .post::<_, AuthResponse>("/auth", &signed, None)
             .await?;
         let token = response.token.clone();
-        self.lock().cloud_token = Some(Token {
+        let mut shared = self.lock();
+        if shared.epoch != epoch {
+            return Err(TaskError::Stopped);
+        }
+        shared.cloud_token = Some(Token {
             token: response.token,
             expires_at: response.expires_at,
         });
         Ok(token)
     }
 
+    /// Raise each part of the pinned floor to what this device accepted.
+    async fn release_policy(
+        &self,
+        pinned: &LogPolicy,
+    ) -> Result<LogPolicy, TaskError> {
+        let mut policy = pinned.clone();
+        let stored = self.floor(pinned).await?;
+        policy.floor = match (policy.floor, stored) {
+            (Some(pinned), Some(stored)) => Some(Floor {
+                tree_size: pinned.tree_size.max(stored.tree_size),
+                version: pinned.version.max(stored.version),
+            }),
+            (pinned, stored) => pinned.or(stored),
+        };
+        Ok(policy)
+    }
+
     /// The newest release this device accepted from `log`, so that its
     /// trust never rolls back.
     async fn floor(&self, log: &LogPolicy) -> Result<Option<Floor>, TaskError> {
-        let floor = self.platform.load(floor_key(log)).await?;
-        Ok(floor.and_then(|json| serde_json::from_slice(&json).ok()))
+        self.load_json(&floor_key(log)).await
     }
 
     async fn set_floor(
@@ -1569,8 +1733,7 @@ impl Ctx {
         log: &LogPolicy,
         floor: &Floor,
     ) -> Result<(), TaskError> {
-        let json = serde_json::to_vec(floor).expect("A floor serializes");
-        self.write(|p| p.store(floor_key(log), Some(json))).await
+        self.keep_json(&floor_key(log), Some(floor)).await
     }
 
     /// Sets how `home` shows.

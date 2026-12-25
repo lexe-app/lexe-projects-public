@@ -6,8 +6,9 @@
 
 use std::time::Duration;
 
-use lexe_cloud_attest::Expect;
+use lexe_bot_core::api::DesktopState;
 use lexe_cloud_core::{
+    admission::DesktopWake,
     attest::Nonce,
     hostd_api::HostdErrorKind,
     session::{
@@ -41,36 +42,34 @@ impl Ctx {
     /// the desktop is awake on it.
     pub(super) async fn desktop_host(
         &self,
+        epoch: u64,
+        expected: Option<DesktopWake>,
     ) -> Result<DesktopHost, DesktopFailure> {
+        self.check_epoch(epoch).map_err(failed)?;
         let desktop = self.read_desktop().await.map_err(failed)?;
         let Some(desktop) = desktop.filter(|d| !d.asleep()) else {
             return Err(DesktopFailure::Asleep);
         };
-        let Some(placement) = desktop.placement.filter(|p| p.host_ready) else {
-            let why =
-                "The desktop's server isn't running yet. Try again.".to_owned();
-            return Err(DesktopFailure::Failed { why });
+        let ready =
+            matches!(desktop.state, DesktopState::Waking | DesktopState::Awake);
+        let unavailable = || DesktopFailure::Failed {
+            why: "The desktop's server isn't running yet. Try again."
+                .to_owned(),
         };
-
+        let placed = desktop.placed().ok_or_else(unavailable)?;
+        let wake = self.desktop_wake(&placed).map_err(failed)?;
+        if expected.is_some_and(|original| original != wake) {
+            return Err(DesktopFailure::Untrusted {
+                why: "The desktop changed. Open it again.".to_owned(),
+            });
+        }
+        if !ready || !placed.placement.host_ready {
+            return Err(unavailable());
+        }
         let nonce = Nonce::new(SysRng::new().gen_bytes());
-        let instance = desktop.instance_id;
-        let path = format!("/relay/{instance}/attest");
-        let host = Host::CloudHome;
-        let attested = self
-            .verify_relayed(&path, nonce, host, Expect::AnyHost)
+        self.verify_desktop(None, wake, nonce, Self::ADMISSION)
             .await
-            .map_err(|e| match e {
-                // Only the checks fail as `Other`.
-                TaskError::Other(e) =>
-                    DesktopFailure::Untrusted { why: e.message },
-                e => failed(e),
-            })?;
-        Ok(DesktopHost {
-            instance,
-            container: placement.container_id,
-            nonce,
-            cert_key: attested.host_pk,
-        })
+            .map_err(verification_failed)
     }
 
     /// Agrees a session for the screen with `host`, whose attested key must
@@ -80,19 +79,22 @@ impl Ctx {
         host: DesktopHost,
     ) -> Result<DesktopStream, DesktopFailure> {
         let token = self.cloud_token().await.map_err(failed)?;
+        self.check_desktop(&host)
+            .await
+            .map_err(verification_failed)?;
         let client_key = ClientKey::generate(&SystemRandom::new());
         let request = self
             .with_keys(|keys| {
                 SessionRequest::sign(
                     &keys.root.derive_user_key_pair(),
-                    host.container,
+                    host.wake.container_id,
                     *client_key.pk(),
                     host.nonce,
                 )
             })
             .map_err(failed)?
             .bind(StreamKind::Screen);
-        let instance = host.instance;
+        let instance = host.wake.instance_id;
         let path = format!("/relay/{instance}/session");
         let response = self
             .cloud
@@ -126,6 +128,9 @@ impl Ctx {
                     }
                 })?;
 
+        self.check_desktop(&host)
+            .await
+            .map_err(verification_failed)?;
         let ws = self.config.cloud_url.replacen("http", "ws", 1);
         let session = response.session_id;
         let url = format!(
@@ -140,12 +145,23 @@ impl Ctx {
             let unreachable = self.cloud.unreachable("the desktop's screen");
             failed(unreachable.into())
         })?;
+        self.check_desktop(&host)
+            .await
+            .map_err(verification_failed)?;
         Ok(DesktopStream {
             socket,
             key,
             #[cfg(feature = "fake")]
             skip: None,
         })
+    }
+}
+
+/// A failed check ends the view, including during reconnect.
+fn verification_failed(e: TaskError) -> DesktopFailure {
+    match e {
+        TaskError::Other(e) => DesktopFailure::Untrusted { why: e.message },
+        e => failed(e),
     }
 }
 

@@ -102,6 +102,8 @@ async fn only_a_device_that_may_shows_the_wake() {
 #[tokio::test(start_paused = true)]
 async fn a_wake_joins_a_home_running_without_its_computer() {
     let (client, platform, mut watch, home) = picked().await;
+    // A running service needs no desktop check or new provision key.
+    platform.servers().misattest = true;
     platform.servers().service_only = Some(FakeServiceOnly {
         service: Some(ServiceOnlyState::Running),
         ..FakeServiceOnly::new()

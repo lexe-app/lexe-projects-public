@@ -12,8 +12,10 @@ use futures_util::{
     future::{Either, select},
 };
 use lexe_cloud_core::{
+    admission::DesktopWake,
     attest::Nonce,
     ids::ContainerId,
+    keys::UserPk,
     session::{Direction, Opener, Sealer, SessionKey},
 };
 
@@ -48,8 +50,14 @@ impl Ctx {
             self.platform.sleep(Self::LATENCY).await;
         }
         let host = DesktopHost {
-            instance: InstanceId::from_array([1; 16]),
-            container: ContainerId::from_array([3; 16]),
+            epoch: 0,
+            wake: DesktopWake {
+                owner: UserPk::new([0; 32]),
+                instance_id: InstanceId::from_array([1; 16]),
+                data_disk_id: DataDiskId::from_array([2; 16]),
+                container_id: ContainerId::from_array([3; 16]),
+            },
+            floor: None,
             nonce: Nonce::new([0; 32]),
             cert_key: vec![4; 65],
         };

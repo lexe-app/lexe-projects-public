@@ -29,6 +29,7 @@ use futures_channel::{
 use futures_util::{
     StreamExt,
     future::{self, AbortHandle, Abortable},
+    lock::Mutex as AsyncMutex,
 };
 use lexe_bot_core::{
     api::{
@@ -130,6 +131,9 @@ struct Shared {
     token: Option<Token>,
     /// While one request mints that token, the others that wait for it.
     minting: Option<Vec<oneshot::Sender<()>>>,
+    /// Serialize release floor and proof updates across desktop, service
+    /// and key host checks. Network requests stay outside this lock.
+    verification: Arc<AsyncMutex<()>>,
     /// lexe.cloud's for the user key.
     cloud_token: Option<Token>,
     /// While lexe.bot says that no account has the account key.
@@ -493,10 +497,15 @@ impl Backend for Remote {
                     let _ = answer.send(sent.map_err(|e| e.view()));
                 })
             }
-            Effect::DesktopHost { answer } => {
+            Effect::DesktopHost {
+                epoch,
+                expected,
+                answer,
+            } => {
                 let ctx = ctx.clone();
                 Box::pin(async move {
-                    let _ = answer.send(ctx.desktop_host().await);
+                    let _ =
+                        answer.send(ctx.desktop_host(epoch, expected).await);
                 })
             }
             Effect::DesktopStream { host, answer } => {
