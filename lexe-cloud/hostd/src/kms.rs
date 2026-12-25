@@ -17,8 +17,12 @@ use std::{
 
 use axum::extract::State;
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::{Expect, ReleasePolicy};
+use lexe_cloud_attest::{
+    Expect, ReleasePolicy,
+    desktop::{self, Policy, Requirement},
+};
 use lexe_cloud_core::{
+    admission::DesktopWake,
     attest::Nonce,
     hostd_api::{ContainerService, Empty, ProvisionRequest, ProvisionWait},
     ids::{ContainerId, DataDiskId, InstanceId},
@@ -101,8 +105,8 @@ enum KeyState {
 struct Serving {
     /// Sealing keys issued and not used yet, at most one per owner.
     sealing_keys: HashMap<UserPk, Issued<SealingKey>>,
-    /// Release nonces issued and not used yet, with their owners.
-    release_nonces: HashMap<Nonce, Issued<UserPk>>,
+    /// Each nonce authorizes only the cached key held at issuance.
+    release_nonces: HashMap<Nonce, Issued<ReleaseGrant>>,
     /// The nonce of its own handoff, issued and not used yet.
     handoff_nonce: Option<Issued<Nonce>>,
     /// Its takeover from another KMS host, between its steps.
@@ -136,8 +140,16 @@ struct Issued<T> {
     at: Instant,
 }
 
+struct ReleaseGrant {
+    owner: UserPk,
+    generation: Arc<()>,
+}
+
 #[derive(Default)]
 struct Owner {
+    /// An identity for this deposit. Outstanding nonces can retain it
+    /// without keeping the secret alive after withdrawal or replacement.
+    generation: Arc<()>,
     /// Boxed, so that the cached key stays where it is as the owners' map
     /// grows, and leaves no copy of its secret behind.
     cached_key: Option<Box<HeldCachedKey>>,
@@ -328,7 +340,9 @@ impl Kms {
                     Box::new(HeldCachedKey::new(cached_key, now, expires_at));
                 let service = held.service.as_ref().map(|s| s.name());
                 tracing::info!(%owner, ?service, "Took a cached key");
-                owners.entry(owner).or_default().cached_key = Some(held);
+                let entry = owners.entry(owner).or_default();
+                entry.generation = Arc::new(());
+                entry.cached_key = Some(held);
             }
             None => {
                 if let Some(o) = owners.get_mut(&owner) {
@@ -390,14 +404,15 @@ impl Kms {
         let owner = request.owner;
         let mut state = self.state.lock().unwrap();
         let serving = state.serving_clients()?;
-        serving.held.check_owner(&owner, Instant::now())?;
+        let entry = serving.held.check_owner(&owner, Instant::now())?;
+        let generation = entry.generation.clone();
         let nonces = &mut serving.release_nonces;
         nonces.retain(|_, issued| issued.at.elapsed() < ISSUED_TTL);
         if nonces.len() >= MAX_PENDING {
             return Err(KmsError::TooMany);
         }
         let nonce = Nonce::new(SysRng::new().gen_bytes());
-        nonces.insert(nonce, Issued::now(owner));
+        nonces.insert(nonce, Issued::now(ReleaseGrant { owner, generation }));
         Ok(ReleaseBeginResponse { nonce })
     }
 
@@ -409,7 +424,7 @@ impl Kms {
     /// 2. The target must pass verification by the policy, as a client verifies
     ///    a host, for the nonce, at no older a release and checkpoint than the
     ///    floor ([`VerifiedTarget::verify`]).
-    /// 3. Under one lock with what follows: the owner must still hold a cached
+    /// 3. Under one lock with what follows: the owner must still hold the same
     ///    key, and both the owner and the target's VM be within their limits,
     ///    and the target's release must be no older than the floor as it is
     ///    now, which another release may have raised meanwhile.
@@ -424,6 +439,15 @@ impl Kms {
         request: &ReleaseRequest,
         now: SystemTime,
     ) -> Result<SealedProvisionRequest, KmsError> {
+        self.release_to(request, now, Policy::Compatible)
+    }
+
+    fn release_to(
+        &self,
+        request: &ReleaseRequest,
+        now: SystemTime,
+        admission: Policy,
+    ) -> Result<SealedProvisionRequest, KmsError> {
         let ReleaseRequest {
             owner,
             nonce,
@@ -432,16 +456,25 @@ impl Kms {
             provision_key,
         } = request;
 
-        let floor = {
+        let (floor, grant, wake) = {
             let mut state = self.state.lock().unwrap();
             let serving = state.serving_clients()?;
             let issued = serving.release_nonces.remove(nonce);
             let fresh = issued.filter(|issued| {
-                issued.value == *owner && issued.at.elapsed() < ISSUED_TTL
+                issued.value.owner == *owner && issued.at.elapsed() < ISSUED_TTL
             });
-            fresh.ok_or(KmsError::NoReleaseNonce(*owner))?;
-            serving.held.check_owner(owner, Instant::now())?;
-            serving.held.floor.clone()
+            let grant = fresh.ok_or(KmsError::NoReleaseNonce(*owner))?.value;
+            let held = &mut serving.held;
+            let key = held.release_key(&grant, Instant::now())?;
+            // The relay proposes the container. The deposit supplies the
+            // desktop and disk, and its signer owns the nonce.
+            let wake = DesktopWake {
+                owner: *owner,
+                container_id: *container_id,
+                instance_id: key.instance_id,
+                data_disk_id: key.data_disk_id,
+            };
+            (held.floor.clone(), grant, wake)
         };
 
         let floor = Some(&floor);
@@ -450,7 +483,7 @@ impl Kms {
             floor,
             nonce,
             target,
-            Expect::AnyHost,
+            TargetRole::Desktop(wake, admission),
             now,
         )
         .map_err(KmsError::TargetUntrusted)?;
@@ -458,32 +491,22 @@ impl Kms {
         let mut state = self.state.lock().unwrap();
         let held = &mut state.serving_clients()?.held;
         let now_instant = Instant::now();
-        held.check_owner(owner, now_instant)?;
         held.check_host(&target.host, now_instant)?;
         if let Some(floor) = &target.floor {
             held.check_floor(floor)?;
         }
-        let cached_key = held
-            .owners
-            .get(owner)
-            .and_then(|o| o.cached_key.as_ref())
-            .expect("check_owner checked it");
+        let cached_key = held.release_key(&grant, now_instant)?;
 
         if provision_key.data_disk == DataDiskState::Blank {
             return Err(KmsError::BlankDisk);
         }
-        let key_request = ProvisionKeyRequest {
-            container_id: *container_id,
-            instance_id: cached_key.instance_id,
-            data_disk_id: cached_key.data_disk_id,
-            nonce: *nonce,
-        };
+        let key_request = ProvisionKeyRequest::for_wake(wake, *nonce);
         let provision = ProvisionRequest {
-            container_id: *container_id,
-            instance_id: cached_key.instance_id,
-            data_disk_id: cached_key.data_disk_id,
+            container_id: wake.container_id,
+            instance_id: wake.instance_id,
+            data_disk_id: wake.data_disk_id,
             expect_existing: true,
-            owner: *owner,
+            owner: wake.owner,
             host_secret: HostSecret::new(Secret::new(
                 *cached_key.host_secret.expose_secret(),
             )),
@@ -580,7 +603,7 @@ impl Kms {
             None,
             nonce,
             source,
-            Expect::KmsHost,
+            TargetRole::Kms,
             now,
         )
         .map_err(KmsError::TargetUntrusted)?;
@@ -644,7 +667,7 @@ impl Kms {
             floor,
             nonce,
             target,
-            Expect::KmsHost,
+            TargetRole::Kms,
             now,
         )
         .map_err(KmsError::TargetUntrusted)?;
@@ -819,7 +842,7 @@ impl Holdings {
         &mut self,
         owner: &UserPk,
         now: Instant,
-    ) -> Result<(), KmsError> {
+    ) -> Result<&Owner, KmsError> {
         self.drop_expired(unix_secs(SystemTime::now()));
         let held = self
             .owners
@@ -829,7 +852,21 @@ impl Holdings {
         if within_window(&mut held.released, now) >= RELEASES_PER_OWNER {
             return Err(KmsError::OwnerLimit(*owner));
         }
-        Ok(())
+        Ok(held)
+    }
+
+    /// Recheck under the lock, including after target verification.
+    fn release_key(
+        &mut self,
+        grant: &ReleaseGrant,
+        now: Instant,
+    ) -> Result<&HeldCachedKey, KmsError> {
+        let ReleaseGrant { owner, generation } = grant;
+        let entry = self.check_owner(owner, now)?;
+        if !Arc::ptr_eq(&entry.generation, generation) {
+            return Err(KmsError::NoReleaseNonce(*owner));
+        }
+        Ok(entry.cached_key.as_deref().expect("check_owner checked it"))
     }
 
     /// Checks that `host` is within its limit at `now`.
@@ -854,6 +891,13 @@ impl Holdings {
             let msg = format!(
                 "Release {} is older than release {}, accepted since",
                 floor.version, self.floor.version,
+            );
+            return Err(KmsError::TargetUntrusted(msg));
+        }
+        if floor.tree_size < self.floor.tree_size {
+            let msg = format!(
+                "Checkpoint {} is smaller than tree size {}, accepted since",
+                floor.tree_size, self.floor.tree_size,
             );
             return Err(KmsError::TargetUntrusted(msg));
         }
@@ -967,6 +1011,7 @@ impl Holdings {
             let cached_key =
                 handed.cached_key.filter(|d| d.expires_at > unix_now);
             let owner = Owner {
+                generation: Arc::default(),
                 cached_key,
                 records: handed.records.into(),
                 released: instants(handed.released),
@@ -995,6 +1040,11 @@ impl<T> Issued<T> {
     }
 }
 
+enum TargetRole {
+    Kms,
+    Desktop(DesktopWake, Policy),
+}
+
 impl VerifiedTarget {
     /// Verifies `target` as a client verifies a host of the role `expect`
     /// names, by `policy` and `floor`, if any, for `nonce`, at `now`.
@@ -1003,7 +1053,7 @@ impl VerifiedTarget {
         floor: Option<&Floor>,
         nonce: &Nonce,
         target: &TargetAttestation,
-        expect: Expect,
+        expect: TargetRole,
         now: SystemTime,
     ) -> Result<Self, String> {
         let TargetAttestation { doc, tls_cert, .. } = target;
@@ -1036,7 +1086,7 @@ impl VerifiedTarget {
         nonce: &Nonce,
         tls_cert: &Sha256Digest,
         target: &TargetAttestation,
-        expect: Expect,
+        expect: TargetRole,
         now: SystemTime,
     ) -> Result<(semver::Version, Option<Floor>), String> {
         let TargetAttestation {
@@ -1050,6 +1100,9 @@ impl VerifiedTarget {
             // Fake evidence proves nothing, not even a role, so only the
             // binding is checked.
             TargetPolicy::Fake => {
+                if let TargetRole::Desktop(_, admission) = expect {
+                    admission.legacy().map_err(|e| e.to_string())?;
+                }
                 lexe_cloud_attest::check_binding(doc, nonce, tls_cert)
                     .map_err(|e| e.to_string())?;
                 return Ok((doc.release.clone(), None));
@@ -1067,10 +1120,30 @@ impl VerifiedTarget {
             proof,
             revocations,
         };
-        let verified = lexe_cloud_attest::verify(
-            doc, nonce, tls_cert, policy, expect, collateral, now,
-        )
-        .map_err(|e| e.to_string())?;
+        let verified = match expect {
+            TargetRole::Kms => lexe_cloud_attest::verify(
+                doc,
+                nonce,
+                tls_cert,
+                policy,
+                Expect::KmsHost,
+                collateral,
+                now,
+            )
+            .map_err(|e| e.to_string())?,
+            TargetRole::Desktop(wake, admission) =>
+                desktop::verify(
+                    doc,
+                    nonce,
+                    tls_cert,
+                    policy,
+                    Requirement::Unattended(wake, admission),
+                    collateral,
+                    now,
+                )
+                .map_err(|e| e.to_string())?
+                .0,
+        };
         let floor = verified.floor.expect("A logged release has a floor");
         Ok((verified.version, Some(floor)))
     }
@@ -1955,6 +2028,46 @@ mod test {
         assert_eq!(kms_host.records(1).releases.len(), 1);
     }
 
+    #[test]
+    fn release_requires_the_same_deposit_until_sealing() {
+        let kms = KmsHost::fake();
+        let target = Target::new(b"vm-a");
+        let owner = owner_pk(1);
+        let deposit = || kms.cache_key(1, Some(&cached_key(1))).unwrap();
+        deposit();
+        let old = ReleaseGrant {
+            owner,
+            generation: kms
+                .serving(|s| s.held.owners[&owner].generation.clone()),
+        };
+
+        // Even a new deposit of the same material needs a new nonce.
+        let err = kms.release_with(1, &target, 7, |_| {
+            deposit();
+        });
+        assert_err(err, |e| matches!(e, KmsError::NoReleaseNonce(_)));
+
+        // The check after verification sees a concurrent replacement too.
+        kms.serving(|s| {
+            let err = s.held.release_key(&old, Instant::now());
+            assert!(matches!(err, Err(KmsError::NoReleaseNonce(_))));
+        });
+        let nonce = kms
+            .service
+            .begin(&ReleaseBeginRequest { owner })
+            .unwrap()
+            .nonce;
+        let (_, request) = request_for(1, &target, 7, nonce);
+        let err = kms.service.release_to(
+            &request,
+            SystemTime::now(),
+            Policy::Required,
+        );
+        assert_err(err, |e| matches!(e, KmsError::TargetUntrusted(_)));
+        assert!(kms.records(1).releases.is_empty());
+        kms.release(1, &target, 7).unwrap();
+    }
+
     /// Pins a release request's names, which the control plane sends.
     #[test]
     fn release_request_json_names() {
@@ -2075,6 +2188,13 @@ mod test {
             assert_err(err, untrusted);
         }
 
+        // Both reports answer the same challenge, but the provision key
+        // still has to come from the host whose evidence was verified.
+        let err = kms_host.release_with(1, &target, 7, |r| {
+            r.target = Target::new(b"vm-b").attestation(r.nonce);
+        });
+        assert_err(err, untrusted);
+
         // A provision key for another desktop's ids.
         let err = kms_host.release_with(1, &target, 7, |r| {
             let request = ProvisionKeyRequest {
@@ -2174,6 +2294,9 @@ mod test {
         // the lock after it.
         let err = held.check_floor(&floor(5, "0.1.0"));
         assert_err(err, |e| matches!(e, KmsError::TargetUntrusted(_)));
+        let err = held.check_floor(&floor(4, "0.2.0"));
+        assert_err(err, |e| matches!(e, KmsError::TargetUntrusted(_)));
+        held.check_floor(&floor(5, "0.2.0")).unwrap();
         held.check_floor(&floor(9, "0.2.0")).unwrap();
 
         held.raise_floor(&floor(3, "0.3.0"));
@@ -2302,14 +2425,33 @@ mod test {
         serde_json::from_value(json).unwrap()
     }
 
-    /// [`verify_azure_3_as`] any host.
+    fn desktop_target(policy: Policy) -> TargetRole {
+        let key = cached_key(1);
+        TargetRole::Desktop(
+            DesktopWake {
+                owner: owner_pk(1),
+                container_id: ContainerId::from_array([7; 16]),
+                instance_id: key.instance_id,
+                data_disk_id: key.data_disk_id,
+            },
+            policy,
+        )
+    }
+
+    /// [`verify_azure_3_as`] a compatible desktop.
     fn verify_azure_3(
         policy: &TargetPolicy,
         floor: &Floor,
         proof: ReleaseProof,
         revocations: Vec<ReleaseProof>,
     ) -> Result<(semver::Version, Option<Floor>), String> {
-        verify_azure_3_as(policy, floor, proof, revocations, Expect::AnyHost)
+        verify_azure_3_as(
+            policy,
+            floor,
+            proof,
+            revocations,
+            desktop_target(Policy::Compatible),
+        )
     }
 
     /// The real document, as the target's for its own challenge, which binds
@@ -2320,7 +2462,7 @@ mod test {
         floor: &Floor,
         proof: ReleaseProof,
         revocations: Vec<ReleaseProof>,
-        expect: Expect,
+        expect: TargetRole,
     ) -> Result<(semver::Version, Option<Floor>), String> {
         let doc = serde_json::from_str::<AttestationDoc>(AZURE_3_DOC).unwrap();
         let tls_cert =
@@ -2444,8 +2586,10 @@ mod test {
             verify_azure_3_as(&policy, &floor, proof.clone(), vec![], expect)
         };
 
-        verify(Expect::AnyHost).unwrap();
-        let err = verify(Expect::KmsHost).unwrap_err();
+        verify(desktop_target(Policy::Compatible)).unwrap();
+        let err = verify(desktop_target(Policy::Required)).unwrap_err();
+        assert!(err.contains("logged, enforcing Azure image"), "{err}");
+        let err = verify(TargetRole::Kms).unwrap_err();
         assert!(err.contains("role register"), "{err}");
     }
 
