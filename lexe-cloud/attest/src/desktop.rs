@@ -83,6 +83,9 @@ pub enum Requirement {
     /// For a public inspection, including a spare. Says nothing about
     /// vacancy or the account that may use this boot.
     Mode,
+    /// Inspect as for `Mode`, accepting an unselected release without
+    /// making any desktop claim.
+    ModeOrLegacy,
     /// Before opening or provisioning this desktop.
     Wake(DesktopWake, Policy),
     /// Only for a KMS releasing to a desktop, using the KMS selections.
@@ -197,6 +200,7 @@ fn check(
             Requirement::Wake(_, policy)
             | Requirement::Unattended(_, policy) => policy.legacy(),
             Requirement::Mode => Err(Error::NotEnforcing),
+            Requirement::ModeOrLegacy => Ok(Assurance::Legacy),
         };
     }
     // Only a verified log proof yields a floor. Even a developer policy
@@ -208,9 +212,12 @@ fn check(
         return Err(Error::NotEnforcing);
     }
     match requirement {
-        Requirement::Mode if Mode::Desktop.matches(evidence) =>
-            Ok(Assurance::Mode),
-        Requirement::Mode => Err(Error::Mode),
+        Requirement::Mode | Requirement::ModeOrLegacy => {
+            if !Mode::Desktop.matches(evidence) {
+                return Err(Error::Mode);
+            }
+            Ok(Assurance::Mode)
+        }
         Requirement::Wake(wake, _) | Requirement::Unattended(wake, _) => {
             if !wake.matches(evidence) {
                 return Err(Error::Wake);
@@ -328,12 +335,21 @@ mod test {
         };
         let zero = Some(Sha256Digest::new([0; 32]));
         let value = Some(wake().register_value());
-        let mode = Requirement::Mode;
-        assert_eq!(check_quote(WAKE_PCR, zero, mode).unwrap(), Assurance::Mode);
-        assert_eq!(
-            check_quote(WAKE_PCR, value, mode).unwrap(),
-            Assurance::Mode
-        );
+        for mode in [Requirement::Mode, Requirement::ModeOrLegacy] {
+            for reservation in [zero, value] {
+                assert_eq!(
+                    check_quote(WAKE_PCR, reservation, mode).unwrap(),
+                    Assurance::Mode
+                );
+            }
+            for (i, v) in [
+                (WAKE_PCR, None),
+                (ROLE_PCR, Some(Role::KmsHost.register_value())),
+                (MODE_PCR, Some(Mode::ServiceOnly.register_value())),
+            ] {
+                assert!(matches!(check_quote(i, v, mode), Err(Error::Mode)));
+            }
+        }
         for policy in [Policy::Compatible, Policy::Required] {
             let expect = Requirement::Wake(wake(), policy);
             assert_eq!(
@@ -538,7 +554,21 @@ mod test {
                 .is_err()
         );
 
-        for expect in [compatible, strict, Requirement::Mode] {
+        let inspect = Requirement::ModeOrLegacy;
+        assert_eq!(
+            check(&host, Some(LOG), &evidence, inspect, &ENFORCING).unwrap(),
+            Assurance::Legacy
+        );
+
+        for expect in [compatible, strict, Requirement::Mode, inspect] {
+            let wrong_log = LogId {
+                origin: "other",
+                ..LOG
+            };
+            assert!(matches!(
+                check(&host, Some(wrong_log), &evidence, expect, pins),
+                Err(Error::Conflict)
+            ));
             let reject = |host: &Verified| {
                 assert!(
                     check(host, Some(LOG), &evidence, expect, pins).is_err()

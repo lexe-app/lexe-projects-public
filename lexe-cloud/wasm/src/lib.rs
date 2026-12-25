@@ -6,18 +6,22 @@
 //! leave the host secret with a KMS host it verified, or withdraw it,
 //! [`sign_records`] and [`check_records`] read what the KMS host did with it,
 //! and [`follow`] finds where a handoff moved it.
-//! The browser gets everything it checks through the control plane's relay,
-//! which is untrusted: the document, the certificate the host presented to
-//! the relay, the Intel collateral, the policy, and hostd's keys and
-//! answers.
+//! [`verify_desktop_mode`] inspects a boot. [`verify_desktop_wake`] also
+//! checks a proposed placement against the local account. The browser
+//! supplies its own challenge and trust policy. The relay supplies the
+//! certificate, document, collateral, proofs and answers to check.
 
 use std::time::SystemTime;
 
 use dcap_qvl::QuoteCollateralV3;
 use der::{Decode, Encode};
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::{Expect, ReleasePolicy, VerifyError};
+use lexe_cloud_attest::{
+    Expect, ReleasePolicy, VerifyError,
+    desktop::{self, Assurance, Policy, Requirement},
+};
 use lexe_cloud_core::{
+    admission::DesktopWake,
     attest::{AttestationDoc, Nonce},
     hostd_api::{ContainerService, ProvisionRequest},
     ids::{DataDiskId, InstanceId},
@@ -90,6 +94,10 @@ pub enum Error {
     #[error(transparent)]
     Seal(#[from] SealError),
     #[error(transparent)]
+    Admission(#[from] desktop::Error),
+    #[error("Desktop owner changed")]
+    OwnerChanged,
+    #[error(transparent)]
     Cache(#[from] CacheError),
     #[error(transparent)]
     Records(#[from] RecordsError),
@@ -140,16 +148,184 @@ pub fn verify_at(
     expect: Expect,
     now: SystemTime,
 ) -> Result<Verified, Error> {
-    let doc = serde_json::from_str::<AttestationDoc>(doc_json)
-        .map_err(|e| Error::Malformed("attestation document", e.to_string()))?;
-    let nonce = nonce_hex
-        .parse::<Nonce>()
-        .map_err(|e| Error::Malformed("nonce", e.to_string()))?;
-    let policy = serde_json::from_str::<TrustPolicy>(policy_json)
-        .map_err(|e| Error::Malformed("policy", e.to_string()))?;
+    let report = check_at(
+        doc_json,
+        parse_nonce(nonce_hex)?,
+        cert_der,
+        policy_json,
+        collateral_json,
+        Target::Host(expect),
+        now,
+    )?;
+    Ok(report.host)
+}
+
+fn parse_nonce(hex: &str) -> Result<Nonce, Error> {
+    hex.parse::<Nonce>()
+        .map_err(|e| Error::Malformed("nonce", e.to_string()))
+}
+
+fn admission(required: bool) -> Policy {
+    if required {
+        Policy::Required
+    } else {
+        Policy::Compatible
+    }
+}
+
+/// Inspect a desktop host, including a spare. Only `mode` proves desktop
+/// mode on this boot. It says nothing about occupancy or a reservation.
+#[wasm_bindgen]
+pub fn verify_desktop_mode(
+    doc_json: &str,
+    nonce_hex: &str,
+    cert_der: &[u8],
+    policy_json: &str,
+    collateral_json: &str,
+    required: bool,
+) -> Result<String, JsError> {
+    let report = check_at(
+        doc_json,
+        parse_nonce(nonce_hex)?,
+        cert_der,
+        policy_json,
+        collateral_json,
+        Target::Desktop(if required {
+            Requirement::Mode
+        } else {
+            Requirement::ModeOrLegacy
+        }),
+        now(),
+    )?;
+    Ok(report.json())
+}
+
+/// Check the proposed IDs and locally derived owner in `wake_json` (a
+/// [`DesktopWake`]). Only `wake` proves this reservation on this boot.
+/// With `required`, reject legacy and developer hosts.
+#[wasm_bindgen]
+pub fn verify_desktop_wake(
+    doc_json: &str,
+    nonce_hex: &str,
+    cert_der: &[u8],
+    policy_json: &str,
+    collateral_json: &str,
+    wake_json: &str,
+    required: bool,
+) -> Result<VerifiedDesktop, JsError> {
+    let nonce = parse_nonce(nonce_hex)?;
+    let wake = parse::<DesktopWake>("desktop wake", wake_json)?;
+    let report = check_at(
+        doc_json,
+        nonce,
+        cert_der,
+        policy_json,
+        collateral_json,
+        Target::Desktop(Requirement::Wake(wake, admission(required))),
+        now(),
+    )?;
+    Ok(VerifiedDesktop {
+        report,
+        wake,
+        nonce,
+    })
+}
+
+/// One verification, kept intact for the session and provisioning.
+/// Neither an inspection nor a serialized report can construct this.
+#[wasm_bindgen]
+pub struct VerifiedDesktop {
+    report: Report,
+    wake: DesktopWake,
+    nonce: Nonce,
+}
+
+#[wasm_bindgen]
+impl VerifiedDesktop {
+    pub fn report(&self) -> String {
+        self.report.json()
+    }
+
+    pub fn owner(&self) -> String {
+        self.wake.owner.to_string()
+    }
+
+    /// The IDs and challenge for both the session and the provision key.
+    pub fn key_request(&self) -> String {
+        serde_json::to_string(&self.request()).expect("request serializes")
+    }
+
+    /// Seal only with this report's certificate, challenge and wake.
+    pub fn seal(
+        &self,
+        response_json: &str,
+        root_secret: &[u8],
+        expect_existing: bool,
+    ) -> Result<String, JsError> {
+        let sealed =
+            self.seal_for(response_json, root_secret, expect_existing)?;
+        Ok(serde_json::to_string(&sealed).expect("sealed request serializes"))
+    }
+}
+
+impl VerifiedDesktop {
+    fn request(&self) -> ProvisionKeyRequest {
+        ProvisionKeyRequest::for_wake(self.wake, self.nonce)
+    }
+
+    fn seal_for(
+        &self,
+        response_json: &str,
+        root_secret: &[u8],
+        expect_existing: bool,
+    ) -> Result<SealedProvisionRequest, Error> {
+        let root = parse_root_secret(root_secret)?;
+        if root.derive_user_pk() != self.wake.owner {
+            return Err(Error::OwnerChanged);
+        }
+        seal(
+            &mut SysRng::new(),
+            &self.request(),
+            response_json,
+            &self.report.host.tls_spki,
+            &root,
+            expect_existing,
+        )
+    }
+}
+
+enum Target {
+    Host(Expect),
+    Desktop(Requirement),
+}
+
+#[derive(Debug, Serialize)]
+struct Report {
+    #[serde(flatten)]
+    host: Verified,
+    // None for developer fakes and the original, general host API.
+    admission: Option<&'static str>,
+}
+
+impl Report {
+    fn json(&self) -> String {
+        serde_json::to_string(self).expect("report serializes")
+    }
+}
+
+fn check_at(
+    doc_json: &str,
+    nonce: Nonce,
+    cert_der: &[u8],
+    policy_json: &str,
+    collateral_json: &str,
+    target: Target,
+    now: SystemTime,
+) -> Result<Report, Error> {
+    let doc = parse::<AttestationDoc>("attestation document", doc_json)?;
+    let policy = parse::<TrustPolicy>("policy", policy_json)?;
     let collateral =
-        serde_json::from_str::<Option<QuoteCollateralV3>>(collateral_json)
-            .map_err(|e| Error::Malformed("collateral", e.to_string()))?;
+        parse::<Option<QuoteCollateralV3>>("collateral", collateral_json)?;
     let tls_cert = Sha256Digest::new(sha256::digest(cert_der).to_array());
     let tls_spki = spki(cert_der)?;
     let cert_key = lexe_cloud_attest::cert_key(cert_der)
@@ -162,18 +338,31 @@ pub fn verify_at(
         // is checked.
         TrustPolicy::Fake => {
             lexe_cloud_attest::check_binding(&doc, &nonce, &tls_cert)?;
-            return Ok(Verified {
-                release: doc.release,
-                platform: None,
-                image: None,
-                measurements: None,
-                role: None,
-                proof_of_cloud: None,
-                tcb_status: None,
-                floor: None,
-                tls_spki,
-                cert_key,
-                vm: doc.evidence.vm(),
+            if let Target::Desktop(requirement) = target {
+                match requirement {
+                    Requirement::Mode | Requirement::Unattended(..) =>
+                        return Err(desktop::Error::NotEnforcing.into()),
+                    Requirement::ModeOrLegacy => (),
+                    Requirement::Wake(_, policy) => {
+                        policy.legacy()?;
+                    }
+                }
+            }
+            return Ok(Report {
+                admission: None,
+                host: Verified {
+                    release: doc.release,
+                    platform: None,
+                    image: None,
+                    measurements: None,
+                    role: None,
+                    proof_of_cloud: None,
+                    tcb_status: None,
+                    floor: None,
+                    tls_spki,
+                    cert_key,
+                    vm: doc.evidence.vm(),
+                },
             });
         }
         TrustPolicy::Manifest {
@@ -198,33 +387,58 @@ pub fn verify_at(
     };
 
     let collateral = collateral.ok_or(Error::NoCollateral)?;
-    let verified = lexe_cloud_attest::verify(
-        &doc,
-        &nonce,
-        &tls_cert,
-        release_policy,
-        expect,
-        &collateral,
-        now,
-    )?;
+    let (verified, admission) = match target {
+        Target::Host(expect) => {
+            let host = lexe_cloud_attest::verify(
+                &doc,
+                &nonce,
+                &tls_cert,
+                release_policy,
+                expect,
+                &collateral,
+                now,
+            )?;
+            (host, None)
+        }
+        Target::Desktop(requirement) => {
+            let (host, assurance) = desktop::verify(
+                &doc,
+                &nonce,
+                &tls_cert,
+                release_policy,
+                requirement,
+                &collateral,
+                now,
+            )?;
+            let admission = match assurance {
+                Assurance::Legacy => "legacy",
+                Assurance::Mode => "mode",
+                Assurance::Wake(_) => "wake",
+            };
+            (host, Some(admission))
+        }
+    };
     let platform = verified.measurements.platform();
     // On Azure, the AK certificate's chain to Microsoft's root is the proof.
     let proof_of_cloud = match platform {
         Platform::AzureCvm => Some("Microsoft Azure vTPM"),
         Platform::Tdx => None,
     };
-    Ok(Verified {
-        release: verified.version,
-        platform: Some(platform),
-        image: verified.release,
-        measurements: Some(verified.measurements),
-        role: verified.role,
-        proof_of_cloud,
-        tcb_status: Some(verified.quote.tcb_status.to_string()),
-        floor: verified.floor,
-        tls_spki,
-        cert_key,
-        vm: doc.evidence.vm(),
+    Ok(Report {
+        admission,
+        host: Verified {
+            release: verified.version,
+            platform: Some(platform),
+            image: verified.release,
+            measurements: Some(verified.measurements),
+            role: verified.role,
+            proof_of_cloud,
+            tcb_status: Some(verified.quote.tcb_status.to_string()),
+            floor: verified.floor,
+            tls_spki,
+            cert_key,
+            vm: doc.evidence.vm(),
+        },
     })
 }
 
@@ -270,18 +484,35 @@ pub fn seal_provision_with(
     expect_existing: bool,
 ) -> Result<SealedProvisionRequest, Error> {
     let request = parse::<ProvisionKeyRequest>("key request", request_json)?;
+    seal(
+        rng,
+        &request,
+        response_json,
+        tls_spki_hex,
+        &parse_root_secret(root_secret)?,
+        expect_existing,
+    )
+}
+
+fn seal(
+    rng: &mut impl Crng,
+    request: &ProvisionKeyRequest,
+    response_json: &str,
+    tls_spki_hex: &str,
+    root_secret: &RootSecret,
+    expect_existing: bool,
+) -> Result<SealedProvisionRequest, Error> {
     let response =
         parse::<ProvisionKeyResponse>("provision key", response_json)?;
     let host_pk = host_pk(tls_spki_hex)?;
-    let root_secret = parse_root_secret(root_secret)?;
     let mut provision = ProvisionRequest::new(
         request.container_id,
         request.instance_id,
         request.data_disk_id,
-        &root_secret,
+        root_secret,
     );
     provision.expect_existing = expect_existing;
-    Ok(response.seal(rng, &request, &host_pk, provision)?)
+    Ok(response.seal(rng, request, &host_pk, provision)?)
 }
 
 /// What a cached key binds, as the web client names it: its desktop's ids, and
@@ -428,9 +659,7 @@ pub fn records_request(
     root_secret: &[u8],
     nonce_hex: &str,
 ) -> Result<RecordsRequest, Error> {
-    let nonce = nonce_hex
-        .parse::<Nonce>()
-        .map_err(|e| Error::Malformed("nonce", e.to_string()))?;
+    let nonce = parse_nonce(nonce_hex)?;
     let user_key = parse_root_secret(root_secret)?.derive_user_key_pair();
     Ok(RecordsRequest::sign(&user_key, nonce))
 }
@@ -706,6 +935,133 @@ mod test {
             matches!(err, Error::Untrusted(VerifyError::NonceMismatch)),
             "{err}"
         );
+    }
+
+    #[test]
+    fn only_the_same_wake_can_seal() {
+        let root = [5; 32];
+        let wake = DesktopWake {
+            owner: parse_root_secret(&root).unwrap().derive_user_pk(),
+            container_id: ContainerId::from_array([1; 16]),
+            instance_id: InstanceId::from_array([2; 16]),
+            data_disk_id: DataDiskId::from_array([3; 16]),
+        };
+        let nonce = Nonce::new([7; 32]);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = CertificateParams::default().self_signed(&key).unwrap();
+        let cert = cert.der().as_ref();
+        let signer = EcdsaKeyPair::from_pkcs8(
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &key.serialize_der(),
+            &SystemRandom::new(),
+        )
+        .unwrap();
+        let fake = r#"{"kind":"fake"}"#;
+        let doc = fake_doc(cert);
+        let check = |nonce, cert: &[u8], requirement| {
+            check_at(
+                &doc,
+                nonce,
+                cert,
+                fake,
+                "null",
+                Target::Desktop(requirement),
+                now(),
+            )
+        };
+        let (other, _) = hostd_cert();
+        for requirement in [
+            Requirement::ModeOrLegacy,
+            Requirement::Wake(wake, Policy::Compatible),
+        ] {
+            assert_eq!(
+                check(nonce, cert, requirement).unwrap().admission,
+                None
+            );
+            assert!(matches!(
+                check(nonce, &other, requirement),
+                Err(Error::Untrusted(VerifyError::TlsCertMismatch))
+            ));
+            assert!(matches!(
+                check(Nonce::new([8; 32]), cert, requirement),
+                Err(Error::Untrusted(VerifyError::NonceMismatch))
+            ));
+        }
+        for requirement in
+            [Requirement::Mode, Requirement::Wake(wake, Policy::Required)]
+        {
+            assert!(matches!(
+                check(nonce, cert, requirement),
+                Err(Error::Admission(desktop::Error::NotEnforcing))
+            ));
+        }
+
+        // Two reports can answer the same challenge. Only one signed the key.
+        let verify = |cert: &[u8]| {
+            verify_desktop_wake(
+                &fake_doc(cert),
+                &nonce.to_string(),
+                cert,
+                fake,
+                "null",
+                &serde_json::to_string(&wake).unwrap(),
+                false,
+            )
+            .unwrap()
+        };
+        let host = verify(cert);
+        assert_eq!(host.owner(), wake.owner.to_string());
+        let request = ProvisionKeyRequest::for_wake(wake, nonce);
+        assert_eq!(
+            host.key_request(),
+            serde_json::to_string(&request).unwrap()
+        );
+        let issue = |request| {
+            let key = ProvisionKey::new(
+                &mut SysRng::new(),
+                request,
+                DataDiskState::Existing,
+            );
+            let response = key.response(host_sign(&signer, &key.transcript()));
+            (key, serde_json::to_string(&response).unwrap())
+        };
+        let (key, response) = issue(request.clone());
+        let sealed = host.seal(&response, &root, false).unwrap();
+        let opened = key.open(&serde_json::from_str(&sealed).unwrap()).unwrap();
+        assert_eq!(opened.wake(), wake);
+        assert!(opened.expect_existing);
+        assert!(matches!(
+            host.seal_for(&response, &[6; 32], false),
+            Err(Error::OwnerChanged)
+        ));
+        assert!(matches!(
+            verify(&other).seal_for(&response, &root, false),
+            Err(Error::Seal(SealError::BadSig))
+        ));
+        for changed in [
+            ProvisionKeyRequest {
+                container_id: ContainerId::from_array([9; 16]),
+                ..request
+            },
+            ProvisionKeyRequest {
+                instance_id: InstanceId::from_array([9; 16]),
+                ..request
+            },
+            ProvisionKeyRequest {
+                data_disk_id: DataDiskId::from_array([9; 16]),
+                ..request
+            },
+            ProvisionKeyRequest {
+                nonce: Nonce::new([9; 32]),
+                ..request
+            },
+        ] {
+            let (_, wrong) = issue(changed);
+            assert!(matches!(
+                host.seal_for(&wrong, &root, false),
+                Err(Error::Seal(SealError::BadSig))
+            ));
+        }
     }
 
     #[test]
