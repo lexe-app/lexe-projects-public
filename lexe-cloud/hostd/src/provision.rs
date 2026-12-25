@@ -25,7 +25,6 @@ use lexe_cloud_core::{
         ProvisionKeyResponse, SealedProvisionRequest, SealedServiceOnlyRequest,
         ServiceOnlyKey, ServiceOnlyKeyRequest, ServiceOnlyKeyResponse,
     },
-    role::Role,
 };
 use lexe_crypto::rng::SysRng;
 use lexe_tokio::task::LxTask;
@@ -170,7 +169,7 @@ pub async fn provision_key(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ProvisionKeyRequest>,
 ) -> Result<LxJson<ProvisionKeyResponse>, HostdApiError> {
-    state.role.take(Role::ContainerHost).await?;
+    state.role.key(&request).await?;
     let data_disk = state.containers.data_disk(&request).await?;
     let container_id = request.container_id;
     let response = state.provision_keys.issue(request, data_disk)?;
@@ -183,6 +182,7 @@ pub async fn provision_sealed(
     State(state): State<RouterState>,
     LxJson(sealed): LxJson<SealedProvisionRequest>,
 ) -> Result<LxJson<ContainerStatus>, HostdApiError> {
+    state.role.desktop(sealed.container_id).await?;
     let request = state.provision_keys.open(&sealed)?;
     api::provision_container(&state, request).await.map(LxJson)
 }
@@ -193,7 +193,7 @@ pub async fn service_only_key(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ServiceOnlyKeyRequest>,
 ) -> Result<LxJson<ServiceOnlyKeyResponse>, HostdApiError> {
-    state.role.take(Role::ContainerHost).await?;
+    state.role.service_only().await?;
     state.service_only.check_key(&request.id)?;
     let id = request.id;
     let response = state.provision_keys.issue_service_only(request)?;
@@ -208,8 +208,8 @@ pub async fn service_only_sealed(
     State(state): State<RouterState>,
     LxJson(sealed): LxJson<SealedServiceOnlyRequest>,
 ) -> Result<LxJson<ServiceOnlyStatus>, HostdApiError> {
+    state.role.service_only().await?;
     let request = state.provision_keys.open_service_only(&sealed)?;
-    state.role.take(Role::ContainerHost).await?;
     let homes = state.service_only.clone();
     let provision = LxTask::spawn("provision service-only", async move {
         homes.provision(&request).await

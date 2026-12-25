@@ -38,7 +38,6 @@ use lexe_cloud_core::{
     provision::{
         DataDiskState, ProvisionKeyRequest, SealError, SealedProvisionRequest,
     },
-    role::Role,
     session::HostSig,
 };
 use lexe_crypto::{
@@ -1089,7 +1088,7 @@ async fn kms_of(
     let kms = state.kms.as_ref();
     let kms = kms.ok_or(HostdApiError::NoKms)?;
     if !reads_only {
-        state.role.take(Role::KmsHost).await?;
+        state.role.take_kms().await?;
     }
     Ok(kms)
 }

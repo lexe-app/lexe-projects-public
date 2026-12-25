@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use crate::measure::Sha256Digest;
 
 /// The vTPM PCR, SHA-256 bank, that an Azure host records its role in.
-/// Nothing else in the image extends it: there is no GRUB or shim, systemd
-/// measures into PCRs 9, 11, 12, 13 and 15, and IMA into 10. Never PCR 16
-/// or 23, which the OS can reset.
+/// Nothing else in the image extends it. There is no GRUB or shim.
+/// systemd can measure into PCRs 9, 11, 12, 13 and 15, and IMA into 10.
+/// Never use PCR 16 or 23, which the OS can reset.
 pub const ROLE_PCR: u8 = 8;
 
 /// What a KMS host's role register is extended with, hashed.
@@ -37,8 +37,7 @@ pub enum Role {
     /// container.
     #[serde(rename = "kms")]
     KmsHost,
-    /// It has issued a provision key or provisioned a container, so its KMS
-    /// takes and gives nothing.
+    /// Reserved for containers, so its KMS takes and gives nothing.
     #[serde(rename = "tenant")]
     ContainerHost,
 }
