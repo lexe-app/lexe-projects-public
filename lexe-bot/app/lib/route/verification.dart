@@ -313,6 +313,14 @@ List<Fact> _proofFacts(ProofView proof) {
       ),
     ],
     _fact(_tcbLine(proof.tcb)),
+    if (proof.desktopWake case final reserved?)
+      _fact(
+        reserved
+            ? "This check proved the VM had reserved the desktop for this "
+                  "account. The proof covered only that boot."
+            : "This desktop check passed without proof of a reservation for "
+                  "this account.",
+      ),
   ];
 }
 

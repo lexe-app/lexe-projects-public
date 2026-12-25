@@ -71,15 +71,24 @@ const roleLine =
     "The host's virtual TPM records that the host is a key host and has run no "
     "cloud home since it started, and the hardware report covers that record.";
 
+const reservedLine =
+    "This check proved the VM had reserved the desktop for this account. "
+    "The proof covered only that boot.";
+const unprovenLine =
+    "This desktop check passed without proof of a reservation for this "
+    "account.";
+
 /// What an Azure host running a logged release proved.
 ProofView proof({
   bool vtpm = true,
   bool keyHostRole = false,
+  bool? desktopWake,
   ReleaseView? release = release,
   TcbView tcb = const UpToDateTcbView(),
 }) => ProofView(
   vtpm: vtpm,
   keyHostRole: keyHostRole,
+  desktopWake: desktopWake,
   version: "0.4.2",
   release: release,
   tcb: tcb,
@@ -253,12 +262,28 @@ void main() {
     );
   });
 
-  testWidgets("shows a later failure above the good check", (tester) async {
+  testWidgets("distinguishes a legacy desktop check from no record", (
+    tester,
+  ) async {
+    final legacy = passed(proof(desktopWake: false));
+    await open(tester, verification(cloudHome: legacy));
+    expect(text(unprovenLine), findsOneWidget);
+    expect(text(reservedLine), findsNothing);
+
+    await open(tester, verification(cloudHome: passed(proof())));
+    expect(text(unprovenLine), findsNothing);
+    expect(text(reservedLine), findsNothing);
+  });
+
+  testWidgets("shows a later failure above the verified desktop check", (
+    tester,
+  ) async {
     final failed = FailedCheckView(
       at: later,
       error: "The relay proved no release from the log",
     );
-    final check = HostCheckView(passed: passed(proof()).passed, failed: failed);
+    final desktop = passed(proof(desktopWake: true));
+    final check = HostCheckView(passed: desktop.passed, failed: failed);
     await open(tester, verification(cloudHome: check));
     const failure =
         "The last check, on Dec 8, 10:30\u202fAM, failed. Reason: The relay "
@@ -266,6 +291,8 @@ void main() {
         "nothing since.";
     final above = tester.getTopLeft(text(failure)).dy;
     expect(above, lessThan(tester.getTopLeft(text(checked)).dy));
+    expect(text(reservedLine), findsOneWidget);
+    expect(text(unprovenLine), findsNothing);
     expect(text(azure[2]), findsOneWidget);
   });
 
