@@ -20,7 +20,8 @@
 //! cached host's key. The host secret is sealed only to a host verified in
 //! the same run: starting the desktop never rests on the cache. A cached
 //! host that no longer has the desktop, or no longer signs as it did, is
-//! dropped, and the run goes on from step 2.
+//! dropped, and the run goes on from step 2. Strict admission or any
+//! active client pin always requires a fresh report before a session.
 
 use std::{
     future::Future,
@@ -30,8 +31,12 @@ use std::{
 
 use anyhow::{Context, bail};
 use lexe_byte_array::ByteArray;
-use lexe_cloud_attest::{Expect, ReleasePolicy};
+use lexe_cloud_attest::{
+    ReleasePolicy,
+    desktop::{self, Policy, Requirement},
+};
 use lexe_cloud_core::{
+    admission::DesktopWake,
     api::{Desktop, DesktopState, WakeFailure},
     attest::Nonce,
     hostd_api::{ContainerState, ErrorCode, HostdErrorKind, ProvisionRequest},
@@ -39,7 +44,9 @@ use lexe_cloud_core::{
     kms::CertKey,
     log::{Floor, LogPolicy},
     measure::Sha256Digest,
-    provision::ProvisionKeyRequest,
+    provision::{
+        ProvisionKeyRequest, ProvisionKeyResponse, SealedProvisionRequest,
+    },
     session::{
         self, AgreeError, ClientKey, SessionKey, SessionRequest,
         SessionResponse, StreamKind, TrustPolicy,
@@ -55,7 +62,7 @@ use ring::rand::SystemRandom;
 
 use crate::{
     cache::{self, Cache, VerifiedHost},
-    cloud::{CloudClient, CloudError},
+    cloud::{CloudClient, CloudError, RelayedAttestation},
     now_secs,
     sealed::SealedStream,
 };
@@ -83,6 +90,7 @@ pub struct DesktopClient {
     root_secret: RootSecret,
     user_key: ed25519::KeyPair,
     trust: Trust,
+    admission: Policy,
     /// [`Trust::id`].
     trust_id: String,
     cache_path: PathBuf,
@@ -127,7 +135,37 @@ pub struct Timings {
 }
 
 /// A host verified in this run, which alone is given the host secret.
-struct Fresh(VerifiedHost);
+struct Fresh {
+    host: VerifiedHost,
+    wake: DesktopWake,
+}
+
+impl Fresh {
+    fn key_request(&self) -> ProvisionKeyRequest {
+        ProvisionKeyRequest::for_wake(self.wake, self.host.nonce)
+    }
+
+    fn seal(
+        &self,
+        root: &RootSecret,
+        key: &ProvisionKeyResponse,
+    ) -> anyhow::Result<SealedProvisionRequest> {
+        let wake = self.wake;
+        let provision = ProvisionRequest::new(
+            wake.container_id,
+            wake.instance_id,
+            wake.data_disk_id,
+            root,
+        );
+        anyhow::ensure!(provision.wake() == wake, "Desktop owner changed");
+        Ok(key.seal(
+            &mut SysRng::new(),
+            &self.key_request(),
+            self.host.cert_key.as_slice(),
+            provision,
+        )?)
+    }
+}
 
 impl Trust {
     /// What the cache names this trust by: a host it verified serves only
@@ -187,11 +225,30 @@ impl DesktopClient {
             cloud,
             root_secret,
             user_key,
+            admission: Policy::Compatible,
             trust_id: trust.id(),
             trust,
             cache_path,
             account,
         })
+    }
+
+    /// Require this account's measured reservation on every open, even
+    /// when an earlier session's certificate is still cached.
+    pub fn require_admission(mut self) -> Self {
+        self.admission = Policy::Required;
+        self
+    }
+
+    fn cached_host<'a>(
+        &self,
+        cache: &'a Cache,
+        now: u64,
+    ) -> Option<&'a VerifiedHost> {
+        if !self.admission.can_resume() {
+            return None;
+        }
+        cache.host(&self.account, &self.trust_id, now)
     }
 
     /// Opens the desktop's `stream`, sealed under a session with its host.
@@ -236,7 +293,7 @@ impl DesktopClient {
 
         // A host verified in a run before, for a session alone.
         let now = now_secs();
-        let cached = cache.host(&self.account, &self.trust_id, now).cloned();
+        let cached = self.cached_host(cache, now).cloned();
         if let Some(host) = cached {
             let started = Instant::now();
             let opened = self.session(&token, &host, stream).await;
@@ -253,14 +310,17 @@ impl DesktopClient {
         timings.wake = Some(started.elapsed());
 
         let started = Instant::now();
-        let host = self.verify(&token, &desktop, cache).await?;
+        let fresh = self.verify(&token, &desktop, cache).await?;
         timings.verify = Some(started.elapsed());
-        cache.set_host(&self.account, Some(host.0.clone()));
+        let host = &fresh.host;
+        if self.admission.can_resume() {
+            cache.set_host(&self.account, Some(host.clone()));
+        }
 
         // An awake desktop's host likely runs it already.
         if awake {
             let started = Instant::now();
-            let opened = self.session(&token, &host.0, stream).await;
+            let opened = self.session(&token, host, stream).await;
             timings.session += started.elapsed();
             match opened {
                 Ok(stream) => return Ok((stream, timings)),
@@ -271,13 +331,13 @@ impl DesktopClient {
         }
 
         let started = Instant::now();
-        let just_started = self.start(&token, &desktop, &host, awake).await?;
+        let just_started = self.start(&token, &fresh, awake).await?;
         if just_started {
             timings.start = Some(started.elapsed());
         }
 
         let started = Instant::now();
-        let open = || self.session(&token, &host.0, stream);
+        let open = || self.session(&token, host, stream);
         let stream =
             open_while_starting(just_started, SERVICE_POLL, open).await?;
         timings.session += started.elapsed();
@@ -349,6 +409,24 @@ impl DesktopClient {
             .attest(token, &desktop.instance_id, nonce)
             .await
             .context("Failed to fetch your desktop's host's evidence")?;
+        // Placement IDs are proposals. Verify them against the quote
+        // with our own account, then carry them through to the key request.
+        let wake = DesktopWake {
+            owner: UserPk::from(*self.user_key.public_key()),
+            container_id: placement.container_id,
+            instance_id: desktop.instance_id,
+            data_disk_id: desktop.data_disk_id,
+        };
+        self.verify_relayed(relayed, nonce, wake, cache)
+    }
+
+    fn verify_relayed(
+        &self,
+        relayed: RelayedAttestation,
+        nonce: Nonce,
+        wake: DesktopWake,
+        cache: &mut Cache,
+    ) -> anyhow::Result<Fresh> {
         let tls_cert =
             Sha256Digest::new(sha256::digest(&relayed.tls_cert).to_array());
         let doc = &relayed.doc;
@@ -356,9 +434,11 @@ impl DesktopClient {
 
         match (&self.trust, relayed.policy) {
             // Fake evidence proves nothing but its binding.
-            (Trust::Fake, _) =>
+            (Trust::Fake, _) => {
+                self.admission.legacy().context(failed)?;
                 lexe_cloud_attest::check_binding(doc, &nonce, &tls_cert)
-                    .context(failed)?,
+                    .context(failed)?;
+            }
             (
                 Trust::Log(pinned),
                 TrustPolicy::Log {
@@ -379,13 +459,12 @@ impl DesktopClient {
                     proof: &proof,
                     revocations: &revocations,
                 };
-                let verified = lexe_cloud_attest::verify(
+                let (verified, _) = desktop::verify(
                     doc,
                     &nonce,
                     &tls_cert,
                     release_policy,
-                    // A desktop runs on a container host, never the KMS host.
-                    Expect::AnyHost,
+                    Requirement::Wake(wake, self.admission),
                     &collateral,
                     SystemTime::now(),
                 )
@@ -402,14 +481,15 @@ impl DesktopClient {
             .context("The host's certificate is malformed")?;
         let cert_key = CertKey::try_from_slice(&cert_key)
             .context("The host's certificate key is not a P-256 point")?;
-        Ok(Fresh(VerifiedHost {
-            instance_id: desktop.instance_id,
-            container_id: placement.container_id,
+        let host = VerifiedHost {
+            instance_id: wake.instance_id,
+            container_id: wake.container_id,
             cert_key,
             nonce,
             trust: self.trust_id.clone(),
             verified_at: now_secs(),
-        }))
+        };
+        Ok(Fresh { host, wake })
     }
 
     /// Agrees a session for the desktop's `stream` with `host`, which its
@@ -456,10 +536,10 @@ impl DesktopClient {
     async fn start(
         &self,
         token: &str,
-        desktop: &Desktop,
-        Fresh(host): &Fresh,
+        fresh: &Fresh,
         awake: bool,
     ) -> anyhow::Result<bool> {
+        let host = &fresh.host;
         if !awake {
             match self.container(token, host).await? {
                 Some(ContainerState::Running) => return Ok(false),
@@ -475,31 +555,12 @@ impl DesktopClient {
 
         // The host secret, sealed to a key the host's attested key signed.
         let failed = "Failed to start your desktop";
-        let request = ProvisionKeyRequest {
-            container_id: host.container_id,
-            instance_id: host.instance_id,
-            data_disk_id: desktop.data_disk_id,
-            nonce: host.nonce,
-        };
         let key = self
             .cloud
-            .provision_key(token, &request)
+            .provision_key(token, &fresh.key_request())
             .await
             .context(failed)?;
-        let provision = ProvisionRequest::new(
-            host.container_id,
-            host.instance_id,
-            desktop.data_disk_id,
-            &self.root_secret,
-        );
-        let sealed = key
-            .seal(
-                &mut SysRng::new(),
-                &request,
-                host.cert_key.as_slice(),
-                provision,
-            )
-            .context(failed)?;
+        let sealed = fresh.seal(&self.root_secret, &key).context(failed)?;
 
         let started = self.cloud.provision(token, &host.instance_id, &sealed);
         match started.await {
@@ -641,7 +702,9 @@ fn max_floor(a: Option<Floor>, b: Option<Floor>) -> Option<Floor> {
 #[cfg(test)]
 mod test {
     use lexe_cloud_core::{
-        ids::ContainerId,
+        attest::{AttestationDoc, Evidence, TdxEvidence},
+        ids::{ContainerId, DataDiskId, InstanceId},
+        provision::{DataDiskState, ProvisionKey},
         session::{HostSig, SessionId},
     };
     use ring::signature::{
@@ -649,6 +712,119 @@ mod test {
     };
 
     use super::*;
+
+    // Two valid developer reports can have the same nonce. Neither
+    // certificate may authorize sealing to the other's key.
+    #[tokio::test]
+    async fn a_fresh_host_alone_authorizes_provisioning() {
+        let cloud = CloudClient::new("http://127.0.0.1").unwrap();
+        let root = RootSecret::from_rng(&mut SysRng::new());
+        let wake = DesktopWake {
+            owner: root.derive_user_pk(),
+            container_id: ContainerId::from_array([2; 16]),
+            instance_id: InstanceId::from_array([3; 16]),
+            data_disk_id: DataDiskId::from_array([4; 16]),
+        };
+        let client =
+            DesktopClient::new(cloud, root, Trust::Fake, PathBuf::new())
+                .unwrap();
+        let nonce = Nonce::new([5; 32]);
+        let rng = SystemRandom::new();
+        let report = |nonce| {
+            let key =
+                rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                    .unwrap();
+            let cert = rcgen::CertificateParams::default()
+                .self_signed(&key)
+                .unwrap();
+            let tls_cert = cert.der().to_vec();
+            let doc = AttestationDoc {
+                version: AttestationDoc::VERSION,
+                release: "0.1.0".parse().unwrap(),
+                tls_cert: Sha256Digest::new(
+                    sha256::digest(&tls_cert).to_array(),
+                ),
+                nonce,
+                evidence: Evidence::Tdx(TdxEvidence { td_quote: vec![] }),
+            };
+            let signer = EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                &key.serialize_der(),
+                &rng,
+            )
+            .unwrap();
+            let report = RelayedAttestation {
+                doc,
+                tls_cert,
+                collateral: None,
+                policy: TrustPolicy::Fake,
+            };
+            (signer, report)
+        };
+        let mut cache = Cache::default();
+        let (key, first) = report(nonce);
+        let (_, second) = report(nonce);
+        let a = client
+            .verify_relayed(first, nonce, wake, &mut cache)
+            .unwrap();
+        let b = client
+            .verify_relayed(second, nonce, wake, &mut cache)
+            .unwrap();
+        let issue = |request| {
+            let provision = ProvisionKey::new(
+                &mut SysRng::new(),
+                request,
+                DataDiskState::Existing,
+            );
+            let sig = key.sign(&rng, &provision.transcript()).unwrap();
+            let response = provision
+                .response(HostSig::try_from_slice(sig.as_ref()).unwrap());
+            (provision, response)
+        };
+        let (provision, response) = issue(a.key_request());
+        let sealed = a.seal(&client.root_secret, &response).unwrap();
+        let opened = provision.open(&sealed).unwrap();
+        assert_eq!(opened.wake(), wake);
+        assert!(opened.expect_existing);
+        assert!(b.seal(&client.root_secret, &response).is_err());
+        let wrong_disk = DesktopWake {
+            data_disk_id: DataDiskId::from_array([9; 16]),
+            ..wake
+        };
+        let (_, wrong) =
+            issue(ProvisionKeyRequest::for_wake(wrong_disk, nonce));
+        assert!(a.seal(&client.root_secret, &wrong).is_err());
+        let other_root = RootSecret::from_rng(&mut SysRng::new());
+        assert!(a.seal(&other_root, &response).is_err());
+        let other = Nonce::new([6; 32]);
+        let (_, stale) = issue(ProvisionKeyRequest::for_wake(wake, other));
+        assert!(a.seal(&client.root_secret, &stale).is_err());
+        assert!(
+            client
+                .verify_relayed(report(other).1, nonce, wake, &mut cache)
+                .is_err()
+        );
+
+        let mut swapped = report(nonce).1;
+        swapped.tls_cert = report(nonce).1.tls_cert;
+        assert!(
+            client
+                .verify_relayed(swapped, nonce, wake, &mut cache)
+                .is_err()
+        );
+
+        let at = a.host.verified_at;
+        cache.set_host(&client.account, Some(a.host));
+        assert!(client.cached_host(&cache, at).is_some());
+        let strict = client.require_admission();
+        assert!(strict.cached_host(&cache, at).is_none());
+        let result =
+            strict.verify_relayed(report(nonce).1, nonce, wake, &mut cache);
+        assert!(matches!(
+            result.err().unwrap().downcast_ref(),
+            Some(desktop::Error::NotEnforcing)
+        ));
+    }
 
     /// Opens with a fake that the host refuses with `code` the first
     /// `refusals` times: what it opened, and how many tries it took.
