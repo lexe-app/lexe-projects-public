@@ -169,21 +169,39 @@ describe("Verification", () => {
     );
   });
 
-  it("shows a later failure above the good check", () => {
+  it("distinguishes a legacy desktop check from no desktop record", () => {
+    const legacy = passed(proof({ desktop_wake: false }));
+    const page = show(verificationView({ cloud_home: legacy }));
+    expect(page.facts()).toEqual([
+      [
+        ...AZURE,
+        "This desktop check passed without proof of a reservation for this " +
+          "account.",
+      ],
+    ]);
+    page.set({ verification: verificationView({ cloud_home: passed() }) });
+    expect(page.facts()).toEqual([AZURE]);
+  });
+
+  it("shows a later failure above the verified desktop check", () => {
     const failed = {
       at: later,
       error: "The relay proved no release from the log",
     };
-    const page = show(
-      verificationView({ cloud_home: { ...passed(), failed } }),
-    );
-    const lines = page.lines();
+    const check = { ...passed(proof({ desktop_wake: true })), failed };
+    const page = show(verificationView({ cloud_home: check }));
     const failure =
       "The last check, on Dec 8, 10:30 AM, failed. Reason: The relay proved " +
       "no release from the log. This device has given that host nothing " +
       "since.";
-    expect(lines.indexOf(failure)).toBe(lines.indexOf(CHECKED) - 1);
-    expect(page.facts()).toEqual([AZURE]);
+    expect(page.lines().slice(0, 2)).toEqual([failure, CHECKED]);
+    expect(page.facts()).toEqual([
+      [
+        ...AZURE,
+        "This check proved the VM had reserved the desktop for this account. " +
+          "The proof covered only that boot.",
+      ],
+    ]);
   });
 
   it("shows a failure alone if no check passed", () => {

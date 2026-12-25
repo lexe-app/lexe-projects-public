@@ -213,6 +213,15 @@ const KEY_HOST_ROLE = fact(
     "that record.",
 );
 
+const DESKTOP_RESERVED = fact(
+  "This check proved the VM had reserved the desktop for this account. " +
+    "The proof covered only that boot.",
+);
+
+const DESKTOP_UNPROVEN = fact(
+  "This desktop check passed without proof of a reservation for this account.",
+);
+
 /** A development build's check, whose hosts' evidence is fake. */
 const DEV_HOST = fact(
   "This development build's hosts send fake reports, so the build " +
@@ -332,6 +341,8 @@ function proofFacts(proof: ProofView): Fact[] {
     ...(proof.key_host_role ? [KEY_HOST_ROLE] : []),
     ...runs,
     fact(tcbLine(proof.tcb)),
+    ...(proof.desktop_wake === true ? [DESKTOP_RESERVED] : []),
+    ...(proof.desktop_wake === false ? [DESKTOP_UNPROVEN] : []),
   ];
 }
 
