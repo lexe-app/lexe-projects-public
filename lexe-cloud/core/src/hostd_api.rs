@@ -3,6 +3,8 @@
 //! - `GET /attest?nonce=<64 hex chars>`: an
 //!   [`AttestationDoc`](crate::attest::AttestationDoc).
 //! - `GET /health`: the release the host runs.
+//! - `POST /admission`, with the control plane's bearer token:
+//!   [`Admission`](crate::admission::Admission) → [`Empty`].
 //! - `POST /provision`: [`ProvisionRequest`] → [`ContainerStatus`].
 //! - `POST /provision/key`: [`ProvisionKeyRequest`] → [`ProvisionKeyResponse`],
 //!   a single-use key to seal a [`ProvisionRequest`] to, for clients that reach

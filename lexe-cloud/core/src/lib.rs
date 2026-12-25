@@ -21,6 +21,7 @@
 //! - [`provision`]: how a web client gives a host its host secret through the
 //!   control plane's relay, sealed to a key the host signed.
 
+pub mod admission;
 pub mod api;
 pub mod attest;
 pub mod hostd_api;

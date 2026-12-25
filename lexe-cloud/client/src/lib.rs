@@ -27,6 +27,7 @@ use anyhow::{Context, anyhow, bail};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_attest::{Expect, Verified, fetch};
 use lexe_cloud_core::{
+    admission::Admission,
     attest::{AttestationDoc, Nonce},
     hostd_api::{
         ContainerStatus, ControlToken, DataDiskLun, Empty, ErrorResponse,
@@ -75,6 +76,7 @@ pub struct HostClient {
     /// hostd's base URL, without a trailing slash.
     url: String,
     verified: Verified,
+    tls_cert: Sha256Digest,
     /// The nonce the host's document answered.
     nonce: Nonce,
     /// The attested certificate's key, which signs what hostd answers the
@@ -184,6 +186,7 @@ impl HostClient {
             client,
             url,
             verified,
+            tls_cert,
             nonce,
             host_pk,
             vm: doc.evidence.vm(),
@@ -278,6 +281,26 @@ impl HostClient {
         let url = format!("{}/load", self.url);
         let token = control_token.expose_secret();
         send(self.client.get(url).bearer_auth(token)).await
+    }
+
+    /// Sets the boot's container mode or reserves its desktop wake.
+    /// Require the very connection whose report the caller accepted, even
+    /// if a concurrent attestation replaced the client cached for this URL.
+    pub async fn admit(
+        &self,
+        accepted: &AttestationDoc,
+        control_token: &ControlToken,
+        admission: Admission,
+    ) -> anyhow::Result<()> {
+        check_admission_connection(accepted, self.tls_cert, self.nonce)?;
+        let url = format!("{}/admission", self.url);
+        let request = self
+            .client
+            .post(url)
+            .bearer_auth(control_token.expose_secret());
+        send::<Empty>(request.json(&admission))
+            .await
+            .map(|Empty {}| ())
     }
 
     /// Makes the host a KMS host, with the host's control-plane bearer
@@ -384,6 +407,18 @@ impl HostClient {
         }
         read::<Empty>(response).await.map(|Empty {}| true)
     }
+}
+
+fn check_admission_connection(
+    accepted: &AttestationDoc,
+    tls_cert: Sha256Digest,
+    nonce: Nonce,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        tls_cert == accepted.tls_cert && nonce == accepted.nonce,
+        "Admission connection changed since verification"
+    );
+    Ok(())
 }
 
 /// What a host answered [`HostClient::take_kms`].
@@ -505,7 +540,28 @@ fn create_private(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod test {
+    use lexe_cloud_core::attest::{Evidence, TdxEvidence};
+
     use super::*;
+
+    #[test]
+    fn admission_requires_the_same_certificate_and_challenge() {
+        let cert = Sha256Digest::new([1; 32]);
+        let nonce = Nonce::new([2; 32]);
+        let doc = AttestationDoc {
+            version: AttestationDoc::VERSION,
+            release: "0.1.0".parse().unwrap(),
+            nonce,
+            tls_cert: cert,
+            evidence: Evidence::Tdx(TdxEvidence {
+                td_quote: Vec::new(),
+            }),
+        };
+        let check = |cert, nonce| check_admission_connection(&doc, cert, nonce);
+        assert!(check(cert, Nonce::new([3; 32])).is_err());
+        assert!(check(Sha256Digest::new([3; 32]), nonce).is_err());
+        check(cert, nonce).unwrap();
+    }
 
     /// Only hostd's `AtCapacity` makes a host busy, whatever its message.
     #[test]

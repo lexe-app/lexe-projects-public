@@ -70,10 +70,14 @@ impl Role {
     /// What the role register reads once extended from zeros with
     /// [`Self::digest`]: the SHA-256 of 32 zero bytes, then the digest.
     pub fn register_value(self) -> Sha256Digest {
-        let digest = self.digest();
-        let inputs = [[0u8; 32].as_slice(), digest.as_slice()];
-        Sha256Digest::new(sha256::digest_many(&inputs).to_array())
+        extended(self.digest())
     }
+}
+
+/// A SHA-256 PCR extended once from zero.
+pub(crate) fn extended(digest: Sha256Digest) -> Sha256Digest {
+    let inputs = [[0u8; 32].as_slice(), digest.as_slice()];
+    Sha256Digest::new(sha256::digest_many(&inputs).to_array())
 }
 
 impl RecordedRole {

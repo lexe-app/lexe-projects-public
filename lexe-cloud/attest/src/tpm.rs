@@ -260,6 +260,7 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod test {
     use lexe_cloud_core::{
+        admission::{MODE_PCR, WAKE_PCR},
         attest::{Evidence, qualifying_data},
         role::Role,
     };
@@ -403,9 +404,19 @@ mod test {
         ] {
             let mut pcrs = os_pcrs();
             pcrs.insert(ROLE_PCR, value);
-            let quote = quote(attest_bytes(&QD, &pcrs), pcrs);
-            let (_, role) = verify(&quote).unwrap();
-            assert_eq!(role, Some(recorded));
+            // Both the old selection and the extended v1 selection
+            // yield the same role, including to a KMS verifier.
+            for admission in [false, true] {
+                if admission {
+                    pcrs.insert(MODE_PCR, Sha256Digest::new([0; 32]));
+                    pcrs.insert(WAKE_PCR, Sha256Digest::new([0; 32]));
+                }
+                let mut quote = quote(attest_bytes(&QD, &pcrs), pcrs.clone());
+                let (_, role) = verify(&quote).unwrap();
+                assert_eq!(role, Some(recorded));
+                quote.pcrs.insert(MODE_PCR, Sha256Digest::new([1; 32]));
+                assert!(verify(&quote).is_err());
+            }
         }
     }
 

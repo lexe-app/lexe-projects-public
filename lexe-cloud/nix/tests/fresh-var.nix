@@ -97,6 +97,7 @@ in
       pkgs.cryptsetup
       pkgs.e2fsprogs
       pkgs.lvm2
+      pkgs.tpm2-tools
     ];
     environment.etc."lexe-cloud-test/HandlerManifest.json".text = manifest;
 
@@ -121,6 +122,7 @@ in
     in
     # python
     ''
+      import hashlib
       import json
       import os
       import subprocess
@@ -178,6 +180,21 @@ in
               want = predicted[f"pcr{n}"]
               live = machine.succeed(f"tr A-F a-f < /sys/class/tpm/tpm0/pcr-sha256/{n}")
               assert live.strip() == want, f"PCR {n} is {live.strip()}, predicted {want}"
+          # The UKI leaves the role, reservation and mode registers free.
+          # An ordinary user cannot extend them. Even root cannot reset
+          # one between boots. The next invocation checks a real reboot.
+          tpm = "-T device:/dev/tpmrm0"
+          event = hashlib.sha256(b"test").digest()
+          extended = hashlib.sha256(bytes(32) + event).hexdigest()
+          for n in (8, 13, 14):
+              read = f"tr A-F a-f < /sys/class/tpm/tpm0/pcr-sha256/{n}"
+              assert machine.succeed(read).strip() == "0" * 64
+              extend = f"tpm2_pcrextend {tpm} {n}:sha256={event.hex()}"
+              machine.fail(f"runuser -u nobody -- {extend}")
+              machine.succeed(extend)
+              assert machine.succeed(read).strip() == extended
+              machine.fail(f"tpm2_pcrreset {tpm} {n}")
+              assert machine.succeed(read).strip() == extended
           size = machine.succeed("stat -c %s /boot/loader/boot-secret-mixin").strip()
           assert size == "4", f"the ESP's boot-secret mixin is {size} bytes"
 
