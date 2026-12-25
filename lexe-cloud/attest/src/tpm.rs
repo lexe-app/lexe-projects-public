@@ -258,7 +258,7 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use lexe_cloud_core::{
         admission::{MODE_PCR, WAKE_PCR},
         attest::{Evidence, qualifying_data},
@@ -351,6 +351,13 @@ mod test {
             signature,
             pcrs,
         }
+    }
+
+    pub(crate) fn signed_quote(
+        binding: &[u8; 32],
+        pcrs: BTreeMap<u8, Sha256Digest>,
+    ) -> TpmQuote {
+        quote(attest_bytes(binding, &pcrs), pcrs)
     }
 
     fn verify(

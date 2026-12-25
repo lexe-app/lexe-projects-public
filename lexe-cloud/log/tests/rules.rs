@@ -8,12 +8,16 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{
-    Expect, ReleasePolicy, VerifyError,
+    Expect, ReleasePolicy, VerifyError, desktop,
     log::{LogError, verify_release},
 };
 use lexe_cloud_core::{
+    admission::DesktopWake,
     attest::{AttestationDoc, Nonce},
+    ids::{ContainerId, DataDiskId, InstanceId},
+    keys::UserPk,
     log::{
         Floor, LogEntry, LogEvent, LogPolicy, Note, ReleaseProof, SignedNote,
         WitnessKey,
@@ -211,6 +215,33 @@ async fn release_from_the_log_alone_is_accepted() {
         proof: &proof,
         revocations: &[],
     };
+    let wake = DesktopWake {
+        owner: UserPk::new([1; 32]),
+        container_id: ContainerId::from_array([2; 16]),
+        instance_id: InstanceId::from_array([3; 16]),
+        data_disk_id: DataDiskId::from_array([4; 16]),
+    };
+    let desktop = |policy, admission| {
+        desktop::verify(
+            &doc,
+            &nonce,
+            &tls_cert,
+            policy,
+            desktop::Requirement::Wake(wake, admission),
+            &collateral,
+            now,
+        )
+        .map(|(_, assurance)| assurance)
+    };
+    let compatible = desktop::Policy::Compatible;
+    assert_eq!(
+        desktop(logged, compatible).unwrap(),
+        desktop::Assurance::Legacy
+    );
+    assert!(matches!(
+        desktop(logged, desktop::Policy::Required),
+        Err(desktop::Error::NotEnforcing)
+    ));
     let verified = verify(logged).unwrap();
     assert_eq!(verified.release, Some(image.clone()));
     assert_eq!(verified.floor, Some(floor));
@@ -230,6 +261,21 @@ async fn release_from_the_log_alone_is_accepted() {
     let mut pinned = VmPolicy::dangerous_trust_any();
     pinned.trusted_releases = Some([(version, image)].into());
     assert!(verify((&pinned).into()).is_ok());
+
+    setup.revoke(verified.release.unwrap().image_id);
+    setup.cosign(2).await;
+    let revocations = setup.revocations();
+    let revoked = ReleasePolicy::Logged {
+        policy: &policy,
+        proof: &proof,
+        revocations: &revocations,
+    };
+    assert!(matches!(
+        desktop(revoked, compatible),
+        Err(desktop::Error::Verification(VerifyError::Log(
+            LogError::Revoked(_)
+        ))),
+    ));
 }
 
 /// The same release, signed by the release key but never logged, is not in

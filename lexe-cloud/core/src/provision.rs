@@ -35,6 +35,7 @@ use secrecy::{ExposeSecret, SecretVec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
+    admission::DesktopWake,
     attest::Nonce,
     hostd_api::{ProvisionRequest, ServiceOnlyRequest},
     ids::{ContainerId, DataDiskId, InstanceId, ServiceOnlyId},
@@ -395,6 +396,17 @@ impl ServiceOnlyKey {
 }
 
 impl ProvisionKeyRequest {
+    /// Ask the attested host for this wake's key. The owner is checked
+    /// separately against the reservation and the sealed request.
+    pub fn for_wake(wake: DesktopWake, nonce: Nonce) -> Self {
+        Self {
+            container_id: wake.container_id,
+            instance_id: wake.instance_id,
+            data_disk_id: wake.data_disk_id,
+            nonce,
+        }
+    }
+
     /// Whether `provision` is for this request's container, instance and data
     /// disk.
     fn has_ids_of(&self, provision: &ProvisionRequest) -> bool {

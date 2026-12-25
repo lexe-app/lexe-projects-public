@@ -67,6 +67,7 @@ use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
+    admission::DesktopWake,
     ids::{ContainerId, DataDiskId, InstanceId, ServiceOnlyId},
     keys::{HostSecret, RootSecret, ServiceSecret, UserPk},
 };
@@ -432,6 +433,16 @@ impl ErrorResponse {
 }
 
 impl ProvisionRequest {
+    /// The reservation this request needs, including its explicit owner.
+    pub fn wake(&self) -> DesktopWake {
+        DesktopWake {
+            owner: self.owner,
+            container_id: self.container_id,
+            instance_id: self.instance_id,
+            data_disk_id: self.data_disk_id,
+        }
+    }
+
     /// A request for these ids from the user's root secret: its host secret,
     /// with its user key as the owner. It expects no existing data disk.
     pub fn new(

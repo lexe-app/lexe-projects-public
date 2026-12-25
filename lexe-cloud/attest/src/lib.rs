@@ -38,6 +38,7 @@ use lexe_cloud_core::{
 use crate::{hcl::HclReport, log::LogError, tdx::VerifiedQuote};
 
 pub mod ak;
+pub mod desktop;
 #[cfg(feature = "fetch")]
 pub mod fetch;
 pub mod hcl;
