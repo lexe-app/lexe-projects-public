@@ -54,6 +54,23 @@ describe("session", () => {
     );
   });
 
+  it("derives core's separate keys for the screen and sound", async () => {
+    for (const [stream, expected] of [
+      [
+        "screen",
+        "a83c7b65be2c5834b3621b328944420359856d64caf58d215ed99331686e05cd",
+      ],
+      [
+        "sound",
+        "4683c65d0e9bc7045c3d4f5d31a57cd7a32da676c2874934e35f325cbed06151",
+      ],
+    ] as const) {
+      const signed = transcript({ ...request(), stream }, fill(65, 5));
+      const key = await deriveKey(fill(32, 7), signed, true);
+      expect(await rawKey(key)).toBe(expected);
+    }
+  });
+
   it("frames messages as hostd does", async () => {
     expect(bytesToHex(frameNonce(Direction.HostToClient, 0x0102))).toBe(
       "010000000000000000000102",

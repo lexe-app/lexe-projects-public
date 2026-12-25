@@ -16,7 +16,7 @@
  */
 
 import { type Desktop, putUnattended, type Timestamp } from "../api";
-import { type Attested, loadWasm, verifyRelayed } from "../desktop/desktop";
+import { type Attested, loadWasm, verifyKeyHost } from "../desktop/desktop";
 import { deriveUserKey } from "../keys";
 import {
   type DepositKeyRequest,
@@ -243,9 +243,8 @@ export function keptView(
 
 /** Verifies the KMS host as one, and moves what this browser keeps to it. */
 async function reach(token: string, rootSecret: Uint8Array) {
-  const attested = await verifyRelayed(
-    (nonce) => getKeyHostAttestation(token, nonce),
-    "kms_host",
+  const attested = await verifyKeyHost((nonce) =>
+    getKeyHostAttestation(token, nonce),
   );
   const { cert_key, vm } = attested.host;
   const here = { cert_key, vm, expires_at: 0 };

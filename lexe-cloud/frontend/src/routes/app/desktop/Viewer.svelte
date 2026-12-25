@@ -42,7 +42,7 @@ let {
   openSound: () => Promise<SealedChannel>;
   sleepsAt: Timestamp | undefined;
   idleTimeoutSecs: number | undefined;
-  onclose: (closed: Closed) => void;
+  onclose: (channel: SealedChannel, closed: Closed) => void;
 } = $props();
 
 /** How long the page says why a paste went nowhere. */
@@ -80,7 +80,9 @@ let warning = $state<number | null>(null);
 const title = document.title;
 
 onMount(() => {
-  rfb = new RFB(screen, channel, { shared: true });
+  // A disconnect may arrive after the page has replaced this channel.
+  const mounted = channel;
+  rfb = new RFB(screen, mounted, { shared: true });
   rfb.scaleViewport = true;
   rfb.resizeSession = true;
   rfb.qualityLevel = QUALITY_LEVEL;
@@ -89,7 +91,7 @@ onMount(() => {
   });
   rfb.addEventListener("disconnect", () => {
     if (left) return;
-    onclose(closing ? "user" : dropped());
+    onclose(mounted, closing ? "user" : dropped(mounted));
   });
 
   // The clipboard takes what the desktop copies, and sees keys before noVNC,
@@ -164,7 +166,7 @@ function tick() {
 }
 
 /** Why the desktop closed, as the user didn't close it. */
-function dropped(): Closed {
+function dropped(channel: SealedChannel): Closed {
   if (channel.tampered) return "tampered";
   // Once the count has run out, the fleet puts it to sleep, which closes it.
   return idle.warning(Date.now(), idleTimeoutSecs) === 0 ? "idle" : "dropped";
@@ -213,7 +215,7 @@ function leave() {
 
 /** Opens the desktop again, as after a drop, once Back brings the page back. */
 function back(event: PageTransitionEvent) {
-  if (event.persisted) onclose("dropped");
+  if (event.persisted) onclose(channel, "dropped");
 }
 </script>
 

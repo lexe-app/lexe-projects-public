@@ -100,6 +100,7 @@ describe("a host's checklist", () => {
       // The log says so; only a rebuild checks it.
       source: "unchecked",
       key: "pass",
+      mode: "unchecked",
     });
     expect(verdict(trusted)).toBe("trusted");
     expect(cardError(trusted)).toBeNull();
@@ -112,6 +113,19 @@ describe("a host's checklist", () => {
       { label: "TCB status", value: "UpToDate" },
     ]);
     expect(hardware.detail).toContain("up to date");
+  });
+
+  it("passes only verified desktop mode and never a reservation", () => {
+    const host = { ...VERIFIED, admission: "mode" as const };
+    const result = checked({ ok: true, host, policy: POLICY });
+    expect(find(rows("desktops", result), "mode").mark).toBe("pass");
+    expect(marks(rows("keys", result))).not.toHaveProperty("mode");
+    const fake = checked({ ok: true, host, policy: { kind: "fake" } });
+    expect(find(rows("desktops", fake), "mode").mark).toBe("unchecked");
+    const error = "The quote does not prove desktop mode";
+    const failure = checked({ ok: false, error });
+    expect(find(rows("desktops", failure), "mode").mark).toBe("fail");
+    expect(verdict(failure)).toBe("untrusted");
   });
 
   it("shows each PCR the host measured beside the release's", () => {

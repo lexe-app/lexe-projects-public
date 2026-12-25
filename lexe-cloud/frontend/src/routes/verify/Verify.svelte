@@ -36,8 +36,8 @@ import HostCard from "./HostCard.svelte";
 const HOSTS: { kind: HostKind; title: string; about: string }[] = [
   {
     kind: "desktops",
-    title: "A host that runs desktops",
-    about: "The one a new desktop would wake on now.",
+    title: "A desktop host",
+    about: "A running host selected by the relay. It may already be in use.",
   },
   {
     kind: "keys",
@@ -94,7 +94,7 @@ const checkout = SOURCE_URL
 /** What the status line says, for everyone and for screen readers. */
 const STATUS: Record<Overall, string> = {
   checking: "Checking the hosts…",
-  trusted: "Both hosts passed every check this page makes.",
+  trusted: "Both hosts passed the required checks. See which checks ran below.",
   untrusted: "A host failed a check, so this page does not trust it.",
   fake: "This server's hosts give fake evidence, so nothing was checked.",
   unchecked: "No host could be checked.",
@@ -169,6 +169,11 @@ const policy = $derived(policyFile(site.deployEnv));
         Its source will show that. It is not published yet, so until then that
         part rests on our word.
       {/if}
+    </p>
+    <p>
+      Desktop mode applies to one boot. A public check cannot verify a
+      reservation for your account. Your browser can still open a desktop
+      on a legacy release without proof of a reservation.
     </p>
     <p>
       This is one host of each kind, checked once. Your own desktop's host is
@@ -249,6 +254,9 @@ const policy = $derived(policyFile(site.deployEnv));
     collateral itself; add
     <span class="mono nowrap">--collateral desktops-collateral.json</span>, or
     the key service host's, to use the one this page checked.
+    To require proof of desktop mode for this boot, add
+    <span class="mono">--desktop-mode</span> to the desktop command.
+    Legacy releases fail that extra check.
   </p>
 
   <h3>3. Rebuild it yourself</h3>

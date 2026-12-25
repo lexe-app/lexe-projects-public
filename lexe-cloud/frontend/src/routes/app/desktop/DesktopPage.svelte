@@ -4,24 +4,24 @@ import * as api from "../../../lib/api";
 import { checkBuild, reloadIfOutdated } from "../../../lib/build.svelte";
 import Credits from "../../../lib/credits/Credits.svelte";
 import { forgetStripeReturn } from "../../../lib/credits/stripe";
-import {
-  getTenant,
-  type ProvisionKeyRequest,
-  postProvision,
-  postProvisionKey,
-} from "../../../lib/desktop/api";
 import type { SealedChannel } from "../../../lib/desktop/channel";
 import { AWAKE_POLL_MS } from "../../../lib/desktop/deadline";
 import {
   type Attested,
-  openChannel,
-  sealRootSecret,
+  connectDesktop,
+  desktopWake,
   VerifierLoadError,
   verifyHost,
+  type Wake,
 } from "../../../lib/desktop/desktop";
 import { idleTimeout } from "../../../lib/desktop/idle";
-import { openDesktop, type Step } from "../../../lib/desktop/open";
-import { reconnect } from "../../../lib/desktop/reconnect";
+import type { Step } from "../../../lib/desktop/open";
+import {
+  idleSleep,
+  reconnect,
+  retryWake,
+  sameWake,
+} from "../../../lib/desktop/reconnect";
 import SleepNotice from "../../../lib/desktop/SleepNotice.svelte";
 import { wakeFailureText, wakingText } from "../../../lib/desktop/wake";
 import { short } from "../../../lib/format";
@@ -76,25 +76,22 @@ const DROPPED = "The connection to your desktop closed.";
 /** How often a waking or sleeping desktop is looked at again. */
 const POLL_MS = 1000;
 
-/**
- * How long a verification of the host serves Open. A host whose hostd
- * restarted has a new certificate, so an older one is checked again.
- */
-const VERIFIED_FOR_MS = 60_000;
-
 let desktop = $state<api.Desktop | null>();
-/**
- * The verified host, the tenant it was verified for (new each wake), and
- * when, in milliseconds since the epoch: 0 once an attempt failed.
- */
-let verified = $state<{
-  tenantId: string;
-  attested: Attested;
-  at: number;
-} | null>(null);
-let channel = $state<SealedChannel | null>(null);
-/** Opens a channel for the open desktop's sound, under a session of its own. */
-let openSound = $state<(() => Promise<SealedChannel>) | null>(null);
+const target = $derived(
+  session.account && session.key && desktop?.placement && reachable(desktop)
+    ? desktopWake(desktop, session.key)
+    : null,
+);
+// Stable across polls until the placement or account changes.
+let activeWake = $state.raw<Wake | null>(null);
+// For display only. Even an immediate reconnect gets its own challenge.
+let verified = $state.raw<Attested | null>(null);
+interface Connection {
+  wake: Wake;
+  channel: SealedChannel;
+  openSound: () => Promise<SealedChannel>;
+}
+let connection = $state.raw<Connection | null>(null);
 /** What the page is doing, if anything. */
 let step = $state<Step | "verifying" | null>(null);
 /** What the page says it's doing: while the disk attaches, that. */
@@ -103,11 +100,14 @@ const shownStep = $derived(
 );
 let error = $state("");
 /** Whether the page is opening the desktop again after it dropped. */
-let reconnecting = $state(false);
+let reconnecting = $state.raw<Connection | null>(null);
 /** Whether a wake was refused for want of credit, until one is accepted. */
 let needsCredit = $state(false);
-/** Whether the open desktop was left idle until it slept, until woken. */
-let sleptIdle = $state(false);
+/** Remember an idle disconnect while the next poll determines why it closed. */
+let idleWake = $state.raw<Wake | null>(null);
+const sleptIdle = $derived(
+  idleWake && session.account && idleSleep(idleWake, session.key?.userPk, desktop),
+);
 /**
  * Whether the page wakes the desktop if it finds it asleep: until it has
  * woken it or seen it awake. One that falls asleep under it stays asleep.
@@ -119,8 +119,6 @@ let autoWake = true;
  * falls asleep and wakes again under the page waits for Open.
  */
 let autoOpen = true;
-/** The tenant this page last verified the host for, failed or not. */
-let checkedFor: string | null = null;
 /** Whether the page is gone, which ends reconnecting. */
 let destroyed = false;
 
@@ -154,27 +152,40 @@ $effect(() => {
   return () => clearInterval(timer);
 });
 
-// An open desktop found going to sleep, or asleep, is closed, in case its
-// host doesn't close it, as dev's doesn't for the fleet's sleep.
+function current(wake: Wake): boolean {
+  return !destroyed && activeWake === wake && sameWake(target, wake);
+}
+
+// Sleep cancels a reconnect, but its explanation survives until the next wake.
 $effect(() => {
-  const state = desktop?.state;
-  if (channel && (state === "sleeping" || state === "asleep")) channel.close();
+  if (!idleWake || sleptIdle) return;
+  if (reconnecting?.wake !== idleWake || !current(idleWake)) idleWake = null;
 });
 
-// A desktop's host is verified once per wake, before Open, as soon as the
-// relay reaches it. The first time, the page opens the desktop, which
-// verifies its host first.
 $effect(() => {
-  const tenantId = desktop?.placement?.tenant_id;
-  if (!reachable(desktop) || !tenantId || checkedFor === tenantId) return;
-  checkedFor = tenantId;
+  const wake = target;
+  if (activeWake === wake || (activeWake && sameWake(wake, activeWake))) return;
+
+  // Invalidate before closing. Even a synchronous disconnect callback
+  // must not reconnect an old channel to a new desktop.
+  activeWake = wake;
+  verified = null;
+  step = null;
+  reconnecting = null;
+  const previous = connection;
+  connection = null;
+  previous?.channel.close();
+
+  if (!wake) return;
   if (autoOpen) {
     autoOpen = false;
-    open(desktop);
+    open(wake);
     return;
   }
-  run(async () => {
-    await verify(desktop!);
+  run(wake, async () => {
+    step = "verifying";
+    const attested = await verifyHost(await bearer(), wake);
+    if (current(wake)) verified = attested;
   });
 });
 
@@ -206,7 +217,7 @@ async function loadDesktop() {
 async function wake() {
   autoWake = false;
   error = "";
-  sleptIdle = false;
+  idleWake = null;
   try {
     desktop = await api.wakeDesktop(await bearer());
     needsCredit = false;
@@ -224,106 +235,58 @@ async function wake() {
 }
 
 /** Runs `task`, showing its error if it fails. */
-async function run(task: () => Promise<void>) {
+async function run(wake: Wake, task: () => Promise<void>) {
   error = "";
   try {
     await task();
   } catch (e) {
+    if (!current(wake)) return;
+    // After a deploy the verifier may be available only in the new build.
+    if (e instanceof VerifierLoadError) await reloadIfOutdated();
     error = api.errorMessage(e, session.account);
-    // The next Open checks the host again.
-    if (verified) verified = { ...verified, at: 0 };
     // It fell asleep since this page loaded it.
     if (e instanceof api.ApiError && e.code === api.ErrorCode.NotAwake) {
       loadDesktop();
     }
   } finally {
-    step = null;
+    if (current(wake)) step = null;
   }
 }
 
-/** Verifies the host of the reachable `desktop`, for its tenant there. */
-async function verify(desktop: api.Desktop): Promise<Attested> {
-  const tenantId = desktop.placement!.tenant_id;
-  step = "verifying";
-  verified = null;
-  let attested: Attested;
-  try {
-    attested = await verifyHost(await bearer(), desktop.instance_id);
-  } catch (e) {
-    // A deploy since this tab loaded may have taken its verifier, which a
-    // reload brings back; the page then opens the desktop by itself.
-    if (e instanceof VerifierLoadError) await reloadIfOutdated();
-    if (e instanceof api.ApiError || e instanceof VerifierLoadError) throw e;
-    throw new Error(
-      `Your browser couldn't verify your desktop's host, so it won't open your desktop. ${api.errorMessage(e)}`,
-    );
-  }
-  verified = { tenantId, attested, at: Date.now() };
-  return attested;
-}
-
-function open(desktop: api.Desktop) {
-  const instanceId = desktop.instance_id;
-  const tenantId = desktop.placement!.tenant_id;
-  // An earlier build may verify hosts by an earlier rule.
+function open(wake: Wake) {
   void checkBuild();
-  return run(async () => {
-    const userKey = session.key;
+  return run(wake, async () => {
     const rootSecret = loadRootSecret();
-    if (!userKey || !rootSecret) throw new Error("Not signed in");
-    const fresh =
-      verified?.tenantId === tenantId &&
-      Date.now() - verified.at < VERIFIED_FOR_MS;
-    const cached = fresh ? verified!.attested : null;
-
-    const keyRequest = (attested: Attested): ProvisionKeyRequest => ({
-      tenant_id: tenantId,
-      instance_id: instanceId,
-      data_disk_id: desktop.data_disk_id,
-      nonce: attested.nonce,
-    });
-    const opened = await openDesktop({
-      awake: desktop.state === "awake",
-      verify: async () => cached ?? verify(desktop),
-      session: async (attested) =>
-        openChannel(await bearer(), userKey, instanceId, tenantId, attested),
-      tenant: async () => getTenant(await bearer(), instanceId),
-      provisionKey: async (attested) =>
-        postProvisionKey(await bearer(), instanceId, keyRequest(attested)),
-      seal: (attested, key) =>
-        sealRootSecret(attested, keyRequest(attested), key, rootSecret),
-      provision: async (sealed) => {
-        try {
-          await postProvision(await bearer(), instanceId, sealed);
-        } catch (e) {
-          // Its key was replaced, as by Open in another tab.
-          const code = e instanceof api.ApiError ? e.code : undefined;
-          if (code !== api.ErrorCode.Rejection) throw e;
-          throw new Error(
-            "Opening your desktop was started again in another tab. Try again.",
-          );
-        }
+    if (!rootSecret) throw new Error("Not signed in");
+    const token = async () => {
+      const token = await bearer();
+      if (!current(wake)) throw new Error("Your desktop changed. Open it again.");
+      return token;
+    };
+    const opening = desktop!;
+    verified = null;
+    step = "verifying";
+    const opened = await connectDesktop(
+      wake,
+      opening.state === "awake",
+      rootSecret,
+      token,
+      (next) => {
+        if (current(wake)) step = next;
       },
-      onStep: (next) => {
-        step = next;
-      },
-    });
-    openSound = async () =>
-      openChannel(
-        await bearer(),
-        userKey,
-        instanceId,
-        tenantId,
-        opened.host,
-        "audio",
-      );
-    channel = opened.channel;
+    );
+    if (!current(wake)) {
+      opened.channel.close();
+      return;
+    }
+    verified = opened.attested;
+    connection = { wake, channel: opened.channel, openSound: opened.openSound };
 
     // Connecting leaves the deposit with the key service again, if the user
     // wants unattended wakes and the key service lost it, as it does when it
     // moves.
     if (session.account?.sponsored_by) {
-      const synced = syncUnattended(await bearer(), rootSecret, desktop);
+      const synced = syncUnattended(await token(), rootSecret, opening);
       synced.catch((e) => console.warn("Unattended wakes:", e));
     }
   });
@@ -334,36 +297,47 @@ function open(desktop: api.Desktop) {
  * good. A dropped connection opens again by itself if it can, unless the
  * desktop went to sleep, as when it was left idle.
  */
-async function closed(why: Closed) {
-  channel = null;
+async function closed(channel: SealedChannel, why: Closed) {
+  const previous = connection;
+  if (previous?.channel !== channel) return;
+  connection = null;
   if (why === "tampered") error = TAMPERED;
   if (why !== "dropped" && why !== "idle") return;
 
-  // The whole Open path again, while the desktop is awake.
-  reconnecting = true;
-  const opened = await reconnect(async () => {
-    if (destroyed) return "stop";
-    try {
-      desktop = await api.getDesktop(await bearer());
-    } catch {
-      return "retry";
-    }
-    if (desktop.state !== "awake") return "stop";
-    await open(desktop);
-    return channel ? "opened" : "retry";
-  });
-  reconnecting = false;
+  const { wake } = previous;
+  if (why === "idle") idleWake = wake;
+  if (!current(wake)) return;
+  reconnecting = previous;
+  const active = () =>
+    reconnecting === previous && current(wake) && desktop?.state === "awake"
+      ? target
+      : null;
+  const opened = await reconnect(() =>
+    retryWake(
+      wake,
+      active,
+      async () => {
+        const next = await api.getDesktop(await bearer());
+        if (active()) desktop = next;
+      },
+      async (original) => {
+        await open(original);
+        return connection !== null;
+      },
+    ),
+  );
+  if (reconnecting !== previous) return;
+  reconnecting = null;
   if (opened) return;
   // A desktop that is no longer awake shows as it is.
   error = desktop?.state === "awake" ? DROPPED : "";
-  sleptIdle = why === "idle" && desktop?.state !== "awake";
 }
 </script>
 
-{#if channel && openSound}
+{#if connection}
   <Viewer
-    {channel}
-    {openSound}
+    channel={connection.channel}
+    openSound={connection.openSound}
     sleepsAt={desktop?.sleeps_at}
     idleTimeoutSecs={desktop?.idle_timeout_secs}
     onclose={closed}
@@ -423,8 +397,8 @@ async function closed(why: Closed) {
         a confidential VM running a published release, whose memory only that
         release can read.
       </p>
-      {#if verified?.tenantId === desktop.placement.tenant_id}
-        {@const { host, newerRelease } = verified.attested}
+      {#if verified && activeWake && current(activeWake)}
+        {@const { host, newerRelease } = verified}
         <dl>
           <dt>Release</dt>
           <dd>
@@ -433,6 +407,16 @@ async function closed(why: Closed) {
           <dt>Platform</dt>
           <dd>
             {host.platform ? PLATFORMS[host.platform] : "None: fake evidence, for development"}
+          </dd>
+          <dt>Desktop reservation</dt>
+          <dd>
+            {#if host.admission === "wake"}
+              Verified for your account on this boot
+            {:else if host.platform}
+              Unverified on this legacy release
+            {:else}
+              Unverified with fake evidence
+            {/if}
           </dd>
           <dt>Proof of cloud</dt>
           <dd>{host.proof_of_cloud ?? "None"}</dd>
@@ -455,9 +439,9 @@ async function closed(why: Closed) {
       {/if}
 
       <!-- Not while the page is opening the desktop by itself. -->
-      {#if step === null && !reconnecting}
+      {#if activeWake && step === null && !reconnecting && !connection}
         <div class="actions">
-          <button type="button" onclick={() => open(desktop!)}>Open</button>
+          <button type="button" onclick={() => open(activeWake!)}>Open</button>
         </div>
       {/if}
     </article>

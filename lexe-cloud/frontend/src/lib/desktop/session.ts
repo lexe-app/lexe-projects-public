@@ -19,8 +19,9 @@ import type { UserKey } from "../keys";
 /** Prefixes what the user key signs in a `SessionRequest`. */
 const REQUEST_DOMAIN = utf8ToBytes("lexe.cloud/session/v1");
 
-/** Prefixes the transcript that hostd signs. */
+/** Core signs a separate domain and stream tag for bound sessions. */
 const TRANSCRIPT_DOMAIN = utf8ToBytes("lexe.cloud session v1");
+const BOUND_DOMAIN = utf8ToBytes("lexe.cloud session v2");
 
 /** `SessionKey::HKDF_SALT`: the label, zero-padded to 32 bytes. */
 const HKDF_SALT = (() => {
@@ -38,6 +39,7 @@ export interface SessionRequest {
   client_pk: string;
   nonce: string;
   user_sig: string;
+  stream?: "screen" | "sound";
 }
 
 /** hostd's answer. Hex throughout. */
@@ -90,8 +92,14 @@ export function transcript(
   request: SessionRequest,
   hostPk: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
+  const domain = request.stream
+    ? concatBytes(
+        BOUND_DOMAIN,
+        Uint8Array.of(request.stream === "screen" ? 1 : 2),
+      )
+    : TRANSCRIPT_DOMAIN;
   return concatBytes(
-    TRANSCRIPT_DOMAIN,
+    domain,
     hexToBytes(request.nonce),
     hexToBytes(request.tenant_id),
     hexToBytes(request.client_pk),

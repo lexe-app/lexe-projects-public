@@ -10,23 +10,26 @@
  */
 
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import type { Measurements } from "../api";
-import type { UserKey } from "../keys";
+import type { VerifiedDesktop } from "../../../wasm/lexe_cloud_wasm.js";
+import { ApiError, type Desktop, ErrorCode, type Measurements } from "../api";
+import { deriveUserKey, type UserKey } from "../keys";
 import type { ImageRelease } from "../transparency/api";
 import {
   type Floor,
   getAttestation,
+  getTenant,
   type LogPolicy,
   type ProvisionKeyRequest,
-  type ProvisionKeyResponse,
+  postProvision,
+  postProvisionKey,
   postSession,
   type RelayedAttestation,
-  type SealedProvisionRequest,
   type Stream,
   streamUrl,
   type TrustPolicy,
 } from "./api";
 import { SealedChannel } from "./channel";
+import { openDesktop, type Step } from "./open";
 import { trustPolicy } from "./policy";
 import { agree, newClientKey, signRequest } from "./session";
 
@@ -34,6 +37,8 @@ import { agree, newClientKey, signRequest } from "./session";
 export interface Verified {
   /** The release the host claims, which its measurements prove. */
   release: string;
+  /** Only the desktop verifier reports admission. Fake evidence gives none. */
+  admission?: "legacy" | "mode" | "wake" | null;
   /** `null` for a fake host. */
   platform: "azure_cvm" | "tdx" | null;
   /** The trusted release the measurements match, if the policy names one. */
@@ -61,9 +66,26 @@ export interface Verified {
 /** What a host's role register records (`lexe_cloud_core::role`). */
 export type RecordedRole = "unset" | "other" | { role: "kms" | "tenant" };
 
-/** The hosts a check accepts: any host, or a KMS host alone, whose TPM
- * records that role. */
-export type Expect = "any_host" | "kms_host";
+/** Only a client build can require admission. */
+const REQUIRE_ADMISSION = false;
+
+/** Placement IDs are proposals. The account comes from this device. */
+export interface Wake {
+  readonly owner: string;
+  readonly container_id: string;
+  readonly instance_id: string;
+  readonly data_disk_id: string;
+}
+
+export function desktopWake(desktop: Desktop, user: UserKey): Wake {
+  if (!desktop.placement) throw new Error("Your desktop has no host");
+  return Object.freeze({
+    owner: user.userPk,
+    container_id: desktop.placement.tenant_id,
+    instance_id: desktop.instance_id,
+    data_disk_id: desktop.data_disk_id,
+  });
+}
 
 /** A host the browser verified, and the nonce it verified it with. */
 export interface Attested {
@@ -120,69 +142,98 @@ export function loadWasm(): Promise<Wasm> {
   return wasm;
 }
 
-/** Verifies the host of desktop `instanceId` through the relay. */
-export function verifyHost(
-  token: string,
-  instanceId: string,
-): Promise<Attested> {
-  return verifyRelayed(
-    (nonce) => getAttestation(token, instanceId, nonce),
-    "any_host",
-  );
-}
-
 /** A fresh random nonce, hex, for a host to answer. */
 export function newNonce(): string {
   return bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-/**
- * Verifies the host whose attestation `fetch` relays for a fresh nonce, as
- * `expect` names, by the site's built-in log and this browser's floor in
- * it, which it then raises.
- */
-export async function verifyRelayed(
-  fetch: (nonce: string) => Promise<RelayedAttestation>,
-  expect: Expect,
-): Promise<Attested> {
-  const nonce = newNonce();
-  const relayed = await fetch(nonce);
-
-  const policy = trustPolicy(relayed.policy);
-  const log = policy.kind === "log" ? policy.policy : null;
-  if (log) {
-    const floor = localStorage.getItem(floorKey(log));
-    if (floor) log.floor = JSON.parse(floor);
-  }
-
-  const host = await verifyAttestation(relayed, nonce, policy, expect);
-  if (log && host.floor) {
-    localStorage.setItem(floorKey(log), JSON.stringify(host.floor));
-  }
-  return { nonce, host, policy, newerRelease: relayed.newer_release };
-}
-
-/**
- * Verifies `relayed`, a host's answer to `nonce`, by `policy`, as `expect`
- * names, with the wasm verifier: what it proved, or throws why the host is
- * not trusted.
- */
-export async function verifyAttestation(
+function inputs(
   relayed: RelayedAttestation,
   nonce: string,
   policy: TrustPolicy,
-  expect: Expect,
-): Promise<Verified> {
-  const { verify } = await loadWasm();
-  const json = verify(
+) {
+  return [
     JSON.stringify(relayed.doc),
     nonce,
     tlsCertBytes(relayed),
     JSON.stringify(policy),
     JSON.stringify(relayed.collateral),
-    expect === "kms_host",
-  );
+  ] as const;
+}
+
+/** Public inspection uses the built-in policy without private floors. */
+export async function verifyAttestation(
+  relayed: RelayedAttestation,
+  nonce: string,
+  policy: TrustPolicy,
+  expect: "desktop_mode" | "kms_host",
+  required = REQUIRE_ADMISSION,
+): Promise<Verified> {
+  const wasm = await loadWasm();
+  const args = inputs(relayed, nonce, policy);
+  const json =
+    expect === "kms_host"
+      ? wasm.verify(...args, true)
+      : wasm.verify_desktop_mode(...args, required);
   return JSON.parse(json);
+}
+
+/** Private desktop and key host checks share a floor for each log. */
+async function verifyPrivate<T extends { host: Verified }>(
+  fetch: (nonce: string) => Promise<RelayedAttestation>,
+  verify: (wasm: Wasm, args: ReturnType<typeof inputs>) => T,
+): Promise<Attested & T> {
+  const nonce = newNonce();
+  const relayed = await fetch(nonce);
+  const policy = trustPolicy(relayed.policy);
+  const wasm = await loadWasm();
+  const log = policy.kind === "log" ? policy.policy : null;
+  const key = log && floorKey(log);
+
+  // Read, verify and persist synchronously. Without Web Locks this still
+  // serializes one tab's checks, but cannot exclude checks in other tabs.
+  const check = () => {
+    if (key && log) {
+      const floor = localStorage.getItem(key);
+      if (floor !== null) log.floor = JSON.parse(floor);
+    }
+    const result = verify(wasm, inputs(relayed, nonce, policy));
+    if (key && result.host.floor) {
+      localStorage.setItem(key, JSON.stringify(result.host.floor));
+    }
+    return { ...result, nonce, policy, newerRelease: relayed.newer_release };
+  };
+  return key && navigator.locks ? navigator.locks.request(key, check) : check();
+}
+
+/** The key service always requires the KMS role. */
+export function verifyKeyHost(
+  fetch: (nonce: string) => Promise<RelayedAttestation>,
+): Promise<Attested> {
+  return verifyPrivate(fetch, (wasm, args) => ({
+    host: JSON.parse(wasm.verify(...args, true)) as Verified,
+  }));
+}
+
+function verifyWake(token: string, wake: Wake, required = REQUIRE_ADMISSION) {
+  return verifyPrivate(
+    (nonce) => getAttestation(token, wake.instance_id, nonce),
+    (wasm, args) => {
+      const handle = wasm.verify_desktop_wake(
+        ...args,
+        JSON.stringify(wake),
+        required,
+      );
+      return { handle, host: JSON.parse(handle.report()) as Verified };
+    },
+  );
+}
+
+/** Display checks cannot be reused to open a channel. */
+export async function verifyHost(token: string, wake: Wake): Promise<Attested> {
+  const { handle, ...attested } = await verifyWake(token, wake);
+  handle.free();
+  return attested;
 }
 
 /** The DER certificate the host presented to the relay. */
@@ -190,63 +241,81 @@ export function tlsCertBytes(relayed: RelayedAttestation): Uint8Array {
   return Uint8Array.from(atob(relayed.tls_cert), (c) => c.charCodeAt(0));
 }
 
-/**
- * Agrees a session key with the verified host for `tenantId`'s desktop and
- * opens its `stream`'s channel, which is still connecting: its screen, or
- * its sound, each under a session of its own. Throws, opening nothing, if
- * the host's signature doesn't verify against the attested certificate.
- */
-export async function openChannel(
+function keyRequest(handle: VerifiedDesktop): ProvisionKeyRequest {
+  return JSON.parse(handle.key_request());
+}
+
+/** Both channels take their challenge, placement and certificate from
+ * the handle that also seals the provision request. */
+async function openChannel(
   token: string,
   userKey: UserKey,
-  instanceId: string,
-  tenantId: string,
-  attested: Attested,
-  stream: Stream = "desktop",
+  handle: VerifiedDesktop,
+  stream: Stream,
 ): Promise<SealedChannel> {
+  if (userKey.userPk !== handle.owner())
+    throw new Error("Desktop owner changed");
+  const { tenant_id, instance_id, nonce } = keyRequest(handle);
+  const host: Verified = JSON.parse(handle.report());
   const clientKey = await newClientKey();
-  const request = signRequest(
-    userKey,
-    tenantId,
-    clientKey.publicKey,
-    attested.nonce,
-  );
-  const response = await postSession(token, instanceId, request);
-  const tlsSpki = hexToBytes(attested.host.tls_spki) as Uint8Array<ArrayBuffer>;
+  const request = signRequest(userKey, tenant_id, clientKey.publicKey, nonce);
+  // An enforcing image must sign for this stream alone. Older hosts
+  // still speak the original unbound protocol.
+  if (host.admission === "wake") {
+    request.stream = stream === "desktop" ? "screen" : "sound";
+  }
+  const response = await postSession(token, instance_id, request);
+  const tlsSpki = hexToBytes(host.tls_spki) as Uint8Array<ArrayBuffer>;
   const key = await agree(request, response, clientKey, tlsSpki);
-  const url = streamUrl(instanceId, stream, response.session_id);
+  const url = streamUrl(instance_id, stream, response.session_id);
   return new SealedChannel(new WebSocket(url), key);
 }
 
-/**
- * `rootSecret`, sealed to the key hostd answered `request` with, for the
- * verified host alone. The host refuses a blank disk where it signed that
- * the disk has data, and formats any other. Throws, sealing nothing, unless
- * the attested certificate's key signed the key.
- */
-export async function sealRootSecret(
-  attested: Attested,
-  request: ProvisionKeyRequest,
-  key: ProvisionKeyResponse,
+/** Every open, including a reconnect, verifies a fresh report. */
+export async function connectDesktop(
+  wake: Wake,
+  awake: boolean,
   rootSecret: Uint8Array,
-): Promise<SealedProvisionRequest> {
-  const { seal_provision } = await loadWasm();
-  // The wasm expects data where the host signed that the disk has some.
-  // Elsewhere, a blank disk is formatted, as is one that arrives blank.
-  const expectExisting = false;
-  try {
-    const sealed = seal_provision(
-      JSON.stringify(request),
-      JSON.stringify(key),
-      attested.host.tls_spki,
-      rootSecret,
-      expectExisting,
-    );
-    return JSON.parse(sealed);
-  } catch (e) {
-    console.error("Not sealing the host secret:", e);
-    throw new Error(
-      "Your desktop's host failed a security check, so your browser didn't send it your desktop's key. Try again, and if it keeps failing, contact Lexe.",
-    );
-  }
+  token: () => Promise<string>,
+  onStep: (step: Step) => void,
+  required = REQUIRE_ADMISSION,
+) {
+  const user = deriveUserKey(rootSecret);
+  if (user.userPk !== wake.owner) throw new Error("Desktop owner changed");
+  const instance = wake.instance_id;
+  const opened = await openDesktop({
+    awake,
+    verify: async () => verifyWake(await token(), wake, required),
+    session: async ({ handle }) =>
+      openChannel(await token(), user, handle, "desktop"),
+    tenant: async () => getTenant(await token(), instance),
+    provisionKey: async ({ handle }) =>
+      postProvisionKey(await token(), instance, keyRequest(handle)),
+    seal: async ({ handle }, key) => {
+      try {
+        // As before, a disk signed as existing may never be formatted.
+        return JSON.parse(handle.seal(JSON.stringify(key), rootSecret, false));
+      } catch (cause) {
+        throw new Error(
+          "Your desktop's host failed a security check, so your browser didn't send it your desktop's key. Try again, and if it keeps failing, contact Lexe.",
+          { cause },
+        );
+      }
+    },
+    provision: async (sealed) => {
+      try {
+        await postProvision(await token(), instance, sealed);
+      } catch (e) {
+        if (!(e instanceof ApiError && e.code === ErrorCode.Rejection)) throw e;
+        throw new Error(
+          "Opening your desktop was started again in another tab. Try again.",
+        );
+      }
+    },
+    onStep,
+  });
+  const { handle, ...attested } = opened.host;
+  const openSound = async () =>
+    openChannel(await token(), user, handle, "audio");
+  return { attested, channel: opened.channel, openSound };
 }

@@ -60,7 +60,7 @@ export async function checkHost(kind: HostKind): Promise<Outcome> {
   let result: CheckResult;
   try {
     const policy = trustPolicy(relayed.policy);
-    const expect = kind === "keys" ? "kms_host" : "any_host";
+    const expect = kind === "keys" ? "kms_host" : "desktop_mode";
     const host = await verifyAttestation(relayed, nonce, policy, expect);
     result = { ok: true, host, policy };
   } catch (e) {
@@ -97,7 +97,8 @@ export type RowId =
   | "release"
   | "source"
   | "key"
-  | "role";
+  | "role"
+  | "mode";
 
 /** Never `pass` for a check the verifier did not make. */
 export type Mark = "pass" | "fail" | "pending" | "unchecked";
@@ -126,13 +127,14 @@ const TITLES: Record<RowId, string> = {
   source: "Built from this source",
   key: "Its key is in the report",
   role: "Keeps keys, runs no desktops",
+  mode: "Desktop mode on this boot",
 };
 
 const ROW_IDS = Object.keys(TITLES) as RowId[];
 
-/** The rows of a host of kind `kind`: only the keys' host has a role row. */
+/** Each host has its own role check. */
 function rowIds(kind: HostKind): RowId[] {
-  return kind === "keys" ? ROW_IDS : ROW_IDS.filter((id) => id !== "role");
+  return ROW_IDS.filter((id) => id !== (kind === "keys" ? "mode" : "role"));
 }
 
 /**
@@ -174,6 +176,14 @@ const FAILURES: [RowId, string[]][] = [
     ],
   ],
   ["key", ["TLS certificate is not the one", "Malformed certificate"]],
+  [
+    "mode",
+    [
+      "Conflicting desktop release identity",
+      "Desktop admission requires",
+      "The quote does not prove desktop mode",
+    ],
+  ],
   ["role", ["Not a KMS host", "Evidence does not cover the role register"]],
 ];
 
@@ -214,7 +224,8 @@ export function rows(
   // which nothing signed.
   if (result.policy.kind !== "log") return marked("unchecked");
   const list = passed(outcome.nonce, result.host, result.policy, sourceUrl);
-  return kind === "keys" ? [...list, roleRow()] : list;
+  list.push(kind === "keys" ? roleRow() : modeRow(result.host));
+  return list;
 }
 
 /** A row with no detail, evidence or link. */
@@ -333,6 +344,21 @@ function roleRow(): Row {
     ...row("role", "pass"),
     detail:
       "Its TPM, which signed the report, records that since it started the host has kept keys and run no desktop. Only a restart clears that record, and a restart also clears the keys.",
+  };
+}
+
+/** This public report can prove mode only, even on an occupied host. */
+function modeRow(host: Verified): Row {
+  if (host.admission !== "mode") {
+    return {
+      ...row("mode", "unchecked"),
+      detail: "This release has no verified desktop mode.",
+    };
+  }
+  return {
+    ...row("mode", "pass"),
+    detail:
+      "The host is in desktop mode for this boot. This check says nothing about who can use it or whether it is free.",
   };
 }
 
