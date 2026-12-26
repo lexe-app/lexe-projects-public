@@ -184,18 +184,23 @@ async fn a_stop_cuts_off_hung_reports() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_waits_for_its_slow_report() {
     let mut world = World::new(HomeKind::Cloud).await;
-    let chat = chat_id();
-    world.new_chat(chat, "hi");
     let endpoint = ScriptedEndpoint::start([Reply::silent()]).await;
     let running = world.start_tapped(&endpoint).await;
-    // The start's report goes at the latest, after the request was slow
     reported(&world).await;
+
+    world.new_chat(chat_id(), "hi");
+    let sent = |_: &_| (!endpoint.requests().is_empty()).then_some(());
+    world.until("the turn's request", sent).await;
+    // The tap starts timing before the endpoint sees the request.
+    tokio::time::sleep(slow_wait()).await;
+
     let hold = Duration::from_millis(500);
     world.backend.hold_reports(hold);
 
     let stopping = Instant::now();
     running.stop().await;
-    assert!(stopping.elapsed() >= hold);
+    let stopped = stopping.elapsed();
+    assert!(stopped >= hold, "{stopped:?}");
     let slow = world.backend.slow();
     assert_eq!(slow.len(), 1, "{slow:?}");
     assert_eq!(slow[0].end, RequestEnd::Stopped);
