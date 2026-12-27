@@ -1436,9 +1436,17 @@ impl AccountState {
             },
             Outcome::NoCredit => {
                 self.credit_spent = true;
-                let home = chat.and_then(|chat| self.chat_home(&chat));
-                let message = self.turn_no_credit(home);
-                TurnOutcome::NoCredit { message }
+                // The log names no credit pool. During replay the current
+                // plan and home status can't tell us which pool ran out.
+                let home = Some(answered.home);
+                let message = if self.caught_up && self.turn_spent_day(home) {
+                    Self::FREE_INTERRUPTION
+                } else {
+                    "Credits ran out before this reply was done."
+                };
+                TurnOutcome::NoCredit {
+                    message: message.to_owned(),
+                }
             }
             Outcome::Steps { steps } => TurnOutcome::Steps { steps: *steps },
             // The ack sees only the turn's last node; the renderer judges the
@@ -4041,37 +4049,44 @@ impl AccountState {
         ErrorView::no_credit(why, balance_micro, free, pays)
     }
 
-    /// What a turn on `home` that ended for want of credit tells the user,
-    /// as the account stands now. The credit read trails the charge, so on
-    /// the free tier, a turn on a home that spends the day's credits, a
-    /// machine home or a cloud home without its computer, says at once
-    /// that the free credits ran out. A turn on Cloud with its computer
-    /// says that once the read says the day's credits are spent. The words
-    /// stay as more credits arrive. Otherwise the words are a refusal's
-    /// ([`Self::no_credit`]).
-    pub fn turn_no_credit(&self, home: Option<HomeId>) -> String {
-        let credits = self.shown_credits();
-        let free = credits.and_then(|credits| credits.free.as_ref());
+    const FREE_INTERRUPTION: &str =
+        "Your free credits ran out before this reply was done.";
+
+    /// The credit read can lag the charge. If it still shows credit,
+    /// infer a daily limit only when this home could spend nothing but
+    /// the day's credits.
+    fn turn_spent_day(&self, home: Option<HomeId>) -> bool {
+        let Some(credits) = self.shown_credits() else {
+            return false;
+        };
         let spends_day = home.is_some_and(|home| {
             !self.is_cloud(&home) || self.homes_without_computer.contains(&home)
         });
-        let ran_out = match credits.and_then(|credits| credits.why_out(false)) {
+        match credits.why_out(false) {
             Some(WhyOut::DaySpent) => true,
-            None | Some(WhyOut::ComputerSpent) => spends_day,
+            None | Some(WhyOut::ComputerSpent) =>
+                spends_day && credits.wakes_without_computer(),
             Some(_) => false,
-        };
-        if !ran_out || free.is_none_or(|free| free.paused.is_some()) {
-            return self.no_credit().message;
         }
-        let pays = credits.map_or(self.pays, |credits| credits.pays(self.pays));
+    }
+
+    /// A turn's current refusal. Once the account can spend beyond the
+    /// day's credits, only the interruption recorded at the ack remains.
+    pub fn turn_no_credit(&self, home: Option<HomeId>) -> Option<String> {
+        let credits = self.shown_credits()?;
+        if credits.wakes(false) {
+            return None;
+        }
+        if !self.turn_spent_day(home) {
+            return Some(self.no_credit().message);
+        }
+        let pays = credits.pays(self.pays);
         let ask = match WhyOut::DaySpent.asks(pays) {
             true => ", or start the plan to go on",
             false => "",
         };
-        format!(
-            "Your free credits ran out before this reply was done. More \
-             arrive each day{ask}."
-        )
+        let interrupted = Self::FREE_INTERRUPTION;
+        Some(format!("{interrupted} More arrive each day{ask}."))
     }
 
     /// The account's credit and plan, once read or as kept, with the
@@ -6362,13 +6377,14 @@ mod test {
     use super::*;
     use crate::{
         blocks::test::{
-            Log, asks, chat, device, home, keys, other_device, started,
+            Log, asks, chat, device, home, interrupt_reply, keys, other_device,
+            started, started_on,
         },
         files::FileSaveState,
         verification::router_report,
         view::{
-            ConnectableProvider, ConnectableView, ConnectionProvider, Grant,
-            PairingState, WakeStep,
+            BlockContent, ConnectableProvider, ConnectableView,
+            ConnectionProvider, Grant, PairingState, WakeStep,
         },
     };
 
@@ -8690,7 +8706,7 @@ mod test {
                 for without_computer in [true, false] {
                     state.without_computer = without_computer;
                     assert_eq!(state.no_credit().message, words, "{case}");
-                    let ended = state.turn_no_credit(Some(cloud));
+                    let ended = state.turn_no_credit(Some(cloud)).unwrap();
                     assert_eq!(ended, words, "{case}");
                 }
                 let day = view.free.unwrap();
@@ -8758,8 +8774,9 @@ mod test {
             let words = format!("{ran_out}{after}");
             let case = format!("{credits:?} {pays:?}");
             state.homes_without_computer.clear();
-            assert_eq!(state.turn_no_credit(Some(machine)), words, "{case}");
-            let on_computer = state.turn_no_credit(Some(cloud));
+            let on_machine = state.turn_no_credit(Some(machine)).unwrap();
+            assert_eq!(on_machine, words, "{case}");
+            let on_computer = state.turn_no_credit(Some(cloud)).unwrap();
             let refused = state.no_credit().message;
             match credits.why_out(false) {
                 Some(WhyOut::DaySpent) =>
@@ -8767,7 +8784,8 @@ mod test {
                 _ => assert_eq!(on_computer, refused, "{case}"),
             }
             state.homes_without_computer.insert(cloud);
-            assert_eq!(state.turn_no_credit(Some(cloud)), words, "{case}");
+            let on_cloud = state.turn_no_credit(Some(cloud)).unwrap();
+            assert_eq!(on_cloud, words, "{case}");
         }
 
         // Not while they are paused, nor below zero by all of them, nor on
@@ -8782,9 +8800,133 @@ mod test {
             state.credits = Some(credits);
             let refused = state.no_credit().message;
             for home in [cloud, machine] {
-                assert_eq!(state.turn_no_credit(Some(home)), refused);
+                assert_eq!(state.turn_no_credit(Some(home)).unwrap(), refused);
             }
         }
+    }
+
+    const GENERIC_INTERRUPTION: &str =
+        "Credits ran out before this reply was done.";
+
+    fn interruption(state: &mut AccountState) -> String {
+        let last = state.blocks(chat(), 0).pop().unwrap().content;
+        match last {
+            BlockContent::TurnEnd {
+                outcome: TurnOutcome::NoCredit { message },
+                ..
+            } => message,
+            _ => panic!("Expected a credit interruption, got {last:?}"),
+        }
+    }
+
+    #[test]
+    fn a_credit_interruption_after_an_upgrade() {
+        let mut log = started();
+        log.state.without_computer = true;
+        log.state.homes_without_computer.insert(home());
+        // The credit read still shows some of today's credits.
+        log.state.read_credit(free(38_000, None, 0));
+        interrupt_reply(&mut log);
+        let daily = "Your free credits ran out before this reply was done.";
+        let ask = "More arrive each day, or start the plan to go on.";
+        assert_eq!(interruption(&mut log.state), format!("{daily} {ask}"));
+
+        let mut spent = free(100_000, None, 0);
+        spent.offer.plan_methods.clear();
+        log.state.read_credit(spent);
+        assert_eq!(
+            interruption(&mut log.state),
+            format!("{daily} More arrive each day.")
+        );
+
+        // The same home wakes with its computer before the chat reopens.
+        log.state.open = None;
+        let funded = planned(Some(api::PlanState::Active), 0, 0);
+        log.state.read_credit(funded.clone());
+        log.state.homes_without_computer.remove(&home());
+        log.state.open = Some(chat());
+        assert_eq!(interruption(&mut log.state), daily);
+
+        // A replay has the ack alone, without the original home status.
+        let mut replay = log.reload();
+        replay.read_credit(funded);
+        assert_eq!(interruption(&mut replay), GENERIC_INTERRUPTION);
+    }
+
+    #[test]
+    fn a_credit_interruption_during_catch_up() {
+        // Today's limit says nothing about the turn we're replaying.
+        let daily = "Your free credits ran out before this reply was done.";
+        let cases = [(false, GENERIC_INTERRUPTION), (true, daily)];
+        for (caught_up, expected) in cases {
+            let mut log = started();
+            log.state.caught_up = caught_up;
+            log.state.read_credit(free(100_000, None, 0));
+            interrupt_reply(&mut log);
+
+            log.state.set_sync(SyncState::Live);
+            let funded = planned(Some(api::PlanState::Active), 0, 0);
+            log.state.read_credit(funded);
+            assert_eq!(interruption(&mut log.state), expected, "{caught_up}");
+        }
+    }
+
+    #[test]
+    fn a_credit_interruption_before_the_balance_charge_arrives() {
+        // After a plan lapses, a machine can spend the remaining balance
+        // even after it has used the day's credits.
+        let funded = Credits {
+            plan: planned(Some(api::PlanState::Lapsed), 0, 0).plan,
+            ..free(100_000, None, 10_000)
+        };
+        let paid = planned(Some(api::PlanState::Active), 4_999_000, 0);
+        for before in [paid, funded] {
+            let mut log = started_on(Log::with_home(LogHomeKind::Machine));
+            log.state.read_credit(before);
+            interrupt_reply(&mut log);
+            assert_eq!(interruption(&mut log.state), GENERIC_INTERRUPTION);
+
+            // A later funded read also shows fresh daily credits.
+            log.state.read_credit(free(0, None, 10_000));
+            assert_eq!(interruption(&mut log.state), GENERIC_INTERRUPTION);
+        }
+    }
+
+    #[test]
+    fn a_credit_interruption_tracks_charges_and_payment_options() {
+        let mut log = started();
+        let active = Some(api::PlanState::Active);
+        log.state.read_credit(planned(active, 5_000_000, 0));
+        interrupt_reply(&mut log);
+        let state = &mut log.state;
+        assert_eq!(interruption(state), state.no_credit().message);
+
+        state.read_credit(planned(active, 5_000_000, -42_000));
+        let ask = "Buy extra credits to go on.";
+        assert_eq!(
+            interruption(state),
+            format!("Your balance is 42 credits below zero. {ask}")
+        );
+        state.pays = Pays::ThroughApple;
+        let mut debt = planned(active, 5_000_000, -57_000);
+        state.read_credit(debt.clone());
+        let below = "Your balance is 57 credits below zero.";
+        assert_eq!(interruption(state), below);
+        debt.offer.apple = Some(apple_offer());
+        state.read_credit(debt);
+        assert_eq!(interruption(state), format!("{below} {ask}"));
+
+        state.read_credit(planned(active, 0, 0));
+        assert_eq!(interruption(state), GENERIC_INTERRUPTION);
+
+        // A positive balance alone doesn't let an account spend.
+        state.read_credit(planned(None, 0, 10_000));
+        assert_eq!(interruption(state), "lexe.bot needs a plan to run.");
+        state.read_credit(free(0, Some(api::FreePause::SignIn), 0));
+        assert_eq!(
+            interruption(state),
+            "Your free credits were paused while you were away."
+        );
     }
 
     /// With the free tier's day's credits left and no balance, the cloud

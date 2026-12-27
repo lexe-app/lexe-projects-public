@@ -970,8 +970,10 @@ impl Renderer<'_> {
             TurnOutcome::Failed { .. } => end.outcome.clone(),
             TurnOutcome::NoCredit { .. } => {
                 let home = self.state.chat_home(&self.chat);
-                let message = self.state.turn_no_credit(home);
-                TurnOutcome::NoCredit { message }
+                match self.state.turn_no_credit(home) {
+                    Some(message) => TurnOutcome::NoCredit { message },
+                    None => end.outcome.clone(),
+                }
             }
         };
         let key = request_key("end", end.re);
@@ -1566,7 +1568,7 @@ pub(crate) mod test {
         }
 
         /// The state that a reload builds from the records appended.
-        fn reload(&self) -> AccountState {
+        pub(crate) fn reload(&self) -> AccountState {
             let mut state = Self::empty();
             for (seq, record) in (1..).zip(&self.records) {
                 state.apply(seq, Some(record.clone()), None, false).unwrap();
@@ -5513,6 +5515,14 @@ pub(crate) mod test {
                 cut: true,
             },
         );
+    }
+
+    /// A second turn runs out of credit mid-reply.
+    pub(crate) fn interrupt_reply(log: &mut Log) {
+        let sent = ask_turn(log, message("Again"));
+        log.user(id(3), "Again", sent);
+        log.assistant(id(4), "The answer is", "");
+        ack(log, sent, Outcome::NoCredit);
     }
 
     fn failed(message: &str) -> Outcome {
