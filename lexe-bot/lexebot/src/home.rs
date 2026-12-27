@@ -510,8 +510,8 @@ impl Home {
                     }
                     let turn = home.turn(model, &chat, None);
                     let rules = Rules::of(&home);
-                    rules.authorize(found, &turn.model).ok()?;
-                    Some(turn)
+                    let level = rules.authorize(found, &turn.model).ok()?;
+                    rules.tap.can_prefill(level).then_some(turn)
                 })
             });
             home.waiting_prefills.lock().unwrap().remove(&chat);

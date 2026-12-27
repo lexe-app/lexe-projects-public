@@ -88,6 +88,19 @@ impl Route {
         }
     }
 
+    fn authorize_background(
+        self,
+        level: PrivacyLevel,
+    ) -> Result<PrivacyLevel, &'static str> {
+        match self {
+            Self::DirectMachine => Ok(level),
+            Self::Checked if level == PrivacyLevel::Tee => Ok(level),
+            Self::Checked => Err("Choose a model that runs in an enclave."),
+            Self::UncheckedCloud =>
+                Err("The cloud home can't verify its model provider."),
+        }
+    }
+
     /// A provider from before levels listed only TEE models. A missing
     /// entry in a populated map has no such guarantee. Free may have
     /// levels for models outside its list.
@@ -120,6 +133,13 @@ impl Route {
     }
 }
 
+/// Permission for a turn never extends to automatic titles or prefills.
+#[derive(Copy, Clone)]
+enum Purpose {
+    Turn,
+    Background,
+}
+
 /// The provider's client, the key it calls with and the models still served.
 struct Client {
     key: String,
@@ -128,20 +148,22 @@ struct Client {
 }
 
 impl Client {
-    fn authorize(
+    fn authorize_turn(
+        &self,
+        route: Route,
+        model: &ModelId,
+    ) -> Result<PrivacyLevel, &'static str> {
+        self.authorize_background(route, model)
+    }
+
+    fn authorize_background(
         &self,
         route: Route,
         model: &ModelId,
     ) -> Result<PrivacyLevel, &'static str> {
         let level =
             *self.levels.get(model).ok_or("That model isn't available")?;
-        match route {
-            Route::DirectMachine => Ok(level),
-            Route::Checked if level == PrivacyLevel::Tee => Ok(level),
-            Route::Checked => Err("Choose a model that runs in an enclave."),
-            Route::UncheckedCloud =>
-                Err("The cloud home can't verify its model provider."),
-        }
+        route.authorize_background(level)
     }
 }
 
@@ -280,7 +302,14 @@ impl Tap {
         &self,
         model: &ModelId,
     ) -> Result<PrivacyLevel, &'static str> {
-        self.client.lock().unwrap().authorize(self.route, model)
+        self.client
+            .lock()
+            .unwrap()
+            .authorize_turn(self.route, model)
+    }
+
+    pub fn can_prefill(&self, level: PrivacyLevel) -> bool {
+        self.route.authorize_background(level).is_ok()
     }
 
     /// The models the provider serves, which a chat may choose.
@@ -294,9 +323,10 @@ impl Tap {
         if self.route == Route::DirectMachine {
             return Some(self.models.first().unwrap_or(&self.default_model));
         }
-        self.models
-            .iter()
-            .find(|model| self.authorize(model).is_ok())
+        let client = self.client.lock().unwrap();
+        self.models.iter().find(|model| {
+            client.authorize_background(self.route, model).is_ok()
+        })
     }
 
     /// Those of [`Self::models`] that see images.
@@ -380,13 +410,16 @@ impl Tap {
         self.prefill_used.lock().unwrap().contains_key(&chat)
     }
 
-    /// Sends `request`, as aside from a turn, and reads its whole response.
+    /// Sends a title request or prefill and reads the whole response.
     /// A refusal at the key's cap fails at once.
     pub async fn ask(
         &self,
         request: Request,
     ) -> Result<Response, ProviderError> {
-        self.send(request, false).await?.response().await
+        self.send(request, Purpose::Background)
+            .await?
+            .response()
+            .await
     }
 
     /// The provider's cache namespace for the account, Tinfoil's
@@ -488,22 +521,21 @@ impl Provider for Tap {
         &self,
         request: Request,
     ) -> Result<ResponseStream, ProviderError> {
-        let stream = self.send(request, true).await;
+        let stream = self.send(request, Purpose::Turn).await;
         stream.inspect_err(|e| tracing::warn!("A model request failed: {e:?}"))
     }
 }
 
 impl Tap {
-    /// Sends `request` until it starts streaming, or fails for good, and
-    /// counts its usage. If `wait_at_cap`, a request refused at the key's
-    /// cap probes the backend: it fails as [`ProviderError::NoCredit`] once
-    /// the account has no credit left, is sent again at once with a new
-    /// key, and else every [`Self::CAP_RETRY`], for [`Self::CAP_WAIT`],
-    /// after which it fails as [`ProviderError::NoCredit`] too.
+    /// Checks the model before each attempt and counts the response's usage.
+    /// Only turns probe the backend at the key's cap. The turn retries
+    /// immediately with a new key or every [`Self::CAP_RETRY`]
+    /// until [`Self::CAP_WAIT`] expires or the account runs out of credit.
+    /// Both end the wait with [`ProviderError::NoCredit`].
     async fn send(
         &self,
         request: Request,
-        wait_at_cap: bool,
+        purpose: Purpose,
     ) -> Result<ResponseStream, ProviderError> {
         // The provider merges params into the body after writing the model.
         if request.params.contains_key("model") {
@@ -527,9 +559,12 @@ impl Tap {
         let (inner, clock) = loop {
             let inner = {
                 let client = self.client.lock().unwrap();
-                client.authorize(self.route, &model).map_err(|why| {
-                    ProviderError::Failed(Some(why.to_owned()))
-                })?;
+                match purpose {
+                    Purpose::Turn => client.authorize_turn(self.route, &model),
+                    Purpose::Background =>
+                        client.authorize_background(self.route, &model),
+                }
+                .map_err(|why| ProviderError::Failed(Some(why.to_owned())))?;
                 client.inner.clone()
             };
             attempt += 1;
@@ -539,7 +574,9 @@ impl Tap {
             clock.responded(&sent);
             match sent {
                 Ok(inner) => break (inner, clock),
-                Err(ProviderError::AtCap(message)) if wait_at_cap => {
+                Err(ProviderError::AtCap(message))
+                    if matches!(purpose, Purpose::Turn) =>
+                {
                     let deadline = *cap_deadline
                         .get_or_insert_with(|| Instant::now() + Self::CAP_WAIT);
                     let probe = self.funding.probe();
@@ -752,6 +789,7 @@ impl Drop for RequestClock {
 mod test {
     use std::{collections::VecDeque, iter, slice};
 
+    use futures_util::FutureExt;
     use lexe_bot_agent::{
         harness::HarnessError,
         provider::{Message, Response, Stop, openai::OpenAi},
@@ -976,11 +1014,16 @@ mod test {
         };
         let checked = tap(Route::Checked);
         assert_eq!(checked.authorize(&glm), Ok(Tee));
+        assert!(checked.can_prefill(Tee));
+        assert!(!checked.can_prefill(Zdr));
+        assert!(!checked.can_prefill(Unchecked));
         let direct = tap(Route::DirectMachine);
+        assert!(direct.can_prefill(Unchecked));
         assert_eq!(direct.authorize(&glm), Ok(Unchecked));
         assert_eq!(direct.authorize(&kimi), Ok(Unchecked));
         assert!(direct.ask(request("gone", None)).await.is_err());
         let cloud = tap(Route::UncheckedCloud);
+        assert!(!cloud.can_prefill(Tee));
         assert!(cloud.ask(request("glm-5-3", None)).await.is_err());
         for (id, model) in [(1, "kimi-k3"), (2, "gone")] {
             assert!(checked.stream(request(model, None)).await.is_err());
@@ -1028,6 +1071,33 @@ mod test {
                 assert_eq!(inner.sent(), 1);
             }
         }
+    }
+
+    /// A refill during retry backoff can revoke the model for both
+    /// background requests, even with the same key.
+    #[tokio::test(start_paused = true)]
+    async fn background_retries_respect_a_refill() {
+        let down = ProviderError::Transport("down".into());
+        let inner = Failing::new([down.clone(), down]);
+        let funds = Arc::new(Funds::new(true));
+        let tap = capped_tap(fixed(inner.clone()), funds.clone());
+        let chat = ChatId::from_array([1; 16]);
+        let title = tap.ask(request("glm-5-3", None));
+        let prefill = tap.prefill(chat, request("glm-5-3", None));
+        tokio::pin!(title, prefill);
+        assert!(title.as_mut().now_or_never().is_none());
+        assert!(prefill.as_mut().now_or_never().is_none());
+        assert_eq!(inner.sent.lock().unwrap().len(), 2);
+
+        let mut next = provider("key");
+        next.levels
+            .insert(next.default_model.clone(), PrivacyLevel::Zdr);
+        tap.rekey(&next);
+        assert_eq!(tap.title_model(), None);
+        assert!(matches!(title.await, Err(ProviderError::Failed(_))));
+        prefill.await;
+        assert_eq!(inner.sent.lock().unwrap().len(), 2);
+        assert_eq!(*funds.asked.lock().unwrap(), 0);
     }
 
     /// A key at its cap is sent again until a refill lifts it, while its
@@ -1244,8 +1314,7 @@ mod test {
         assert!(tap.efforts(&ModelId::from("kimi-k3")).is_empty());
     }
 
-    /// The wait ends when the request is dropped, as a stop or shutdown
-    /// drops it; and a prefill doesn't wait, nor ask the backend.
+    /// Dropping a turn stops the wait. Titles and prefills never probe.
     #[tokio::test]
     async fn a_wait_at_a_cap_stops_with_its_request() {
         let (inner, funds) =
@@ -1259,9 +1328,11 @@ mod test {
         assert_eq!(inner.sent(), sent);
 
         let asked = *funds.asked.lock().unwrap();
+        let title = tap.ask(request("glm-5-3", None)).await;
+        assert!(matches!(title, Err(ProviderError::AtCap(_))));
         let chat = ChatId::from_array([1; 16]);
         tap.prefill(chat, request("glm-5-3", None)).await;
-        assert_eq!(inner.sent(), sent + 1);
+        assert_eq!(inner.sent(), sent + 2);
         assert_eq!(*funds.asked.lock().unwrap(), asked);
     }
 
