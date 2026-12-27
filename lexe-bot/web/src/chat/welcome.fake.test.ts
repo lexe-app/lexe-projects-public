@@ -150,10 +150,10 @@ describe("a new chat's page, on the fake", () => {
     const { page, control, cloud, flushSync } = await start("plan_lapsed");
     expect(words(page().querySelector("h2"))).toBe("Your plan has lapsed");
     expect([...page().querySelectorAll("section.plan p")].map(words)).toEqual([
-      expect.stringMatching(/^Your plan ended on \w+ \d+$/),
+      expect.stringMatching(/^Your plan ended on \w+ \d+(, \d{4})?$/),
       "You turned off renewal.",
       expect.stringMatching(
-        /^Cloud's computer and files will be deleted on or after \w+ \d+, which /,
+        /^Cloud's computer and files will be deleted on or after \w+ \d+(, \d{4})?, which /,
       ),
       "12,345 credits",
       "Extra credits are kept, and work again with a plan.",
