@@ -1069,25 +1069,26 @@ bool allowed(int? cents, OfferView offer) =>
     cents >= offer.topUpMinCents &&
     cents <= offer.topUpMaxCents;
 
-/// Whether extra credits can be spent and bought: the plan is paid for, or
-/// due within its grace.
+/// Extra credits can be bought while the plan is paid or in its grace period.
 bool extraActive(CreditsView credits) => switch (credits.plan?.standing) {
   ActivePlanStanding() => true,
   DuePlanStanding(:final due) => !due.paused,
   _ => false,
 };
 
-/// Whether extra credits show: while they may be bought, or any are left.
-bool showsExtra(CreditsView credits) =>
-    extraActive(credits) || credits.balanceMicro > 0;
+/// On Free the core explains the balance only from one whole credit.
+bool showsExtra(CreditsView credits) {
+  if (credits.free case final free?) return free.balance != null;
+  return extraActive(credits) || credits.balanceMicro > 0;
+}
 
-/// Under their amount: what they are, or, while the plan can't spend them,
-/// that they're kept.
+/// What extra credits pay for, or when they can be spent again.
 String extraAbout(CreditsView credits) {
   if (extraActive(credits)) {
     return "Extra credits are used once this week's credits run out, and never "
         "expire.";
   }
+  if (credits.free?.balance case final balance?) return balance;
   return credits.plan?.standing is DuePlanStanding
       ? "Extra credits are kept, and work again once the plan is paid."
       : "Extra credits are kept, and work again with a plan.";

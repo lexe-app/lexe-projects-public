@@ -789,11 +789,8 @@ class _Allowance extends StatelessWidget {
   }
 }
 
-/// The Plan panel's extra credits, bought once, used once the week's
-/// subscription credits run out, never expiring. While the plan is active,
-/// a form in place buys more, paid by a method, a new card, or an invoice;
-/// else only those left show, if any are. None left, and none to buy
-/// without the plan: nothing at all.
+/// The Plan panel shows what extra credits pay for, including on Free.
+/// Only an active plan offers a way to buy more.
 class ExtraCredits extends StatefulWidget {
   const ExtraCredits({super.key, required this.store, required this.credits});
 

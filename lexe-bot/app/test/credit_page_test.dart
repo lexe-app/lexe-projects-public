@@ -39,6 +39,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ExpiredPaymentState,
         ExpiredWalletStanding,
         FailedPaymentState,
+        FreeView,
         InvoicePayWith,
         InvoicePaymentState,
         LexeConnectBy,
@@ -1155,6 +1156,38 @@ void main() {
       final open = find.text("Buy extra credits");
       expect(focused(tester, open), isTrue);
       expect(open.hitTestable(), findsOneWidget);
+    });
+
+    testWidgets("Cloud spends trial and lapsed balances on Free", (
+      tester,
+    ) async {
+      const runs = "Your cloud computer runs on them.";
+      FreeView free(String? balance) => FreeView(
+        line: "Free",
+        offersPlan: false,
+        balance: balance,
+        routines: "",
+        routineWait: "",
+      );
+
+      final t = await openPage(tester, credits());
+      await tap(tester, "Buy extra credits");
+      expect(chooser, findsOneWidget);
+
+      final lapsed = duePlan(day(-3), paused: true);
+      for (final plan in [lapsed, null]) {
+        await show(tester, t, creditsView(null, plan: plan, free: free(runs)));
+        expect(within(ExtraCredits, "12,345 credits"), findsOneWidget);
+        expect(within(ExtraCredits, runs), findsOneWidget);
+        expect(find.text("Buy extra credits"), findsNothing);
+        expect(chooser, findsNothing);
+      }
+
+      for (final micro in [600, 0]) {
+        final spent = creditsView(null, balanceMicro: micro, free: free(null));
+        await show(tester, t, spent);
+        expect(find.text("Extra credits"), findsNothing);
+      }
     });
 
     testWidgets("only says those left while the plan can't spend them", (
