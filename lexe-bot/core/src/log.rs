@@ -21,9 +21,10 @@
 //! - Any request may be answered by an `ack` that refuses it, as its home
 //!   refuses one of a kind it doesn't know.
 //!
-//! Of each kind of record, the latest wins, except nodes, which are
-//! immutable. A chat grows only at its head: each node is a child of the
-//! head and becomes the head, and a `head` record moves the head elsewhere.
+//! The latest record wins, except for immutable nodes and edits that
+//! depend on earlier records, such as [privacy preferences](Privacy).
+//! A chat grows only at its head. Each node is a child of the head and
+//! becomes the head. A `head` record moves the head elsewhere.
 //! [`model`] reads the log into what it says.
 //!
 //! Each record is signed by its writer ([`SignedRecord`]): a device with the
@@ -43,7 +44,7 @@
 //! records in the server's log with a *husk*, the record emptied, and
 //! appending a `purge` record that names them ([`erase`]).
 
-use std::{collections::BTreeMap, ops::Deref, str};
+use std::{collections::BTreeMap, fmt, ops::Deref, str};
 
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
@@ -342,6 +343,11 @@ pub enum Body {
         /// The files erased with them.
         blobs: Vec<BlobHash>,
     },
+    /// A device's change to one account privacy preference.
+    // compat: Append before Unknown. A buffered Purged.was may refer
+    // to an older kind by its index.
+    #[serde(deserialize_with = "Privacy::read")]
+    Privacy(Privacy),
     /// A kind this version doesn't know, such as a later version's.
     /// `checkpoint`, for a home's digest of the log so far, is reserved.
     /// Readers count it and otherwise skip it.
@@ -472,6 +478,125 @@ pub struct Settings {
     /// Fields this version doesn't know, kept as they came.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+/// A device's privacy edit, independent of [`Settings`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "version", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Privacy {
+    V1 {
+        /// The last effective edit the device read in the log. Only the
+        /// first edit starts at an explicit null. A missing field is invalid.
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        after: Option<PrivacyRevision>,
+        change: PrivacyChange,
+    },
+    /// An unsupported or malformed edit restores the safe defaults.
+    Unknown,
+}
+
+impl Privacy {
+    /// [`Body`] already buffered the tagged object. Keep a bad policy in
+    /// the fold so it closes access even after a valid unlock.
+    fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // Check the exact JSON shape. Buffered serde tags also accept
+        // ordinals, structs accept arrays, and RecordRef ignores extras.
+        let parse = || {
+            let value = d.deserialize_any(PrivacyField(3)).ok()?;
+            if value["version"] != "v1" {
+                return None;
+            }
+            let edit = Self::deserialize(&value).ok()?;
+            (serde_json::to_value(&edit).ok()? == value).then_some(edit)
+        };
+        Ok(parse().unwrap_or(Self::Unknown))
+    }
+}
+
+/// Read v1 directly from the buffered body, rejecting duplicate keys.
+/// At most three objects deep (edit, after, record) and three keys wide.
+struct PrivacyField(u8);
+
+impl<'de> de::DeserializeSeed<'de> for PrivacyField {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        d: D,
+    ) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> de::Visitor<'de> for PrivacyField {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a privacy field")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_map<M: de::MapAccess<'de>>(
+        self,
+        mut map: M,
+    ) -> Result<Value, M::Error> {
+        let Some(depth) = self.0.checked_sub(1) else {
+            return Err(de::Error::custom("privacy object too deep"));
+        };
+        let mut fields = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if fields.len() == 3 || fields.contains_key(&key) {
+                return Err(de::Error::custom(
+                    "extra or repeated privacy field",
+                ));
+            }
+            fields.insert(key, map.next_value_seed(PrivacyField(depth))?);
+        }
+        Ok(Value::Object(fields))
+    }
+}
+
+/// A confirmed edit. A queued record has a name but no position yet.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivacyRevision {
+    pub seq: u64,
+    pub record: RecordRef,
+}
+
+/// One preference at a time, so changing a default never renews consent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyChange {
+    TeeOnly(bool),
+    NonTeeMemory(bool),
+    WarnOnSwitch(bool),
+    UnlockedModel(ModelChoice),
+}
+
+/// A remembered new-chat choice, independent of plan eligibility.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelChoice {
+    #[default]
+    Unset,
+    LastUsed(ModelId),
+    Fixed(ModelId),
 }
 
 /// Which tool calls wait for the user's approval.
@@ -2021,6 +2146,24 @@ mod test {
                 }),
             ),
             (
+                Body::Privacy(Privacy::V1 {
+                    after: Some(PrivacyRevision {
+                        seq: 8,
+                        record: re(),
+                    }),
+                    change: PrivacyChange::TeeOnly(true),
+                }),
+                json!({
+                    "kind": "privacy",
+                    "version": "v1",
+                    "after": {
+                        "seq": 8,
+                        "record": { "writer": "01".repeat(16), "n": 5 },
+                    },
+                    "change": { "tee_only": true },
+                }),
+            ),
+            (
                 Body::Request {
                     home: home(),
                     chat: Some(chat()),
@@ -3465,6 +3608,28 @@ mod test {
             let read = serde_json::from_value::<Older>(json).unwrap();
             assert_eq!(read, Older::Unknown);
         }
+    }
+
+    /// A reader from before privacy edits skips them, leaving the
+    /// settings it reads unchanged.
+    #[test]
+    fn an_older_reader_skips_privacy() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Settings {
+                model: Option<ModelId>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let body = Body::Privacy(Privacy::V1 {
+            after: None,
+            change: PrivacyChange::TeeOnly(false),
+        });
+        let json = serde_json::to_value(body).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read, Older::Unknown);
     }
 
     /// A reader from before `usage` takes the record as a kind it doesn't

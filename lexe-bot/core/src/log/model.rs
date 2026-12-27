@@ -20,9 +20,9 @@
 //! The reducer never panics, and a rejected record poisons nothing but
 //! what depends on it, as the nodes a home writes after a rejected one.
 //!
-//! - Devices write `home`, `settings`, `delete`, `read`, `deposit`, `bot_order`
-//!   and `tool_allow`; a home writing one is rejected. A device may write any
-//!   `request`, and a home only one whose record names itself.
+//! - Only devices write `home`, `settings`, `privacy`, `delete`, `read`,
+//!   `deposit`, `bot_order` and `tool_allow`. A device may write any `request`,
+//!   and a home only one whose record names itself.
 //! - A chat's `chat`, `node`, `head`, `usage` and `bot` records are its home's,
 //!   and a routine's, a connection's, a connector's and a secret's are its
 //!   home's: another writer's are rejected. A home is a writer some `home`
@@ -145,9 +145,10 @@ use crate::{
     },
     log::{
         About, Body, Connection, ConnectionState, Connector, ConnectorState,
-        Deposit, Home, MAX_MEMORY_LEN, Memory, Node, Payload, Prompt, Record,
-        RecordRef, Request, Routine, RoutineRun, Settings, SignedRecord,
-        ToolAllow, Usage, UserSecret, erase::Owed,
+        Deposit, Home, MAX_MEMORY_LEN, Memory, ModelChoice, Node, Payload,
+        Privacy, PrivacyChange, PrivacyRevision, Prompt, Record, RecordRef,
+        Request, Routine, RoutineRun, Settings, SignedRecord, ToolAllow, Usage,
+        UserSecret, erase::Owed,
     },
 };
 
@@ -163,6 +164,7 @@ pub struct Model {
     seq: u64,
     homes: BTreeMap<HomeId, Home>,
     settings: Option<Settings>,
+    privacy: PrivacyPreferences,
     /// The latest deposit record for each key host, oldest first.
     deposits: Vec<Deposit>,
     /// Every chat created, deleted ones included.
@@ -221,6 +223,59 @@ pub struct Model {
     rejected: Vec<(u64, Rejection)>,
     stray_answers: Vec<(u64, StrayAnswer)>,
     erasable: Erasable,
+}
+
+/// Account preferences only. No edit authorizes sending a chat's history.
+/// The locked model and its fixed flag remain in [`Settings`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrivacyPreferences {
+    /// The predecessor for the next edit. None until the first.
+    pub revision: Option<PrivacyRevision>,
+    pub tee_only: bool,
+    /// The preference alone. Use [`Model::non_tee_memory_allowed`] for
+    /// the effective setting for both reads and writes.
+    pub non_tee_memory: bool,
+    pub warn_on_switch: bool,
+    pub unlocked_model: ModelChoice,
+}
+
+impl Default for PrivacyPreferences {
+    fn default() -> Self {
+        Self {
+            revision: None,
+            tee_only: true,
+            non_tee_memory: false,
+            warn_on_switch: true,
+            unlocked_model: ModelChoice::Unset,
+        }
+    }
+}
+
+impl PrivacyPreferences {
+    fn apply(&mut self, revision: PrivacyRevision, edit: Privacy) {
+        let Privacy::V1 { after, change } = edit else {
+            *self = Self {
+                revision: Some(revision),
+                ..Self::default()
+            };
+            return;
+        };
+
+        // Even a concurrent or repeated restriction must invalidate
+        // outstanding grants. A later edit cannot rely on an ignored grant.
+        let current = after == self.revision;
+        match change {
+            PrivacyChange::TeeOnly(on) if current || on => self.tee_only = on,
+            PrivacyChange::NonTeeMemory(on) if current || !on =>
+                self.non_tee_memory = on,
+            PrivacyChange::WarnOnSwitch(on) if current || on =>
+                self.warn_on_switch = on,
+            PrivacyChange::UnlockedModel(choice) if current =>
+                self.unlocked_model = choice,
+            _ => return,
+        }
+        self.revision = Some(revision);
+    }
 }
 
 /// What a device may erase, of the records the model doesn't drop, by
@@ -539,6 +594,7 @@ impl Model {
             seq: 0,
             homes: BTreeMap::new(),
             settings: None,
+            privacy: PrivacyPreferences::default(),
             deposits: Vec::new(),
             chats: BTreeMap::new(),
             deleted: BTreeSet::new(),
@@ -745,6 +801,12 @@ impl Model {
             Body::Settings(settings) => {
                 self.check_device(writer)?;
                 self.settings = Some(settings);
+                None
+            }
+            Body::Privacy(edit) => {
+                self.check_device(writer)?;
+                self.privacy
+                    .apply(PrivacyRevision { seq, record: name }, edit);
                 None
             }
             Body::Deposit(deposit) => {
@@ -1527,6 +1589,18 @@ impl Model {
 
     pub fn settings(&self) -> Option<&Settings> {
         self.settings.as_ref()
+    }
+
+    pub fn privacy(&self) -> &PrivacyPreferences {
+        &self.privacy
+    }
+
+    /// Whether the account allows a non-TEE model to read or change
+    /// shared memory. Turning ordinary memory off overrides this preference.
+    pub fn non_tee_memory_allowed(&self) -> bool {
+        !self.privacy.tee_only
+            && self.privacy.non_tee_memory
+            && self.settings().is_none_or(|settings| settings.memory)
     }
 
     /// The latest deposit record for each key host, the latest written
@@ -2505,7 +2579,7 @@ mod test {
             "{:?}\n{:?}\n{:?}\n{chats:#?}\n{bots:?}\n{nodes:?}\n{pending:#?}\n\
              {:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{writers:?}",
             model.homes().collect::<Vec<_>>(),
-            model.settings(),
+            (model.settings(), model.privacy()),
             model.about(),
             model.routines().collect::<Vec<_>>(),
             model.last_runs,
@@ -6006,4 +6080,5 @@ mod test {
     }
 
     mod erase;
+    mod privacy;
 }

@@ -226,6 +226,7 @@ impl Body {
             Self::Memory(memory) => empty(&mut memory.text),
             Self::Home(_)
             | Self::Settings(_)
+            | Self::Privacy(_)
             | Self::About(_)
             | Self::Delete { .. }
             | Self::Read { .. }

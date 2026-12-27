@@ -2269,6 +2269,7 @@ mod helpers {
         match body {
             Body::Home(_) => "home",
             Body::Settings(_) => "settings",
+            Body::Privacy(_) => "privacy",
             Body::Request { .. } => "request",
             Body::Delete { .. } => "delete",
             Body::Read { .. } => "read",

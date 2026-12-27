@@ -27,9 +27,10 @@ use crate::{
         About, AllowedTool, BlobRef, Connection, ConnectionProvider,
         ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
         DeviceSig, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind,
-        KeyHost, MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Part, Payload,
-        Prompt, Record, Request, Routine, Schedule, SecretUse, Settings,
-        ToolAllow, Usage, UserSecret, WalletBudget,
+        KeyHost, MAX_MEMORY_LEN, Memory, Mode, ModelChoice, Node, Outcome,
+        Part, Payload, Privacy, PrivacyChange, PrivacyRevision, Prompt, Record,
+        Request, Routine, Schedule, SecretUse, Settings, ToolAllow, Usage,
+        UserSecret, WalletBudget,
         erase::{self, Owed},
         model::NotApplied,
     },
@@ -69,6 +70,7 @@ pub(super) fn logs() -> Vec<Log> {
         device_signatures(),
         levels(),
         efforts(),
+        privacy(),
     ]
 }
 
@@ -3615,6 +3617,53 @@ fn efforts() -> Log {
         "The home creates it with the settings' effort.",
     );
     log.write(cloud_home(), ack(asked, Outcome::Done), "Its turn ends.");
+    log
+}
+
+fn privacy() -> Log {
+    let mut log = Log::new(
+        "privacy",
+        "Account privacy preferences across devices. An offline edit can \
+         restrict access but cannot undo a relock.",
+        0x16,
+    );
+    let edit = |after, change| Body::Privacy(Privacy::V1 { after, change });
+    let cloud = log.cloud(cloud_home());
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let unlock = edit(None, PrivacyChange::TeeOnly(false));
+    log.reject(
+        cloud_home(),
+        unlock.clone(),
+        Rejection::NotDevice,
+        "A home cannot unlock.",
+    );
+    log.write(d1(), unlock, "A device unlocks.");
+    let model = ModelChoice::Fixed(ModelId::from("a"));
+    let body = edit(
+        log.model.privacy().revision,
+        PrivacyChange::UnlockedModel(model),
+    );
+    log.write(d1(), body, "The unlocked default.");
+    let memory = PrivacyChange::NonTeeMemory;
+    let body = edit(log.model.privacy().revision, memory(true));
+    log.write(d1(), body, "Allow non-TEE memory.");
+    let old = log.model.privacy().revision;
+    let predicted = log.next_seq();
+    log.write(d1(), edit(old, PrivacyChange::TeeOnly(true)), "Relock.");
+    let record = log.write(
+        d2(),
+        edit(old, memory(false)),
+        "An offline restriction still applies.",
+    );
+    let queued = PrivacyRevision {
+        seq: predicted,
+        record,
+    };
+    let body = edit(Some(queued), PrivacyChange::TeeOnly(false));
+    log.write(d2(), body, "An unlock prepared offline missed the relock.");
+    let body = settings(Some("kimi-k3"), Mode::Auto, true, None);
+    log.write(d2(), body, "An older device changes the locked model.");
     log
 }
 

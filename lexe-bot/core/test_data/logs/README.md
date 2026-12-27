@@ -125,6 +125,9 @@ The keys are test keys, for these logs alone.
   `set_effort` and put back to the model's default by another, each
   answered by an ack after the home's `chat` record; and one that a chat
   takes from the settings.
+- `privacy`: a device unlocks, sets a model and allows memory. After a
+  relock another device's offline restriction holds and its queued unlock
+  does not. An older device sets the locked model.
 
 ## Adding samples
 

@@ -56,6 +56,8 @@ struct Summary {
     /// Each home's latest `home` record.
     homes: Vec<Value>,
     settings: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    privacy: Option<Value>,
     /// The latest `deposit` record of each key host, the latest last.
     deposits: Vec<Value>,
     prompts: Vec<HomePrompt>,
@@ -366,6 +368,16 @@ impl Sample {
             seq: model.seq(),
             homes: homes.iter().map(helpers::json).collect(),
             settings: model.settings().map(helpers::json),
+            privacy: model.privacy().revision.map(|revision| {
+                let prefs = model.privacy();
+                json!({
+                    "revision": revision,
+                    "tee_only": prefs.tee_only,
+                    "non_tee_memory": prefs.non_tee_memory,
+                    "warn_on_switch": prefs.warn_on_switch,
+                    "unlocked_model": prefs.unlocked_model,
+                })
+            }),
             deposits: model.deposits().iter().map(helpers::json).collect(),
             prompts: prompts.collect(),
             memories: model
@@ -856,9 +868,10 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 22] = [
+        pub(super) const RECORDS: [&str; 23] = [
             "home",
             "settings",
+            "privacy",
             "request",
             "delete",
             "read",
@@ -911,6 +924,7 @@ mod test {
             match body {
                 Body::Home(_) => "home",
                 Body::Settings(_) => "settings",
+                Body::Privacy(_) => "privacy",
                 Body::Request { .. } => "request",
                 Body::Delete { .. } => "delete",
                 Body::Read { .. } => "read",

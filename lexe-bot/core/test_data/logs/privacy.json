@@ -1,0 +1,67 @@
+{
+  "epoch": 0,
+  "seq": 9,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "d74eed082839db8bffd89c4b5407609e5bb34e9853ac5dcaaa17277d8feeede9",
+      "retired": false
+    }
+  ],
+  "settings": {
+    "model": "kimi-k3",
+    "mode": "auto",
+    "unattended": true,
+    "wallet_budget": null
+  },
+  "privacy": {
+    "revision": {
+      "seq": 7,
+      "record": {
+        "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+        "n": 0
+      }
+    },
+    "tee_only": true,
+    "non_tee_memory": false,
+    "warn_on_switch": true,
+    "unlocked_model": {
+      "fixed": "a"
+    }
+  },
+  "deposits": [],
+  "prompts": [],
+  "chats": [],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 1
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 5
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 3
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 2,
+      "why": "not_device"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}
