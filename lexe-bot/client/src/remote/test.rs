@@ -6003,6 +6003,12 @@ async fn stops_on_a_log_of_another_epoch() {
         let (client, platform, mut watch) = signed_up().await;
         let writer = Writer::of(&client);
         servers_hold(&platform, "the live log", |s| !s.live.is_empty()).await;
+        // The home shows before the replica keeps the log's echo of it.
+        poll_until("the cloud home in the replica", async || {
+            let last = platform.native.last_log().await.unwrap();
+            last.is_some_and(|last| last.seq == 1)
+        })
+        .await;
         let replica = async || {
             let native = &platform.native;
             let log = native.load_log(0, u32::MAX, usize::MAX).await.unwrap();
