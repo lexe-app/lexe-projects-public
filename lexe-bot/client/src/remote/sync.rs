@@ -142,6 +142,8 @@ impl Ctx {
     /// The least time between two connections to the log that the user's
     /// acts make sooner.
     const RETRY_GAP: Duration = Duration::from_secs(5);
+    /// How long to wait for the live log to show a successful append.
+    const APPEND_ECHO: Duration = Duration::from_secs(5);
     /// About how long the log's records are worked on before the platform's
     /// other work gets a turn: on the web, a UI on the same thread.
     const SLICE_MS: u64 = 10;
@@ -628,6 +630,7 @@ impl Ctx {
         let mut inputs = stream::select(Box::pin(socket), inputs);
         // The server says the log's epoch first, once it takes the socket.
         let mut epoch_said = false;
+        let mut echo_by = None;
         let mut erasing = purge::Erasing::new();
         loop {
             if let Some(ended) = self.fetch_husks(sync).await? {
@@ -636,14 +639,21 @@ impl Ctx {
             if let Some(ended) = self.send_purge(sync, &mut erasing).await? {
                 return Ok(ended);
             }
+            let before = sync.sent;
             match self.send_outbox(sync).await {
                 Err(TaskError::Api(e))
                     if e.bot_kind() == Some(BotErrorKind::WrongEpoch) =>
                     return Ok(Ended::Stopped),
                 sent => sent?,
             }
-            // A purge is planned once the log stands still.
-            let input = match erasing.plan_at {
+            // After sleep even a dead socket can have a keepalive queued.
+            // Wait for the append itself, once per successful send.
+            if sync.sent != before && echo_by.is_none() {
+                let wait = Self::APPEND_ECHO.as_millis() as u64;
+                echo_by = Some(self.platform.now_ms() + wait);
+            }
+            let next = erasing.plan_at.into_iter().chain(echo_by).min();
+            let input = match next {
                 Some(at) => {
                     let left = at.saturating_sub(self.platform.now_ms());
                     let quiet =
@@ -651,6 +661,9 @@ impl Ctx {
                     match future::select(inputs.next(), quiet).await {
                         Either::Left((input, _)) => input,
                         Either::Right(((), _)) => {
+                            if echo_by == Some(at) {
+                                return Ok(Ended::Closed { useful });
+                            }
                             erasing.plan_at = None;
                             match self.plan_purge(sync, &mut erasing).await? {
                                 Some(ended) => return Ok(ended),
@@ -720,6 +733,13 @@ impl Ctx {
                             return Ok(Ended::Refused(error)),
                     }
                     if changed {
+                        let echoed = |account: &Account| {
+                            let first = account.state.outbox.first();
+                            first.is_none_or(|mine| mine.record.n >= sync.sent)
+                        };
+                        if echo_by.is_some() && self.read_account(echoed)? {
+                            echo_by = None;
+                        }
                         self.arm_purge(&mut erasing);
                     }
                 }

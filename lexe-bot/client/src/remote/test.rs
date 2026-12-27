@@ -6683,6 +6683,49 @@ async fn focus_has_the_sync_try_again_sooner() {
     assert_eq!(tries(), before + 2);
 }
 
+/// After sleep the old socket can stay open without delivering the
+/// entries the server accepts over HTTP.
+#[tokio::test(start_paused = true)]
+async fn a_send_after_sleep_replaces_a_silent_log_socket() {
+    for silent in [true, false] {
+        let (client, platform, mut watch) = signed_up().await;
+        let live = |w: &Watch| w.sync() == Some(&SyncState::Live);
+        watch.until("live", live).await;
+        let writer = Writer::of(&client);
+        log_holds(&platform, writer.account, 1).await;
+        seen::seen_is(&client, seen::read_to(&platform, &writer, 1)).await;
+
+        // The fake socket stays open across sleep. A healthy socket has
+        // a keepalive waiting when the user sends.
+        let mut old = platform.servers().live[0].1.clone();
+        if silent {
+            platform.servers().live.clear();
+        } else {
+            let ping = r#"{"keepalive":true}"#;
+            old.try_send(SocketMessage::Text(ping.into())).unwrap();
+        }
+        tokio::time::advance(Ctx::READ_IDLE).await;
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Hi".to_owned(),
+            model: None,
+            effort: None,
+            attachments: Vec::new(),
+            bot: None,
+        });
+
+        log_holds(&platform, writer.account, 2).await;
+        seen::seen_is(&client, seen::read_to(&platform, &writer, 2)).await;
+        assert_eq!(old.is_closed(), silent);
+        assert_eq!(platform.servers().logs[&writer.account].len(), 2);
+        client.inner().read(|state| {
+            let account = state.session.account().unwrap();
+            assert_eq!(account.state.sync, SyncState::Live);
+            assert!(account.state.outbox.is_empty());
+        });
+    }
+}
+
 /// A device whose account lexe.bot doesn't have, as after its data was
 /// wiped, stays signed in with what it keeps, and its sync says so in place
 /// of lexe.bot's "Not found". A restart asks lexe.bot again at once, and
