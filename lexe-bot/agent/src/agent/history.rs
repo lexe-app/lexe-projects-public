@@ -19,7 +19,7 @@
 //! response was cut off, its thinking, if it has any, and how to go on. The
 //! note is made from the response's node for each request, and stored nowhere.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use lexe_bot_core::{
     ids::NodeId,
@@ -34,6 +34,8 @@ use crate::{
     provider::{Message, ToolCall},
     tools, uploads,
 };
+
+mod restricted;
 
 /// What a call's result says when it never ran, as an earlier call of its
 /// response didn't complete.
@@ -397,6 +399,94 @@ pub(super) fn items(
             })
         })
         .collect()
+}
+
+/// Visible messages for inference without account memory. The caller must
+/// authorize the whole path through `head`, supply a fresh prompt and tools,
+/// and use the original history for execution and storage. Refuse the turn
+/// on `None`. Dropping an unknown or unfinished action could repeat it.
+///
+/// A summary can quote hidden tool results, so keep the messages it
+/// covered, even across forks. Only complete, consecutive pairs for
+/// `remember` and `edit_memory` may be omitted. Never resume from this view.
+// TODO(ai): Remove the allowance when a caller selects this view.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn without_memory(
+    path: &[Node],
+    head: NodeId,
+    runs: &BTreeMap<NodeId, RunOf>,
+) -> Option<Vec<Item>> {
+    let first = path.first()?;
+    if !matches!(first.payload, Payload::User { .. }) {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut parent = None;
+    for node in path {
+        if node.parent != parent || !seen.insert(node.id) || node.re.is_some() {
+            return None;
+        }
+        parent = Some(node.id);
+    }
+    if parent != Some(head) {
+        return None;
+    }
+
+    let mut visible = Vec::new();
+    let mut latest_user = first.id;
+    let mut nodes = path.iter();
+    while let Some(node) = nodes.next() {
+        let payload = match &node.payload {
+            Payload::User {
+                text, attachments, ..
+            } if node.harness.is_none() => {
+                if text.is_empty() && attachments.is_empty() {
+                    return None;
+                }
+                latest_user = node.id;
+                node.payload.clone()
+            }
+            Payload::Assistant { text, model, .. } => {
+                let json = node.harness.as_deref()?;
+                restricted::batch(json, &mut nodes)?;
+                if text.is_empty() {
+                    continue;
+                }
+                Payload::Assistant {
+                    text: text.clone(),
+                    reasoning: None,
+                    model: model.clone(),
+                    usage: None,
+                }
+            }
+            Payload::Summary { text } if !text.is_empty() => {
+                if let Some(json) = &node.harness {
+                    let entry = Entry::read(node.id, json).ok()?;
+                    let expected = Entry {
+                        quoted: Some(latest_user),
+                        ..Entry::default()
+                    };
+                    if entry != expected {
+                        return None;
+                    }
+                }
+                continue;
+            }
+            _ => return None,
+        };
+        visible.push(Item {
+            id: node.id,
+            at: node.at,
+            payload,
+            entry: None,
+            // Preserve who sent the message without adding a routine name.
+            run_of: runs.get(&node.id).map(|run| match run {
+                RunOf::Routine { .. } => RunOf::Routine { name: None },
+                RunOf::Deleted => RunOf::Deleted,
+            }),
+        });
+    }
+    Some(visible)
 }
 
 /// What the approval of call `node` binds besides its input: `Null` if
@@ -1096,14 +1186,17 @@ mod test {
     use std::sync::Arc;
 
     use lexe_bot_core::{
-        ids::{BlobHash, ModelId, WriterId},
+        ids::{BlobHash, ChatId, ModelId, WriterId},
         log::Usage,
     };
     use lexe_byte_array::ByteArray;
     use serde_json::Map;
 
     use super::*;
-    use crate::{agent::images::Prepared, provider::Image};
+    use crate::{
+        agent::{compact, images::Prepared},
+        provider::Image,
+    };
 
     fn item(byte: u8, payload: Payload, entry: Option<Entry>) -> Item {
         Item {
@@ -1231,6 +1324,485 @@ mod test {
             text: text.to_owned(),
             calls: ids.iter().map(|id| ToolCall::from(&call(id))).collect(),
         }
+    }
+
+    fn path(items: &[Item]) -> Vec<Node> {
+        let mut parent = None;
+        items
+            .iter()
+            .map(|item| Node {
+                id: item.id,
+                chat: ChatId::from_array([1; 16]),
+                parent: parent.replace(item.id),
+                at: item.at,
+                re: None,
+                payload: item.payload.clone(),
+                harness: item
+                    .entry
+                    .as_ref()
+                    .map(|e| serde_json::to_string(e).unwrap()),
+            })
+            .collect()
+    }
+
+    fn pinned() -> Entry {
+        Entry {
+            prompt: Some(Prompt {
+                system: "<memory>PIN_11</memory>QUOTE_13".to_owned(),
+                tools: vec![json!({"name": "SCHEMA_12"})],
+            }),
+            ..Entry::default()
+        }
+    }
+
+    // One provider id, two positions, both encodings of arguments.
+    fn memory_batch() -> Vec<Item> {
+        let mut batch = legacy_remember(
+            "ID_20",
+            Arguments::Text(r#"{"old":"OLD_22", "new":"NEW_23"}"#.to_owned()),
+        );
+        batch[3].entry = Some(Entry::report());
+        batch
+    }
+
+    fn legacy_remember(edit_id: &str, change: Arguments) -> Vec<Item> {
+        let remember = Call {
+            id: "ID_20".to_owned(),
+            name: "remember".to_owned(),
+            arguments: Arguments::Json(json!({"note": "NOTE_21"})),
+            cut: None,
+        };
+        let edit = Call {
+            id: edit_id.to_owned(),
+            name: "edit_memory".to_owned(),
+            arguments: change,
+            cut: None,
+        };
+        two_calls(remember, edit)
+    }
+
+    fn two_calls(remember: Call, edit: Call) -> Vec<Item> {
+        let stored = |call: &Call| Payload::ToolCall {
+            call: call.id.clone(),
+            name: call.name.clone(),
+            input: call.arguments.text(),
+            gate: None,
+            reason: None,
+            preview: None,
+        };
+        let shown = "Your memory is now:\n\nOK_24\nERR_25\nNOTE_21";
+        let success = format!("Remembered. {shown}");
+        let error = format!(
+            "Could not find `old` in your memory. It must match \
+             exactly, including whitespace and newlines. {shown}"
+        );
+        let first = stored(&remember);
+        let second = stored(&edit);
+        let ok = result(&remember.id, &success);
+        let failed = Payload::ToolResult {
+            call: edit.id.clone(),
+            output: vec![Part::Text { text: error }],
+            is_error: true,
+        };
+        let entry = Entry {
+            calls: vec![remember, edit],
+            ..pinned()
+        };
+        vec![
+            item(1, user("QUOTE_13"), None),
+            item(
+                2,
+                assistant("I said <memory>QUOTE_13</memory>"),
+                Some(entry),
+            ),
+            item(3, first, None),
+            item(4, ok, None),
+            item(5, second, None),
+            item(6, failed, None),
+        ]
+    }
+
+    // The stored input comes from the same writer as finish_call. Only
+    // the spelling changes in the negative control.
+    fn assert_edit_input(batch: &[Item], mismatched: &str) {
+        let mut nodes = path(batch);
+        let runs = BTreeMap::new();
+        let head = nodes[5].id;
+        let view = without_memory(&nodes, head, &runs).unwrap();
+        assert_eq!(view.len(), 2);
+        assert_eq!(view[0], batch[0]);
+        assert_eq!(view[1].id, batch[1].id);
+        assert!(view[1].entry.is_none());
+
+        let Payload::ToolCall { input, .. } = &mut nodes[4].payload else {
+            unreachable!()
+        };
+        *input = mismatched.to_owned();
+        assert!(without_memory(&nodes, head, &runs).is_none());
+    }
+
+    #[test]
+    fn without_memory_preserves_legacy_argument_order() {
+        let old_first = Arguments::Json(json!({"old": "A", "new": "B"}));
+        let new_first = Arguments::Json(json!({"new": "B", "old": "A"}));
+        assert_eq!(old_first.text(), r#"{"old":"A","new":"B"}"#);
+        assert_eq!(new_first.text(), r#"{"new":"B","old":"A"}"#);
+        for (edit, swapped) in
+            [(&old_first, &new_first), (&new_first, &old_first)]
+        {
+            let batch = legacy_remember("ID_28", edit.clone());
+            assert_edit_input(&batch, &swapped.text());
+        }
+    }
+
+    #[test]
+    fn without_memory_accepts_an_emitted_memory_batch() {
+        let remember = Call::from(&ToolCall {
+            id: "ID_20".to_owned(),
+            name: "remember".to_owned(),
+            arguments: r#"{"note":"NOTE_21"}"#.to_owned(),
+        });
+        let edit = Call::from(&ToolCall {
+            id: "ID_28".to_owned(),
+            name: "edit_memory".to_owned(),
+            arguments: r#"{ "new":"B", "old":"A" }"#.to_owned(),
+        });
+        let batch = two_calls(remember, edit);
+        assert_edit_input(&batch, r#"{"new":"B","old":"A"}"#);
+    }
+
+    // Replace only the first call in the raw entry. A Value or a Call
+    // fixture would already have discarded the ambiguity under test.
+    fn accepts_raw_call(first: &str, stored: &str) -> bool {
+        let all = memory_batch();
+        let mut nodes = path(&all);
+        let edit = &all[1].entry.as_ref().unwrap().calls[1];
+        let edit = serde_json::to_string(edit).unwrap();
+        nodes[1].harness =
+            Some(format!(r#"{{"v":1,"calls":[{first},{edit}]}}"#));
+        let Payload::ToolCall { input, .. } = &mut nodes[2].payload else {
+            unreachable!()
+        };
+        *input = stored.to_owned();
+        without_memory(&nodes, nodes[5].id, &BTreeMap::new()).is_some()
+    }
+
+    fn accepts_remember(fields: &str, stored: &str) -> bool {
+        let first = format!(r#"{{"id":"ID_20","name":"remember",{fields}}}"#);
+        accepts_raw_call(&first, stored)
+    }
+
+    #[test]
+    fn without_memory_requires_one_argument_encoding() {
+        let input = r#"{"note":"NOTE_21"}"#;
+        let legacy = r#""arguments":{"note":"NOTE_21"}"#;
+        let raw = r#""text":"{\"note\":\"NOTE_21\"}""#;
+        let other = r#""text":"{\"note\":\"DIFFERENT\"}""#;
+        let accepts = |fields: &str| accepts_remember(fields, input);
+        assert!(accepts(legacy));
+        assert!(accepts(raw));
+        for fields in [
+            format!("{legacy},{other}"),
+            format!("{other},{legacy}"),
+            format!("{raw},{legacy}"),
+            format!("{legacy},{raw}"),
+            format!("{legacy},{legacy}"),
+            format!("{raw},{raw}"),
+            format!(r#""name":"remember",{legacy}"#),
+            format!(r#"{legacy},"text":null"#),
+            format!(r#""arguments":null,{raw}"#),
+            format!(r#"{legacy},"argum\u0065nts":{{"note":"NOTE_21"}}"#),
+            r#""arguments":null"#.to_owned(),
+            r#""text":null"#.to_owned(),
+            r#""arguments":["NOTE_21"]"#.to_owned(),
+            r#""arguments":{"note":"NOTE_21","old":null}"#.to_owned(),
+        ] {
+            assert!(!accepts(&fields), "{fields}");
+        }
+        for first in [
+            r#"{"id":"ID_20","name":"remember"}"#,
+            r#"["ID_20","remember",{"note":"NOTE_21"}]"#,
+        ] {
+            assert!(!accepts_raw_call(first, input), "{first}");
+        }
+    }
+
+    #[test]
+    fn without_memory_refuses_duplicate_argument_keys() {
+        let clean = r#"{"note":"NOTE_21"}"#;
+        let legacy = |s: &str| format!(r#""arguments":{s}"#);
+        let text = |s: &str| format!(r#""text":{}"#, json!(s));
+        // The last occurrence can agree with the stored input.
+        for bad in [
+            r#"{"note":"DIFFERENT","note":"NOTE_21"}"#,
+            r#"{"note":"NOTE_21","no\u0074e":"NOTE_21"}"#,
+            r#"{"other":"NOTE_21"}"#,
+            r#"{"note":"NOTE_21","extra":"X"}"#,
+            r#"{"note":null}"#,
+            r#"["NOTE_21"]"#,
+            r#"null"#,
+        ] {
+            assert!(!accepts_remember(&legacy(bad), clean), "{bad}");
+            assert!(!accepts_remember(&legacy(clean), bad), "{bad}");
+            assert!(!accepts_remember(&text(clean), bad), "{bad}");
+            assert!(!accepts_remember(&text(bad), bad), "{bad}");
+        }
+
+        for bad in [
+            r#"{"old":"X","old":"OLD_22","new":"NEW_23"}"#,
+            r#"{"old":"OLD_22","new":"X","new":"NEW_23"}"#,
+            r#"{"new":"NEW_23","other":"OLD_22"}"#,
+            r#"{"new":"NEW_23","old":"OLD_22","extra":"X"}"#,
+            r#"{"old":null,"new":"NEW_23"}"#,
+            r#"["OLD_22","NEW_23"]"#,
+        ] {
+            let mut all = memory_batch();
+            all[1].entry.as_mut().unwrap().calls[1].arguments =
+                Arguments::Text(bad.to_owned());
+            if let Payload::ToolCall { input, .. } = &mut all[4].payload {
+                *input = bad.to_owned();
+            }
+            let nodes = path(&all);
+            assert!(
+                without_memory(&nodes, nodes[5].id, &BTreeMap::new()).is_none(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fork_without_memory_keeps_the_messages_before_summaries() {
+        let mut all = memory_batch();
+        all[0].payload = attaching("QUOTE_13", &[png(7, "visible.png")]);
+        if let Payload::ToolResult { output, .. } = &mut all[5].payload {
+            output.push(Part::Blob {
+                blob: png(9, "HIDDEN_26.png"),
+            });
+        }
+        let quoted = Entry {
+            quoted: Some(all[0].id),
+            ..Entry::default()
+        };
+        let summary = Payload::Summary {
+            text: "SUM_31".to_owned(),
+        };
+        let cut = Payload::Assistant {
+            text: "Partial".to_owned(),
+            reasoning: Some("THINK_32".to_owned()),
+            model: ModelId::from("m"),
+            usage: Some(Usage {
+                input_tokens: 9000,
+                ..Usage::default()
+            }),
+        };
+        all.extend([
+            item(7, summary.clone(), Some(quoted)),
+            item(
+                8,
+                cut,
+                Some(Entry {
+                    cut: true,
+                    ..pinned()
+                }),
+            ),
+            item(9, summary, None),
+            item(10, user("Continue"), None),
+        ]);
+        let mut fork = path(&all);
+        fork[9].chat = ChatId::from_array([2; 16]);
+        let original = fork.clone();
+        let runs = BTreeMap::new();
+        let view = without_memory(&fork, fork[9].id, &runs).unwrap();
+
+        assert!(prompt(&view).is_none());
+        assert!(view.iter().all(|item| item.entry.is_none()
+            && matches!(
+                item.payload,
+                Payload::User { .. }
+                    | Payload::Assistant {
+                        reasoning: None,
+                        usage: None,
+                        ..
+                    }
+            )));
+
+        let mut hidden = prepared(3, 3);
+        hidden.image.data = Arc::from(&b"IMAGE_27"[..]);
+        let shown = [
+            ((all[0].id, 0), Ok(prepared(2, 2))),
+            ((all[5].id, 0), Ok(hidden)),
+        ]
+        .into_iter()
+        .collect::<Shown>();
+        let first = user_message_text(
+            &all[0],
+            "QUOTE_13",
+            &[png(7, "visible.png")],
+            &shown,
+        );
+        let reply = "I said <memory>QUOTE_13</memory>";
+        let expected = [
+            Message::System {
+                text: "Fresh".to_owned(),
+            },
+            Message::User {
+                text: first.clone(),
+                images: shown.images(all[0].id),
+            },
+            assistant_message(reply, &[]),
+            assistant_message("Partial", &[]),
+            user_message(&format!("Continue{SENT}")),
+        ];
+        assert_eq!(messages(&view, "Fresh".to_owned(), &shown, None), expected);
+        let Message::User { text, images } = compact::request(&view, &shown)
+        else {
+            panic!("Expected a summary request");
+        };
+        assert_eq!(images, shown.images(all[0].id));
+        let conversation = format!(
+            "<conversation>\n[User]: {first}\n\n[Assistant]: {reply}\n\n\
+             [Assistant]: Partial\n\n[User]: Continue{SENT}\n</conversation>\n\n"
+        );
+        assert!(text.starts_with(&conversation), "{text}");
+        assert!(!text.contains("<previous-summary>"));
+        assert!(!text.contains("SUM_31"));
+        assert_eq!(fork, original);
+        assert_eq!(items(&fork, &runs).unwrap(), all);
+    }
+
+    #[test]
+    fn without_memory_omits_a_cut_thought_on_a_plain_path() {
+        let mut cut = pinned();
+        cut.cut = true;
+        let mut nodes = path(&[
+            item(1, user("Hello"), None),
+            item(2, assistant(""), Some(cut)),
+            item(3, assistant("Hi"), Some(Entry::default())),
+        ]);
+        let runs = BTreeMap::from([(
+            nodes[0].id,
+            RunOf::Routine {
+                name: Some("LABEL_51".to_owned()),
+            },
+        )]);
+        let view = without_memory(&nodes, nodes[2].id, &runs).unwrap();
+        assert_eq!(view.len(), 2);
+        assert_eq!(view[0].run_of, Some(RunOf::Routine { name: None }));
+        assert_eq!(view[1].id, nodes[2].id);
+        assert!(prompt(&view).is_none());
+        nodes[2].harness = Some("[1,[],false]".to_owned());
+        assert!(without_memory(&nodes, nodes[2].id, &runs).is_none());
+    }
+
+    #[test]
+    fn without_memory_requires_the_entire_authorized_path() {
+        let mut nodes = path(&memory_batch());
+        let runs = BTreeMap::new();
+        let head = nodes[5].id;
+        let view = |path: &[Node]| without_memory(path, head, &runs);
+        assert!(view(&nodes).is_some());
+        assert!(view(&[]).is_none());
+        assert!(view(&nodes[1..]).is_none());
+        assert!(view(&nodes[..4]).is_none());
+        let entry = nodes[1].harness.take();
+        for json in ["{", r#"{"v":2}"#] {
+            nodes[1].harness = Some(json.to_owned());
+            assert!(view(&nodes).is_none());
+        }
+        nodes[1].harness = entry;
+        nodes[4].parent = Some(nodes[1].id);
+        assert!(view(&nodes).is_none());
+        nodes[4].parent = Some(nodes[3].id);
+        nodes[2].id = nodes[0].id;
+        nodes[3].parent = Some(nodes[2].id);
+        assert!(view(&nodes).is_none());
+    }
+
+    #[test]
+    fn without_memory_refuses_unproven_actions() {
+        let all = memory_batch();
+        let refused = |items: &[Item]| {
+            let nodes = path(items);
+            assert!(
+                without_memory(
+                    &nodes,
+                    nodes.last().unwrap().id,
+                    &BTreeMap::new()
+                )
+                .is_none()
+            );
+        };
+        for end in 2..all.len() {
+            refused(&all[..end]);
+        }
+        let mut changed = all.clone();
+        changed[1].entry.as_mut().unwrap().calls[1].cut = Some(9000);
+        refused(&changed);
+        let mut changed = all.clone();
+        changed.swap(2, 4);
+        refused(&changed);
+        let mut changed = all.clone();
+        changed.remove(3);
+        refused(&changed);
+        let mut changed = all.clone();
+        changed[1].entry = None;
+        refused(&changed);
+        let mut changed = all.clone();
+        changed[3].entry = Some(Entry::interrupted());
+        refused(&changed);
+        let mut changed = all.clone();
+        let Payload::ToolCall { gate, preview, .. } = &mut changed[2].payload
+        else {
+            unreachable!()
+        };
+        *gate = Some(Gate::Approval);
+        *preview = Some("GATE_41".to_owned());
+        refused(&changed[..3]);
+        refused(&changed);
+
+        let mut mixed = all.clone();
+        mixed[1].entry.as_mut().unwrap().calls[1] = call("ID_20");
+        mixed[4].payload = call_node("ID_20", None);
+        mixed.push(item(
+            7,
+            Payload::Summary {
+                text: "SUM_42".to_owned(),
+            },
+            None,
+        ));
+        refused(&mixed);
+
+        for payload in [
+            result("wrong", "ERR_43"),
+            Payload::Approval {
+                call: all[4].id,
+                allow: true,
+                sig: None,
+            },
+            Payload::Unknown,
+            Payload::Effect {
+                what: "sent".to_owned(),
+                detail: Value::Null,
+            },
+        ] {
+            let mut changed = all.clone();
+            changed[5].payload = payload;
+            refused(&changed);
+        }
+        let mut changed = all.clone();
+        let Payload::ToolCall { input, .. } = &mut changed[4].payload else {
+            unreachable!()
+        };
+        *input = r#"{"old":"other","new":"value"}"#.to_owned();
+        refused(&changed);
+        let mut changed = all.clone();
+        let bad = "{INVALID_44";
+        changed[1].entry.as_mut().unwrap().calls[1].arguments =
+            Arguments::Text(bad.to_owned());
+        if let Payload::ToolCall { input, .. } = &mut changed[4].payload {
+            *input = bad.to_owned();
+        }
+        refused(&changed);
     }
 
     #[test]
