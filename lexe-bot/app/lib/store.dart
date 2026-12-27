@@ -78,6 +78,7 @@ import 'package:flutter/foundation.dart';
 import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/desktop_view.dart' show OpenDesktopView;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
+import 'package:lexe_bot/models.dart' show ModelOptions;
 import 'package:lexe_bot/transfers.dart'
     show ClientFileCalls, FileCalls, PlatformSaver, Saver, Transfers, saveFile;
 import 'package:lexe_bot/updater.dart' show CarriedDrafts;
@@ -266,9 +267,8 @@ class ClientStore {
   final ValueNotifier<BotsView?> bots = ValueNotifier(null);
   final ValueNotifier<SearchView> search = ValueNotifier(const OffSearchView());
 
-  /// The model picked for the next new chat, until its first message is
-  /// sent; none for [defaultModel]. A pick sets the settings' model too,
-  /// unless they haven't come yet, or fix their model.
+  /// Only an explicit pick goes with the first message. A plan lapse
+  /// leaves that pick in place until the user changes it.
   final ValueNotifier<String?> newChatModel = ValueNotifier(null);
 
   /// A successful mail connection can send the first message itself.
@@ -1025,11 +1025,18 @@ class ClientStore {
   HomeView? home(String id) =>
       this.homes.value.where((home) => home.id == id).firstOrNull;
 
-  /// The model a new chat runs on unless one is picked for it, as the
-  /// client has it; before the settings come, the default.
-  String? get defaultModel =>
-      this.settings.value?.newChatModel ??
-      this.models.value.where((model) => model.default_).firstOrNull?.id;
+  ModelOptions get modelOptions =>
+      ModelOptions(this.models.value, this.readCredit);
+
+  /// The client keeps the saved preference while Free runs another model.
+  String? get defaultModel {
+    final options = this.modelOptions;
+    if (options.available case final model?) return model.id;
+    final settings = this.settings.value;
+    final effective = settings?.newChatModel ?? settings?.model;
+    if (options.models.any((m) => m.id == effective)) return effective;
+    return options.models.where((m) => m.default_).firstOrNull?.id;
+  }
 
   /// The model open chat `chat` runs on, or with none, a new chat's: the one
   /// picked for it, else the default.

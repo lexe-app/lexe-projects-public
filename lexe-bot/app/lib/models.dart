@@ -2,7 +2,8 @@
 // and each one's price against the cheapest model's, which is 1, for a
 // typical turn at list prices.
 
-import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show ModelView;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show CreditsView, ModelView, PrivacyLevelView;
 
 /// Said once over a list of models.
 const String modelsCaption =
@@ -14,14 +15,44 @@ const String modelsCaption =
 bool hasPrices(List<ModelView> models) =>
     models.any((model) => model.price != null);
 
-/// Those of `models` to choose from, where `picked` is the chosen one's id.
-/// A model without a price isn't offered while others have one, but stays
-/// while it is the chosen one, so that the choice shows.
-List<ModelView> modelChoices(List<ModelView> models, String? picked) =>
-    hasPrices(models)
+/// The models and plan restrictions the client currently reports.
+class ModelOptions {
+  ModelOptions(this.models, CreditsView? credits)
+    : free = credits?.free != null || models.any((m) => m.withPlan != null);
+
+  final List<ModelView> models;
+
+  // A one-model catalog has no other row to mark "With a plan".
+  final bool free;
+
+  /// Older catalogs can leave several models unmarked. Count them all
+  /// before filtering by price or privacy.
+  late final ModelView? available = this.free ? this._freeModel() : null;
+
+  ModelView? _freeModel() {
+    final only = this.models.where((m) => m.withPlan == null).singleOrNull;
+    return only?.level == PrivacyLevelView.tee ? only : null;
+  }
+
+  bool canPick(String id) => !this.free || id == this.available?.id;
+
+  /// Check a menu result against the current catalog and price filter.
+  bool offers(String id, String? picked) {
+    if (this.free) return this.canPick(id);
+    return modelChoices(this.models, picked).any((m) => m.id == id);
+  }
+}
+
+/// Keep both a draft's old pick and its Free replacement after a lapse,
+/// even if one has no price.
+List<ModelView> modelChoices(
+  List<ModelView> models,
+  String? picked, {
+  String? available,
+}) => hasPrices(models)
     ? [
-        for (final model in models)
-          if (model.price != null || model.id == picked) model,
+        for (final m in models)
+          if (m.price != null || m.id == picked || m.id == available) m,
       ]
     : models;
 

@@ -19,7 +19,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/models.dart'
-    show costMultiplier, modelChoices, modelsCaption, relativePrice;
+    show
+        ModelOptions,
+        costMultiplier,
+        modelChoices,
+        modelsCaption,
+        relativePrice;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
@@ -96,7 +101,7 @@ Future<void> openPicker(
           key: UniqueKey(),
           model: models.first.id,
           name: models.first.name,
-          models: models,
+          options: ModelOptions(models, null),
           home: home,
           chatLevel: chatLevel,
           onSelected: (_) {},

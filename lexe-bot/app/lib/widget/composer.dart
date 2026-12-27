@@ -301,18 +301,25 @@ class ComposerState extends State<Composer> {
     if (chat != null) this.widget.store.dispatch(rs.StopIntent(chat: chat));
   }
 
-  /// Sets the open chat's model to `model`, or else the next new chat's and,
-  /// if the settings have come and don't fix their model, theirs for new
-  /// chats. On a desktop, the user goes on writing in the field.
-  void pickModel(String model) {
+  /// The menu delivers a pick after the frame. A Free pick must never
+  /// become a saved preference if the plan changes in the meantime.
+  void pickModel(String model, String? chat, {required bool free}) {
+    if (!this.mounted || this.widget.chat != chat) return;
     final store = this.widget.store;
-    final chat = this.widget.chat;
+    final options = store.modelOptions;
+    if (free != options.free || !options.offers(model, store.modelOf(chat))) {
+      return;
+    }
+
     if (chat != null) {
       store.dispatch(rs.SetModelIntent(chat: chat, model: model));
     } else {
       store.newChatModel.value = model;
       final settings = store.settings.value;
-      if (settings != null && !settings.modelFixed && settings.model != model) {
+      if (!options.free &&
+          settings != null &&
+          !settings.modelFixed &&
+          settings.model != model) {
         store.setSettings(model: model);
       }
     }
@@ -437,12 +444,11 @@ class ComposerState extends State<Composer> {
     );
   }
 
-  /// What the chat's model follows: the open chat, the models offered, a
-  /// new chat's pick and the settings' model.
   Listenable get modelSources {
     final store = this.widget.store;
     return Listenable.merge([
       store.chat,
+      store.credits,
       store.models,
       store.newChatModel,
       store.settings,
@@ -529,21 +535,24 @@ class ComposerState extends State<Composer> {
             child: ListenableBuilder(
               listenable: Listenable.merge([this.modelSources, store.homes]),
               builder: (context, _) {
-                final model = store.modelOf(this.widget.chat);
+                final id = this.widget.chat;
+                final model = store.modelOf(id);
                 // The open chat, while it is this composer's.
                 final chat = store.chat.value;
-                final own = chat != null && chat.id == this.widget.chat;
+                final own = chat != null && chat.id == id;
+                final options = store.modelOptions;
                 return ModelPicker(
                   model: model,
                   name: store.modelName(model),
-                  models: store.models.value,
-                  home: this.widget.chat == null
+                  options: options,
+                  home: id == null
                       ? store.selectedHome
                       : own
                       ? store.home(chat.home)
                       : null,
                   chatLevel: own ? chat.level : null,
-                  onSelected: this.pickModel,
+                  onSelected: (pick) =>
+                      this.pickModel(pick, id, free: options.free),
                 );
               },
             ),

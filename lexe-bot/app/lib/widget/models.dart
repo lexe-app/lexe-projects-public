@@ -10,7 +10,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/level.dart' show turnLevel;
 import 'package:lexe_bot/models.dart'
-    show hasPrices, modelChoices, modelsCaption, relativePrice;
+    show ModelOptions, hasPrices, modelChoices, modelsCaption, relativePrice;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart' show openPage;
@@ -28,7 +28,7 @@ class ModelPicker extends StatefulWidget {
     super.key,
     required this.model,
     required this.name,
-    required this.models,
+    required this.options,
     required this.home,
     this.chatLevel,
     required this.onSelected,
@@ -40,7 +40,7 @@ class ModelPicker extends StatefulWidget {
 
   /// The model's name for the user.
   final String name;
-  final List<ModelView> models;
+  final ModelOptions options;
 
   /// The home the chat runs on, whose way to each model its lock counts;
   /// none while the client doesn't know it, which shows no locks.
@@ -103,9 +103,16 @@ class _ModelPickerState extends State<ModelPicker> {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final label = "Model: ${this.widget.name}";
-    final models = this.widget.models;
+    final options = this.widget.options;
+    final models = options.models;
+    final available = options.available;
+    final listed = modelChoices(
+      models,
+      this.widget.model,
+      available: available?.id,
+    );
     final choices = [
-      for (final model in modelChoices(models, this.widget.model))
+      for (final model in listed)
         (
           model: model,
           level: turnLevel(
@@ -134,6 +141,15 @@ class _ModelPickerState extends State<ModelPicker> {
           Padding(padding: EdgeInsets.all(Space.s300), child: ModelsCaption()),
           Divider(height: Space.s200),
         ],
+        if (available != null)
+          Padding(
+            padding: const EdgeInsets.all(Space.s300),
+            child: ModelsCaption(
+              text:
+                  "Choose ${available.name} for this chat only, even if it’s "
+                  "already checked. Your default stays the same.",
+            ),
+          ),
         for (final (:model, :level) in choices)
           this.item(context, model, level),
         if (hasPrices(models)) ...[
@@ -202,9 +218,12 @@ class _ModelPickerState extends State<ModelPicker> {
   /// `choice` in the menu, checked if it is the chat's, with the lock of
   /// `level`.
   Widget item(BuildContext context, ModelView choice, PrivacyLevelView? level) {
-    final checked = choice.id == this.widget.model;
+    final enabled = this.widget.options.canPick(choice.id);
+    final checked = enabled && choice.id == this.widget.model;
+    final select = this.widget.onSelected;
     return MenuItemButton(
-      onPressed: () => this.widget.onSelected(choice.id),
+      key: ValueKey((choice.id, this.widget.options.free)),
+      onPressed: enabled ? () => select(choice.id) : null,
       style: this.itemStyle(context),
       leadingIcon: Visibility.maintain(
         visible: checked,
@@ -220,7 +239,7 @@ class _ModelPickerState extends State<ModelPicker> {
 }
 
 /// `model` in a picker: its name and the lock of `level`, if known, then at
-/// the row's end its price against the cheapest model's.
+/// the row's end its plan requirement or relative price.
 class ModelChoice extends StatelessWidget {
   const ModelChoice({super.key, required this.model, this.level});
 
@@ -241,8 +260,8 @@ class ModelChoice extends StatelessWidget {
               LevelGlyph(level: level),
             ],
           );
-    final relative = relativePrice(this.model);
-    if (relative == null) return text;
+    final cost = this.model.withPlan ?? relativePrice(this.model);
+    if (cost == null) return text;
     // Where the row has no room for both, as with a long name or at a large
     // text size, the price goes under the name.
     return Wrap(
@@ -252,7 +271,7 @@ class ModelChoice extends StatelessWidget {
       children: [
         text,
         Text(
-          relative,
+          cost,
           style: TextStyle(
             color: LxPalette.of(context).fgSecondary,
             fontSize: Fonts.size100,
@@ -264,16 +283,18 @@ class ModelChoice extends StatelessWidget {
   }
 }
 
-/// [modelsCaption], as a picker shows it over its models.
+/// A caption above the models in a picker.
 class ModelsCaption extends StatelessWidget {
-  const ModelsCaption({super.key});
+  const ModelsCaption({super.key, this.text = modelsCaption});
+
+  final String text;
 
   @override
   Widget build(BuildContext context) => ConstrainedBox(
     // Narrower than the menu would grow for it, as wide as about its rows.
     constraints: const BoxConstraints(maxWidth: 280),
     child: Text(
-      modelsCaption,
+      this.text,
       style: Fonts.fontUI.copyWith(
         color: LxPalette.of(context).fgSecondary,
         fontSize: Fonts.size100,

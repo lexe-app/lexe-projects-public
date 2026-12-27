@@ -1294,11 +1294,8 @@ class _AgentSettings extends StatelessWidget {
         final away = depositLines(settings, wake: toWake?.label);
         final send = settings.send;
         final models = store.models.value;
-        // The model new chats run on: the setting's while the server lists
-        // it, else the default. None before the models come.
-        final model = models.any((listed) => listed.id == settings.model)
-            ? settings.model
-            : models.where((listed) => listed.default_).firstOrNull?.id;
+        final model = store.defaultModel;
+        final free = store.modelOptions.free;
         // The rows under "Last used". The closed menu shows the chosen row's
         // name alone.
         final choices = modelChoices(models, model);
@@ -1327,9 +1324,14 @@ class _AgentSettings extends StatelessWidget {
                     onChanged: (value) {
                       if (value == _pricesValue) {
                         openModelPrices(context, models);
-                      } else if (value == _lastUsedValue) {
+                        return;
+                      }
+                      // The plan may have lapsed with the dropdown open.
+                      final now = store.modelOptions;
+                      if (free || now.free || value == null) return;
+                      if (value == _lastUsedValue) {
                         store.setSettings(modelFixed: false);
-                      } else {
+                      } else if (now.offers(value, store.defaultModel)) {
                         store.setSettings(model: value, modelFixed: true);
                       }
                     },
@@ -1355,13 +1357,15 @@ class _AgentSettings extends StatelessWidget {
                           ],
                         ),
                       ),
-                      const DropdownMenuItem(
+                      DropdownMenuItem(
                         value: _lastUsedValue,
+                        enabled: !free,
                         child: lastUsed,
                       ),
                       for (final choice in choices)
                         DropdownMenuItem(
                           value: choice.id,
+                          enabled: !free,
                           child: ModelChoice(model: choice),
                         ),
                       if (hasPrices(models))

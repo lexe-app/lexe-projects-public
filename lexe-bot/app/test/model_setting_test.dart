@@ -34,6 +34,7 @@ import 'fixtures.dart';
 Future<TestStore> pumpSettings(
   WidgetTester tester, {
   String? model,
+  String? effective,
   required List<ModelView> models,
 }) async {
   tester.view.physicalSize =
@@ -45,6 +46,7 @@ Future<TestStore> pumpSettings(
       settings: SettingsView(
         model: model,
         modelFixed: true,
+        newChatModel: effective,
         mode: ApprovalMode.ask,
         send: sendAsk,
         memory: true,
