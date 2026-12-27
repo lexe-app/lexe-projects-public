@@ -692,7 +692,7 @@ fn a_husk_of_a_known_list_is_wholly_known() {
         SignedRecord::parse(sig, json).unwrap()
     };
     for (why, body, at_path, field, value) in cases {
-        for v in [1, 2, 3, 4, 5, 6, HUSK_VERSION] {
+        for v in 1..=HUSK_VERSION {
             let mut json = husk_of(&log, body.clone());
             json["body"]["v"] = json!(v);
             json.pointer_mut(at_path).unwrap()[field] = value.clone();

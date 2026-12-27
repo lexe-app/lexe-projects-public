@@ -109,6 +109,32 @@ async fn choose_effort(client: &Client, ui: &mut Ui, effort: Option<&str>) {
     .await;
 }
 
+#[tokio::test]
+async fn the_fake_refuses_model_selections() {
+    let (client, mut ui, _) = opened().await;
+    let before = shown(&ui.mirror).unwrap().model.clone();
+    for named in [true, false] {
+        let record = client
+            .inner()
+            .update_account(|a| {
+                let chat = a.state.open.unwrap();
+                let home = a.state.model.chat(&chat).unwrap().home;
+                let body = Body::Request {
+                    home,
+                    chat: named.then_some(chat),
+                    request: Request::SelectModel { intent: None },
+                    run: None,
+                    trial: None,
+                };
+                a.state.write(0, body, &a.keys).unwrap()
+            })
+            .unwrap();
+        client.inner().run(vec![Effect::Append(vec![record])]);
+        assert!(refusal(&mut ui).await.contains("too old"));
+        assert_eq!(shown(&ui.mirror).unwrap().model, before);
+    }
+}
+
 /// Each model lists the efforts its namesake takes, in order, and one takes
 /// none.
 #[tokio::test]

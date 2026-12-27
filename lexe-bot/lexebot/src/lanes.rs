@@ -184,7 +184,7 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
                 schedule::run_now(home, pending.re, routine).await,
             Request::RemoveConnector { connector } =>
                 home.connectors.remove(pending.re, connector).await,
-            Request::Unknown =>
+            Request::SelectModel { .. } | Request::Unknown =>
                 Ok(Answers::refused([pending.re], home.too_old())),
             _ => Ok(home.log.read(|model| {
                 schedule::answer(

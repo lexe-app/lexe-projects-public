@@ -2835,9 +2835,14 @@ impl Ctx {
                     moving.insert(chat);
                 }
                 let at_once =
-                    matches!(pending.request, Request::SetEffort { .. })
-                        && !moving.contains(&chat)
-                        && chat.is_some_and(|c| home.model.chat(&c).is_some());
+                    matches!(pending.request, Request::SelectModel { .. })
+                        || (matches!(
+                            pending.request,
+                            Request::SetEffort { .. }
+                        ) && !moving.contains(&chat)
+                            && chat.is_some_and(|c| {
+                                home.model.chat(&c).is_some()
+                            }));
                 let busy = !at_once && home.busy.contains(&chat);
                 // A `send` that is word of the user's stop waits for the
                 // request it names to end.
@@ -4597,6 +4602,25 @@ impl Ctx {
                 self.remove_connector(home, re, connector),
             Request::SetEffort { effort } =>
                 self.set_effort(home, re, chat(), effort),
+            Request::SelectModel { .. } => {
+                let why = match self.lock().home(home).kind {
+                    HomeKind::Cloud =>
+                        "Cloud's software is too old for this request. Cloud \
+                        updates by itself, so try again later",
+                    _ => Self::TOO_OLD,
+                };
+                let outcome = Outcome::Failed {
+                    message: why.to_owned(),
+                };
+                self.write(
+                    home,
+                    Body::Ack {
+                        re,
+                        outcome,
+                        cut: false,
+                    },
+                );
+            }
             Request::Unknown => (),
         }
     }

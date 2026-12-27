@@ -15,7 +15,7 @@
 //! - H2. It names the sequence number it stands at.
 //! - H3. It stands for a `chat`, `node`, `request`, `ack` or `memory`.
 //! - H4. Emptying what it stands for changes nothing. This release checks a
-//!   husk of any list against the one it writes, list 7 ([`HUSK_VERSION`]). A
+//!   husk of any list against the one it writes, list 8 ([`HUSK_VERSION`]). A
 //!   husk of that list or an earlier one must also hold nothing it doesn't
 //!   know, as a record it erases must, and no `device` field, which no release
 //!   writes in a husk and the first releases of lists 1 to 4 don't know; one of
@@ -60,7 +60,7 @@ use crate::{
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`: list 7. List 2 empties what list 1 does and a tool
+/// names as its `v`: list 8. List 2 empties what list 1 does and a tool
 /// call's `preview`, and list 3 the same: it began with a request's `trial`,
 /// which a husk keeps, as the reducer reads it. List 4 began with the
 /// `set_bot` request, and empties its `name` too, but not its ghost, which
@@ -69,7 +69,8 @@ use crate::{
 /// what list 5 does: it began with a chat's `effort` and a new chat's, which
 /// a husk keeps, and with the `set_effort` request, which holds no content.
 /// List 7 empties the same: it began with an ack's `cut`, which a husk keeps.
-pub const HUSK_VERSION: u8 = 7;
+/// List 8 adds `select_model`, which holds no content.
+pub const HUSK_VERSION: u8 = 8;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -298,7 +299,8 @@ impl Body {
                     attachments.iter().any(unread),
                 Request::SetBot { ghost, .. } =>
                     ghost.as_ref().is_some_and(Ghost::holds_unknown),
-                Request::Unknown => true,
+                Request::SelectModel { intent: None } | Request::Unknown =>
+                    true,
                 _ => false,
             },
             Self::Ack { outcome, .. } => *outcome == Outcome::Unknown,
@@ -388,6 +390,7 @@ impl Request {
             | Self::RunRoutine { .. }
             | Self::Disconnect { .. }
             | Self::RemoveConnector { .. }
+            | Self::SelectModel { .. }
             | Self::Unknown => false,
         }
     }
@@ -419,9 +422,22 @@ impl SignedRecord {
                 | Body::Ack { .. }
                 | Body::Memory(_)
         );
+        // A reader of list 7 drops a husk of its list carrying this
+        // unknown request. Keep that verdict on replay.
+        if *v < 8
+            && matches!(
+                **was,
+                Body::Request {
+                    request: Request::SelectModel { .. },
+                    ..
+                }
+            )
+        {
+            return None;
+        }
         // The first releases of lists 1 to 4 don't know `device`, and every
         // reader must take the same husks of these lists. No release writes
-        // `device` in a husk, so one of list 5 to 7 holds none either.
+        // `device` in a husk, so one of list 5 to 8 holds none either.
         let known = self.record.device.is_none() && self.is_known();
         let holds = *at == seq
             && content_kind
@@ -487,7 +503,10 @@ mod test {
         enclave::PrivacyLevel,
         ghost::{GhostColor, GhostShape},
         ids::{ChatId, Effort, HomeId, ModelId, NodeId, RoutineId, WriterId},
-        log::{Gate, GateReason, Memory, RecordRef, Usage},
+        log::{
+            Gate, GateReason, Memory, ModelSelection, ModelTarget, RecordRef,
+            Usage,
+        },
     };
 
     fn file() -> BlobRef {
@@ -855,6 +874,67 @@ mod test {
         }
     }
 
+    #[test]
+    fn model_selections_start_at_list_eight_but_need_no_husk() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let pk = account.public_key();
+        let writer = WriterId::from_array([1; 16]);
+        let sign = |body| {
+            SignedRecord::sign(
+                &account,
+                Record {
+                    v: Record::VERSION,
+                    epoch: 0,
+                    writer,
+                    n: 0,
+                    at: 0,
+                    body,
+                    device: None,
+                },
+            )
+        };
+        let select = request(Request::SelectModel {
+            intent: Some(ModelSelection {
+                target: ModelTarget::Tee(ModelId::from("a")),
+                selection: RecordRef { writer, n: 0 },
+                history: None,
+                privacy: None,
+            }),
+        });
+        let hash = [0xab; 32];
+        let held = sign(select.clone());
+        assert_eq!(husk(&held, 1, hash), None);
+        assert_eq!(select.blobs().count(), 0);
+        let purged = |v, was| {
+            sign(Body::Purged {
+                v,
+                seq: 1,
+                hash,
+                was: Box::new(was),
+            })
+        };
+        let bad = request(Request::SelectModel { intent: None });
+        let unknown = request(Request::Unknown);
+        for (list, was, holds) in [
+            (7, select.clone(), false),
+            (8, select, true),
+            (8, bad, false),
+            (8, unknown.clone(), false),
+            (HUSK_VERSION + 1, unknown, true),
+        ] {
+            let signed = purged(list, was);
+            let signed = SignedRecord::parse(signed.sig, signed.json).unwrap();
+            assert_eq!(signed.husk_hash(pk, 1), holds.then_some(hash));
+            let bytes = signed.to_bytes();
+            let got = entry_hash(pk, 1, &bytes, Some(&signed));
+            assert_eq!(got == hash, holds);
+            assert_eq!(
+                replaces(pk, 1, &signed, &held, hash),
+                list > HUSK_VERSION
+            );
+        }
+    }
+
     /// A husk keeps all of the record but its content; and only a record
     /// that holds content, all of which this release knows, has one.
     #[test]
@@ -880,13 +960,13 @@ mod test {
                 },
             })
         };
-        // A husk of list 7, as this release writes.
+        // A husk of list 8, as this release writes.
         let record = memory("Likes tea");
         let mut emptied = memory("");
         let was = emptied["body"].take();
         emptied["body"] = json!({
             "kind": "purged",
-            "v": 7,
+            "v": HUSK_VERSION,
             "seq": 7,
             "hash": "ab".repeat(32),
             "was": was,
@@ -946,7 +1026,7 @@ mod test {
 
     /// A husk fetched for a number takes the place of the record held there
     /// only if it is that record's: emptied as this release's list empties
-    /// it, as an older device's of list 1 to 6 is too, or, of a later
+    /// it, as an older device's of list 1 to 7 is too, or, of a later
     /// list, of its kind.
     #[test]
     fn a_husk_replaces_only_its_record() {
@@ -985,8 +1065,8 @@ mod test {
         };
         let later = HUSK_VERSION + 1;
 
-        // One of list 1 to 6, as an older device wrote it.
-        for v in [1, 2, 3, 4, 5, 6] {
+        // One of list 1 to 7, as an older device wrote it.
+        for v in 1..HUSK_VERSION {
             let older = sign(of_list(v, chat(2, "", Some("glm-5.3"))));
             assert!(replaces(&pk, 7, &older, &held, held_hash), "{v}");
         }
@@ -1236,7 +1316,7 @@ mod test {
     }
 
     /// A husk of a call's node empties its preview, which list 1 doesn't
-    /// name: one of list 1 to 6, or of this release's list, that keeps
+    /// name: one of list 1 to 7, or of this release's list, that keeps
     /// it doesn't hold, nor take the node's place.
     #[test]
     fn a_husk_of_a_call_empties_its_preview() {
@@ -1271,7 +1351,7 @@ mod test {
         assert_eq!(**was, call("", None));
         assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
 
-        for v in [1, 2, 3, 4, 5, 6, HUSK_VERSION] {
+        for v in 1..=HUSK_VERSION {
             let kept = sign(Record {
                 body: Body::Purged {
                     v,
@@ -1405,7 +1485,7 @@ mod test {
         assert_eq!(**was, first("", None));
         assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
 
-        for v in [1, 2, 3, 4, 5, 6, HUSK_VERSION] {
+        for v in 1..=HUSK_VERSION {
             let kept = sign(Record {
                 body: Body::Purged {
                     v,

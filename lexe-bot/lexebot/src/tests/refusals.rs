@@ -172,6 +172,67 @@ fn later_kinds(world: &mut World, c: ChatId) -> [RecordRef; 2] {
         .map(|body| world.device.write_json(&world.backend, body))
 }
 
+/// Write the wire form so the same test can run on an older home.
+#[tokio::test(flavor = "multi_thread")]
+async fn select_model_is_refused_even_during_a_turn() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("Working"), Step::Wait], vec![say("Done")]];
+    let (running, harness) = world.start(scripts).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "go");
+    world.path_is(c, &["user: go", "assistant: Working"]).await;
+    let chats = world.chat_records(c);
+    let selection = chats.last().unwrap().as_ref();
+    let records = test_utils::records(&world.backend, &world.account);
+    let history = records
+        .iter()
+        .rev()
+        .find(|r| matches!(r.body, Body::Node(_)));
+    let history = history.unwrap().as_ref();
+    let select = |target| {
+        json!({
+            "kind": "select_model", "target": target, "selection": selection,
+            "history": history, "privacy": null,
+        })
+    };
+    let tee = select(json!({"tee": "glm-5.3"}));
+    let cases = [
+        (Some(c), tee.clone()),
+        (Some(c), select(json!({"zdr_confirmed": "b"}))),
+        (Some(c), select(json!({"zdr_warning_off": "b"}))),
+        (Some(c), select(json!({"other": "b"}))),
+        (Some(c), json!({"kind": "select_model"})),
+        (None, tee),
+    ];
+    let failed = Outcome::Failed {
+        message: running.home.too_old().to_owned(),
+    };
+    for (live, requests) in [(true, &cases[..]), (false, &cases[..1])] {
+        for (chat, request) in requests {
+            let body = json!({
+                "kind": "request", "home": world.home, "chat": chat,
+                "request": request, "run": null,
+            });
+            let re = world.device.write_json(&world.backend, body);
+            world.answered(re).await;
+            assert_eq!(ack(&world, re), Some(failed.clone()));
+        }
+        world.read_by(&running).await;
+        assert_eq!(world.model().running(&c), live);
+        assert_eq!(world.chat_records(c), chats);
+        assert_eq!(harness.turns().len(), 1);
+        if live {
+            running.home.stop(c, None);
+            world.answered(new).await;
+        }
+    }
+    let send = world.send(c, "again");
+    world.answered(send).await;
+    assert_eq!(ack(&world, send), Some(Outcome::Done));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// A refused fork leaves no chat, so the log rejects a message to it, which
 /// the home never sees.
 #[tokio::test(flavor = "multi_thread")]

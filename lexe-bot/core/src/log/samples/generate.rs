@@ -27,10 +27,10 @@ use crate::{
         About, AllowedTool, BlobRef, Connection, ConnectionProvider,
         ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
         DeviceSig, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind,
-        KeyHost, MAX_MEMORY_LEN, Memory, Mode, ModelChoice, Node, Outcome,
-        Part, Payload, Privacy, PrivacyChange, PrivacyRevision, Prompt, Record,
-        Request, Routine, Schedule, SecretUse, Settings, ToolAllow, Usage,
-        UserSecret, WalletBudget,
+        KeyHost, MAX_MEMORY_LEN, Memory, Mode, ModelChoice, ModelSelection,
+        ModelTarget, Node, Outcome, Part, Payload, Privacy, PrivacyChange,
+        PrivacyRevision, Prompt, Record, Request, Routine, Schedule, SecretUse,
+        Settings, ToolAllow, Usage, UserSecret, WalletBudget,
         erase::{self, Owed},
         model::NotApplied,
     },
@@ -71,6 +71,7 @@ pub(super) fn logs() -> Vec<Log> {
         levels(),
         efforts(),
         privacy(),
+        select_model(),
     ]
 }
 
@@ -3664,6 +3665,55 @@ fn privacy() -> Log {
     log.write(d2(), body, "An unlock prepared offline missed the relock.");
     let body = settings(Some("kimi-k3"), Mode::Auto, true, None);
     log.write(d2(), body, "An older device changes the locked model.");
+    log
+}
+
+fn select_model() -> Log {
+    let mut log = Log::new(
+        "select-model",
+        "Model selections refused by ack, with and without a chat.",
+        0x17,
+    );
+    let h = cloud_home();
+    let cloud = log.cloud(h);
+    let body = home(h, HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let c = chat_id(1);
+    let body = chat(c, h, "Garden", Some("glm-5.3"), None);
+    let selection = log.write(h, body, "The chat's first model.");
+    let select = |chat, target, history, privacy| {
+        let intent = Some(ModelSelection {
+            target,
+            selection,
+            history,
+            privacy,
+        });
+        request(h, chat, Request::SelectModel { intent })
+    };
+    let tee = ModelTarget::Tee(ModelId::from("a"));
+    let body = select(Some(c), tee, None, None);
+    let re = log.write(d1(), body, "A selection before any history or edits.");
+    log.write(h, ack(re, failed("Update lexebot")), "Refused.");
+
+    let body =
+        log.node(node_id(1), c, None, user("Hi", vec![], h.into(), None));
+    let history = Some(log.write(h, body, "The first message."));
+    let change = PrivacyChange::TeeOnly(false);
+    let edit = Body::Privacy(Privacy::V1 {
+        after: None,
+        change,
+    });
+    log.write(d1(), edit, "A device unlocks.");
+    let privacy = log.model.privacy().revision;
+    let target = ModelTarget::ZdrConfirmed(ModelId::from("b"));
+    let body = select(Some(c), target, history, privacy);
+    let re = log.write(d2(), body, "Another device confirms the switch.");
+    log.write(h, ack(re, failed("Update lexebot")), "Still refused.");
+
+    let target = ModelTarget::ZdrWarningOff(ModelId::from("b"));
+    let body = select(None, target, history, privacy);
+    let re = log.write(d1(), body, "No outer chat. The home still answers.");
+    log.write(h, ack(re, failed("Update lexebot")), "Refused too.");
     log
 }
 

@@ -432,6 +432,7 @@ pub fn plan(
             | Request::SetModel { .. }
             | Request::SetBot { .. }
             | Request::SetEffort { .. }
+            | Request::SelectModel { .. }
             | Request::Unknown =>
                 match helpers::change(model, rules, pending) {
                     Some(answers) => Step::Now(Plan::Answer(answers)),
@@ -625,6 +626,7 @@ fn joining<'a>(
                     | Request::SetModel { .. }
                     | Request::SetBot { .. }
                     | Request::SetEffort { .. }
+                    | Request::SelectModel { .. }
                     | Request::Unknown
             )
         })
@@ -1011,7 +1013,10 @@ mod helpers {
         rules: &Rules<'_>,
         pending: &PendingRequest,
     ) -> Option<Answers> {
-        if matches!(pending.request, Request::Unknown) {
+        if matches!(
+            pending.request,
+            Request::SelectModel { .. } | Request::Unknown
+        ) {
             return Some(Answers::refused([pending.re], rules.too_old));
         }
         let chat = model.chat(&pending.chat?)?;

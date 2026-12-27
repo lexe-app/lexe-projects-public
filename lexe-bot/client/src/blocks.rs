@@ -1737,6 +1737,45 @@ pub(crate) mod test {
         log
     }
 
+    #[test]
+    fn selection_refusals_leave_the_live_reply_alone() {
+        let mut log = started();
+        let send = log.send("Go on");
+        log.append(send);
+        log.delta(id(3), DeltaField::Text, "Working");
+        log.state.live[0].idle_since = Some(1);
+        let refuse = |log: &mut Log, request| {
+            let re = log.write(other_device(), asks(Some(chat()), request));
+            let outcome = Outcome::Failed {
+                message: "Update".to_owned(),
+            };
+            log.write(
+                home().into(),
+                Body::Ack {
+                    re,
+                    outcome,
+                    cut: false,
+                },
+            );
+        };
+        for target in [
+            serde_json::json!({"tee":"a"}),
+            serde_json::json!({"later":"a"}),
+            serde_json::Value::Null,
+        ] {
+            let request = serde_json::json!({
+                "kind": "select_model", "target": target,
+                "selection": RecordRef { writer: home().into(), n: 0 },
+                "history": null, "privacy": null,
+            });
+            refuse(&mut log, serde_json::from_value(request).unwrap());
+            assert!(!log.state.live[0].answered);
+        }
+        // Legacy acks still clear unfinished streams after idle.
+        refuse(&mut log, Request::SetEffort { effort: None });
+        assert!(log.state.live.is_empty());
+    }
+
     /// A message's block holds what the person wrote alone, which is what a
     /// copy of it takes: the zone they sent it in, which only the model is
     /// told of, stays out.

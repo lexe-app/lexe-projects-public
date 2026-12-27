@@ -784,7 +784,7 @@ pub(crate) fn describe(body: &Body) -> String {
             Request::Disconnect { .. } => "the disconnection",
             Request::RemoveConnector { .. } => "the connector's removal",
             Request::SetBot { .. } => "the bot",
-            Request::Unknown => "the request",
+            Request::SelectModel { .. } | Request::Unknown => "the request",
         },
         Body::Delete { .. } => "the deletion",
         Body::Settings(_) => "the settings",
@@ -1144,7 +1144,11 @@ impl AccountState {
         if let (Body::Ack { outcome, .. }, Some(answered)) =
             (&record.body, answered)
         {
-            if let Some(chat) = answered.chat {
+            // A selection refusal can arrive mid-reply, even for a
+            // malformed selection. It says nothing about the stream.
+            if let Some(chat) = answered.chat
+                && !matches!(answered.request, Request::SelectModel { .. })
+            {
                 // A stopped turn can have written the page too.
                 if answered.request.is_turn() {
                     self.page_turn_ended(answered.home, chat);
@@ -5258,7 +5262,8 @@ mod helpers {
             Request::Disconnect { .. } => "Couldn't disconnect the account",
             Request::RemoveConnector { .. } => "Couldn't remove the connector",
             Request::SetBot { .. } => "Couldn't change the bot",
-            Request::Unknown => "Couldn't finish that",
+            Request::SelectModel { .. } | Request::Unknown =>
+                "Couldn't finish that",
         };
         // A home's words may lack the full stop.
         let stop = if why.ends_with(['.', '!', '?']) {

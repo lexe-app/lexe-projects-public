@@ -176,8 +176,8 @@ async fn only_a_head_move_behind_a_turn_stops_it() {
 async fn only_a_joining_message_moves_a_gate() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    let [persons, runs] = std::array::from_fn(|_| chat_id());
-    let chats = [persons, runs].map(|chat| Body::Chat {
+    let [persons, runs, switching] = std::array::from_fn(|_| chat_id());
+    let chats = [persons, runs, switching].map(|chat| Body::Chat {
         chat,
         home,
         title: "Chat".to_owned(),
@@ -226,6 +226,26 @@ async fn only_a_joining_message_moves_a_gate() {
         world.write_node(chat, message);
         world.write_node(chat, call(Some(Gate::Approval)));
     };
+
+    // Refusing a switch neither opens a gate nor blocks a later steer.
+    let from = world.send(switching, "remove a.txt");
+    at_gate(&world, switching, from);
+    world.request(Some(switching), Request::SelectModel { intent: None });
+    assert!(!plan::goes_on(&world.model(), &switching));
+    let send = world.send(switching, "and this");
+    let model = world.model();
+    assert!(plan::goes_on(&model, &switching));
+    let opener = model.open_turn(&switching).next().unwrap();
+    let steers = plan::steers(
+        &model,
+        switching,
+        opener,
+        &Default::default(),
+        &mut SysRng::new(),
+    );
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0].0, send);
+    assert_eq!(plan::joined(&model, &switching, &Outcome::Done), [from]);
 
     // A person's turn at its gate, with a run, then a message, behind it.
     let send = world.send(persons, "remove a.txt");

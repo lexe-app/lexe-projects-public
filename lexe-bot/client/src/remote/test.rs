@@ -58,8 +58,9 @@ use lexe_bot_core::{
         About, Body, Connection, ConnectionProvider as WireProvider,
         ConnectionState as WireConnectionState, Deposit, Gate,
         Grant as WireGrant, HeldDeposit, Home, HomeKind, MAX_MEMORY_LEN,
-        Memory, Node, Outcome, Payload, Prompt, REPLICA_VERSION, Record,
-        RecordRef, Request, Routine, RoutineRun, Schedule, Settings,
+        Memory, ModelSelection, ModelTarget, Node, Outcome, Payload, Prompt,
+        REPLICA_VERSION, Record, RecordRef, Request, Routine, RoutineRun,
+        Schedule, Settings,
         model::{DropCause, Model, PendingRequest},
         samples::Sample,
     },
@@ -125,7 +126,7 @@ use super::{
     payments::KeptTopUp,
 };
 use crate::{
-    client::{Client, Updates},
+    client::{Client, Effect, Updates},
     config::{Config, Environment, Pays},
     credit,
     intent::{AboutField, ConnectHow, Intent, Secret},
@@ -13155,6 +13156,76 @@ async fn sample_summary(client: &Client, sample: &Sample) -> Value {
     })
     .await;
     summary.unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_selection_survives_restart_without_becoming_set_model() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = cloud_home(&platform).await;
+    let chat = a_chat(&client, &platform, &mut watch, home).await;
+    let writer = Writer::of(&client);
+    let request = Request::SelectModel {
+        intent: Some(ModelSelection {
+            target: ModelTarget::Tee(ModelId::from("b")),
+            selection: RecordRef {
+                writer: home.into(),
+                n: 0,
+            },
+            history: None,
+            privacy: None,
+        }),
+    };
+    platform.servers().refuse_appends = true;
+    let (record, sealed) = client
+        .inner()
+        .update_account(|a| {
+            let body = Body::Request {
+                home,
+                chat: Some(chat),
+                request: request.clone(),
+                run: None,
+                trial: None,
+            };
+            let record = a.state.write(0, body, &a.keys).unwrap();
+            let pending = a
+                .state
+                .unanswered()
+                .find(|p| p.re == record.as_ref())
+                .unwrap();
+            assert_eq!(pending.seq, None);
+            assert_eq!(pending.request, &request);
+            (record, a.state.outbox.last().unwrap().sealed.clone())
+        })
+        .unwrap();
+    let re = record.as_ref();
+    client.inner().run(vec![Effect::Append(vec![record])]);
+    watch
+        .until("offline", |w| {
+            matches!(w.sync(), Some(SyncState::Offline { .. }))
+        })
+        .await;
+    drop(client);
+
+    platform.servers().refuse_appends = false;
+    let client = Client::new(config(), platform.clone()).unwrap();
+    let mut watch = Watch::new(&client);
+    watch.until("ready", Watch::ready).await;
+    poll_until("confirmed selection", async || {
+        client.inner().read(|state| {
+            state.session.account().is_some_and(|a| {
+                a.state.unanswered().any(|p| {
+                    p.re == re
+                        && p.seq.is_some()
+                        && p.chat == Some(chat)
+                        && p.request == &request
+                })
+            })
+        })
+    })
+    .await;
+    let servers = platform.servers();
+    let log = &servers.logs[&writer.account];
+    assert_eq!(log.iter().filter(|entry| entry.data.0 == sealed).count(), 1);
 }
 
 /// What this device wrote while the server took no appends survives a

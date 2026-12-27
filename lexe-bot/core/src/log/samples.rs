@@ -893,7 +893,7 @@ mod test {
             "purged",
             "purge",
         ];
-        pub(super) const REQUESTS: [&str; 15] = [
+        pub(super) const REQUESTS: [&str; 16] = [
             "new_chat",
             "send",
             "set_head",
@@ -909,6 +909,7 @@ mod test {
             "set_bot",
             "set_effort",
             "remove_connector",
+            "select_model",
         ];
         pub(super) const PAYLOADS: [&str; 7] = [
             "user",
@@ -967,6 +968,7 @@ mod test {
                 Request::SetBot { .. } => "set_bot",
                 Request::SetEffort { .. } => "set_effort",
                 Request::RemoveConnector { .. } => "remove_connector",
+                Request::SelectModel { .. } => "select_model",
                 Request::Unknown => "unknown",
             }
         }

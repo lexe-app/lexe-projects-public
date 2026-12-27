@@ -499,25 +499,29 @@ impl Privacy {
     /// [`Body`] already buffered the tagged object. Keep a bad policy in
     /// the fold so it closes access even after a valid unlock.
     fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // Check the exact JSON shape. Buffered serde tags also accept
-        // ordinals, structs accept arrays, and RecordRef ignores extras.
-        let parse = || {
-            let value = d.deserialize_any(PrivacyField(3)).ok()?;
-            if value["version"] != "v1" {
-                return None;
-            }
-            let edit = Self::deserialize(&value).ok()?;
-            (serde_json::to_value(&edit).ok()? == value).then_some(edit)
-        };
-        Ok(parse().unwrap_or(Self::Unknown))
+        Ok(read_privacy_field::<Self, 3>(d).unwrap_or(Self::Unknown))
     }
 }
 
-/// Read v1 directly from the buffered body, rejecting duplicate keys.
-/// At most three objects deep (edit, after, record) and three keys wide.
-struct PrivacyField(u8);
+/// Require the exact shape, including explicit nulls. Buffered tags
+/// also accept ordinals, structs accept arrays and RecordRef ignores
+/// extras. Check duplicate keys before building a JSON value.
+fn read_privacy_field<
+    'de,
+    T: de::DeserializeOwned + Serialize,
+    const WIDTH: usize,
+>(
+    d: impl Deserializer<'de>,
+) -> Option<T> {
+    let value = d.deserialize_any(PrivacyField::<WIDTH>(3)).ok()?;
+    let parsed = T::deserialize(&value).ok()?;
+    (serde_json::to_value(&parsed).ok()? == value).then_some(parsed)
+}
 
-impl<'de> de::DeserializeSeed<'de> for PrivacyField {
+/// At most three objects deep, down to a revision's record reference.
+struct PrivacyField<const WIDTH: usize>(u8);
+
+impl<'de, const WIDTH: usize> de::DeserializeSeed<'de> for PrivacyField<WIDTH> {
     type Value = Value;
 
     fn deserialize<D: Deserializer<'de>>(
@@ -528,7 +532,7 @@ impl<'de> de::DeserializeSeed<'de> for PrivacyField {
     }
 }
 
-impl<'de> de::Visitor<'de> for PrivacyField {
+impl<'de, const WIDTH: usize> de::Visitor<'de> for PrivacyField<WIDTH> {
     type Value = Value;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -560,12 +564,12 @@ impl<'de> de::Visitor<'de> for PrivacyField {
         };
         let mut fields = Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            if fields.len() == 3 || fields.contains_key(&key) {
+            if fields.len() == WIDTH || fields.contains_key(&key) {
                 return Err(de::Error::custom(
                     "extra or repeated privacy field",
                 ));
             }
-            fields.insert(key, map.next_value_seed(PrivacyField(depth))?);
+            fields.insert(key, map.next_value_seed(Self(depth))?);
         }
         Ok(Value::Object(fields))
     }
@@ -994,9 +998,47 @@ pub enum Request {
     RemoveConnector {
         connector: ConnectorId,
     },
+    /// A device's explicit model choice. Homes refuse it with an ack.
+    // compat: Preserve older request indices in buffered records.
+    #[serde(deserialize_with = "ModelSelection::read")]
+    SelectModel {
+        /// Malformed and unsupported selections still need an answer.
+        #[serde(flatten)]
+        intent: Option<ModelSelection>,
+    },
     /// A kind this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+/// The choice and the confirmed records the device saw when it chose.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSelection {
+    pub target: ModelTarget,
+    /// The latest chat record, even after a title or effort change.
+    pub selection: RecordRef,
+    /// Its latest node or head record, if any.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub history: Option<RecordRef>,
+    /// The account's latest effective privacy edit, if any.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub privacy: Option<PrivacyRevision>,
+}
+
+impl ModelSelection {
+    fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Self>, D::Error> {
+        Ok(read_privacy_field::<Self, 4>(d))
+    }
+}
+
+/// The model, its route and how the device handled the switch warning.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTarget {
+    Tee(ModelId),
+    ZdrConfirmed(ModelId),
+    ZdrWarningOff(ModelId),
 }
 
 /// A prompt a home runs on a schedule.
@@ -1483,6 +1525,7 @@ impl Request {
             | Self::SetBot { .. }
             | Self::SetEffort { .. }
             | Self::RemoveConnector { .. }
+            | Self::SelectModel { .. }
             | Self::Unknown => None,
         }
     }

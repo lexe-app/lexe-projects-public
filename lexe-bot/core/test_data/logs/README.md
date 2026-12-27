@@ -128,6 +128,8 @@ The keys are test keys, for these logs alone.
 - `privacy`: a device unlocks, sets a model and allows memory. After a
   relock another device's offline restriction holds and its queued unlock
   does not. An older device sets the locked model.
+- `select-model`: a home refuses each model selection with an ack,
+  including a request with no chat. The chat keeps its original model.
 
 ## Adding samples
 

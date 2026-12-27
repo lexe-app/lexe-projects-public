@@ -1,8 +1,9 @@
 //! Account privacy edits, as signed and replayed by two devices.
 
 use super::*;
-use crate::log::PrivacyChange::{
-    NonTeeMemory, TeeOnly, UnlockedModel, WarnOnSwitch,
+use crate::log::{
+    ModelSelection, ModelTarget,
+    PrivacyChange::{NonTeeMemory, TeeOnly, UnlockedModel, WarnOnSwitch},
 };
 
 fn edit(after: Option<PrivacyRevision>, change: PrivacyChange) -> Body {
@@ -201,6 +202,148 @@ fn parse(log: &Log, body: &str) -> Result<SignedRecord, serde_json::Error> {
 }
 
 #[test]
+fn model_selections_stay_pending_even_when_malformed() {
+    let mut log = Log::new();
+    let c = chat(1);
+    let selection = log.ok(home(), chat_body(c, "Chat", None));
+    let history = log.ok(home(), user(1, c, None, None));
+    update(&mut log, TeeOnly(false));
+
+    // Insert the request literally to preserve repeated fields.
+    let envelope = request_to(home(), Some(c), Request::Unknown);
+    let envelope = serde_json::to_string(&envelope).unwrap();
+    let signed = |request: &str| {
+        let body = envelope.replace(r#"{"kind":"unknown"}"#, request);
+        parse(&log, &body).unwrap()
+    };
+    let select = |target, history, privacy| Request::SelectModel {
+        intent: Some(ModelSelection {
+            target,
+            selection,
+            history,
+            privacy,
+        }),
+    };
+    let model = ModelId::from("b");
+    let tee = select(ModelTarget::Tee(model.clone()), None, None);
+    let valid = json!({
+        "kind": "select_model", "target": {"tee": "b"},
+        "selection": selection, "history": null, "privacy": null,
+    });
+    assert_eq!(json!(tee), valid);
+    assert_eq!(tee.names_chat(), None);
+    assert_eq!(tee.creates(), None);
+    assert!(!tee.moves_head() && !tee.is_turn());
+    let confirmed = select(
+        ModelTarget::ZdrConfirmed(model.clone()),
+        Some(history),
+        log.model.privacy().revision,
+    );
+    let suppressed = select(
+        ModelTarget::ZdrWarningOff(model),
+        Some(history),
+        log.model.privacy().revision,
+    );
+    for request in [&tee, &confirmed, &suppressed] {
+        let parsed = signed(&json!(request).to_string());
+        assert_eq!(
+            parsed.record.body,
+            request_to(home(), Some(c), request.clone())
+        );
+    }
+
+    let full = serde_json::to_string(&confirmed).unwrap();
+    let empty = serde_json::to_string(&tee).unwrap();
+    let target = r#"{"tee":"b"}"#;
+    let mut bad = vec![
+        empty.replace(target, r#"{"other":"b"}"#),
+        empty.replace(target, r#"{"tee":"b","tee":"b"}"#),
+        empty.replace(target, r#"{"tee":"b","zdr_confirmed":"b"}"#),
+        empty.replace(target, r#"{"tee":{"a":{"b":1}}}"#),
+        empty.replace(target, "0"),
+        empty.replace(target, "null"),
+        empty.replace(target, r#"{"tee":"b"},"extra":true"#),
+        empty.replace(target, r#"["tee","b"]"#),
+        empty.replace(r#""history":null"#, r#""history":null,"history":null"#),
+        full.replace(r#""writer":"#, r#""extra":0,"writer":"#),
+        full.replace(r#""seq":"#, r#""seq":1,"seq":"#),
+        full.replace(
+            &serde_json::to_string(&selection).unwrap(),
+            &json!([selection.writer, selection.n]).to_string(),
+        ),
+    ];
+    for key in ["target", "selection", "history", "privacy"] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        bad.push(missing.to_string());
+    }
+    for request in bad {
+        let mut model = log.model.clone();
+        let accepted = model.apply(model.seq() + 1, signed(&request)).unwrap();
+        let re = accepted.record.as_ref();
+        let pending = model.pending(&home()).next().unwrap();
+        assert_eq!(pending.re, re);
+        assert_eq!(pending.chat, Some(c));
+        assert_eq!(
+            pending.request,
+            Request::SelectModel { intent: None },
+            "{request}"
+        );
+        assert!(!model.running(&c));
+    }
+
+    // Numeric request kinds in buffered bodies retain their old meanings.
+    let older = signed(r#"{"kind":12,"effort":null}"#);
+    assert_eq!(
+        older.record.body,
+        request_to(home(), Some(c), Request::SetEffort { effort: None })
+    );
+}
+
+#[test]
+fn only_an_ack_answers_a_model_selection() {
+    let mut log = Log::new();
+    let c = chat(1);
+    let selection = log.ok(home(), chat_body(c, "Chat", None));
+    let request = Request::SelectModel {
+        intent: Some(ModelSelection {
+            target: ModelTarget::Tee(ModelId::from("a")),
+            selection,
+            history: None,
+            privacy: None,
+        }),
+    };
+    let body = request_to(home(), Some(c), request.clone());
+    let re = log.request(body.clone());
+    log.ok(home(), chat_body(c, "Chat", Some(re)));
+    assert_eq!(pending(&log.model, home()), [re]);
+    log.ok(home(), ack(re));
+    log.ok(home(), ack(re));
+    let early = RecordRef {
+        writer: device(),
+        n: log.model.next_n(&device()),
+    };
+    log.ok(home(), ack(early));
+    assert_eq!(log.request(body.clone()), early);
+    assert!(pending(&log.model, home()).is_empty());
+    let stray = log.model.stray_answers().iter().map(|(_, why)| *why);
+    assert_eq!(
+        stray.collect::<Vec<_>>(),
+        [StrayAnswer::WrongKind, StrayAnswer::Second]
+    );
+
+    let chatless = log.request(request_to(home(), None, request));
+    log.request(body);
+    let seq = log.model.seq();
+    log.ok(device(), Body::Delete { chat: c });
+    let replay = read(&log.records);
+    assert_eq!(pending(&replay, home()), [chatless]);
+    assert!(!replay.owed().seqs().contains(&seq));
+    log.ok(device(), home_body(home(), true));
+    assert!(pending(&read(&log.records), home()).is_empty());
+}
+
+#[test]
 fn numeric_kinds_preserve_old_husks_and_cannot_unlock() {
     let mut log = Log::new();
     let unlock = json!({
@@ -215,7 +358,7 @@ fn numeric_kinds_preserve_old_husks_and_cannot_unlock() {
     for was in [about, unlock] {
         let seq = log.model.seq() + 1;
         let body = json!({
-            "kind": "purged", "v": 8, "seq": seq,
+            "kind": "purged", "v": HUSK_VERSION + 1, "seq": seq,
             "hash": "00".repeat(32), "was": was,
         });
         let signed = parse(&log, &body.to_string()).unwrap();

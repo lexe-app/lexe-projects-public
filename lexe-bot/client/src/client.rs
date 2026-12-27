@@ -2533,7 +2533,9 @@ impl Account {
             Request::Routine(routine)
                 if routine.enabled && !routine.deleted =>
                 Some(Effect::Ready { home, make: false }),
-            Request::Routine(_) | Request::Unknown => None,
+            Request::Routine(_)
+            | Request::SelectModel { .. }
+            | Request::Unknown => None,
         };
         let creates = request.creates();
         let opened = matches!(
