@@ -11,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         DismissConnectionIntent,
         DrawnOpening,
         ErrorKind,
+        ErrorUpdate,
         ErrorView,
         FailedConnectState,
         Grant,
@@ -19,6 +20,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeView,
         HomesUpdate,
         NewChatView,
+        OpenConnectState,
         OpeningNewChatView,
         ReadyConnectableView,
         SendFromOpeningIntent,
@@ -35,6 +37,8 @@ import 'package:lexe_bot/widget/components.dart' show LxLogo;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/ghost.dart' show LxGhost;
 import 'package:lexe_bot/widget/opening.dart' show ConnectLine, OpeningMessage;
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
+    show UrlLauncherPlatform;
 
 import 'fixtures.dart';
 
@@ -297,7 +301,7 @@ void main() {
                 line: opening.connect!,
                 opening: drawn,
                 model: () => null,
-                dispatch: (_) {},
+                store: TestStore().store,
               ),
             ),
           ),
@@ -398,20 +402,80 @@ void main() {
     );
     for (final view in [opening, changed]) {
       await chooseMail(tester);
+      final agree = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, "Agree and continue"),
+      );
       t.apply(
         HomesUpdate(
           homes: openingIn(can: canMail, id: "other", newChat: view),
         ),
       );
+      agree.onPressed!();
+      expect(t.dispatched.whereType<ConnectIntent>(), isEmpty);
       await tester.pumpAndSettle();
       expect(find.text(opening.connect!), findsOneWidget);
       expect(find.text("Agree and continue"), findsNothing);
     }
   });
 
+  const mailLink = "https://mail.invalid/sign-in";
+  RecordingLauncher mockLauncher() {
+    final original = UrlLauncherPlatform.instance;
+    final launcher = RecordingLauncher();
+    UrlLauncherPlatform.instance = launcher;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    return launcher;
+  }
+
+  Future<void> openMail(WidgetTester tester, TestStore t) async {
+    t.apply(flowAt(const StartingConnectState(), grant: Grant.mail));
+    await tester.pump();
+    final open = flowAt(
+      OpenConnectState(
+        link: mailLink,
+        expiresAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600,
+      ),
+      grant: Grant.mail,
+    );
+    t.apply(open);
+    t.apply(open);
+    await tester.pump();
+    expect(find.text("Copy sign-in link"), findsOneWidget);
+  }
+
+  testWidgets("a notice before Starting keeps the opening's approved launch", (
+    tester,
+  ) async {
+    final launcher = mockLauncher();
+    final copied = copies(tester);
+    final t = TestStore()..signIn();
+    t.apply(HomesUpdate(homes: openingIn(can: canMail)));
+    await pumpNewChat(tester, t);
+    await chooseMail(tester);
+    await tester.tap(find.text("Agree and continue"));
+    const notice = ErrorView(
+      kind: ErrorKind.other,
+      message: "Models unavailable",
+    );
+    t.apply(const ErrorUpdate(error: notice));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SnackBar, notice.message), findsOneWidget);
+    expect(find.text("Agree and continue"), findsNothing);
+    expect(launcher.opened.isEmpty, isTrue);
+    await openMail(tester, t);
+    expect(
+      launcher.opened.length == 1 && launcher.opened.single == mailLink,
+      isTrue,
+    );
+    expect(copied.isEmpty, isTrue);
+    expect(t.dispatched.whereType<ConnectIntent>().single.opening, drawn);
+  });
+
   testWidgets("the opening's quiet line connects mail, for the first chat", (
     tester,
   ) async {
+    final launcher = mockLauncher();
+    final copied = copies(tester);
     const can = ReadyConnectableView(
       providers: [
         ConnectableProvider(
@@ -435,6 +499,8 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, "Connect"));
     await tester.pumpAndSettle();
     t.store.newChatModel.value = "fast";
+    await tester.tap(find.text("Use another browser"));
+    await tester.pump();
     await tester.tap(find.text("Agree and continue"));
     expect(
       t.dispatched.last,
@@ -446,6 +512,16 @@ void main() {
         firstChatModel: "fast",
       ),
     );
+    await openMail(tester, t);
+    expect(launcher.opened.isEmpty, isTrue);
+    expect(copied.isEmpty, isTrue);
+    final copy = find.text("Copy sign-in link");
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pump();
+    expect(copied.length == 1 && copied.single == mailLink, isTrue);
+    expect(launcher.opened.isEmpty, isTrue);
+    expect(t.dispatched.whereType<ConnectIntent>(), hasLength(1));
     // Agreeing alone (including a failed or cancelled flow) keeps the pick.
     expect(t.store.newChatModel.value, "fast");
     t.apply(

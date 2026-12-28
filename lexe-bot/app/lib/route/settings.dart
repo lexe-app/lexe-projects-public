@@ -286,6 +286,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   children: [
                     for (final home in store.homes.value)
                       Padding(
+                        key: ValueKey((home.id, store.connectionKey(home.id))),
                         padding: const EdgeInsets.symmetric(
                           horizontal: Space.s200,
                         ),
@@ -311,8 +312,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               HomeConnections(
                                 home: home,
                                 settings: store.settings.value,
-                                dispatch: store.dispatch,
-                                connect: store.connect,
+                                store: store,
                               ),
                             if (!removing(home))
                               HomeMemory(

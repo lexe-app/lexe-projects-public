@@ -8,6 +8,8 @@ import 'package:app_rs_dart/ffi/app_rs.dart'
     show AppClient, ChatExport, FailedCallException;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AddressConnectTarget,
+        AgainConnectTarget,
         AppleOutcome,
         ApprovalBlockContent,
         ApprovalMode,
@@ -23,7 +25,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatsUpdate,
         ComposerUpdate,
         ConnectConnectorIntent,
+        ConnectFlowView,
         ConnectIntent,
+        ConnectTarget,
         CreditHistoryUpdate,
         CreditHistoryView,
         CreditsUpdate,
@@ -39,6 +43,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeView,
         HomesUpdate,
         Intent,
+        ListedConnectTarget,
         LiveSyncState,
         LockedSessionView,
         ModelView,
@@ -68,6 +73,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ShowBranchIntent,
         SignedOutSessionView,
         SignupPolicy,
+        StartingConnectState,
         SummaryBlockContent,
         ToolCallBlockContent,
         UnsentUpdate,
@@ -89,7 +95,7 @@ import 'package:lexe_bot/widget/attached.dart'
         checkedPicture,
         isPicture,
         pictureTypes;
-import 'package:lexe_bot/widget/markdown.dart' show openLink;
+import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
 
 /// Text for a composer, by the key of its [ClientStore.drafts].
 typedef ComposerText = ({String draft, String text});
@@ -129,6 +135,81 @@ typedef SendFeedback =
 /// each, in order. Throws a [FailedCallException] with why it couldn't.
 typedef AppleTransactions =
     Future<List<AppleOutcome>> Function(List<String> transactions);
+
+/// One home in one unlocked session. A new flow gets a new identity even
+/// if Flutter never drew the intervening dismissal or completion.
+class _SignIn {
+  Object revision = Object();
+  bool dismissed = false;
+  bool Function(ConnectFlowView)? pending;
+
+  void start(HomeView home, Intent intent, {required bool autoOpen}) {
+    this.revision = Object();
+    this.dismissed = false;
+    this.pending = autoOpen ? _autoOpen(home, intent) : null;
+  }
+
+  void dismiss() {
+    this.revision = Object();
+    this.pending = null;
+    this.dismissed = true;
+  }
+
+  /// The newly opened flow, if this device approved an automatic launch.
+  ConnectFlowView? update(ConnectFlowView? before, ConnectFlowView? flow) {
+    // Another home's update repeats this home's idle or starting state.
+    if (before == flow) return null;
+    this.revision = Object();
+    if (startsAgain(flow)) this.dismissed = false;
+
+    final matches = this.pending;
+    if (matches == null) return null;
+    // Clearing an earlier failure may race the new approval.
+    if (flow == null && startsAgain(before)) return null;
+    if (flow == null || flow.pasted || !matches(flow)) {
+      this.pending = null;
+      return null;
+    }
+    if (flow.state is StartingConnectState) return null;
+    this.pending = null;
+    return flow.state is OpenConnectState ? flow : null;
+  }
+}
+
+// Match what the client shows of a target without retaining the intent,
+// which may carry a token or the full address of a server.
+String? _connectorName(HomeView home, ConnectTarget target) => switch (target) {
+  ListedConnectTarget(:final key) =>
+    home.connect.listed?.where((s) => s.key == key).firstOrNull?.name ?? key,
+  AgainConnectTarget(:final connector) =>
+    home.connectors.where((c) => c.id == connector).firstOrNull?.name,
+  AddressConnectTarget(:final name) => name,
+};
+
+bool Function(ConnectFlowView)? _autoOpen(HomeView home, Intent intent) {
+  if (intent case ConnectIntent(:final provider, :final grants)) {
+    return (flow) =>
+        flow.connector == null &&
+        flow.provider == provider &&
+        listEquals(flow.grants, grants);
+  }
+  if (intent case ConnectConnectorIntent(:final target, token: null)) {
+    if (target case AddressConnectTarget(
+      :final url,
+      :final name,
+    ) when name == null || name.trim().isEmpty) {
+      // The client preserves case and IPv6 brackets. Rebuild just the
+      // host as an authority so Dart includes the brackets too.
+      final host = Uri.tryParse(url.trim())?.host;
+      if (host == null || host.isEmpty) return null;
+      final authority = Uri(host: host).authority;
+      return (flow) => flow.connector?.toLowerCase() == authority;
+    }
+    final name = _connectorName(home, target);
+    if (name != null) return (flow) => flow.connector == name;
+  }
+  return null;
+}
 
 /// Holds what the client last said of each view, and sends it intents.
 class ClientStore {
@@ -324,40 +405,45 @@ class ClientStore {
   Stream<PasswordChangedUpdate> get passwordChanged =>
       this._passwordChanged.stream;
 
-  /// The homes whose flow a `connect` from this device started, and whose
-  /// sign-in opens in the browser once the flow opens. A flow that opens
-  /// otherwise, as one started before the app, waits for the user.
-  final Set<String> _connecting = {};
+  final Map<String, _SignIn> _signIns = {};
 
-  /// Where the client's next error goes in place of [errors]: to the step
-  /// that sent `connect` on `home`, until the home's flow starts or another
-  /// intent is sent.
-  ({String home, ValueChanged<ErrorView> refused})? _refusal;
+  /// Keys for consent and for the controls of a particular flow.
+  Object? connectionKey(String home) => this._signIns[home];
+  Object? flowKey(String home) => this._signIns[home]?.revision;
 
-  void dispatch(Intent intent) {
-    // An error from now on is this intent's, which no step waits on.
+  // The client emits Starting or an untagged refusal in dispatch order.
+  // Only the last intent can reopen its step, which may hold a typed token.
+  final _awaitingConnect = <({String home, bool opening})>[];
+  ValueChanged<ErrorView>? _refusal;
+
+  void dispatch(Intent intent) => this._send(intent);
+
+  /// A step can handle its own refusal. The opening uses [errors].
+  void connect(
+    Intent intent,
+    ValueChanged<ErrorView>? refused, {
+    bool autoOpen = true,
+  }) => this._send(intent, refused: refused, autoOpen: autoOpen);
+
+  void _send(
+    Intent intent, {
+    ValueChanged<ErrorView>? refused,
+    bool autoOpen = true,
+  }) {
     this._refusal = null;
-    this._send(intent);
-  }
-
-  /// Sends `intent`, which starts `home`'s flow, and gives `refused` the
-  /// client's refusal of it in place of [errors].
-  void connect(Intent intent, ValueChanged<ErrorView> refused) {
-    final home = switch (intent) {
-      ConnectIntent(:final home) || ConnectConnectorIntent(:final home) => home,
-      _ => null,
-    };
-    this._refusal = home == null ? null : (home: home, refused: refused);
-    this._send(intent);
-  }
-
-  void _send(Intent intent) {
-    if (intent case ConnectIntent(:final home)) this._connecting.add(home);
-    if (intent case ConnectConnectorIntent(:final home, token: null)) {
-      this._connecting.add(home);
+    if (intent
+        case ConnectIntent(:final home) ||
+            ConnectConnectorIntent(:final home)) {
+      final opening =
+          refused == null && intent is ConnectIntent && intent.opening != null;
+      this._awaitingConnect.add((home: home, opening: opening));
+      this._refusal = refused;
+      if (this.home(home) case final view?) {
+        this._signIns[home]?.start(view, intent, autoOpen: autoOpen);
+      }
     }
     if (intent case DismissConnectionIntent(:final home)) {
-      this._connecting.remove(home);
+      this._signIns[home]?.dismiss();
     }
     if (intent case ShowBranchIntent(:final chat, :final node)) {
       this._switched = (chat: chat, node: node);
@@ -812,13 +898,7 @@ class ClientStore {
           }
         }
       case HomesUpdate(:final homes):
-        this.homes.value = homes;
-        this._openSignIns(homes);
-        final refusal = this._refusal;
-        final started = homes.any(
-          (home) => home.id == refusal?.home && !startsAgain(home.connect.flow),
-        );
-        if (started) this._refusal = null;
+        this._updateHomes(homes);
       case CreditsUpdate(:final credits):
         this.credits.value = credits;
       case CreditHistoryUpdate(:final history):
@@ -844,15 +924,24 @@ class ClientStore {
             (this.drafts[draft]?.isEmpty ?? true) &&
             this._filesOf(draft).value.isEmpty;
         if (empty) this._fillComposer(draft, text, attachments);
-      case ErrorUpdate(:final error):
-        final refusal = this._refusal;
-        this._refusal = null;
-        if (refusal != null) {
-          this._connecting.remove(refusal.home);
-          refusal.refused(error);
-        } else {
-          this._errors.add(error);
+      // Only these two kinds can refuse a connect before Starting.
+      // Other also covers some background errors the client doesn't tag.
+      case ErrorUpdate(:final error)
+          when this._awaitingConnect.isNotEmpty &&
+              (error.kind == ErrorKind.serverAddress ||
+                  error.kind == ErrorKind.other):
+        final (:home, :opening) = this._awaitingConnect.removeAt(0);
+        // The opening uses notices. An untagged error doesn't revoke
+        // approval to open its matching mail flow.
+        if (!opening &&
+            !this._awaitingConnect.any((entry) => entry.home == home)) {
+          this._signIns[home]?.pending = null;
         }
+        final refusal = this._awaitingConnect.isEmpty ? this._refusal : null;
+        if (refusal != null) this._refusal = null;
+        (refusal ?? this._errors.add)(error);
+      case ErrorUpdate(:final error):
+        this._errors.add(error);
     }
     this._liveUpdates = this._live ? this._liveUpdates + 1 : 0;
     if (this._listComplete) this._forgetUnlisted();
@@ -955,7 +1044,15 @@ class ClientStore {
       SignedOutSessionView() || RecoveryCodeSessionView() => true,
       _ => kept != null && this._account != kept,
     };
+    // The session arrives before its homes. Only a fresh snapshot while
+    // ready can enable connection controls, even after unlocking.
+    if (gone || session is! ReadySessionView) {
+      this._signIns.clear();
+      this._awaitingConnect.clear();
+      this._refusal = null;
+    }
     if (gone) {
+      this.homes.value = const [];
       this.newChatModel.value = null;
       this._forget({
         ...this.drafts.keys,
@@ -1005,15 +1102,65 @@ class ClientStore {
     this._composer.add((draft: draft, text: text));
   }
 
-  /// Opens the sign-in of each flow that a `connect` from this device
-  /// started, once, as it opens.
-  void _openSignIns(List<HomeView> homes) {
+  // The client can replace a flow before Flutter redraws its buttons.
+  bool currentFlow(String home, ConnectFlowView flow) =>
+      !this.isClosed &&
+      this.session.value is ReadySessionView &&
+      this._signIns[home]?.dismissed == false &&
+      this.home(home)?.connect.flow == flow;
+
+  String? signInLink(String home, ConnectFlowView flow) {
+    if (flow.pasted || !this.currentFlow(home, flow)) return null;
+    return switch (flow.state) {
+      OpenConnectState(:final link, :final expiresAt)
+          when expiresAt > DateTime.now().millisecondsSinceEpoch ~/ 1000 =>
+        pageLink(link),
+      _ => null,
+    };
+  }
+
+  Future<void> openSignIn(String home, ConnectFlowView flow) async {
+    final link = this.signInLink(home, flow);
+    if (link == null) return;
+    try {
+      await openLink(link);
+    } catch (_) {
+      // A launcher error can include the link. Copy remains available.
+    }
+  }
+
+  void _updateHomes(List<HomeView> homes) {
+    if (this.session.value is! ReadySessionView) {
+      this.homes.value = homes;
+      return;
+    }
+    final open = <(String, ConnectFlowView, Object)>[];
+    this._signIns.removeWhere((id, _) => !homes.any((h) => h.id == id));
+    final last = this._awaitingConnect.lastOrNull;
+    this._awaitingConnect.removeWhere(
+      (entry) => !this._signIns.containsKey(entry.home),
+    );
     for (final home in homes) {
-      if (!this._connecting.contains(home.id)) continue;
-      if (home.connect.flow?.state case OpenConnectState(:final link)) {
-        this._connecting.remove(home.id);
-        unawaited(openLink(link));
+      final id = home.id;
+      final signIn = this._signIns.putIfAbsent(id, _SignIn.new);
+      final flow = home.connect.flow;
+      final before = this.home(id)?.connect.flow;
+      if (before != flow && !startsAgain(flow)) {
+        final index = this._awaitingConnect.indexWhere(
+          (entry) => entry.home == id,
+        );
+        if (index >= 0) this._awaitingConnect.removeAt(index);
+        // A newer submission on this home owns the pending launch.
+        if (this._awaitingConnect.any((entry) => entry.home == id)) continue;
       }
+      if (signIn.update(before, flow) case final opened?) {
+        open.add((id, opened, signIn.revision));
+      }
+    }
+    if (last != this._awaitingConnect.lastOrNull) this._refusal = null;
+    this.homes.value = homes;
+    for (final (id, flow, revision) in open) {
+      if (revision == this.flowKey(id)) unawaited(this.openSignIn(id, flow));
     }
   }
 
@@ -1180,6 +1327,9 @@ class BlockList extends ChangeNotifier {
 
   /// The block `key`, which [keys] lists.
   ValueListenable<Block> operator [](String key) => this._blocks[key]!;
+
+  bool contains(ValueListenable<Block> block) =>
+      this._blocks[block.value.key] == block;
 
   /// Applies a `blocks` update, which replaces the blocks it holds, and the
   /// order if it holds one.

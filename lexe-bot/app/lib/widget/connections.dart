@@ -3,7 +3,7 @@
 // an offer's card and Settings both show them, and each home's connections
 // and connectors in Settings.
 
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -24,7 +24,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         DisconnectedConnectionState,
         DismissConnectionIntent,
         DrawnOpening,
-        ErrorView,
         FailedConnectState,
         Grant,
         HomeView,
@@ -39,6 +38,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingConnectState,
         UnknownConnectionState;
 import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:lexe_bot/connections.dart'
     show
         AddressStep,
@@ -82,6 +82,7 @@ import 'package:lexe_bot/connectors.dart'
         services,
         tokenAt,
         updateLine;
+import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
@@ -90,30 +91,114 @@ import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// A home's flow: busy while it starts, the way back to its sign-in while
 /// it is open, each with Cancel, or how it ended. Nothing once it connected.
-class ConnectFlowStatus extends StatelessWidget {
-  const ConnectFlowStatus({
+class ConnectFlowStatus extends StatefulWidget {
+  ConnectFlowStatus({
     super.key,
+    this.current,
     required this.home,
     required this.flow,
-    required this.dispatch,
-  });
+    required this.store,
+  }) : revision = store.flowKey(home);
 
+  final ValueGetter<bool>? current;
   final String home;
   final ConnectFlowView flow;
-  final ValueChanged<Intent> dispatch;
+  final ClientStore store;
+  final Object? revision;
+
+  @override
+  State<ConnectFlowStatus> createState() => _ConnectFlowStatusState();
+}
+
+enum _Copy { pending, copied, failed }
+
+class _ConnectFlowStatusState extends State<ConnectFlowStatus> {
+  Timer? expiry;
+  _Copy? copyState;
+
+  @override
+  void initState() {
+    super.initState();
+    this.watchExpiry();
+  }
+
+  @override
+  void didUpdateWidget(ConnectFlowStatus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (this.current(oldWidget)) return;
+    this.copyState = null;
+    this.watchExpiry();
+  }
+
+  bool current(ConnectFlowStatus shown) =>
+      this.mounted &&
+      shown.revision != null &&
+      shown.current?.call() != false &&
+      this.widget.revision == shown.revision &&
+      shown.store.flowKey(shown.home) == shown.revision;
+
+  void watchExpiry() {
+    this.expiry?.cancel();
+    if (this.widget.flow.state case OpenConnectState(:final expiresAt)) {
+      final left = expiresAt * 1000 - DateTime.now().millisecondsSinceEpoch;
+      if (left > 0) {
+        this.expiry = Timer(
+          Duration(milliseconds: left),
+          () => this.setState(() {}),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    this.expiry?.cancel();
+    super.dispose();
+  }
+
+  Future<void> copy(ConnectFlowStatus shown) async {
+    if (this.copyState == _Copy.pending || !this.current(shown)) return;
+    final link = shown.store.signInLink(shown.home, shown.flow);
+    if (link == null) return;
+
+    this.setState(() => this.copyState = _Copy.pending);
+    _Copy result;
+    try {
+      await Clipboard.setData(ClipboardData(text: link));
+      result = _Copy.copied;
+    } catch (_) {
+      // Platform errors can include the link.
+      result = _Copy.failed;
+    }
+
+    if (this.current(shown) &&
+        shown.store.signInLink(shown.home, shown.flow) != null) {
+      this.setState(() => this.copyState = result);
+    }
+  }
+
+  void cancel(ConnectFlowStatus shown) {
+    if (!this.current(shown) ||
+        !shown.store.currentFlow(shown.home, shown.flow)) {
+      return;
+    }
+    shown.store.dispatch(DismissConnectionIntent(home: shown.home));
+    this.setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final flow = this.flow;
+    final shown = this.widget;
+    final flow = shown.flow;
     final line = flowLine(flow);
-    if (line == null) return const SizedBox.shrink();
+    if (line == null ||
+        !this.current(shown) ||
+        !shown.store.currentFlow(shown.home, flow)) {
+      return const SizedBox.shrink();
+    }
 
-    final style = Fonts.fontUI.copyWith(
-      color: p.fgSecondary,
-      fontSize: Fonts.size200,
-      height: 1.35,
-    );
+    final style = _lineStyle(p);
     final said = switch (flow.state) {
       StartingConnectState() || CompletingConnectState() => Row(
         children: [
@@ -132,10 +217,7 @@ class ConnectFlowStatus extends StatelessWidget {
       ),
       _ => Text(line, style: style),
     };
-    final link = switch (flow.state) {
-      OpenConnectState(:final link) => link,
-      _ => null,
-    };
+    final active = shown.store.signInLink(shown.home, flow) != null;
     return Semantics(
       liveRegion: true,
       child: Column(
@@ -149,42 +231,53 @@ class ConnectFlowStatus extends StatelessWidget {
                 spacing: Space.s200,
                 runSpacing: Space.s200,
                 children: [
-                  if (link != null)
+                  if (active) ...[
                     FilledButton(
-                      onPressed: () => unawaited(openLink(link)),
+                      onPressed: () {
+                        if (this.current(shown)) {
+                          unawaited(shown.store.openSignIn(shown.home, flow));
+                        }
+                      },
                       style: smallButton,
                       child: const Text("Open the sign-in"),
                     ),
+                    OutlinedButton(
+                      onPressed: this.copyState == _Copy.pending
+                          ? null
+                          : () => unawaited(this.copy(shown)),
+                      style: smallButton,
+                      child: const Text("Copy sign-in link"),
+                    ),
+                  ],
                   TextButton(
-                    onPressed: () =>
-                        this.dispatch(DismissConnectionIntent(home: this.home)),
+                    onPressed: () => this.cancel(shown),
                     style: smallButton,
                     child: const Text("Cancel"),
                   ),
                 ],
               ),
             ),
+          if (active) ...[
+            const SizedBox(height: Space.s200),
+            Text("Paste only into your own browser.", style: style),
+            if (this.copyState == _Copy.copied)
+              Text("Sign-in link copied.", style: style),
+            if (this.copyState == _Copy.failed)
+              Text("Couldn't copy the sign-in link.", style: style),
+          ],
         ],
       ),
     );
   }
 }
 
-/// Connecting an account or a service in two steps, under one heading and
-/// in one box, which stay in place as the step changes and only their words
-/// do. First a row per provider in `providers` and per service in
-/// `services`, with what it connects and Connect, then with `services` a
-/// row that adds a server by its address; then `step`, in the list's place:
-/// a provider's grants, which the user ticks where there is a choice, or
-/// what the agent reaches through a service, with a pasted API token where
-/// its server takes one, or a server's address. Then what every connection
-/// gives and who gets it, and "Agree and continue", which sends the intent
-/// that starts the home's flow, whose sign-in the app then opens. Connect,
-/// Cancel and "Agree and continue" each `show` a step, or none. A step the
-/// client refuses by `connect` opens again, saying why, with what was typed.
+/// The list of accounts and services gives way to a consent step.
+/// Only approval starts the flow. Settings and chat cards keep the user's
+/// entries on refusal.
 class ConnectSteps extends StatelessWidget {
-  const ConnectSteps({
+  ConnectSteps({
     super.key,
+    this.current,
     required this.home,
     this.view,
     required this.settings,
@@ -194,13 +287,14 @@ class ConnectSteps extends StatelessWidget {
     this.asked = _firstAsked,
     this.tick,
     required this.show,
-    required this.dispatch,
-    this.connect,
+    required this.store,
     this.firstChat,
     this.reveal = false,
-  });
+  }) : revision = store.flowKey(home);
 
+  final ValueGetter<bool>? current;
   final String home;
+  final Object? revision;
 
   /// The home as the client shows it, which says where a service's token is
   /// made, if it knows the home.
@@ -219,11 +313,7 @@ class ConnectSteps extends StatelessWidget {
   final List<Grant> Function(ProviderStep step) asked;
   final void Function(ProviderStep step, Grant grant, bool on)? tick;
   final ValueChanged<ConnectStep?> show;
-  final ValueChanged<Intent> dispatch;
-
-  /// Sends an intent that starts the home's flow, with where its refusal
-  /// goes, else `dispatch` does, and a refusal shows as any error does.
-  final Connect? connect;
+  final ClientStore store;
 
   /// Only the opening's connect line supplies this. Read the pick at
   /// approval, but keep it in the composer until a chat actually opens.
@@ -236,13 +326,26 @@ class ConnectSteps extends StatelessWidget {
 
   static List<Grant> _firstAsked(ProviderStep step) => firstAsked(step.grants);
 
-  /// Sends `intent`, which starts the home's flow, and closes the step; a
-  /// refusal shows the step that `refused` gives, saying why.
-  void start(Intent intent, ConnectStep Function(String why) refused) {
+  bool start(
+    Intent intent,
+    bool autoOpen,
+    ConnectStep Function(String why) refused,
+  ) {
+    if (this.revision == null ||
+        this.revision != this.store.flowKey(this.home) ||
+        this.current?.call() == false ||
+        this.store.isClosed) {
+      return false;
+    }
     this.show(null);
-    final connect = this.connect;
-    if (connect == null) return this.dispatch(intent);
-    connect(intent, (error) => this.show(refused(sentence(error.message))));
+    this.store.connect(
+      intent,
+      this.firstChat == null
+          ? (error) => this.show(refused(sentence(error.message)))
+          : null,
+      autoOpen: autoOpen,
+    );
+    return true;
   }
 
   @override
@@ -316,6 +419,7 @@ class ConnectSteps extends StatelessWidget {
     final tick = chooses(step) ? this.tick : null;
     final asking = chooses(step) ? this.asked(step) : step.grants;
     return _Step(
+      key: ObjectKey(step),
       box: _Box(
         rows: [
           if (grantsPrompt(step) case final prompt?)
@@ -334,7 +438,7 @@ class ConnectSteps extends StatelessWidget {
       refused: step.refused,
       agree: asking.isEmpty
           ? null
-          : () => this.start(
+          : (autoOpen) => this.start(
               ConnectIntent(
                 home: this.home,
                 provider: step.provider,
@@ -342,6 +446,7 @@ class ConnectSteps extends StatelessWidget {
                 opening: this.firstChat?.opening,
                 firstChatModel: this.firstChat?.model(),
               ),
+              autoOpen,
               (why) => ProviderStep(
                 provider: step.provider,
                 grants: step.grants,
@@ -365,10 +470,6 @@ class ConnectSteps extends StatelessWidget {
     cancel: () => this.show(null),
   );
 }
-
-/// Sends `intent`, which starts a home's flow, and gives `refused` the
-/// client's refusal of it in place of the app's notice.
-typedef Connect = void Function(Intent intent, ValueChanged<ErrorView> refused);
 
 /// The steps' box, the same in both: `rows`, ruled apart.
 class _Box extends StatelessWidget {
@@ -453,6 +554,8 @@ class _ListRow extends StatelessWidget {
 /// "Agree and continue" while it can `agree`.
 class _Step extends StatefulWidget {
   const _Step({
+    super.key,
+    this.byToken = false,
     required this.box,
     required this.reveal,
     required this.refused,
@@ -463,7 +566,10 @@ class _Step extends StatefulWidget {
   final Widget box;
   final bool reveal;
   final String? refused;
-  final VoidCallback? agree;
+  final bool byToken;
+
+  /// True if the approval was sent. The input may change before a redraw.
+  final bool Function(bool autoOpen)? agree;
   final VoidCallback cancel;
 
   @override
@@ -472,6 +578,26 @@ class _Step extends StatefulWidget {
 
 class _StepState extends State<_Step> {
   final GlobalKey buttons = GlobalKey();
+  bool anotherBrowser = false;
+  bool finished = false;
+
+  @override
+  void didUpdateWidget(_Step oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (this.widget.byToken) this.anotherBrowser = false;
+  }
+
+  void finish(VoidCallback action) {
+    if (!this.mounted || this.finished) return;
+    this.finished = true;
+    action();
+  }
+
+  void submit(bool Function(bool) agree) {
+    this.finish(() {
+      this.finished = agree(!this.anotherBrowser);
+    });
+  }
 
   @override
   void initState() {
@@ -485,6 +611,8 @@ class _StepState extends State<_Step> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
+    final agree = this.widget.agree;
+    final cancel = this.widget.cancel;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -524,6 +652,19 @@ class _StepState extends State<_Step> {
             child: const Text("Privacy policy"),
           ),
         ),
+        if (!this.widget.byToken)
+          Material(
+            type: MaterialType.transparency,
+            child: CheckboxListTile(
+              value: this.anotherBrowser,
+              onChanged: (on) =>
+                  this.setState(() => this.anotherBrowser = on ?? false),
+              title: Text("Use another browser", style: _lineStyle(p)),
+              controlAffinity: ListTileControlAffinity.leading,
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+            ),
+          ),
         if (this.widget.refused case final why?)
           Padding(
             padding: const EdgeInsets.only(top: Space.s200),
@@ -537,12 +678,12 @@ class _StepState extends State<_Step> {
             runSpacing: Space.s200,
             children: [
               FilledButton(
-                onPressed: this.widget.agree,
+                onPressed: agree == null ? null : () => this.submit(agree),
                 style: smallButton,
                 child: const Text("Agree and continue"),
               ),
               TextButton(
-                onPressed: this.widget.cancel,
+                onPressed: () => this.finish(cancel),
                 style: smallButton,
                 child: const Text("Cancel"),
               ),
@@ -662,7 +803,11 @@ class _ServiceForm extends StatefulWidget {
   /// says, or null where the step takes none.
   final String? tokenAt;
   final bool reveal;
-  final void Function(Intent intent, ConnectStep Function(String) refused)
+  final bool Function(
+    Intent intent,
+    bool autoOpen,
+    ConnectStep Function(String) refused,
+  )
   start;
   final VoidCallback cancel;
 
@@ -671,6 +816,7 @@ class _ServiceForm extends StatefulWidget {
 }
 
 class _ServiceFormState extends State<_ServiceForm> {
+  final GlobalKey<_StepState> stepKey = GlobalKey<_StepState>();
   late final Typed typed = switch (this.widget.step) {
     ServiceStep(:final typed) || AddressStep(:final typed) => typed,
     ProviderStep() => untyped,
@@ -728,19 +874,25 @@ class _ServiceFormState extends State<_ServiceForm> {
     return AddressConnectTarget(url: url, name: name.isEmpty ? null : name);
   }
 
+  // Enter can precede the frame that enables the button.
+  void submit(String _) {
+    this.stepKey.currentState?.submit(this.agree);
+  }
+
   /// Starts its flow, if the step has what it needs; a refusal opens the
   /// step again with what is typed now.
-  void agree() {
+  bool agree(bool autoOpen) {
     final (intent, step) = (this.intent, this.widget.step);
-    if (intent == null) return;
+    if (intent == null) return false;
     // The step closes as it is sent, so a refusal opens a new one.
     final Typed typed = (
       url: this.url.text,
       name: this.name.text,
       token: this.byToken ? this.token.text : null,
     );
-    this.widget.start(
+    return this.widget.start(
       intent,
+      autoOpen,
       (why) => switch (step) {
         ServiceStep(:final target, :final about, :final tokens) => ServiceStep(
           target: target,
@@ -783,7 +935,7 @@ class _ServiceFormState extends State<_ServiceForm> {
                 controller: this.url,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.go,
-                onSubmitted: (_) => this.agree(),
+                onSubmitted: this.submit,
                 autocorrect: false,
                 enableSuggestions: false,
                 decoration: const InputDecoration(
@@ -800,7 +952,7 @@ class _ServiceFormState extends State<_ServiceForm> {
               TextField(
                 controller: this.name,
                 textInputAction: TextInputAction.go,
-                onSubmitted: (_) => this.agree(),
+                onSubmitted: this.submit,
                 decoration: const InputDecoration(
                   labelText: "Name",
                   hintText: "Optional",
@@ -818,6 +970,8 @@ class _ServiceFormState extends State<_ServiceForm> {
     return ListenableBuilder(
       listenable: this.fields,
       builder: (context, _) => _Step(
+        key: this.stepKey,
+        byToken: this.byToken,
         box: box,
         reveal: this.widget.reveal,
         refused: this.widget.step.refused,
@@ -855,7 +1009,7 @@ class _ServiceFormState extends State<_ServiceForm> {
           autofillHints: null,
           keyboardType: TextInputType.visiblePassword,
           textInputAction: TextInputAction.go,
-          onSubmitted: (_) => this.agree(),
+          onSubmitted: this.submit,
           decoration: InputDecoration(
             labelText: "API token",
             helperText: at.isEmpty
@@ -933,18 +1087,14 @@ class HomeConnections extends StatefulWidget {
     super.key,
     required this.home,
     required this.settings,
-    required this.dispatch,
-    this.connect,
+    required this.store,
   });
 
   final HomeView home;
 
   /// As [ConnectSteps.settings].
   final SettingsView? settings;
-  final ValueChanged<Intent> dispatch;
-
-  /// As [ConnectSteps.connect].
-  final Connect? connect;
+  final ClientStore store;
 
   @override
   State<HomeConnections> createState() => _HomeConnectionsState();
@@ -963,7 +1113,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
     if (!this.mounted) return;
     final home = this.widget.home;
     if (step != null && saysEnded(home.connect.flow)) {
-      this.widget.dispatch(DismissConnectionIntent(home: home.id));
+      this.widget.store.dispatch(DismissConnectionIntent(home: home.id));
     }
     this.setState(() => this.step = step);
   }
@@ -1025,7 +1175,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
                         ),
                       )
                     : null,
-                dispatch: this.widget.dispatch,
+                dispatch: this.widget.store.dispatch,
               ),
             ),
           for (final connector in home.connectors)
@@ -1037,7 +1187,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
                 signInAgain: canConnectService(home)
                     ? () => this.show(againStep(connector))
                     : null,
-                dispatch: this.widget.dispatch,
+                dispatch: this.widget.store.dispatch,
               ),
             ),
           if (flow != null)
@@ -1046,7 +1196,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
               child: ConnectFlowStatus(
                 home: home.id,
                 flow: flow,
-                dispatch: this.widget.dispatch,
+                store: this.widget.store,
               ),
             ),
           if (starts && why != null)
@@ -1067,8 +1217,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
                 asked: this.asked,
                 tick: this.tick,
                 show: this.show,
-                dispatch: this.widget.dispatch,
-                connect: this.widget.connect,
+                store: this.widget.store,
               ),
             ),
           if (nothing)

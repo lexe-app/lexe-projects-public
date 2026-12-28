@@ -303,21 +303,29 @@ void main() {
       final refused = <ErrorView>[];
       const connect = ConnectConnectorIntent(
         home: "cloud",
-        target: AddressConnectTarget(url: "https://mcp.example.com/mcp"),
+        target: AddressConnectTarget(url: "https://user@tasks.invalid/mcp"),
       );
-      const offline = ErrorView(kind: ErrorKind.network, message: "Offline");
+      const invalid = ErrorView(
+        kind: ErrorKind.serverAddress,
+        message: "Invalid address",
+      );
 
-      // An intent sent since is the error's, which goes to the notice.
+      // Another intent has closed the step, so its refusal is a notice.
       final error = t.store.errors.first;
       t.store.connect(connect, refused.add);
       t.store.dispatch(const OpenChatIntent(chat: "a"));
-      t.apply(const ErrorUpdate(error: offline));
+      t.apply(const ErrorUpdate(error: invalid));
       expect(refused, isEmpty);
-      expect(await error, offline);
+      expect(await error, invalid);
 
       t.store.connect(connect, refused.add);
+      const offline = ErrorView(kind: ErrorKind.network, message: "Offline");
+      final notice = t.store.errors.first;
       t.apply(const ErrorUpdate(error: offline));
-      expect(refused, [offline]);
+      expect(refused, isEmpty);
+      expect(await notice, offline);
+      t.apply(const ErrorUpdate(error: invalid));
+      expect(refused, [invalid]);
     });
 
     test("one whose client couldn't start is failed", () async {

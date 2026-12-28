@@ -219,7 +219,7 @@ class _ChatPaneState extends State<ChatPane> {
                         head: _HostFailedHead(store: store, home: chat.home),
                         actions: BlockActions(
                           dispatch: store.dispatch,
-                          connect: store.connect,
+                          connections: store,
                           send: (text) {
                             store.dispatch(
                               rs.SendIntent(chat: chat.id, text: text),
@@ -1244,13 +1244,13 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                 if (home != null && connect != null && drawn != null) ...[
                   const SizedBox(height: Space.s300),
                   ConnectLine(
-                    key: ValueKey(drawn),
+                    key: ValueKey((drawn, store.connectionKey(home.id))),
                     home: home,
                     settings: store.settings.value,
                     line: connect,
                     opening: drawn,
                     model: () => store.newChatModel.value,
-                    dispatch: store.dispatch,
+                    store: store,
                   ),
                 ] else if (home != null &&
                     drawn != null &&
@@ -1258,9 +1258,10 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                   // The grant can arrive before the flow ends.
                   const SizedBox(height: Space.s300),
                   ConnectFlowStatus(
+                    current: () => drawnOpening(store.selectedHome) == drawn,
                     home: home.id,
                     flow: home.connect.flow!,
-                    dispatch: store.dispatch,
+                    store: store,
                   ),
                 ],
               ],

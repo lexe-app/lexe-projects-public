@@ -1,16 +1,16 @@
 // Connections to the user's mail and calendar: the agent's offer as its card
 // shows it, and each home's connections as Settings shows them, in each
 // state, from views and on the fake's scenarios; the step before a sign-in's
-// words; a why's full stop; and the sign-in's link, which only the browser
-// gets.
+// words; a why's full stop; and opening or copying a sign-in link.
 
-import 'dart:async' show ZoneSpecification, runZoned;
+import 'dart:async' show Completer, ZoneSpecification, runZoned;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
         ApproveIntent,
         Block,
+        BlocksUpdate,
         BrokenConnectionState,
         ConnectFlowView,
         ConnectIntent,
@@ -47,11 +47,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OpenConnectState,
         PlainNewChatView,
         ReadyConnectableView,
+        RecoveryCodeSessionView,
         RejectedConnectState,
         RunView,
         SendIntent,
         SendMode,
         SendView,
+        SessionUpdate,
         SetSettingsIntent,
         SettingsView,
         StartingConnectState,
@@ -60,7 +62,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WaitingOfferState;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart' hide ConnectionState, Intent;
-import 'package:flutter/services.dart' show MethodCall, SystemChannels;
+import 'package:flutter/services.dart'
+    show MethodCall, PlatformException, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/connections.dart'
     show
@@ -85,9 +88,20 @@ import 'package:lexe_bot/widget/opening.dart' show drawnOpening;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
 
+import 'carried_drafts_test.dart' show locked, other, ready;
 import 'fake.dart';
 import 'fixtures.dart'
-    show RecordingLauncher, TestStore, aboutNothing, homes, sendAsk, unverified;
+    show
+        RecordingLauncher,
+        TestStore,
+        aboutNothing,
+        copies,
+        homes,
+        sendAsk,
+        unverified;
+import 'settings_sections_test.dart' show pumpSettings;
+
+int get signInExpiry => DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600;
 
 const google = ConnectionProvider.google;
 const microsoft = ConnectionProvider.microsoft;
@@ -200,6 +214,7 @@ Future<ClientStore> startOn(WidgetTester tester, String scenario) async {
 /// The actions of chat `a` in `store`.
 BlockActions actionsOf(ClientStore store) => BlockActions(
   dispatch: store.dispatch,
+  connections: store,
   send: (_) {},
   picture: store.picture,
   attached: store.attached,
@@ -253,9 +268,11 @@ Finder connectAt(ConnectionProvider provider) => find.byWidgetPredicate(
       widget.semanticsLabel == "Connect a ${providerName(provider)} account",
 );
 
-/// An offer of `grant` on the cloud home, in `state`, naming `provider`,
+/// An offer of `grant` on `home`, in `state`, naming `provider`,
 /// with the lines `why` and `adds` under its title.
 Block offerBlock({
+  String call = "call",
+  String home = "cloud",
   OfferState state = const WaitingOfferState(),
   Grant grant = Grant.mail,
   ConnectionProvider? provider,
@@ -265,8 +282,8 @@ Block offerBlock({
   key: "offer",
   at: 1,
   content: OfferBlockContent(
-    call: "call",
-    home: "cloud",
+    call: call,
+    home: home,
     grant: grant,
     provider: provider,
     why: why,
@@ -363,7 +380,7 @@ void main() {
       ),
     }) async {
       final t = TestStore()..signIn();
-      t.store.homes.value = [cloud(connect), homes.last];
+      t.apply(HomesUpdate(homes: [cloud(connect), homes.last]));
       t.store.settings.value = asking;
       final block = ValueNotifier(
         offerBlock(
@@ -508,9 +525,10 @@ void main() {
       final t = await show(tester);
       await tap(tester, "Continue with Google");
       expect(find.text("Connect a Google account"), findsOneWidget);
-      // Its one grant, which the user doesn't tick, under no heading.
+      // Only the browser choice has a checkbox.
       expect(find.text("Mail"), findsOneWidget);
-      expect(find.byType(Checkbox), findsNothing);
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+      expect(find.text("Use another browser"), findsOneWidget);
       expect(find.text("What your agent can use"), findsNothing);
       // The card's own line gives way to the step's, which says it first.
       for (final line in [asksLine, ...disclosed.map(lineText)]) {
@@ -534,10 +552,42 @@ void main() {
       ]);
     });
 
+    testWidgets("consent stays with its chat offer and home", (tester) async {
+      final t = TestStore()..signIn();
+      const can = HomeConnectView(can: ReadyConnectableView(providers: both));
+      t.apply(HomesUpdate(homes: [cloud(can), cloud(can, machine: true)]));
+      final block = ValueNotifier(offerBlock());
+      addTearDown(block.dispose);
+      await pumpBlock(tester, t.store, block);
+
+      for (final next in [
+        offerBlock(call: "second"),
+        offerBlock(call: "second", home: "laptop"),
+      ]) {
+        await tap(tester, "Continue with Google");
+        await tap(tester, "Use another browser");
+        final agree = tester.widget<FilledButton>(
+          find.widgetWithText(FilledButton, "Agree and continue"),
+        );
+        block.value = next;
+        agree.onPressed!();
+        expect(t.dispatched, isEmpty);
+        await tester.pump();
+        agree.onPressed!();
+        expect(find.text("Agree and continue"), findsNothing);
+        expect(t.dispatched, isEmpty);
+      }
+    });
+
     testWidgets("goes back on Cancel, sending nothing", (tester) async {
       final t = await show(tester);
       await tap(tester, "Continue with Microsoft");
-      await tap(tester, "Cancel");
+      final agree = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, "Agree and continue"),
+      );
+      await tester.tap(find.text("Cancel"));
+      agree.onPressed!();
+      await tester.pump();
       expect(find.text("Connect a Microsoft account"), findsNothing);
       expect(find.text("Not now"), findsOneWidget);
       expect(find.text("Continue with Google"), findsOneWidget);
@@ -556,6 +606,7 @@ void main() {
       final t = await show(tester);
       await tap(tester, "Continue with Google");
       await tester.pump();
+      expect(find.text("Use another browser").hitTestable(), findsOneWidget);
       final agree = tester.getRect(find.text("Agree and continue"));
       expect(agree.bottom, lessThanOrEqualTo(height));
 
@@ -614,7 +665,7 @@ void main() {
 
       final open = OpenConnectState(
         link: "https://sign-in.invalid/",
-        expiresAt: 0,
+        expiresAt: signInExpiry,
       );
       final t = await show(tester, connect: flowIn(open));
       expect(find.text("Finish signing in at Google."), findsOneWidget);
@@ -988,7 +1039,8 @@ void main() {
       SettingsView? settings,
     }) async {
       tallView(tester);
-      final sent = <Intent>[];
+      final t = TestStore()..signIn();
+      t.apply(HomesUpdate(homes: [home]));
       await tester.pumpWidget(
         MaterialApp(
           theme: LxTheme.light(),
@@ -998,14 +1050,14 @@ void main() {
                 HomeConnections(
                   home: home,
                   settings: settings ?? asking,
-                  dispatch: sent.add,
+                  store: t.store,
                 ),
               ],
             ),
           ),
         ),
       );
-      return sent;
+      return t.dispatched;
     }
 
     Future<void> tap(WidgetTester tester, String label) async {
@@ -1192,7 +1244,7 @@ void main() {
       offers(again: false);
       final open = OpenConnectState(
         link: "https://sign-in.invalid/",
-        expiresAt: 0,
+        expiresAt: signInExpiry,
       );
       await showWith(flowIn(open));
       offers(again: false);
@@ -1265,6 +1317,50 @@ void main() {
         find.text("Update lexe.bot to see this connection."),
         findsOneWidget,
       );
+    });
+
+    testWidgets("Settings keeps consent with its home on reorder and removal", (
+      tester,
+    ) async {
+      final t = await pumpSettings(tester, read: false);
+      final a = cloud(ready);
+      final b = cloud(ready, machine: true);
+      t.apply(HomesUpdate(homes: [a, b]));
+      await tester.pumpAndSettle();
+      final googleButton = connectAt(google).first;
+      await tester.ensureVisible(googleButton);
+      await tester.pumpAndSettle();
+      await tester.tap(googleButton);
+      await tester.pumpAndSettle();
+      final browser = find.text("Use another browser");
+      await tester.ensureVisible(browser);
+      await tester.pumpAndSettle();
+      await tap(tester, "Use another browser");
+
+      t.apply(HomesUpdate(homes: [b, a]));
+      await tester.pumpAndSettle();
+      final owner = find.ancestor(
+        of: browser,
+        matching: find.byType(HomeConnections),
+      );
+      expect(tester.widget<HomeConnections>(owner).home.id, a.id);
+      final choice = find.ancestor(
+        of: browser,
+        matching: find.byType(CheckboxListTile),
+      );
+      expect(tester.widget<CheckboxListTile>(choice).value, isTrue);
+
+      t.apply(HomesUpdate(homes: [a, b]));
+      await tester.pump();
+      final agree = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, "Agree and continue"),
+      );
+      t.apply(HomesUpdate(homes: [b]));
+      agree.onPressed!();
+      await tester.pump();
+      expect(browser, findsNothing);
+      expect(connectAt(google), findsOneWidget);
+      expect(t.dispatched.whereType<ConnectIntent>(), isEmpty);
     });
 
     testWidgets("the list: a row per provider, with what it connects", (
@@ -1416,7 +1512,10 @@ void main() {
       await show(tester, cloud(older));
       expect(find.text("Mail, calendar"), findsOneWidget);
       await open(tester, google);
-      expect(find.byType(Checkbox), findsNWidgets(2));
+      expect(ticked(tester, ["Mail", "Calendar"]), {
+        "Mail": true,
+        "Calendar": true,
+      });
       expect(find.text("Drive"), findsNothing);
     });
 
@@ -1480,7 +1579,7 @@ void main() {
     testWidgets("the home's flow, as the card shows it", (tester) async {
       final open = OpenConnectState(
         link: "https://sign-in.invalid/",
-        expiresAt: 0,
+        expiresAt: signInExpiry,
       );
       await show(tester, cloud(flowIn(open)));
       expect(find.text("Finish signing in at Google."), findsOneWidget);
@@ -1526,7 +1625,7 @@ void main() {
                   HomeConnections(
                     home: cloudOf(store),
                     settings: store.settings.value,
-                    dispatch: store.dispatch,
+                    store: store,
                   ),
                 ],
               ),
@@ -1679,35 +1778,285 @@ void main() {
     // A fictional link, which no test prints: each check of it is a bool.
     const link = "https://accounts.invalid/o/oauth2/auth?state=fictional";
 
-    /// The cloud home, which connects at Google, with a flow in `state`.
     HomesUpdate withFlow(ConnectState? state) => HomesUpdate(
       homes: [
         cloud(
-          HomeConnectView(
-            can: const ReadyConnectableView(providers: [atGoogle]),
-            flow: state == null
-                ? null
-                : ConnectFlowView(
-                    provider: google,
-                    grants: const [Grant.mail],
-                    pasted: false,
-                    state: state,
-                  ),
-          ),
+          state == null
+              ? const HomeConnectView(
+                  can: ReadyConnectableView(providers: [atGoogle]),
+                )
+              : flowIn(state),
         ),
       ],
     );
 
-    testWidgets("goes to the browser once, for a connect sent here, and "
-        "nowhere else", (tester) async {
+    Future<TestStore> showFlow(WidgetTester tester, ConnectState? state) async {
+      final t = TestStore()..signIn();
+      t.apply(withFlow(state));
+      final block = ValueNotifier(offerBlock());
+      addTearDown(block.dispose);
+      await pumpBlock(tester, t.store, block);
+      return t;
+    }
+
+    OpenConnectState opened() =>
+        OpenConnectState(link: link, expiresAt: signInExpiry);
+
+    testWidgets("an offer loses its controls before the next frame", (
+      tester,
+    ) async {
+      final copied = copies(tester);
+      final t = TestStore()..signIn();
+      t.apply(withFlow(opened()));
+      t.openChat([offerBlock()]);
+      await pumpBlock(tester, t.store, t.store.blocks["offer"]);
+      for (final change in [
+        BlocksUpdate(
+          chat: "a",
+          blocks: [offerBlock(call: "second")],
+        ),
+        const BlocksUpdate(chat: "a", keys: [], blocks: []),
+      ]) {
+        final buttons = [
+          for (final (type, label) in [
+            (FilledButton, "Open the sign-in"),
+            (OutlinedButton, "Copy sign-in link"),
+            (TextButton, "Cancel"),
+          ])
+            tester
+                .widget<ButtonStyleButton>(find.widgetWithText(type, label))
+                .onPressed!,
+        ];
+        t.apply(change);
+        for (final press in buttons) {
+          press();
+        }
+        await tester.pump();
+        expect(t.dispatched, isEmpty);
+        expect(launcher.opened.isEmpty, isTrue);
+        expect(copied.isEmpty, isTrue);
+      }
+    });
+
+    testWidgets("approval cannot cross grants or an account handoff", (
+      tester,
+    ) async {
+      final t = TestStore()..signIn();
+      for (final grant in [Grant.calendar, Grant.mail]) {
+        t.apply(withFlow(null));
+        t.store.dispatch(
+          ConnectIntent(home: "cloud", provider: google, grants: [grant]),
+        );
+        if (grant == Grant.mail) t.apply(ready(other));
+        t.apply(withFlow(opened()));
+        await tester.pump();
+        expect(launcher.opened.isEmpty, isTrue);
+      }
+    });
+
+    testWidgets("old controls cannot cross accounts, unlock or recovery", (
+      tester,
+    ) async {
+      final copied = copies(tester);
+      final open = opened();
+      final t = await showFlow(tester, open);
+      final copy = find.widgetWithText(OutlinedButton, "Copy sign-in link");
+      for (final updates in [
+        [ready(other)],
+        [locked(other), ready(other)],
+        [
+          const SessionUpdate(
+            session: RecoveryCodeSessionView(account: other, code: "synthetic"),
+          ),
+          ready(other),
+        ],
+      ]) {
+        final staleCopy = tester.widget<OutlinedButton>(copy).onPressed!;
+        final staleOpen = tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, "Open the sign-in"),
+            )
+            .onPressed!;
+        for (final update in updates) {
+          t.apply(update);
+          staleCopy();
+          staleOpen();
+        }
+        // Same home ID and even identical data, before the next frame.
+        t.apply(withFlow(open));
+        staleCopy();
+        staleOpen();
+        await tester.pump();
+        expect(copied.isEmpty, isTrue);
+        expect(launcher.opened.isEmpty, isTrue);
+      }
+      await tester.tap(copy);
+      await tester.pump();
+      expect(copied.length, 1);
+      expect(find.text("Sign-in link copied."), findsOneWidget);
+      expect(t.dispatched, isEmpty);
+    });
+
+    testWidgets("a late result belongs to one uninterrupted flow", (
+      tester,
+    ) async {
+      final open = opened();
+      final t = await showFlow(tester, open);
+      final copy = find.text("Copy sign-in link");
+      final writes = <Completer<void>>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == "Clipboard.setData") {
+            final write = Completer<void>();
+            writes.add(write);
+            await write.future;
+          }
+          return null;
+        },
+      );
+      await tester.tap(copy);
+      await tester.pump();
+      t.apply(ready(other));
+      t.apply(withFlow(open));
+      await tester.pump();
+      writes.single.complete();
+      await tester.pump();
+      expect(find.text("Sign-in link copied."), findsNothing);
+
+      await tester.tap(copy);
+      await tester.pump();
+      t.apply(withFlow(const ConnectedConnectState()));
+      t.apply(withFlow(open));
+      await tester.pump();
+      await tester.tap(copy);
+      await tester.pump();
+      expect(writes, hasLength(3));
+      writes[1].completeError(PlatformException(code: "stale"));
+      await tester.pump();
+      expect(find.text("Couldn't copy the sign-in link."), findsNothing);
+      t.apply(ready(other));
+      t.apply(withFlow(open));
+      await tester.pump();
+      writes.last.complete();
+      await tester.pump();
+      expect(find.text("Sign-in link copied."), findsOneWidget);
+    });
+
+    testWidgets("Cancel during Starting suppresses a queued Open", (
+      tester,
+    ) async {
+      final copied = copies(tester);
+      final t = await showFlow(tester, null);
+      await tester.tap(find.text("Continue with Google"));
+      await tester.pump();
+      await tester.tap(find.text("Agree and continue"));
+      t.apply(withFlow(const StartingConnectState()));
+      await tester.pump();
+      await tester.tap(find.text("Cancel"));
+      final open = opened();
+      t.apply(withFlow(open));
+      t.apply(withFlow(open));
+      await tester.pump();
+      expect(t.dispatched.last, const DismissConnectionIntent(home: "cloud"));
+      expect(find.text("Open the sign-in"), findsNothing);
+      expect(find.text("Copy sign-in link"), findsNothing);
+      expect(find.text("Cancel"), findsNothing);
+      expect(launcher.opened.isEmpty, isTrue);
+      expect(copied.isEmpty, isTrue);
+      t.apply(withFlow(null));
+      await tester.pump();
+      expect(find.text("Continue with Google"), findsOneWidget);
+    });
+
+    testWidgets("Copy waits for the clipboard and ignores obsolete buttons", (
+      tester,
+    ) async {
+      final t = await showFlow(tester, opened());
+      final copy = find.widgetWithText(OutlinedButton, "Copy sign-in link");
+      final stale = tester.widget<OutlinedButton>(copy).onPressed!;
+      final written = Completer<void>();
+      var attempts = 0;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method != "Clipboard.setData") return null;
+          attempts++;
+          await written.future;
+          return null;
+        },
+      );
+
+      await tester.tap(copy);
+      await tester.pump();
+      expect(attempts, 1);
+      expect(find.text("Sign-in link copied."), findsNothing);
+
+      // Even before Flutter replaces the button, it can't copy either link.
+      final next = OpenConnectState(link: "$link-2", expiresAt: signInExpiry);
+      t.apply(withFlow(next));
+      stale();
+      await tester.pump();
+      written.complete();
+      await tester.pump();
+      expect(find.text("Sign-in link copied."), findsNothing);
+      stale();
+      final current = tester.widget<OutlinedButton>(copy).onPressed!;
+      t.apply(withFlow(const ConnectedConnectState()));
+      current();
+      await tester.pump();
+      expect(copy, findsNothing);
+      current();
+      expect(attempts, 1);
+      expect(launcher.opened.isEmpty, isTrue);
+      expect(t.dispatched, isEmpty);
+    });
+
+    testWidgets("Cancel, expiry and invalid links prevent copying", (
+      tester,
+    ) async {
+      final copied = copies(tester);
+      final t = await showFlow(tester, opened());
+      final copy = find.widgetWithText(OutlinedButton, "Copy sign-in link");
+      final stale = tester.widget<OutlinedButton>(copy).onPressed!;
+      await tester.tap(find.text("Cancel"));
+      stale();
+      for (final state in [
+        null,
+        const OpenConnectState(link: link, expiresAt: 1),
+        OpenConnectState(link: "", expiresAt: signInExpiry),
+        const ExpiredConnectState(),
+      ]) {
+        t.apply(withFlow(state));
+        await tester.pump();
+        stale();
+        expect(copy, findsNothing);
+        expect(find.text("Open the sign-in"), findsNothing);
+      }
+      expect(copied.isEmpty, isTrue);
+      expect(launcher.opened.isEmpty, isTrue);
+      expect(t.dispatched, [const DismissConnectionIntent(home: "cloud")]);
+    });
+
+    testWidgets("opens once, stays private on copy failure, and retries", (
+      tester,
+    ) async {
       // What the app prints, and puts on the clipboard.
       final printed = <String>[];
       final debugPrintBefore = debugPrint;
       debugPrint = (message, {wrapWidth}) => printed.add(message ?? "");
       final platformCalls = <MethodCall>[];
+      var attempts = 0;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (call) async {
+          if (call.method == "Clipboard.setData") {
+            attempts++;
+            if (attempts == 1) {
+              throw PlatformException(code: "failed", message: link);
+            }
+            return null;
+          }
           platformCalls.add(call);
           return null;
         },
@@ -1715,7 +2064,7 @@ void main() {
       final semantics = tester.ensureSemantics();
 
       final t = TestStore()..signIn();
-      final open = OpenConnectState(link: link, expiresAt: 0);
+      final open = opened();
       bool openedOnly(int times) =>
           launcher.opened.length == times &&
           launcher.opened.every((url) => url == link);
@@ -1742,6 +2091,20 @@ void main() {
           t.apply(withFlow(open));
           t.apply(withFlow(open));
           await tester.pump();
+          expect(openedOnly(1), isTrue);
+
+          expect(attempts, 0);
+          final copy = find.text("Copy sign-in link");
+          await tester.tap(copy);
+          await tester.pump();
+          expect(find.text("Couldn't copy the sign-in link."), findsOneWidget);
+          expect(find.text("Sign-in link copied."), findsNothing);
+          await tester.tap(copy);
+          await tester.pump();
+          expect(attempts, 2);
+          expect(find.text("Sign-in link copied."), findsOneWidget);
+          expect(find.text("Couldn't copy the sign-in link."), findsNothing);
+          expect(t.dispatched, hasLength(1));
           expect(openedOnly(1), isTrue);
 
           // The card's way back to it opens it again.

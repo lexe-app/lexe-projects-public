@@ -13,6 +13,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Block,
         ConnectConnectorIntent,
         ConnectFlowView,
+        ConnectState,
         ConnectedConnectorStateView,
         ConnectedOfferState,
         ConnectionProvider,
@@ -22,6 +23,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ConnectorView,
         DismissConnectionIntent,
         ErrorKind,
+        ErrorUpdate,
         ErrorView,
         FailedConnectState,
         HomeConnectView,
@@ -29,11 +31,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeKind,
         HomeSecretsView,
         HomeView,
+        HomesUpdate,
         Intent,
         ListedConnectTarget,
         ListedConnectorView,
         MemoryView,
         OpenChatIntent,
+        OpenConnectState,
         PreviewSubject,
         PreviewView,
         ReadyConnectableView,
@@ -53,13 +57,13 @@ import 'package:lexe_bot/connectors.dart'
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show BlockActions, BlockView;
-import 'package:lexe_bot/widget/connections.dart' show Connect, HomeConnections;
+import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
 
 import 'block_list_test.dart' show pumpList;
 import 'fake.dart';
-import 'fixtures.dart' show RecordingLauncher, homes;
+import 'fixtures.dart' show RecordingLauncher, TestStore, copies, homes;
 
 const hey = ListedConnectorView(
   key: "hey",
@@ -149,54 +153,50 @@ HomeView home({
   );
 }
 
-/// A flow on a connector, by a pasted token if `pasted`, in its start.
-ConnectFlowView starting({required bool pasted}) => ConnectFlowView(
+ConnectFlowView tickTickFlow({
+  required bool pasted,
+  ConnectState state = const StartingConnectState(),
+}) => ConnectFlowView(
   provider: ConnectionProvider.unknown,
   grants: const [],
-  connector: "TickTick",
+  connector: ticktick.name,
   pasted: pasted,
-  state: const StartingConnectState(),
+  state: state,
 );
 
 /// Makes the view tall enough for Settings' step, which opens in place.
-void tallView(WidgetTester tester) {
-  tester.view.physicalSize =
-      const Size(800, 1600) * tester.view.devicePixelRatio;
+void tallView(WidgetTester tester, {double width = 800}) {
+  tester.view.physicalSize = Size(width, 1600) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
 }
 
-/// Shows `home`'s connectors in Settings, and gives what they send: by
-/// `connect` too, if given, which may refuse.
-Future<List<Intent>> show(
+/// Shows the home's connectors in Settings.
+Future<TestStore> show(
   WidgetTester tester,
   HomeView home, {
-  Connect? connect,
+  double width = 800,
 }) async {
-  tallView(tester);
-  final sent = <Intent>[];
+  tallView(tester, width: width);
+  final t = TestStore()..signIn();
+  t.apply(HomesUpdate(homes: [home]));
   await tester.pumpWidget(
     MaterialApp(
       theme: LxTheme.light(),
       home: Scaffold(
-        body: ListView(
-          children: [
-            HomeConnections(
-              home: home,
+        body: SingleChildScrollView(
+          child: ValueListenableBuilder(
+            valueListenable: t.store.homes,
+            builder: (context, homes, _) => HomeConnections(
+              home: homes.single,
               settings: null,
-              dispatch: sent.add,
-              connect: connect == null
-                  ? null
-                  : (intent, refused) {
-                      sent.add(intent);
-                      connect(intent, refused);
-                    },
+              store: t.store,
             ),
-          ],
+          ),
         ),
       ),
     ),
   );
-  return sent;
+  return t;
 }
 
 /// The button whose words are labelled `label` for a screen reader.
@@ -233,7 +233,7 @@ String? focused(WidgetTester tester) {
 /// The actions of chat `a` in `store`.
 BlockActions actionsOf(ClientStore store) => BlockActions(
   dispatch: store.dispatch,
-  connect: store.connect,
+  connections: store,
   send: (_) {},
   picture: store.picture,
   attached: store.attached,
@@ -336,8 +336,8 @@ void main() {
     });
 
     test("starts a flow that says what it does", () {
-      expect(flowLine(starting(pasted: true)), "Connecting…");
-      expect(flowLine(starting(pasted: false)), "Opening the sign-in…");
+      expect(flowLine(tickTickFlow(pasted: true)), "Connecting…");
+      expect(flowLine(tickTickFlow(pasted: false)), "Opening the sign-in…");
     });
   });
 
@@ -353,10 +353,303 @@ void main() {
   });
 
   group("Settings' connectors", () {
+    const intent = ConnectConnectorIntent(
+      home: "cloud",
+      target: ListedConnectTarget(key: "ticktick"),
+    );
+    const link = "https://tasks.invalid/auth?state=one%2ftwo&next=a+b";
+    ConnectFlowView opened({bool pasted = false, String url = link}) =>
+        tickTickFlow(
+          pasted: pasted,
+          state: OpenConnectState(
+            link: url,
+            expiresAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600,
+          ),
+        );
+    void update(TestStore t, ConnectFlowView? flow) =>
+        t.apply(HomesUpdate(homes: [home(flow: flow)]));
+    ConnectFlowView atHost(String host, ConnectState state) => ConnectFlowView(
+      provider: ConnectionProvider.unknown,
+      grants: const [],
+      connector: host,
+      pasted: false,
+      state: state,
+    );
+
+    testWidgets("TickTick waits for approval and copies only on request", (
+      tester,
+    ) async {
+      final copied = copies(tester);
+      final t = await show(tester, home(), width: 300);
+
+      await tester.tap(labelled("Connect TickTick"));
+      await tester.pumpAndSettle();
+      await tap(tester, "Use another browser");
+      expect(t.dispatched, isEmpty);
+      final agree = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, "Agree and continue"),
+      );
+      agree.onPressed!();
+      agree.onPressed!();
+      expect(t.dispatched, [intent]);
+
+      final open = opened();
+      update(t, tickTickFlow(pasted: false));
+      update(t, open);
+      update(t, open);
+      await tester.pumpAndSettle();
+      expect(launcher.opened.isEmpty, isTrue);
+      expect(copied.isEmpty, isTrue);
+      expect(find.text("Paste only into your own browser."), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text("Copy sign-in link")).dy,
+        greaterThan(tester.getBottomLeft(find.text("Open the sign-in")).dy),
+      );
+      await tap(tester, "Copy sign-in link");
+      expect(copied.length == 1 && copied.single == link, isTrue);
+      expect(find.text("Sign-in link copied."), findsOneWidget);
+      expect(launcher.opened.isEmpty, isTrue);
+      expect(t.dispatched, hasLength(1));
+
+      await tap(tester, "Cancel");
+      update(t, null);
+      await tester.pumpAndSettle();
+      await tester.tap(labelled("Connect TickTick"));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+      await tap(tester, "Agree and continue");
+      update(t, open);
+      await tester.pump();
+      expect(launcher.opened.length, 1);
+      expect(copied.length, 1);
+    });
+
+    testWidgets("unnamed addresses open once with the client's host spelling", (
+      tester,
+    ) async {
+      const signIn = "https://tasks.invalid/sign-in";
+      final copied = copies(tester);
+      final t = TestStore()..signIn();
+      for (final host in ["Tasks.Example.invalid", "[2001:db8::1]"]) {
+        update(t, null);
+        t.store.dispatch(
+          ConnectConnectorIntent(
+            home: "cloud",
+            target: AddressConnectTarget(url: "https://$host:8443/mcp"),
+          ),
+        );
+        update(t, atHost(host, const StartingConnectState()));
+        final open = atHost(host, opened(url: signIn).state);
+        update(t, open);
+        update(t, open);
+        await tester.pump();
+        expect(
+          launcher.opened.length == 1 && launcher.opened.single == signIn,
+          isTrue,
+        );
+        launcher.opened.clear();
+        expect(copied.isEmpty, isTrue);
+      }
+    });
+
+    testWidgets("a background error before Starting leaves TickTick approved", (
+      tester,
+    ) async {
+      final copied = copies(tester);
+      final t = await show(tester, home());
+      final notices = <ErrorView>[];
+      final subscription = t.store.errors.listen(notices.add);
+      addTearDown(subscription.cancel);
+      await tester.tap(labelled("Connect TickTick"));
+      await tester.pumpAndSettle();
+      await tap(tester, "Agree and continue");
+
+      const offline = ErrorView(kind: ErrorKind.network, message: "Offline");
+      t.apply(const ErrorUpdate(error: offline));
+      await tester.pump();
+      expect(notices, [offline]);
+      expect(find.text("Agree and continue"), findsNothing);
+      expect(launcher.opened.isEmpty, isTrue);
+
+      update(t, tickTickFlow(pasted: false));
+      final open = opened();
+      update(t, open);
+      update(t, open);
+      await tester.pump();
+      expect(t.dispatched, [intent]);
+      expect(launcher.opened.length, 1);
+      expect(copied.isEmpty, isTrue);
+    });
+
+    testWidgets("an earlier address refusal cannot retire a later approval", (
+      tester,
+    ) async {
+      const invalid = ConnectConnectorIntent(
+        home: "cloud",
+        target: AddressConnectTarget(url: "https://user@tasks.invalid/mcp"),
+      );
+      const refusal = ErrorUpdate(
+        error: ErrorView(kind: ErrorKind.serverAddress, message: signedAddress),
+      );
+      final copied = copies(tester);
+      for (final machine in [false, true]) {
+        final t = TestStore()..signIn();
+        void showBoth(ConnectFlowView? flow) => t.apply(
+          HomesUpdate(
+            homes: [
+              home(flow: machine ? null : flow),
+              home(machine: true, flow: machine ? flow : null),
+            ],
+          ),
+        );
+        showBoth(null);
+        final refused = <ErrorView>[];
+        final next = ConnectConnectorIntent(
+          home: machine ? "laptop" : "cloud",
+          target: intent.target,
+        );
+        t.store.dispatch(invalid);
+        t.store.connect(next, refused.add);
+        t.apply(refusal);
+        expect(refused, isEmpty);
+        showBoth(tickTickFlow(pasted: false));
+        showBoth(opened());
+        await tester.pump();
+        expect(launcher.opened.length, 1);
+        launcher.opened.clear();
+        expect(copied.isEmpty, isTrue);
+
+        // A later refusal still belongs to its own step.
+        showBoth(null);
+        t.store.dispatch(invalid);
+        t.store.connect(next, refused.add);
+        t.apply(refusal);
+        expect(refused, isEmpty);
+        const unavailable = ErrorView(
+          kind: ErrorKind.other,
+          message: "Unavailable",
+        );
+        t.apply(const ErrorUpdate(error: unavailable));
+        expect(refused, [unavailable]);
+        showBoth(opened());
+        await tester.pump();
+        expect(launcher.opened.isEmpty, isTrue);
+      }
+    });
+
+    testWidgets("each home opens once as its own sign-in arrives", (
+      tester,
+    ) async {
+      final t = TestStore()..signIn();
+      final starting = tickTickFlow(pasted: false);
+      const first = "https://tasks.invalid/first";
+      const second = "https://tasks.invalid/second";
+      final a = opened(url: first);
+      final b = opened(url: second);
+      void updateBoth(ConnectFlowView? a, ConnectFlowView? b) => t.apply(
+        HomesUpdate(
+          homes: [
+            home(flow: a),
+            home(machine: true, flow: b),
+          ],
+        ),
+      );
+
+      updateBoth(null, null);
+      t.store.dispatch(intent);
+      t.store.dispatch(
+        const ConnectConnectorIntent(
+          home: "laptop",
+          target: ListedConnectTarget(key: "ticktick"),
+        ),
+      );
+      updateBoth(starting, null);
+      updateBoth(a, null);
+      await tester.pump();
+      expect(launcher.opened.length, 1);
+      updateBoth(a, starting);
+      updateBoth(null, starting);
+      updateBoth(null, b);
+      updateBoth(null, b);
+      await tester.pump();
+      expect(launcher.opened.length, 2);
+      expect(
+        launcher.opened.first == first && launcher.opened.last == second,
+        isTrue,
+      );
+    });
+
+    testWidgets("a replaced or removed attempt cannot launch another flow", (
+      tester,
+    ) async {
+      final t = TestStore()..signIn();
+      final open = opened();
+      update(t, null);
+      t.store.dispatch(intent);
+      update(t, tickTickFlow(pasted: false));
+      update(
+        t,
+        ConnectFlowView(
+          provider: ConnectionProvider.unknown,
+          grants: const [],
+          connector: hey.name,
+          pasted: false,
+          state: open.state,
+        ),
+      );
+      update(t, open);
+      update(t, null);
+      t.store.dispatch(intent);
+      update(t, tickTickFlow(pasted: false));
+      update(t, null);
+      update(t, open);
+      update(t, null);
+      t.store.dispatch(intent);
+      t.apply(const HomesUpdate(homes: []));
+      update(t, open);
+      await tester.pump();
+      expect(launcher.opened.isEmpty, isTrue);
+    });
+
+    testWidgets("a token or a refusal clears any pending automatic open", (
+      tester,
+    ) async {
+      final copied = copies(tester);
+      final t = await show(tester, home());
+      final store = t.store;
+
+      store.dispatch(intent);
+      store.dispatch(
+        ConnectConnectorIntent(
+          home: "cloud",
+          target: intent.target,
+          token: "synthetic-token-only",
+        ),
+      );
+      update(t, opened());
+      update(t, opened(pasted: true));
+      await tester.pump();
+      expect(find.text("Copy sign-in link"), findsNothing);
+      expect(find.text("Open the sign-in"), findsNothing);
+
+      final refused = <ErrorView>[];
+      store.connect(intent, refused.add);
+      t.apply(
+        const ErrorUpdate(
+          error: ErrorView(kind: ErrorKind.other, message: "Unavailable"),
+        ),
+      );
+      update(t, opened());
+      await tester.pump();
+      expect(refused, hasLength(1));
+      expect(launcher.opened.isEmpty, isTrue);
+      expect(copied.isEmpty, isTrue);
+    });
+
     testWidgets("a connector: its tools, Ask again for one allowed always, "
         "and its buttons named", (tester) async {
       final why = SignInConnectorStateView(why: "HEY refused its sign-in");
-      final sent = await show(
+      final t = await show(
         tester,
         home(connectors: [heyConnector(state: why, allowed: true)]),
       );
@@ -369,7 +662,7 @@ void main() {
       expect(find.text("Asks first"), findsNothing);
       expect(labelled("Ask again before Add a to-do"), findsOneWidget);
       await tap(tester, "Ask again");
-      expect(sent, [
+      expect(t.dispatched, [
         const AskAgainIntent(home: "cloud", connector: "c1", tool: "add_todo"),
       ]);
     });
@@ -407,46 +700,103 @@ void main() {
         findsOneWidget,
       );
 
+      await tap(tester, "Use another browser");
       await tap(tester, "Use an API token instead");
+      expect(find.text("Use another browser"), findsNothing);
       expect(find.text(tokenHint), findsOneWidget);
       expect(focused(tester), "API token");
       await tap(tester, "Sign in instead");
       expect(focused(tester), "Use an API token instead");
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
     });
 
+    testWidgets(
+      "clearing the address before Agree allows Cancel or correction",
+      (tester) async {
+        final t = await show(tester, home());
+        final button = find.widgetWithText(FilledButton, "Agree and continue");
+        Future<TextEditingController> clearBeforeAgree() async {
+          await tester.tap(labelled("Add a service by its address"));
+          await tester.pumpAndSettle();
+          final address = tester
+              .widget<TextField>(find.byType(TextField).first)
+              .controller!;
+          address.text = "https://tasks.invalid/mcp";
+          await tester.pump();
+          final agree = tester.widget<FilledButton>(button).onPressed!;
+          address.clear();
+          agree();
+          await tester.pump();
+          expect(t.dispatched, isEmpty);
+          expect(tester.widget<FilledButton>(button).onPressed, isNull);
+          return address;
+        }
+
+        await clearBeforeAgree();
+        await tap(tester, "Cancel");
+        expect(button, findsNothing);
+
+        final address = await clearBeforeAgree();
+        address.text = "https://fixed.invalid/mcp";
+        await tester.pump();
+        await tap(tester, "Agree and continue");
+        expect(t.dispatched, [
+          const ConnectConnectorIntent(
+            home: "cloud",
+            target: AddressConnectTarget(url: "https://fixed.invalid/mcp"),
+          ),
+        ]);
+      },
+    );
+
     testWidgets("connects on Enter in a field", (tester) async {
-      final sent = await show(tester, home());
+      const host = "tasks.invalid";
+      const address = "https://$host/mcp";
+      final copied = copies(tester);
+      final t = await show(tester, home());
       await tester.tap(labelled("Add a service by its address"));
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byType(TextField).first,
-        "https://mcp.example.com/mcp",
-      );
+      await tap(tester, "Use another browser");
+      await tester.enterText(find.byType(TextField).first, address);
       await tester.testTextInput.receiveAction(TextInputAction.go);
       await tester.pumpAndSettle();
-      expect(sent, [
+      expect(t.dispatched, [
         const ConnectConnectorIntent(
           home: "cloud",
-          target: AddressConnectTarget(url: "https://mcp.example.com/mcp"),
+          target: AddressConnectTarget(url: address),
         ),
       ]);
+      update(t, atHost(host, const StartingConnectState()));
+      await tester.pump();
+      update(t, atHost(host, opened().state));
+      await tester.pumpAndSettle();
+      expect(launcher.opened.isEmpty, isTrue);
+      expect(copied.isEmpty, isTrue);
+      await tap(tester, "Copy sign-in link");
+      expect(copied.length == 1 && copied.single == link, isTrue);
+      expect(launcher.opened.isEmpty, isTrue);
+      expect(t.dispatched, hasLength(1));
     });
 
     testWidgets("a refused connect opens its step again, saying why, with "
         "what was typed", (tester) async {
       const url = "https://me:secret@mcp.example.com/mcp";
-      await show(
-        tester,
-        home(),
-        connect: (_, refused) => refused(
-          const ErrorView(kind: ErrorKind.other, message: signedAddress),
+      final t = await show(tester, home());
+      t.onDispatch = (_) => t.apply(
+        const ErrorUpdate(
+          error: ErrorView(
+            kind: ErrorKind.serverAddress,
+            message: signedAddress,
+          ),
         ),
       );
       await tester.tap(labelled("Add a service by its address"));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).first, url);
       await tester.enterText(find.byType(TextField).at(1), "Docs");
+      await tap(tester, "Use another browser");
       await tap(tester, "Agree and continue");
+      expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
 
       expect(find.text("$signedAddress."), findsOneWidget);
       expect(find.text("Add a service by its address"), findsOneWidget);
@@ -478,14 +828,15 @@ void main() {
 
     testWidgets("a starting flow: Cancel, and Connecting… for a pasted "
         "token's", (tester) async {
-      final sent = await show(tester, home(flow: starting(pasted: true)));
+      final t = await show(tester, home(flow: tickTickFlow(pasted: true)));
       expect(find.text("Connecting…"), findsOneWidget);
+      expect(find.text("Copy sign-in link"), findsNothing);
       // The flow's spinner never settles.
       await tester.tap(find.text("Cancel"));
       await tester.pump();
-      expect(sent, [const DismissConnectionIntent(home: "cloud")]);
+      expect(t.dispatched, [const DismissConnectionIntent(home: "cloud")]);
 
-      await show(tester, home(flow: starting(pasted: false)));
+      await show(tester, home(flow: tickTickFlow(pasted: false)));
       expect(find.text("Opening the sign-in…"), findsOneWidget);
       expect(find.text("Cancel"), findsOneWidget);
     });
@@ -685,8 +1036,7 @@ void main() {
                   HomeConnections(
                     home: cloud(),
                     settings: store.settings.value,
-                    dispatch: store.dispatch,
-                    connect: store.connect,
+                    store: store,
                   ),
                 ],
               ),

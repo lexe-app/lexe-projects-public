@@ -91,7 +91,7 @@ import 'package:lexe_bot/files.dart'
     show isHighSurrogate, textPieces, writtenFile;
 import 'package:lexe_bot/memory.dart' show memoryTools;
 import 'package:lexe_bot/report.dart' show report;
-import 'package:lexe_bot/store.dart' show BlockList, ReportReply;
+import 'package:lexe_bot/store.dart' show BlockList, ClientStore, ReportReply;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/tool_calls.dart'
@@ -115,7 +115,7 @@ import 'package:lexe_bot/widget/components.dart'
         smallButton,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart'
-    show Connect, ConnectFlowStatus, ConnectSteps;
+    show ConnectFlowStatus, ConnectSteps;
 import 'package:lexe_bot/widget/markdown.dart'
     show Markdown, OpenFile, PacedMarkdown, markdownText, openLink;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
@@ -134,7 +134,7 @@ const SendWait onItsWay = (label: "Sending", busy: true);
 class BlockActions {
   const BlockActions({
     required this.dispatch,
-    this.connect,
+    this.connections,
     required this.send,
     required this.picture,
     required this.attached,
@@ -159,8 +159,11 @@ class BlockActions {
   /// Sends the client an intent.
   final ValueChanged<rs.Intent> dispatch;
 
-  /// As [ConnectSteps.connect], for an offer's step.
-  final Connect? connect;
+  /// The live flow behind an offer's controls.
+  final ClientStore? connections;
+
+  Key offerKey(String home, String call) =>
+      ValueKey((this.chat, call, home, this.connections?.connectionKey(home)));
 
   /// Sends a message in the open chat, as its composer does.
   final ValueChanged<String> send;
@@ -348,6 +351,15 @@ class BlockView extends StatelessWidget {
     ),
   };
 
+  // A removed block keeps its notifier until the next frame.
+  ValueGetter<bool> currentOffer(Block shown) {
+    final blocks = this.actions.blocks;
+    final listed = blocks.contains(this.block);
+    return () =>
+        identical(this.block.value, shown) &&
+        (!listed || blocks.contains(this.block));
+  }
+
   Widget content(Block block) => switch (block.content) {
     final UserBlockContent user => UserMessage(
       blockKey: block.key,
@@ -390,6 +402,7 @@ class BlockView extends StatelessWidget {
         valueListenable: this.actions.settings,
         builder: (context, settings, _) => OfferCard(
           offer: offer,
+          current: this.currentOffer(block),
           home: homes.where((home) => home.id == offer.home).firstOrNull,
           settings: settings,
           actions: this.actions,
@@ -425,6 +438,7 @@ class BlockView extends StatelessWidget {
       valueListenable: this.actions.homes,
       builder: (context, homes, _) => ConnectorOfferCard(
         offer: offer,
+        current: this.currentOffer(block),
         home: homes.where((home) => home.id == offer.home).firstOrNull,
         actions: this.actions,
       ),
@@ -3656,12 +3670,14 @@ class OfferCard extends StatelessWidget {
   const OfferCard({
     super.key,
     required this.offer,
+    required this.current,
     required this.home,
     required this.settings,
     required this.actions,
   });
 
   final OfferBlockContent offer;
+  final ValueGetter<bool> current;
 
   /// The home whose `connect` it shows, if the client knows it.
   final HomeView? home;
@@ -3675,6 +3691,8 @@ class OfferCard extends StatelessWidget {
     final offer = this.offer;
     final (providers, _) = providersOf(this.home);
     return _OfferFrame(
+      key: this.actions.offerKey(offer.home, offer.call),
+      current: this.current,
       call: offer.call,
       home: offer.home,
       view: this.home,
@@ -3714,11 +3732,13 @@ class ConnectorOfferCard extends StatelessWidget {
   const ConnectorOfferCard({
     super.key,
     required this.offer,
+    required this.current,
     required this.home,
     required this.actions,
   });
 
   final ConnectorOfferBlockContent offer;
+  final ValueGetter<bool> current;
 
   /// The home whose `connect` it shows, if the client knows it.
   final HomeView? home;
@@ -3729,6 +3749,8 @@ class ConnectorOfferCard extends StatelessWidget {
     final offer = this.offer;
     final unavailable = this.home?.connect.can is UnavailableConnectableView;
     return _OfferFrame(
+      key: this.actions.offerKey(offer.home, offer.call),
+      current: this.current,
       call: offer.call,
       home: offer.home,
       view: this.home,
@@ -3762,6 +3784,8 @@ class ConnectorOfferCard extends StatelessWidget {
 /// that flow; then how `state` says it ended, a quiet line.
 class _OfferFrame extends StatefulWidget {
   const _OfferFrame({
+    required super.key,
+    required this.current,
     required this.call,
     required this.home,
     required this.view,
@@ -3775,6 +3799,7 @@ class _OfferFrame extends StatefulWidget {
     required this.buttons,
   });
 
+  final ValueGetter<bool> current;
   final String call;
   final String home;
 
@@ -3804,7 +3829,7 @@ class _OfferFrameState extends State<_OfferFrame> {
   /// Shows `step`, unless the card went since, as before a refusal. A step
   /// that opens takes away how the home's last flow ended.
   void show(ConnectStep? step) {
-    if (!this.mounted) return;
+    if (!this.mounted || !this.widget.current()) return;
     final widget = this.widget;
     if (step != null && saysEnded(widget.view?.connect.flow)) {
       widget.actions.dispatch(rs.DismissConnectionIntent(home: widget.home));
@@ -3829,6 +3854,7 @@ class _OfferFrameState extends State<_OfferFrame> {
     final p = LxPalette.of(context);
     final widget = this.widget;
     final dispatch = widget.actions.dispatch;
+    final store = widget.actions.connections;
     final flow = widget.view?.connect.flow;
     final (_, why) = providersOf(widget.view);
     final secondary = Fonts.fontUI.copyWith(
@@ -3838,17 +3864,21 @@ class _OfferFrameState extends State<_OfferFrame> {
     );
     final buttons = [
       OutlinedButton(
-        onPressed: () => dispatch(
-          rs.ApproveIntent(
-            chat: widget.actions.chat,
-            call: widget.call,
-            allow: false,
-          ),
-        ),
+        onPressed: () {
+          if (!this.mounted || !widget.current()) return;
+          dispatch(
+            rs.ApproveIntent(
+              chat: widget.actions.chat,
+              call: widget.call,
+              allow: false,
+            ),
+          );
+        },
         style: smallButton,
         child: const Text("Not now"),
       ),
-      ...widget.buttons(this.show),
+      if (store?.connectionKey(widget.home) != null)
+        ...widget.buttons(this.show),
     ];
     final step = this.step;
     final does = widget.does;
@@ -3889,13 +3919,14 @@ class _OfferFrameState extends State<_OfferFrame> {
               padding: const EdgeInsets.only(top: Space.s100, left: 26),
               child: Text(does, style: secondary),
             ),
-          if (flow != null)
+          if (flow != null && store != null)
             Padding(
               padding: const EdgeInsets.only(top: Space.s300, left: 26),
               child: ConnectFlowStatus(
+                current: widget.current,
                 home: widget.home,
                 flow: flow,
-                dispatch: dispatch,
+                store: store,
               ),
             ),
           if (startsAgain(flow)) ...[
@@ -3904,17 +3935,17 @@ class _OfferFrameState extends State<_OfferFrame> {
                 padding: const EdgeInsets.only(top: Space.s300, left: 26),
                 child: Text(why, style: secondary),
               ),
-            if (step != null)
+            if (step != null && store != null)
               Padding(
                 padding: const EdgeInsets.only(top: Space.s300, left: 26),
                 child: ConnectSteps(
+                  current: widget.current,
                   home: widget.home,
                   view: widget.view,
                   settings: widget.settings,
                   step: step,
                   show: this.show,
-                  dispatch: dispatch,
-                  connect: widget.actions.connect,
+                  store: store,
                   reveal: true,
                 ),
               )

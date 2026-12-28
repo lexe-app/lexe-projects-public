@@ -8,13 +8,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         DrawnOpening,
         Grant,
         HomeView,
-        Intent,
         OpeningNewChatView,
         SettingsView;
-import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter/material.dart';
 import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/connections.dart'
     show ConnectStep, providersOf, saysEnded, startsAgain;
+import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show LxLogo, Spinner;
 import 'package:lexe_bot/widget/connections.dart'
@@ -118,7 +118,7 @@ class ConnectLine extends StatefulWidget {
     required this.line,
     required this.opening,
     required this.model,
-    required this.dispatch,
+    required this.store,
   });
 
   final HomeView home;
@@ -128,7 +128,7 @@ class ConnectLine extends StatefulWidget {
   final String line;
   final DrawnOpening opening;
   final ValueGetter<String?> model;
-  final ValueChanged<Intent> dispatch;
+  final ClientStore store;
 
   @override
   State<ConnectLine> createState() => _ConnectLineState();
@@ -144,7 +144,7 @@ class _ConnectLineState extends State<ConnectLine> {
   void show(ConnectStep? step) {
     final home = this.widget.home;
     if (step != null && saysEnded(home.connect.flow)) {
-      this.widget.dispatch(DismissConnectionIntent(home: home.id));
+      this.widget.store.dispatch(DismissConnectionIntent(home: home.id));
     }
     this.setState(() => this.step = step);
   }
@@ -152,8 +152,13 @@ class _ConnectLineState extends State<ConnectLine> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final home = this.widget.home;
+    final shown = this.widget;
+    final home = shown.home;
     final flow = home.connect.flow;
+    bool current() =>
+        drawnOpening(shown.store.selectedHome) == shown.opening &&
+        openingOf(shown.store.selectedHome)?.connect == shown.line;
+
     // A finished flow may be from Settings. Only a press here asks for mail.
     if (!this.open && startsAgain(flow)) {
       return TextButton(
@@ -184,9 +189,10 @@ class _ConnectLineState extends State<ConnectLine> {
       children: [
         if (flow != null)
           ConnectFlowStatus(
+            current: current,
             home: home.id,
             flow: flow,
-            dispatch: this.widget.dispatch,
+            store: this.widget.store,
           ),
         if (startsAgain(flow)) ...[
           if (flow != null) const SizedBox(height: Space.s300),
@@ -204,12 +210,13 @@ class _ConnectLineState extends State<ConnectLine> {
             )
           else
             ConnectSteps(
+              current: current,
               home: home.id,
               settings: this.widget.settings,
               providers: mail,
               step: this.step,
               show: this.show,
-              dispatch: this.widget.dispatch,
+              store: this.widget.store,
               firstChat: (
                 opening: this.widget.opening,
                 model: this.widget.model,
