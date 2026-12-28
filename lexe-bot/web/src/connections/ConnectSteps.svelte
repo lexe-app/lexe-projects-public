@@ -81,8 +81,16 @@ const TOKEN_HINT =
   "Use this if the service gave you a token in place of a sign-in page.";
 
 const id = $props.id();
+// HomeFlow remounts these steps for each home and account. A submit may
+// still arrive from the old form before that render.
+const shownFor = untrack(() => home);
+const session = views.signInSession;
+function current() {
+  return session && session === views.signInSession && shownFor === home;
+}
 const shownHome = $derived(views.homes.find((h) => h.id === home));
 let section = $state<HTMLElement>();
+let anotherBrowser = $state<HTMLInputElement>();
 // What is typed belongs to its step: each step that takes another's place
 // opens with what it carries, so a token never goes to another server.
 /** A server's address and name, as typed in its step. */
@@ -123,19 +131,22 @@ function ready(shown: Step): boolean {
  */
 function agree(e: SubmitEvent, shown: Step) {
   e.preventDefault();
-  if (!ready(shown)) return;
-  // Read before the step closes, which takes them.
+  if (!current() || step !== shown || !ready(shown)) return;
+
+  // Closing the step clears its inputs.
+  const mode = anotherBrowser?.checked ? "manual" : "automatic";
   const typed = { url, name: serverName, token };
   step = null;
   onstart();
   const refuse = (refused: ErrorView) => {
+    if (!current()) return;
     step =
       shown.kind === "provider"
         ? { ...shown, refused }
         : { ...shown, refused, typed };
   };
   if (shown.kind === "provider") {
-    connect(home, shown.provider, asking(shown), refuse, firstChat);
+    connect(home, shown.provider, asking(shown), mode, refuse, firstChat);
   } else {
     const target: ConnectTarget =
       shown.kind === "service"
@@ -145,7 +156,8 @@ function agree(e: SubmitEvent, shown: Step) {
             url: typed.url.trim(),
             name: typed.name.trim() || null,
           };
-    connectConnector(home, target, typed.token, refuse);
+    const name = shown.kind === "service" ? shown.about.name : undefined;
+    connectConnector(home, target, typed.token, mode, refuse, name);
   }
 }
 
@@ -326,6 +338,18 @@ function cancel(opener: string) {
           Privacy policy
         </a>
       </div>
+      {#if token === null}
+        {#key shown}
+          <label class="check">
+            <input
+              type="checkbox"
+              autocomplete="off"
+              bind:this={anotherBrowser}
+            />
+            Use another browser
+          </label>
+        {/key}
+      {/if}
       {#if refused && !badUrl}
         <p class="error-text" role="alert">{refused}</p>
       {/if}

@@ -1,10 +1,11 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
-import type { ConnectFlowView } from "../../wasm/lexe_bot_wasm.js";
-import { dispatch } from "../lib/views.svelte";
+import type { ConnectFlowView, Secret } from "../../wasm/lexe_bot_wasm.js";
+import { now } from "../lib/clock.svelte";
+import { dispatch, signInOwner, views } from "../lib/views.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { flowPanel } from "./connections";
-import { openSignIn } from "./signIn";
+import { openSignIn, signInLink } from "./signInTabs";
 
 /**
  * `flow`, the flow this device runs on `home` that connects an account or
@@ -24,7 +25,52 @@ let {
 } = $props();
 
 const panel = $derived(flowPanel(flow));
+const owner = signInOwner(() => home);
+const link = $derived(
+  panel.kind === "open" ? signInLink(home, flow, now()) : null,
+);
+let actions = $state.raw<ReturnType<typeof signInActions> | null>(null);
+let cancel = $state.raw<(() => void) | null>(null);
 let status = $state<HTMLElement>();
+
+// Until the buttons render again, their clicks belong to the old link.
+$effect.pre(() => {
+  const shown = owner();
+  actions = shown && link ? signInActions(shown, link) : null;
+  cancel = shown && (() => {
+    if (owner() === shown) dispatch({ kind: "dismiss_connection", home });
+  });
+});
+
+// Each link owns its feedback. A late write can't update its replacement.
+function signInActions(shown: { home: string }, link: Secret) {
+  const id = shown.home;
+  let message = $state<string | null>("");
+
+  function current() {
+    const live = views.homes.find((h) => h.id === id)?.connect.flow;
+    return owner() === shown && signInLink(id, live) === link;
+  }
+
+  return {
+    get message() {
+      return message;
+    },
+    open() {
+      if (current()) openSignIn(id, link);
+    },
+    async copy() {
+      if (message === null || !current()) return;
+      message = null;
+      try {
+        await navigator.clipboard.writeText(link);
+        if (current()) message = "Sign-in link copied.";
+      } catch {
+        if (current()) message = "Couldn't copy the sign-in link.";
+      }
+    },
+  };
+}
 </script>
 
 <div class="flow">
@@ -41,22 +87,30 @@ let status = $state<HTMLElement>();
   </div>
   {#if panel.kind !== "choices"}
     <div class="buttons">
-      {#if panel.kind === "open"}
-        {@const { link } = panel}
-        <button type="button" class="sm" onclick={() => openSignIn(link)}>
-          Open the sign-in
-        </button>
+      {#if actions}
+        {#key actions}
+          <button type="button" class="sm" onclick={actions.open}>
+            Open the sign-in
+          </button>
+          <button type="button" class="secondary sm" onclick={actions.copy}>
+            Copy sign-in link
+          </button>
+        {/key}
       {/if}
-      <button
-        type="button"
-        class="ghost sm"
-        onclick={() => dispatch({ kind: "dismiss_connection", home })}
-      >
-        Cancel
-      </button>
+      {#if cancel}
+        <button type="button" class="ghost sm" onclick={cancel}>Cancel</button>
+      {/if}
     </div>
-  {:else}
-    {@render choices(() => status?.focus())}
+    {#if actions}
+      <div class="hint">
+        Paste only into your own browser.
+        <span role="status">{actions.message}</span>
+      </div>
+    {/if}
+  {:else if views.signInSession}
+    {#key owner()}
+      {@render choices(() => status?.focus())}
+    {/key}
   {/if}
 </div>
 
@@ -105,5 +159,9 @@ let status = $state<HTMLElement>();
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
+  }
+
+  .hint {
+    margin-top: var(--space-1);
   }
 </style>

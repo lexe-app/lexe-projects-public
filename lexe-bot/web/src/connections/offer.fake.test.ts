@@ -92,7 +92,7 @@ describe("the agent's offer to connect, on the fake", () => {
     await until(() => expect(flow()).toBe("open"));
     expect(card()).toMatchObject({
       text: expect.stringContaining("Finish signing in at Google."),
-      buttons: ["Open the sign-in", "Cancel"],
+      buttons: ["Open the sign-in", "Copy sign-in link", "Cancel"],
     });
 
     // The fake's user comes back from Google, and the call goes on.

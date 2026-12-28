@@ -14,6 +14,7 @@ import type {
   WhyOut,
 } from "../../wasm/lexe_bot_wasm.js";
 import { newBot } from "../bots/newBot.svelte";
+import { forgetSignIns } from "../connections/signInTabs";
 import { connect, views } from "../lib/views.svelte";
 import { computerDeleted } from "../main/homes";
 import { activePlan, creditsView, freeView } from "../test/credits";
@@ -500,6 +501,7 @@ describe("a new chat's words, as its home's view gives them", () => {
     views.credits = creditsView(null);
   });
   afterEach(() => {
+    forgetSignIns();
     sent.length = 0;
     vi.restoreAllMocks();
   });
@@ -614,6 +616,10 @@ describe("a new chat's words, as its home's view gives them", () => {
     click("Or connect your mail.");
     click("Connect");
     click("Agree and continue");
+    expect(window.open).toHaveBeenCalledExactlyOnceWith(
+      "about:blank",
+      "_blank",
+    );
     expect(sent).toEqual([
       {
         kind: "connect",
@@ -780,7 +786,12 @@ describe("a new chat's words, as its home's view gives them", () => {
     control("Connect").click();
     flushSync();
     expect(target.querySelector(".grant .name")?.textContent).toBe("Mail");
+    target
+      .querySelector<HTMLInputElement>(".steps input[type=checkbox]")!
+      .click();
+    expect(sent).toEqual([]);
     control("Agree and continue").click();
+    expect(window.open).not.toHaveBeenCalled();
     expect(sent).toEqual([
       {
         kind: "connect",

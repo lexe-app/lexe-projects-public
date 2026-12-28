@@ -7,7 +7,7 @@ import type {
   Grant,
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
-import { dispatch } from "../lib/views.svelte";
+import { dispatch, signInOwner } from "../lib/views.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import ConnectSteps from "./ConnectSteps.svelte";
@@ -48,9 +48,15 @@ const providers = $derived(can?.kind === "ready" ? can.providers : []);
 const listed = $derived(services(home));
 const update = $derived(updateLine(home));
 /** What the user ticked at each provider, once they tick there. */
-const ticked = $state<Partial<Record<ConnectionProvider, Grant[]>>>({});
+let ticked = $state<Partial<Record<ConnectionProvider, Grant[]>>>({});
 /** The step before a sign-in, while it shows. */
 let step = $state.raw<Step | null>(null);
+const owner = signInOwner(() => home.id);
+$effect.pre(() => {
+  owner();
+  step = null;
+  ticked = {};
+});
 
 /** What a provider's step ticks. */
 function asked(p: ConnectableProvider): Grant[] {

@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
 import type { OfferState } from "../../wasm/lexe_bot_wasm.js";
-import { dispatch, views } from "../lib/views.svelte";
+import { dispatch, signInOwner, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import type { IconName } from "../ui/icons";
 import ConnectSteps from "./ConnectSteps.svelte";
@@ -43,6 +43,11 @@ const can = $derived(connectable(shown));
 
 /** The step before the sign-in, in the buttons' place, while it shows. */
 let step = $state.raw<Step | null>(null);
+const owner = signInOwner(() => home);
+$effect.pre(() => {
+  owner();
+  step = null;
+});
 
 function notNow() {
   dispatch({ kind: "approve", chat, call, allow: false });

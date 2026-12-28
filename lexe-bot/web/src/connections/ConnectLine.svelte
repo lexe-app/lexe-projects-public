@@ -1,6 +1,7 @@
 <script lang="ts">
 import { flushSync, tick } from "svelte";
 import type { DrawnOpening, Grant, HomeView } from "../../wasm/lexe_bot_wasm.js";
+import { signInOwner } from "../lib/views.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import ConnectSteps from "./ConnectSteps.svelte";
 import { connectable, flowPanel } from "./connections";
@@ -35,6 +36,11 @@ const providers = $derived(
 const running = $derived(flowPanel(home.connect.flow).kind !== "choices");
 /** Only pressing this opening's invitation offers a first chat. */
 let open = $state(false);
+const owner = signInOwner(() => home.id);
+$effect.pre(() => {
+  owner();
+  open = false;
+});
 const showing = $derived(running || (!!line && open));
 let panel = $state<HTMLElement>();
 let invitation = $state<HTMLButtonElement>();

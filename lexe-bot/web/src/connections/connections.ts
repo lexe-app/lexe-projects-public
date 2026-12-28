@@ -11,7 +11,6 @@ import type {
   ConnectionView,
   Grant,
   HomeView,
-  Secret,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { listed, sentence } from "../lib/format";
@@ -170,14 +169,10 @@ export function showsConnections(home: HomeView): boolean {
   return !!(kept || connect.flow || connect.can);
 }
 
-/**
- * How a home's flow shows: under way, open at the provider or service with
- * the link to its sign-in, or the choices that start one, under a line on
- * how the last ended.
- */
+/** What the panel says about the home's flow. Keep the link out of it. */
 export type FlowPanel =
   | { kind: "busy"; line: string }
-  | { kind: "open"; line: string; link: Secret }
+  | { kind: "open"; line: string }
   | { kind: "choices"; line: string | null };
 
 /** The panel of `flow`, the flow this device runs on a home, if any. */
@@ -195,7 +190,6 @@ export function flowPanel(flow: ConnectFlowView | null): FlowPanel {
       return {
         kind: "open",
         line: `Finish signing in at ${at}.`,
-        link: state.link,
       };
     case "expired":
       return {

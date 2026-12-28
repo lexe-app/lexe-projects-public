@@ -39,6 +39,7 @@ beforeEach(() => {
   vi.spyOn(window, "open").mockReturnValue(null);
 });
 afterEach(() => {
+  update({ kind: "homes", homes: [] });
   sent.length = 0;
   confirmDialog.mockClear();
   vi.restoreAllMocks();
@@ -658,12 +659,92 @@ describe("a home's connectors, in Settings", () => {
     ]);
   });
 
-  it("connects by a pasted token, once there is one, with no tab", () => {
-    const { target, click, fill, control, lines } = section(listing());
+  it("copies only the exact open link", async () => {
+    const home = listing();
+    const link = "https://sign-in.invalid/?state=a%2bb%2F%3D&next=x+y&next=%26";
+    home.connect.flow = {
+      provider: "unknown",
+      grants: [],
+      connector: "TickTick",
+      pasted: false,
+      state: { kind: "open", link, expires_at: Date.now() / 1000 + 600 },
+    };
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue(undefined);
+    const { target, click, text } = section(home);
+    expect(text()).toContain("Paste only into your own browser.");
+    expect(write.mock.calls.length).toBe(0);
+    click("Copy sign-in link");
+    expect(write.mock.calls.length).toBe(1);
+    expect(write.mock.calls[0][0] === link).toBe(true);
+    await vi.waitFor(() => expect(text()).toContain("Sign-in link copied."));
+    expect(target.innerHTML.includes("a%2bb")).toBe(false);
+    expect(window.open).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  function openTickTick(target: HTMLElement) {
     target
       .querySelector<HTMLElement>('[aria-label="Connect TickTick"]')!
       .click();
     flushSync();
+    return target.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+  }
+
+  it("uses another browser for just one TickTick sign-in", () => {
+    const { target, click } = section(listing());
+    openTickTick(target).click();
+    click("Cancel");
+    const manual = openTickTick(target);
+    expect(manual.checked).toBe(false);
+    manual.click();
+    expect(sent).toEqual([]);
+    click("Agree and continue");
+    expect(window.open).not.toHaveBeenCalled();
+    expect(sent).toEqual([
+      {
+        kind: "connect_connector",
+        home: "cloud",
+        target: { kind: "listed", key: "ticktick" },
+        token: null,
+      },
+    ]);
+    expect(openTickTick(target).checked).toBe(false);
+  });
+
+  it("drops TickTick consent and typed tokens when the home changes", () => {
+    const first = listing();
+    const other = { ...listing(), id: "other" };
+    const { click, target, set, fill } = section(first);
+    update({ kind: "homes", homes: [first, other] });
+    openTickTick(target).click();
+    set({ home: other });
+    expect(target.querySelector("form")).toBeNull();
+    expect(openTickTick(target).checked).toBe(false);
+    click("Use an API token instead");
+    fill("input[type=password]", "synthetic");
+    set({ home: first });
+    expect(target.querySelector("form")).toBeNull();
+    expect(openTickTick(target).checked).toBe(false);
+    click("Use an API token instead");
+    const field = target.querySelector<HTMLInputElement>(
+      "input[type=password]",
+    );
+    expect(field?.value).toBe("");
+    expect(sent).toEqual([]);
+  });
+
+  it("connects by a pasted token, once there is one, with no tab", () => {
+    const { target, click, fill, control, lines } = section(listing());
+    openTickTick(target);
+    const manual = () =>
+      target.querySelector<HTMLInputElement>("input[type=checkbox]");
+    manual()!.click();
+    click("Use an API token instead");
+    expect(manual()).toBeNull();
+    click("Sign in instead");
+    expect(manual()?.checked).toBe(false);
     click("Use an API token instead");
     expect(lines()).toContain(TICKTICK.token_at);
     const agree = () => control("Agree and continue") as HTMLButtonElement;

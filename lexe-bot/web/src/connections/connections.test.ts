@@ -109,7 +109,6 @@ describe("flowPanel", () => {
     expect(flowPanel({ ...flow(open), provider: "microsoft" })).toEqual({
       kind: "open",
       line: "Finish signing in at Microsoft.",
-      link: "secret",
     });
     const hey: ConnectFlowView = {
       provider: "unknown",
@@ -121,7 +120,6 @@ describe("flowPanel", () => {
     expect(flowPanel(hey)).toEqual({
       kind: "open",
       line: "Finish signing in at HEY.",
-      link: "secret",
     });
   });
 

@@ -22,6 +22,11 @@ import type {
   SettingsView,
   Update,
 } from "../../wasm/lexe_bot_wasm.js";
+import {
+  dismissSignIn,
+  followSignIn,
+  forgetSignIns,
+} from "../connections/signInTabs";
 import { toast } from "../ui/toast.svelte";
 import { announceChanges } from "./announce.svelte";
 import { applyBlocks, type BlockList, NO_BLOCKS, openChat } from "./blocks";
@@ -34,6 +39,9 @@ class Views {
   chat = $state.raw<ChatView | null>(null);
   blocks = $state.raw<BlockList>(NO_BLOCKS);
   homes = $state.raw<HomeView[]>([]);
+  // A session update can precede its homes. Don't reuse the previous
+  // account's sign-in controls while waiting for the new snapshot.
+  signInSession = $state<symbol | null>(Symbol());
   credits = $state.raw<CreditsView | null>(null);
   /** Null until `open_credits`. */
   creditHistory = $state.raw<CreditHistoryView | null>(null);
@@ -60,6 +68,14 @@ class Views {
 }
 
 export const views = new Views();
+
+/** Stable until the account or home changes. */
+export function signInOwner(readHome: () => string) {
+  const home = $derived(readHome());
+  const present = $derived(views.homes.some((h) => h.id === home));
+  const owner = $derived(views.signInSession && present ? { home } : null);
+  return () => owner;
+}
 
 let client: Client | undefined;
 /** The first client connected, for those that wait for one. */
@@ -96,10 +112,20 @@ export function dispatch(
   intent: Intent,
   refused?: (error: ErrorView) => void,
 ): void {
-  refusal = refused ?? null;
+  // Dismissal can't be refused. Retire its own tab and refusal immediately,
+  // even if the core already queued an Open for it.
+  if (intent.kind === "dismiss_connection") dismissSignIn(intent.home);
+  else refusal = refused ?? null;
   try {
     client?.dispatch(intent);
   } catch (e) {
+    if (
+      refused &&
+      (intent.kind === "connect" || intent.kind === "connect_connector")
+    ) {
+      refused({ kind: "other", message: "Something went wrong. Try again." });
+      return;
+    }
     // Only a malformed intent throws: a bug here, not the user's doing. Some
     // intents carry a password, so only the kind is logged, and for a search
     // not even the error, which could quote its query.
@@ -109,9 +135,9 @@ export function dispatch(
   }
 }
 
-/** The core took the intent sent last: an error from now on is another's. */
-export function taken(): void {
-  refusal = null;
+/** A different home's newer intent may still be waiting for its answer. */
+export function taken(refused: (error: ErrorView) => void): void {
+  if (refusal === refused) refusal = null;
 }
 
 /** Changes the account's `settings` by `change`, the rest as they are. */
@@ -166,6 +192,8 @@ function apply(update: Update): void {
     }
     case "homes":
       views.homes = update.homes;
+      if (views.session?.kind === "ready") views.signInSession ??= Symbol();
+      followSignIn(update.homes);
       break;
     case "credits":
       views.credits = update.credits;
@@ -289,6 +317,10 @@ function forgetAccountGone(session: SessionView): void {
     session.kind === "signed_out" ||
     session.kind === "recovery_code" ||
     (kept !== null && keptFor !== kept);
+  if (gone || session.kind !== "ready") {
+    views.signInSession = null;
+    forgetSignIns();
+  }
   if (!gone) return;
   views.composer = null;
   for (const forget of accountForgetters) forget();

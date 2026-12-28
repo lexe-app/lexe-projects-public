@@ -37,15 +37,13 @@ async function start(scenario: FakeScenario = "connections_none") {
     return tabs.at(-1) as unknown as Window;
   });
   const logged = (["log", "info", "warn", "error", "debug"] as const).map(
-    (level) => vi.spyOn(console, level),
+    (level) => vi.spyOn(console, level).mockImplementation(() => {}),
   );
-  const copied = vi.fn(async (_: string) => {});
-  Object.defineProperty(navigator, "clipboard", {
-    value: { writeText: copied },
-    configurable: true,
-  });
+  const copied = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue(undefined);
 
-  const { views, dispatch } = await startFake(scenario);
+  const { views } = await startFake(scenario);
   const { flushSync, mount, unmount } = await import("svelte");
   const Card = (await import("./OfferCard.svelte")).default;
   const signIn = await import("./signIn");
@@ -68,7 +66,7 @@ async function start(scenario: FakeScenario = "connections_none") {
   flushSync();
 
   const flow = () => views.homes.find((h) => h.id === cloud.id)?.connect.flow;
-  /** Whether `link` shows anywhere this page writes, but the tabs it opened. */
+  /** The tabs and explicit clipboard writes are checked separately. */
   const leaked = (link: string) => {
     flushSync();
     const written = [
@@ -80,7 +78,6 @@ async function start(scenario: FakeScenario = "connections_none") {
       JSON.stringify({ ...localStorage }),
       JSON.stringify({ ...sessionStorage }),
       JSON.stringify(logged.map((spy) => spy.mock.calls)),
-      JSON.stringify(copied.mock.calls),
     ];
     return written.some((text) => text.includes(link));
   };
@@ -89,14 +86,24 @@ async function start(scenario: FakeScenario = "connections_none") {
     buttons.find((b) => b.textContent?.trim() === name)!.click();
     flushSync();
   };
-  return { views, dispatch, signIn, open, tabs, flow, leaked, click, cloud };
+  return {
+    signIn,
+    open,
+    tabs,
+    flow,
+    leaked,
+    click,
+    cloud,
+    copied,
+    target,
+  };
 }
 
 describe("a provider's sign-in, on the fake", () => {
   it("goes to the click's tab, and nowhere else", {
     timeout: 30_000,
   }, async () => {
-    const { views, signIn, open, tabs, flow, leaked, click } = await start();
+    const { open, tabs, flow, leaked, click, copied } = await start();
     // The step before the sign-in opens nothing, and the click that agrees
     // opens the tab.
     click("Continue with Google");
@@ -105,46 +112,66 @@ describe("a provider's sign-in, on the fake", () => {
     expect(open).toHaveBeenCalledExactlyOnceWith("about:blank", "_blank");
     expect(tabs[0].opener).toBeNull();
 
-    // As the app's shell does at each change of the homes.
-    await until(() => {
-      signIn.followSignIn(views.homes);
-      expect(tabs[0].location.href).not.toBe("about:blank");
-    });
+    await until(() => expect(flow()?.state.kind).toBe("open"));
     const state = flow()?.state;
     const link = state?.kind === "open" ? state.link : "";
     expect(link.length > 0).toBe(true);
     expect(tabs[0].location.href === link).toBe(true);
+    expect(copied.mock.calls.length).toBe(0);
     expect(leaked(link)).toBe(false);
 
     // A tab the browser blocked leaves the button, which opens another.
     click("Open the sign-in");
-    expect(tabs).toHaveLength(2);
+    expect(tabs.length).toBe(2);
     expect(tabs[1].location.href === link).toBe(true);
     expect(leaked(link)).toBe(false);
 
     // The fake's user comes back from Google: the flow connected.
     await until(() => expect(flow()?.state.kind).toBe("connected"));
     expect(leaked(link)).toBe(false);
+    expect(copied.mock.calls.length).toBe(0);
+  });
+
+  it("waits for Copy when the user chooses another browser", {
+    timeout: 30_000,
+  }, async () => {
+    const { open, flow, leaked, click, copied, target } = await start();
+    click("Continue with Google");
+    target.querySelector<HTMLInputElement>("input[type=checkbox]")!.click();
+    expect(flow()?.state.kind).toBeUndefined();
+    click("Agree and continue");
+    await until(() => expect(flow()?.state.kind).toBe("open"));
+    const state = flow()?.state;
+    if (state?.kind !== "open") throw new Error("No open sign-in");
+    expect(leaked(state.link)).toBe(false);
+    expect(copied.mock.calls.length).toBe(0);
+    click("Copy sign-in link");
+    expect(copied.mock.calls.length).toBe(1);
+    expect(copied.mock.calls[0][0] === state.link).toBe(true);
+    await until(() =>
+      expect(target.querySelector('[role="status"]')?.textContent).toBe(
+        "Sign-in link copied.",
+      ),
+    );
+    expect(open).not.toHaveBeenCalled();
+    expect(leaked(state.link)).toBe(false);
+    await until(() => {
+      expect(flow()?.state.kind).toBe("connected");
+      expect(target.querySelector('[role="status"]')).toBeNull();
+    });
   });
 
   it("closes the click's tab if the flow ends without a sign-in", {
     timeout: 30_000,
   }, async () => {
-    const { views, dispatch, signIn, tabs, flow, cloud, click } = await start();
+    const { tabs, flow, click } = await start();
     click("Continue with Google");
     click("Agree and continue");
-    // The homes from before the click show the flow it replaced, none.
-    signIn.followSignIn(views.homes);
+    await until(() => expect(flow()?.state.kind).toBe("starting"));
     expect(tabs[0].closed).toBe(false);
-
-    await until(() => {
-      signIn.followSignIn(views.homes);
-      expect(flow()?.state.kind).toBe("starting");
-    });
-    dispatch({ kind: "dismiss_connection", home: cloud.id });
-    await until(() => expect(flow()).toBeNull());
-    signIn.followSignIn(views.homes);
+    click("Cancel");
     expect(tabs[0].closed).toBe(true);
+    await until(() => expect(flow()).toBeNull());
   });
 
   it("closes the click's tab, and says why, if the core refuses it", {
@@ -154,8 +181,8 @@ describe("a provider's sign-in, on the fake", () => {
     const refused = vi.fn();
     const url = "https://me:secret@mcp.example.com/mcp";
     const target = { kind: "address", url, name: null } as const;
-    signIn.connectConnector(cloud.id, target, null, refused);
-    expect(tabs).toHaveLength(1);
+    signIn.connectConnector(cloud.id, target, null, "automatic", refused);
+    expect(tabs.length).toBe(1);
 
     await until(() =>
       expect(refused).toHaveBeenCalledExactlyOnceWith(
@@ -171,17 +198,14 @@ describe("a provider's sign-in, on the fake", () => {
   it("leaves a flow open before the page loaded to Open the sign-in", {
     timeout: 30_000,
   }, async () => {
-    const { views, signIn, open, tabs, flow, click } = await start(
-      "connection_flow_open",
-    );
+    const { open, tabs, flow, click } = await start("connection_flow_open");
     await until(() => expect(flow()?.state.kind).toBe("open"));
-    signIn.followSignIn(views.homes);
     expect(open).not.toHaveBeenCalled();
 
     click("Open the sign-in");
     const state = flow()?.state;
     const link = state?.kind === "open" ? state.link : "";
-    expect(tabs).toHaveLength(1);
+    expect(tabs.length).toBe(1);
     expect(tabs[0].location.href === link).toBe(true);
   });
 });

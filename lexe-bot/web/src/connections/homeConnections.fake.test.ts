@@ -219,7 +219,7 @@ describe("a home's connections in Settings, on the fake", () => {
     const { show, click, flow } = await start("connection_flow_open");
     expect(show()).toMatchObject({
       lines: ["Finish signing in at Google."],
-      buttons: ["Open the sign-in", "Cancel"],
+      buttons: ["Open the sign-in", "Copy sign-in link", "Cancel"],
     });
     click("Cancel");
     await until(() => expect(flow()).toBeUndefined());

@@ -2,6 +2,7 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  AccountView,
   BlockContent,
   Client,
   ConnectState,
@@ -28,6 +29,11 @@ connect({
   dispatch: (intent: Record<string, unknown>) => sent.push(intent),
 } as unknown as Client);
 
+function ready(number: string) {
+  const account = { number } as AccountView;
+  update({ kind: "session", session: { kind: "ready", account } });
+}
+
 /**
  * What the agent may do with mail where the send setting asks, and in `auto`
  * mode where it doesn't, as the core writes them.
@@ -48,7 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   sent.length = 0;
-  views.homes = [];
+  update({ kind: "homes", homes: [] });
   views.settings = null;
   vi.restoreAllMocks();
 });
@@ -101,7 +107,7 @@ const buttonsIn = (target: Element) =>
 
 /** The card for `content`, with its home as `home` has it, if known. */
 function card(home: HomeView | null, content = offer()) {
-  views.homes = home ? [home] : [];
+  update({ kind: "homes", homes: home ? [home] : [] });
   const page = render(OfferCard, { chat: "chat-1", content });
   return { ...page, buttons: () => buttonsIn(page.target) };
 }
@@ -213,6 +219,51 @@ describe("an offer to connect, waiting", () => {
 });
 
 describe("the step before an offer's sign-in", () => {
+  it("requires fresh consent when a second account reuses the home ID", () => {
+    ready("A");
+    const { click, control, target } = card(cloud(READY));
+    const manual = () =>
+      target.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    click("Continue with Google");
+    manual().click();
+    ready("A");
+    update({ kind: "homes", homes: [cloud(READY)] });
+    flushSync();
+    expect(manual().checked).toBe(true);
+    const old = control("Agree and continue");
+    ready("B");
+    old.click();
+    update({ kind: "homes", homes: [cloud(READY)] });
+    old.click();
+    flushSync();
+    expect(sent).toEqual([]);
+    expect(target.querySelector("form")).toBeNull();
+    click("Continue with Google");
+    expect(manual().checked).toBe(false);
+    click("Agree and continue");
+    expect(sent.length).toBe(1);
+    expect(window.open).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a second card's submit before Starting renders", () => {
+    const first = card(cloud(READY));
+    const second = render(OfferCard, {
+      chat: "chat-2",
+      content: { ...offer(), call: "second" },
+    });
+    first.click("Continue with Google");
+    second.click("Continue with Google");
+    first.click("Agree and continue");
+    const late = second.control("Agree and continue");
+    update({ kind: "homes", homes: [cloud(READY, { kind: "starting" })] });
+    late.click();
+    flushSync();
+    expect(sent.length).toBe(1);
+    expect(window.open).toHaveBeenCalledOnce();
+    expect(first.buttons()).toEqual(["Cancel"]);
+    expect(buttonsIn(second.target)).toEqual(["Cancel"]);
+  });
+
   it("shows in the buttons' place, and sends nothing", () => {
     const { target, text, buttons, click, control } = card(cloud(READY));
     click("Continue with Google");
@@ -221,7 +272,15 @@ describe("the step before an offer's sign-in", () => {
     expect(text()).toMatch(
       /^Connect your mail\s*Connect a Google account\s*Mail\s*The agent can read your mail/,
     );
-    expect(target.querySelector("input")).toBeNull();
+    expect(target.querySelector("fieldset input")).toBeNull();
+    const manual = target.querySelector<HTMLInputElement>(
+      "input[type=checkbox]",
+    );
+    expect(manual?.checked).toBe(false);
+    expect(manual?.closest("label")?.textContent?.trim()).toBe(
+      "Use another browser",
+    );
+    manual!.click();
     // Three lines, the words that matter in each bold.
     const disclosed = target.querySelectorAll(".disclosed li");
     expect([...disclosed].map((line) => line.textContent)).toEqual([
@@ -338,7 +397,12 @@ describe("an offer to connect a service", () => {
       content: ticktick,
     });
     click("Continue");
+    const manual = () =>
+      target.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    manual().click();
+    expect(sent).toEqual([]);
     click("Agree and continue");
+    expect(window.open).not.toHaveBeenCalled();
     expect(sent).toMatchObject([
       {
         kind: "connect_connector",
@@ -351,25 +415,170 @@ describe("an offer to connect a service", () => {
     expect(text()).toContain("mcp.ticktick.com, run by TickTick");
     expect(text()).toContain(`${message}.`);
     expect(buttonsIn(target)).toEqual(["Agree and continue", "Cancel"]);
+    expect(manual().checked).toBe(false);
+    click("Agree and continue");
+    expect(window.open).toHaveBeenCalledOnce();
+    expect(sent).toHaveLength(2);
   });
 });
 
 describe("an offer, as its home's flow goes", () => {
-  it("is busy while the sign-in opens, which Cancel stops", () => {
-    const { lines, buttons, click } = card(cloud(READY, { kind: "starting" }));
+  const open = {
+    kind: "open",
+    link: "https://sign-in.invalid/authorize?state=fake%2B1&next=a%2Fb",
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+  } as const;
+  const copy = "Copy sign-in link";
+
+  it("invalidates A's controls as soon as B is ready, before B's homes", () => {
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue(undefined);
+    ready("A");
+    const { buttons, control, click } = card(cloud(READY, open));
+    const old = [control(copy), control("Open the sign-in"), control("Cancel")];
+    ready("B");
+    for (const button of old) button.click();
+    flushSync();
+    expect(buttons()).toEqual([]);
+    expect(write.mock.calls.length).toBe(0);
+    expect(window.open).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+
+    const next = { ...open, link: "https://sign-in.invalid/b" };
+    update({ kind: "homes", homes: [cloud(READY, next)] });
+    flushSync();
+    click(copy);
+    expect(write.mock.calls.length).toBe(1);
+    expect(write.mock.calls[0][0] === next.link).toBe(true);
+  });
+
+  it("closes the blank tab on Cancel before a queued Open", () => {
+    const close = vi.fn();
+    const location = { href: "about:blank" };
+    const tab = { close, location } as unknown as Window;
+    vi.mocked(window.open).mockReturnValue(tab);
+    const { lines, buttons, click } = card(cloud(READY));
+    click("Continue with Google");
+    click("Agree and continue");
+    update({ kind: "homes", homes: [cloud(READY, { kind: "starting" })] });
+    flushSync();
     expect(lines()).toContain("Opening the sign-in…");
     expect(buttons()).toEqual(["Cancel"]);
     click("Cancel");
+    expect(close).toHaveBeenCalledOnce();
+    expect(sent.at(-1)).toEqual({ kind: "dismiss_connection", home: "cloud" });
+    update({ kind: "homes", homes: [cloud(READY, open)] });
+    flushSync();
+    expect(location.href === "about:blank").toBe(true);
+    expect(buttons()).toEqual(["Cancel"]);
+  });
+
+  it("ignores a Copy click after Cancel, before the buttons disappear", () => {
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue(undefined);
+    const { lines, buttons, control } = card(cloud(READY, open));
+    expect(lines()).toContain("Finish signing in at Google.");
+    expect(buttons()).toEqual(["Open the sign-in", copy, "Cancel"]);
+    const oldCopy = control(copy);
+    control("Cancel").click();
+    oldCopy.click();
+    expect(oldCopy.isConnected).toBe(true);
+    expect(write.mock.calls.length).toBe(0);
+    flushSync();
+    expect(buttons()).not.toContain(copy);
+    expect(write.mock.calls.length).toBe(0);
     expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
   });
 
-  it("waits for the sign-in at the provider, which Cancel stops", () => {
-    const open = { kind: "open", link: "secret", expires_at: 0 } as const;
-    const { lines, buttons, click } = card(cloud(READY, open));
-    expect(lines()).toContain("Finish signing in at Google.");
-    expect(buttons()).toEqual(["Open the sign-in", "Cancel"]);
-    click("Cancel");
-    expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
+  it("reports a missing or rejected clipboard safely", async () => {
+    const clipboard = vi.spyOn(navigator, "clipboard", "get");
+    clipboard.mockReturnValueOnce(undefined as unknown as Clipboard);
+    const { target, click } = card(cloud(READY, open));
+    const status = () => target.querySelector('[role="status"]')?.textContent;
+    const failed = "Couldn't copy the sign-in link.";
+    click(copy);
+    expect(status()).toBe(failed);
+
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+      new Error("private clipboard error"),
+    );
+    click(copy);
+    expect(status()).toBe("");
+    await vi.waitFor(() => expect(status()).toBe(failed));
+    expect(target.innerHTML.includes("fake%2B1")).toBe(false);
+    expect(window.open).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  it("retires the old control and its pending feedback", async () => {
+    const pending = Promise.withResolvers<void>();
+    const last = Promise.withResolvers<void>();
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValue(last.promise);
+    const { click, control, target, buttons } = card(cloud(READY, open));
+    const previous = control(copy);
+    click(copy);
+    const replacement = { ...open, link: "https://sign-in.invalid/next" };
+    views.homes = [cloud(READY, replacement)];
+    previous.click();
+    flushSync();
+    expect(previous.isConnected).toBe(false);
+    previous.click();
+    pending.resolve();
+    await pending.promise;
+    flushSync();
+    expect(write.mock.calls.length).toBe(1);
+    expect(target.querySelector('[role="status"]')?.textContent).toBe("");
+
+    click(copy);
+    expect(write.mock.calls[1]?.[0] === replacement.link).toBe(true);
+    views.homes = [cloud(READY, { kind: "connected" })];
+    flushSync();
+    last.reject();
+    await last.promise.catch(() => {});
+    flushSync();
+    expect(buttons()).not.toContain(copy);
+    expect(target.querySelector('[role="status"]')).toBeNull();
+    expect(window.open).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  it("withholds the actions for missing, invalid or expired links", () => {
+    const { buttons } = card(cloud(READY, open));
+    for (const state of [
+      { ...open, link: "" },
+      { ...open, link: "invalid" },
+      { ...open, expires_at: 0 },
+    ]) {
+      views.homes = [cloud(READY, state)];
+      flushSync();
+      expect(buttons()).toEqual(["Cancel"]);
+    }
+  });
+
+  it("rechecks expiry and the live home before rendering", () => {
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValue(undefined);
+    const { control, buttons } = card(cloud(READY, open));
+    const old = control(copy);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(open.expires_at * 1000);
+    old.click();
+    clock.mockRestore();
+    views.homes = [
+      cloud(READY, { ...open, link: "https://sign-in.invalid/new" }),
+    ];
+    old.click();
+    views.homes = [cloud(READY, { kind: "expired" })];
+    old.click();
+    flushSync();
+    expect(buttons()).not.toContain(copy);
+    expect(write.mock.calls.length).toBe(0);
+    expect(sent).toEqual([]);
   });
 
   const message = "You said no at Google, so nothing was connected";

@@ -21,14 +21,15 @@ afterEach(() => {
 });
 
 /**
- * The fake in `scenario`, and `show`, which mounts a component as the views
- * stand, and `read`, of what it shows since: its words, lines and buttons,
- * which `click` and `fill` use.
+ * `show` mounts a component on the fake in `scenario`. Settings follows the
+ * live home. `read` returns the mounted component's words, lines and buttons.
  */
 async function start(scenario: FakeScenario) {
   vi.resetModules();
-  // `signIn`'s tests cover the link, so here the browser blocks each tab.
   vi.spyOn(window, "open").mockReturnValue(null);
+  const copied = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValue(undefined);
   const { views, dispatch } = await startFake(scenario);
   // The components, after the fake, so that all use the same Svelte and
   // views.
@@ -42,6 +43,11 @@ async function start(scenario: FakeScenario) {
 
   const target = document.body.appendChild(document.createElement("div"));
   const cloud = () => views.homes.find((home) => home.name === "Cloud")!;
+  const settings = {
+    get home() {
+      return cloud();
+    },
+  };
   /** The open chat's last block of `kind`. */
   const last = (kind: Block["content"]["kind"]) =>
     views.blocks.items.findLast((block) => block.content.kind === kind)
@@ -51,7 +57,7 @@ async function start(scenario: FakeScenario) {
     const chat = views.chat?.id ?? "";
     const kind = which === "offer" ? "connector_offer" : "approval";
     const props =
-      which === "settings" ? { home: cloud() } : { chat, content: last(kind) };
+      which === "settings" ? settings : { chat, content: last(kind) };
     // biome-ignore lint/suspicious/noExplicitAny: each takes its own props.
     const shown = mount(components[which] as any, { target, props });
     unmountShown = () => unmount(shown);
@@ -95,7 +101,7 @@ async function start(scenario: FakeScenario) {
     dispatch({ kind: "open_chat", chat: chat()!.id });
     await until(() => expect(views.blocks.items.length).toBeGreaterThan(0));
   };
-  return { cloud, last, show, read, click, fill, said, send, open };
+  return { cloud, last, show, read, click, fill, said, send, open, copied };
 }
 
 describe("connectors, on the fake", () => {
@@ -206,10 +212,86 @@ describe("connectors, on the fake", () => {
     );
   });
 
+  it("copies TickTick's browser sign-in, cancels, then retries automatically", {
+    timeout: 30_000,
+  }, async () => {
+    const { cloud, show, read, click, copied } =
+      await start("connections_none");
+    const tab = { location: { href: "about:blank" }, close: vi.fn() };
+    vi.mocked(window.open).mockReturnValue(tab as unknown as Window);
+    const flow = () => cloud().connect.flow;
+    const connectTickTick = () =>
+      document.querySelector<HTMLButtonElement>(
+        '[aria-label="Connect TickTick"]',
+      );
+    const tickTick = async () => {
+      await until(() => expect(connectTickTick()?.disabled).toBe(false));
+      connectTickTick()!.click();
+      await until(() =>
+        expect(read().buttons).toContain("Use an API token instead"),
+      );
+      return document.querySelector<HTMLInputElement>(".check input")!;
+    };
+    const opened = async () => {
+      await until(() => {
+        expect(flow()?.state.kind).toBe("open");
+        expect(read().buttons).toContain("Copy sign-in link");
+      });
+      const current = flow()!;
+      expect(current.provider).toBe("unknown");
+      expect(current.connector).toBe("TickTick");
+      expect(current.grants).toEqual([]);
+      expect(current.pasted).toBe(false);
+      if (current.state.kind !== "open") throw new Error("No open sign-in");
+      return current.state.link;
+    };
+
+    await until(() => {
+      const listed = cloud().connect.listed;
+      expect(listed?.some((s) => s.key === "ticktick")).toBe(true);
+    });
+    show("settings");
+    const manual = await tickTick();
+    expect(manual.checked).toBe(false);
+    manual.click();
+    expect(manual.checked).toBe(true);
+    expect(flow() === null).toBe(true);
+    click("Agree and continue");
+    const first = await opened();
+    expect(copied.mock.calls.length).toBe(0);
+    click("Copy sign-in link");
+    expect(copied.mock.calls.length).toBe(1);
+    expect(copied.mock.calls[0][0] === first).toBe(true);
+    expect(document.body.innerHTML.includes(first)).toBe(false);
+    expect(window.open).not.toHaveBeenCalled();
+    click("Cancel");
+    await until(() => expect(flow() === null).toBe(true));
+
+    const retry = await tickTick();
+    expect(retry.checked).toBe(false);
+    click("Agree and continue");
+    expect(window.open).toHaveBeenCalledExactlyOnceWith(
+      "about:blank",
+      "_blank",
+    );
+    const second = await opened();
+    expect(second !== first && tab.location.href === second).toBe(true);
+    await until(() => {
+      expect(flow()?.state.kind).toBe("connected");
+      const connected = cloud().connectors.find((c) => c.listed === "ticktick");
+      expect(connected?.state.kind).toBe("connected");
+      expect(read().buttons).not.toContain("Copy sign-in link");
+    });
+    expect(copied.mock.calls.length).toBe(1);
+    expect(tab.close).not.toHaveBeenCalled();
+  });
+
   it("signs in to TickTick again by a pasted token, in Settings", {
     timeout: 30_000,
   }, async () => {
-    const { cloud, show, click, fill } = await start("connectors_connected");
+    const { cloud, show, click, fill, copied } = await start(
+      "connectors_connected",
+    );
     const ticktick = () =>
       cloud().connectors.find((c) => c.name === "TickTick");
     await until(() => expect(ticktick()).toBeDefined());
@@ -219,10 +301,15 @@ describe("connectors, on the fake", () => {
     expect(lines).toContain("TickTick refused the token.");
     click("Sign in again");
     click("Use an API token instead");
+    expect(document.querySelector(".check input")).toBeNull();
     fill("input[type=password]", "tt-token");
     click("Agree and continue");
-    await until(() => expect(ticktick()?.state).toEqual({ kind: "connected" }));
+    await until(() => {
+      expect(ticktick()?.state.kind).toBe("connected");
+      expect(cloud().connect.flow?.state.kind).toBe("connected");
+    });
     expect(window.open).not.toHaveBeenCalled();
+    expect(copied.mock.calls.length).toBe(0);
     expect(show("settings").lines).not.toContain("TickTick refused the token.");
   });
 });
