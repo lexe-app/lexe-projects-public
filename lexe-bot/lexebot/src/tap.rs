@@ -8,6 +8,7 @@
 
 use std::{
     collections::BTreeMap,
+    slice,
     str::FromStr,
     sync::{Arc, Mutex},
     time::Duration,
@@ -104,33 +105,39 @@ impl Route {
     /// A provider from before levels listed only TEE models. A missing
     /// entry in a populated map has no such guarantee. Free may have
     /// levels for models outside its list.
-    fn levels(
-        self,
-        provider: &api::Provider,
-    ) -> BTreeMap<ModelId, PrivacyLevel> {
-        if self == Self::DirectMachine && provider.models.is_empty() {
-            return BTreeMap::from([(
-                provider.default_model.clone(),
-                self.level(),
-            )]);
+    fn listings(self, provider: &api::Provider) -> BTreeMap<ModelId, Listing> {
+        let models =
+            if self == Self::DirectMachine && provider.models.is_empty() {
+                slice::from_ref(&provider.default_model)
+            } else {
+                provider.models.as_slice()
+            };
+        let mut listings = BTreeMap::<_, Listing>::new();
+        for model in models {
+            let listed = provider.levels.get(model).copied();
+            let level = if provider.levels.is_empty() {
+                PrivacyLevel::Tee
+            } else {
+                listed.unwrap_or(PrivacyLevel::Unchecked)
+            };
+            listings
+                .entry(model.clone())
+                .and_modify(|entry| entry.selectable_tee = false)
+                .or_insert(Listing {
+                    level: self.level().max(level),
+                    selectable_tee: self == Self::Checked
+                        && listed == Some(PrivacyLevel::Tee),
+                });
         }
-        provider
-            .models
-            .iter()
-            .map(|model| {
-                let level = if provider.levels.is_empty() {
-                    PrivacyLevel::Tee
-                } else {
-                    provider
-                        .levels
-                        .get(model)
-                        .copied()
-                        .unwrap_or(PrivacyLevel::Unchecked)
-                };
-                (model.clone(), self.level().max(level))
-            })
-            .collect()
+        listings
     }
+}
+
+struct Listing {
+    level: PrivacyLevel,
+    /// Every listing named this ID once as TEE on a checked route,
+    /// with the same image and effort capabilities.
+    selectable_tee: bool,
 }
 
 /// Permission for a turn never extends to automatic titles or prefills.
@@ -144,7 +151,7 @@ enum Purpose {
 struct Client {
     key: String,
     inner: Arc<dyn Provider>,
-    levels: BTreeMap<ModelId, PrivacyLevel>,
+    listings: BTreeMap<ModelId, Listing>,
 }
 
 impl Client {
@@ -161,9 +168,11 @@ impl Client {
         route: Route,
         model: &ModelId,
     ) -> Result<PrivacyLevel, &'static str> {
-        let level =
-            *self.levels.get(model).ok_or("That model isn't available")?;
-        route.authorize_background(level)
+        let listing = self
+            .listings
+            .get(model)
+            .ok_or("That model isn't available")?;
+        route.authorize_background(listing.level)
     }
 }
 
@@ -262,7 +271,7 @@ impl Tap {
         let client = Client {
             key: provider.key.clone(),
             inner: connect(provider),
-            levels: route.levels(provider),
+            listings: route.listings(provider),
         };
         Self {
             connect,
@@ -306,6 +315,21 @@ impl Tap {
             .lock()
             .unwrap()
             .authorize_turn(self.route, model)
+    }
+
+    /// Route and listing evidence only. A writer must recheck the exact
+    /// target at commit. Each later turn must authorize every attempt.
+    // TODO(ai): Remove the allowance once the selection writer uses this.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn can_select_tee(&self, model: &ModelId) -> bool {
+        if model.0.is_empty() || model.0.contains(char::is_whitespace) {
+            return false;
+        }
+        let client = self.client.lock().unwrap();
+        client
+            .listings
+            .get(model)
+            .is_some_and(|listing| listing.selectable_tee)
     }
 
     pub fn can_prefill(&self, level: PrivacyLevel) -> bool {
@@ -459,10 +483,20 @@ impl Tap {
     /// same key. Never widen access until the home starts again.
     fn rekey(&self, provider: &api::Provider) -> bool {
         let mut client = self.client.lock().unwrap();
-        let levels = self.route.levels(provider);
-        client
-            .levels
-            .retain(|model, old| levels.get(model) == Some(old));
+        let listings = self.route.listings(provider);
+        client.listings.retain(|model, old| {
+            let Some(new) = listings.get(model) else {
+                return false;
+            };
+
+            // Ordinary turns use the capabilities from startup. A change
+            // makes that view unsafe for an explicit selection.
+            old.selectable_tee &= new.selectable_tee
+                && self.sees_images.contains(model)
+                    == provider.sees_images.contains(model)
+                && self.efforts.get(model) == provider.efforts.get(model);
+            old.level == new.level
+        });
         if client.key == provider.key {
             return false;
         }
@@ -787,7 +821,7 @@ impl Drop for RequestClock {
 
 #[cfg(test)]
 mod test {
-    use std::{collections::VecDeque, iter, slice};
+    use std::{collections::VecDeque, iter};
 
     use futures_util::FutureExt;
     use lexe_bot_agent::{
@@ -971,18 +1005,154 @@ mod test {
 
     /// A tap over `connect`'s clients, whose account is `funding`'s.
     fn capped_tap(connect: Connect, funding: Arc<Funds>) -> Tap {
+        test_tap(&provider("key"), Route::Checked, connect, funding)
+    }
+
+    fn test_tap(
+        provider: &api::Provider,
+        route: Route,
+        connect: Connect,
+        funding: Arc<Funds>,
+    ) -> Tap {
         let cache =
             AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
         let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
-        Tap::new(
-            connect,
-            cache,
-            &provider("key"),
-            Route::Checked,
-            secrets,
-            funding,
-            None,
+        Tap::new(connect, cache, provider, route, secrets, funding, None)
+    }
+
+    fn listing_tap(provider: &api::Provider, route: Route) -> Tap {
+        test_tap(
+            provider,
+            route,
+            fixed(Arc::new(Capped::new(0))),
+            Arc::new(Funds::new(true)),
         )
+    }
+
+    #[test]
+    fn a_tee_selection_needs_the_exact_offered_model() {
+        use PrivacyLevel::{Tee, Unchecked};
+        let mut free = provider("key");
+        let offered = free.default_model.clone();
+        let other = ModelId::from("GLM-5-3");
+        free.levels =
+            BTreeMap::from([(offered.clone(), Tee), (other.clone(), Tee)]);
+        let tap = listing_tap(&free, Route::Checked);
+        assert!(tap.can_select_tee(&offered));
+        assert!(!tap.can_select_tee(&other));
+        assert!(tap.authorize(&other).is_err());
+        assert_eq!(tap.title_model(), Some(&offered));
+
+        free.models.clear();
+        let empty = listing_tap(&free, Route::Checked);
+        assert!(!empty.can_select_tee(&offered));
+        assert!(empty.authorize(&offered).is_err());
+        assert_eq!(empty.title_model(), None);
+
+        let direct = listing_tap(&free, Route::DirectMachine);
+        assert!(!direct.can_select_tee(&offered));
+        assert_eq!(direct.authorize(&offered), Ok(Unchecked));
+        assert_eq!(direct.title_model(), Some(&offered));
+        assert!(direct.can_prefill(Unchecked));
+
+        for id in ["", "glm-5-3 ", "glm 5"] {
+            let id = ModelId::from(id);
+            free.models = vec![id.clone()];
+            free.levels.insert(id.clone(), Tee);
+            assert!(!listing_tap(&free, Route::Checked).can_select_tee(&id));
+        }
+    }
+
+    #[test]
+    fn a_legacy_listing_allows_turns_but_never_a_tee_selection() {
+        use PrivacyLevel::Tee;
+        let legacy = provider("key");
+        let model = &legacy.default_model;
+        let mut explicit = legacy.clone();
+        explicit.levels.insert(model.clone(), Tee);
+        for key in ["key", NEW_KEY] {
+            for (start, next) in [(&legacy, &explicit), (&explicit, &legacy)] {
+                let tap = listing_tap(start, Route::Checked);
+                let listed = !start.levels.is_empty();
+                assert_eq!(tap.can_select_tee(model), listed);
+                let mut refill = next.clone();
+                refill.key = key.to_owned();
+                assert_eq!(tap.rekey(&refill), key == NEW_KEY);
+                assert!(!tap.can_select_tee(model));
+                tap.rekey(&explicit);
+                assert!(!tap.can_select_tee(model));
+                assert_eq!(tap.authorize(model), Ok(Tee));
+                assert_eq!(tap.title_model(), Some(model));
+                assert!(tap.can_prefill(Tee));
+            }
+        }
+    }
+
+    #[test]
+    fn a_refill_can_only_narrow_tee_selection() {
+        use PrivacyLevel::{Tee, Unchecked, Zdr};
+        let mut start = provider("key");
+        let model = start.default_model.clone();
+        let other = ModelId::from("other");
+        start.models.push(other.clone());
+        start.levels =
+            BTreeMap::from([(model.clone(), Tee), (other.clone(), Tee)]);
+        start.sees_images.push(model.clone());
+        start
+            .efforts
+            .insert(model.clone(), vec![Effort::from("high")]);
+
+        for key in ["key", NEW_KEY] {
+            let mut next = start.clone();
+            next.key = key.to_owned();
+            next.models.reverse();
+            next.default_model = other.clone();
+            let tap = listing_tap(&start, Route::Checked);
+            assert_eq!(tap.rekey(&next), key == NEW_KEY);
+            assert!(tap.can_select_tee(&model));
+            assert_eq!(tap.title_model(), Some(&model));
+
+            let check = |changed: &api::Provider, ordinary| {
+                let tap = listing_tap(&start, Route::Checked);
+                assert!(tap.can_select_tee(&model));
+                assert_eq!(tap.rekey(changed), key == NEW_KEY);
+                assert!(!tap.can_select_tee(&model));
+                assert!(tap.can_select_tee(&other));
+                assert_eq!(tap.authorize(&model).ok(), ordinary);
+                assert_eq!(tap.sees_images(), start.sees_images);
+                assert_eq!(tap.efforts(&model), start.efforts[&model]);
+
+                tap.rekey(&start);
+                assert!(!tap.can_select_tee(&model));
+                assert_eq!(tap.authorize(&model).ok(), ordinary);
+
+                // Check additions as well as withdrawals.
+                let reverse = listing_tap(changed, Route::Checked);
+                reverse.rekey(&start);
+                assert!(!reverse.can_select_tee(&model));
+                assert!(reverse.can_select_tee(&other));
+            };
+
+            let mut removed = next.clone();
+            removed.models = vec![other.clone()];
+            check(&removed, None);
+            let mut changed = next.clone();
+            changed.levels.remove(&model);
+            check(&changed, None);
+            for level in [Zdr, Unchecked] {
+                changed.levels.insert(model.clone(), level);
+                check(&changed, None);
+            }
+            let mut duplicate = next.clone();
+            duplicate.models.push(model.clone());
+            check(&duplicate, Some(Tee));
+
+            let mut text_only = next.clone();
+            text_only.sees_images.clear();
+            check(&text_only, Some(Tee));
+            next.efforts.clear();
+            check(&next, Some(Tee));
+        }
     }
 
     /// Even helpers that call the tap directly can't ask for a blocked
@@ -999,30 +1169,25 @@ mod test {
         let inner = Arc::new(Capped::new(0));
         let funds = Arc::new(Funds::new(true));
         let tap = |route| {
-            let cache =
-                AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
-            let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
-            Tap::new(
-                fixed(inner.clone()),
-                cache,
-                &provider,
-                route,
-                secrets,
-                funds.clone(),
-                None,
-            )
+            test_tap(&provider, route, fixed(inner.clone()), funds.clone())
         };
         let checked = tap(Route::Checked);
+        assert!(checked.can_select_tee(&glm));
+        assert!(!checked.can_select_tee(&kimi));
         assert_eq!(checked.authorize(&glm), Ok(Tee));
         assert!(checked.can_prefill(Tee));
         assert!(!checked.can_prefill(Zdr));
         assert!(!checked.can_prefill(Unchecked));
         let direct = tap(Route::DirectMachine);
+        assert!(!direct.can_select_tee(&glm));
+        assert_eq!(direct.title_model(), Some(&glm));
         assert!(direct.can_prefill(Unchecked));
         assert_eq!(direct.authorize(&glm), Ok(Unchecked));
         assert_eq!(direct.authorize(&kimi), Ok(Unchecked));
         assert!(direct.ask(request("gone", None)).await.is_err());
         let cloud = tap(Route::UncheckedCloud);
+        assert!(!cloud.can_select_tee(&glm));
+        assert_eq!(cloud.title_model(), None);
         assert!(!cloud.can_prefill(Tee));
         assert!(cloud.ask(request("glm-5-3", None)).await.is_err());
         for (id, model) in [(1, "kimi-k3"), (2, "gone")] {
