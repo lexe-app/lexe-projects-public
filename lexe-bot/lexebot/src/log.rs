@@ -58,13 +58,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt,
     fs::{File, OpenOptions},
     future::Future,
     io::{self, Read, Write},
     ops::Range,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak},
+    sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak},
     time::{Duration, Instant},
 };
 
@@ -118,6 +119,8 @@ pub struct HomeLog {
     applied: watch::Sender<u64>,
     /// Batches to the writer, which sends them in order.
     writes: mpsc::Sender<Batch>,
+    /// Set by [`Self::write_choices`] before producers start.
+    decisions: OnceLock<()>,
     /// The writer's end, until it runs.
     writer: Mutex<Option<mpsc::Receiver<Batch>>>,
     /// Who waits for each of this home's records on its way, by `n`. An
@@ -165,7 +168,8 @@ pub struct HomeLog {
 struct Applied {
     seq: u64,
     hash: [u8; 32],
-    outcome: Result<(), Rejection>,
+    /// An accepted Ack can still be stray. Keep the request's position.
+    outcome: Result<Option<u64>, Rejection>,
 }
 
 impl Applied {
@@ -174,7 +178,7 @@ impl Applied {
             let why = "Another record has its number".to_owned();
             return Err(AppendError::Refused(why));
         }
-        self.outcome.map_err(AppendError::Rejected)
+        self.outcome.map(drop).map_err(AppendError::Rejected)
     }
 }
 
@@ -190,8 +194,74 @@ struct Awaited(Mutex<BTreeMap<u64, Applied>>);
 struct Batch {
     at: Option<AppendAt>,
     bodies: Vec<Body>,
+    /// None if the writer didn't opt in or an Ack couldn't be identified.
+    selections: Option<Vec<SelectionAck>>,
     awaited: Weak<Awaited>,
     sent: Option<Sent>,
+}
+
+#[derive(Eq, PartialEq)]
+struct SelectionAck {
+    index: usize,
+    epoch: u32,
+    home: HomeId,
+    chat: Option<ChatId>,
+    re: RecordRef,
+    seq: u64,
+    withheld: bool,
+}
+
+impl SelectionAck {
+    /// Only [`HomeLog::tee_choice`] can propose success. A plain Ack
+    /// must refuse the selection, even if it has no usable intent.
+    fn capture(
+        model: &Model,
+        home: HomeId,
+        bodies: &[Body],
+        at: Option<&AppendAt>,
+    ) -> Option<Vec<Self>> {
+        let mut answers = Vec::<Self>::new();
+        let choice = at.and_then(|at| at.choice.as_ref());
+        for (index, body) in bodies.iter().enumerate() {
+            let Body::Ack { re, outcome, cut } = body else {
+                continue;
+            };
+            // After replay removes a request, an Ack alone can't tell
+            // us whether it would answer a selection twice.
+            let pending = model
+                .pending(&home)
+                .chain(model.withheld(&home))
+                .find(|p| p.re == *re)?;
+            if !matches!(pending.request, Request::SelectModel { .. }) {
+                continue;
+            }
+            if *cut || answers.iter().any(|a| a.re == *re) {
+                return None;
+            }
+            match (choice, outcome) {
+                (None, Outcome::Failed { .. }) => (),
+                (Some(choice), Outcome::Done)
+                    if choice.re == *re
+                        && pending.seq == model.seq()
+                        && Some(choice.chat) == pending.chat
+                        && Some(choice.epoch) == model.epoch()
+                        && model.selection_candidate(re)
+                            == Some(&choice.intent) =>
+                    (),
+                _ => return None,
+            }
+            answers.push(Self {
+                index,
+                epoch: model.epoch()?,
+                home,
+                chat: pending.chat,
+                re: *re,
+                seq: pending.seq,
+                withheld: pending.withheld,
+            });
+        }
+        Some(answers)
+    }
 }
 
 /// The writer keeps the check even if the caller drops its wait.
@@ -288,27 +358,12 @@ struct Queued {
 }
 
 impl Batch {
-    /// A batch of `bodies`, and the wait on it for its appender.
-    fn awaited(bodies: Vec<Body>, at: Option<AppendAt>) -> (Self, Queued) {
+    fn awaited(mut self) -> (Self, Queued) {
         let awaited = Arc::new(Awaited::default());
         let (sent, taken) = oneshot::channel();
-        let batch = Self {
-            at,
-            bodies,
-            awaited: Arc::downgrade(&awaited),
-            sent: Some(sent),
-        };
-        (batch, Queued { awaited, taken })
-    }
-
-    /// A batch of `bodies` that nobody waits for.
-    fn handed(bodies: Vec<Body>) -> Self {
-        Self {
-            at: None,
-            bodies,
-            awaited: Weak::new(),
-            sent: None,
-        }
+        self.awaited = Arc::downgrade(&awaited);
+        self.sent = Some(sent);
+        (self, Queued { awaited, taken })
     }
 }
 
@@ -529,6 +584,9 @@ pub enum AppendError {
     Backend(#[from] BackendError),
     #[error(transparent)]
     TooLong(#[from] TooLong),
+    /// Nothing was sent. Replan all siblings against the current log.
+    #[error("Stale selection answer")]
+    Stale(StaleBatch),
     /// The log or the record at this writer's number changed.
     #[error("This home's change was refused. Reason: {0}")]
     Refused(String),
@@ -539,6 +597,16 @@ pub enum AppendError {
     Halted(String),
     #[error("The home is stopping")]
     Stopped,
+}
+
+pub struct StaleBatch(pub Vec<Body>);
+
+impl fmt::Debug for StaleBatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StaleBatch")
+            .field("len", &self.0.len())
+            .finish()
+    }
 }
 
 impl HomeLog {
@@ -624,6 +692,7 @@ impl HomeLog {
             seen: RwLock::new(Seen::new(account_pk, epoch, mark, chain)),
             applied: watch::channel(0).0,
             writes,
+            decisions: OnceLock::new(),
             writer: Mutex::new(Some(writer)),
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
@@ -1002,8 +1071,8 @@ impl HomeLog {
     /// Queue evidence for an idle lane. None means no handoff. A revision
     /// identifies this applied pair only and grants no permission to send.
     /// An error can follow a commit. The lane must own this request
-    /// through replay even if the waiter leaves. A queued refusal can
-    /// answer it twice. Reconcile first and recheck pending work.
+    /// through replay even if the waiter leaves. Only the writer from
+    /// [`Self::write_choices`] excludes competing answers.
     // TODO(ai): Remove the allowance once the lane checks stops and
     // startup reconciles unresolved writes. Keep out of dispatch until then.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1258,7 +1327,8 @@ impl HomeLog {
             if bodies.is_empty() {
                 return Ok(Vec::new());
             }
-            let (batch, queued) = Batch::awaited(bodies, None);
+            let (batch, queued) =
+                self.batch(bodies, None, Some(&seen.model)).awaited();
             permit.send(batch);
             queued
         };
@@ -1281,6 +1351,35 @@ impl HomeLog {
         }))
     }
 
+    /// Capture before waiting for queue space. [`Self::append_if`]
+    /// already holds the model lock when it hands over the batch.
+    fn batch(
+        &self,
+        bodies: Vec<Body>,
+        at: Option<AppendAt>,
+        model: Option<&Model>,
+    ) -> Batch {
+        let selections = self.decisions.get().and_then(|_| {
+            if !bodies.iter().any(|b| matches!(b, Body::Ack { .. })) {
+                return Some(Vec::new());
+            }
+            let capture = |model: &Model| {
+                SelectionAck::capture(model, self.home(), &bodies, at.as_ref())
+            };
+            match model {
+                Some(model) => capture(model),
+                None => self.read(capture),
+            }
+        });
+        Batch {
+            at,
+            bodies,
+            selections,
+            awaited: Weak::new(),
+            sent: None,
+        }
+    }
+
     /// Hands `bodies` to the writer, if there are any, for
     /// [`Self::taken`] to wait on.
     async fn enqueue(
@@ -1291,7 +1390,7 @@ impl HomeLog {
         if bodies.is_empty() {
             return Ok(None);
         }
-        let (batch, queued) = Batch::awaited(bodies, at);
+        let (batch, queued) = self.batch(bodies, at, None).awaited();
         self.writes
             .send(batch)
             .await
@@ -1332,7 +1431,7 @@ impl HomeLog {
             return Ok(());
         }
         self.writes
-            .send(Batch::handed(bodies))
+            .send(self.batch(bodies, None, None))
             .await
             .map_err(|_| AppendError::Stopped)
     }
@@ -1341,7 +1440,8 @@ impl HomeLog {
     /// room, so that it never waits. Whether the writer took them: a full
     /// line, or a writer that stopped, loses them.
     pub fn try_hand(&self, bodies: Vec<Body>) -> bool {
-        bodies.is_empty() || self.writes.try_send(Batch::handed(bodies)).is_ok()
+        bodies.is_empty()
+            || self.writes.try_send(self.batch(bodies, None, None)).is_ok()
     }
 
     /// How many batches wait in the writer's line.
@@ -1359,13 +1459,25 @@ impl HomeLog {
         self.write_batches(None).await;
     }
 
+    /// Opt in before starting producers, at the same point as
+    /// [`Self::write_after_restart`]. A replacement must also fence
+    /// pending POSTs for older refusals. Startup cannot infer their
+    /// positions from the final request.
+    // TODO(ai): Remove the allowance once lanes can replan stale batches
+    // and replacements preserve stops and reconcile outstanding writes.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn write_choices(self: Arc<Self>) -> impl Future<Output = ()> {
+        self.decisions.set(()).expect("One writer");
+        self.write_after_restart()
+    }
+
     /// Construct this writer after the startup read, before spawning the
     /// live reader. Capture the end now, even if a device must still
     /// vouch for it before the writer can run.
     ///
-    /// A selection can land only immediately after its request. Pairing
-    /// may have changed. Every recovery write uses that same position,
-    /// so another restart at this prefix finds the same guard.
+    /// A successful choice can land only immediately after its request.
+    /// Pairing may have changed. Every recovery write uses that same
+    /// position, so another restart at this prefix finds the same guard.
     // TODO(ai): Remove the allowance when homes opt into recovery.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn write_after_restart(
@@ -1395,6 +1507,7 @@ impl HomeLog {
             let Batch {
                 at,
                 bodies,
+                selections,
                 awaited,
                 sent,
             } = tokio::select! {
@@ -1404,26 +1517,52 @@ impl HomeLog {
                 },
                 _ = self.ended() => return self.leave_unsent(&mut writes, &[]),
             };
+            // An Ack queued before opt-in has no request identity either.
+            let unidentified = self.decisions.get().is_some()
+                && selections.is_none()
+                && bodies.iter().any(|b| matches!(b, Body::Ack { .. }));
+            let selections = selections.as_deref().unwrap_or_default();
             // The log may hold records of this home that the writer didn't
             // count, as before a restart, or after a refusal.
             next_n = next_n.max(self.read(|model| model.next_n(&self.me)));
             let kinds = bodies.iter().map(helpers::kind).collect::<Vec<_>>();
-            let first = recovery.take();
-            let guarded = at.or_else(|| first.map(AppendAt::position));
+            let guarded = at.or_else(|| recovery.map(AppendAt::position));
+            let ordinary = guarded.is_none() && selections.is_empty();
             let required = match &guarded {
                 Some(at) if at.choice.is_some() =>
                     Some("Could not confirm the model choice"),
-                _ if first.is_some() =>
+                _ if recovery.is_some() =>
                     Some("Could not confirm the first write after restart"),
+                _ if !selections.is_empty() =>
+                    Some("Could not confirm the selection refusal"),
                 _ => None,
             };
             let result = match &guarded {
-                Some(at) if first.is_some_and(|start| start != at.after) =>
+                _ if unidentified =>
+                    Err(AppendError::Stale(StaleBatch(bodies))),
+                Some(at) if recovery.is_some_and(|start| start != at.after) =>
                     Err(AppendError::Refused("Log moved".to_owned())),
-                Some(at) =>
-                    self.write_guarded(at, next_n, bodies, awaited).await,
-                None => self.write_one(next_n, bodies, awaited, None).await,
+                _ if ordinary =>
+                    self.write_one(next_n, bodies, awaited, None).await,
+                _ =>
+                    self.write_guarded(
+                        guarded.as_ref(),
+                        next_n,
+                        bodies,
+                        awaited,
+                        selections,
+                    )
+                    .await,
             };
+            if let Err(AppendError::Stale(batch)) = &result {
+                let len = batch.0.len();
+                let lost = sent.is_none_or(|sent| sent.send(result).is_err());
+                if lost && len > 1 {
+                    tracing::warn!("Replan {len} unsent records");
+                }
+                continue;
+            }
+            recovery = None;
             let ended = match (&result, required) {
                 (Err(error), Some(why)) => {
                     // Some records may have applied. Rebuild later work
@@ -1441,9 +1580,7 @@ impl HomeLog {
             // After a guarded send the next iteration uses the model's
             // count, including any numbers a competitor took. Unresolved
             // delivery stops this writer even if the caller left.
-            if guarded.is_none()
-                && let Ok((ns, _)) = &result
-            {
+            if ordinary && let Ok((ns, _)) = &result {
                 next_n = ns.end;
             }
             if let Some(sent) = sent {
@@ -1466,21 +1603,37 @@ impl HomeLog {
     /// waiter. After a restart the whole first batch must win.
     async fn write_guarded(
         &self,
-        at: &AppendAt,
+        at: Option<&AppendAt>,
         first_n: u64,
         bodies: Vec<Body>,
         awaited: Weak<Awaited>,
+        selections: &[SelectionAck],
     ) -> Written {
         // Wait before write_one rechecks the position and listing. Keep
         // refills out through retries, readback and exact confirmation.
         // This cannot fence a remote change or a POST that outlives us.
-        let _refills = match &at.choice {
+        let choice = at.and_then(|at| at.choice.as_deref());
+        let _refills = match choice {
             Some(choice) => tokio::select! {
                 biased;
                 error = self.ended() => return Err(error),
                 guard = choice.tap.hold_refills() => Some(guard),
             },
             None => None,
+        };
+        let refusal;
+        let at = if selections.is_empty() {
+            at.expect("Guarded batch")
+        } else {
+            let Some(end) =
+                self.decision_end(first_n, at, &bodies, selections).await?
+            else {
+                return Err(AppendError::Stale(StaleBatch(bodies)));
+            };
+            // Pin a plain refusal to the end we checked. Keep any
+            // original choice or recovery position through all retries.
+            refusal = AppendAt::position(end);
+            at.unwrap_or(&refusal)
         };
         let awaited = awaited.upgrade().unwrap_or_default();
         let (ns, hashes) = self
@@ -1500,15 +1653,73 @@ impl HomeLog {
                     })?;
                 entry.check(hash)?;
             }
+            for ack in selections {
+                let n = first_n + ack.index as u64;
+                if applied[&n].outcome != Ok(Some(ack.seq)) {
+                    return Err(AppendError::Refused(
+                        "Unanswered selection".to_owned(),
+                    ));
+                }
+            }
         }
-        if let Some(choice) = &at.choice {
+        if let Some(choice) = choice {
             let revision = RecordRef {
                 writer: self.me,
                 n: first_n,
             };
             choice.confirm(self, at.after, revision)?;
+        } else if !selections.is_empty()
+            && self.checked_view()?.model.next_n(&self.me) != ns.end
+        {
+            return Err(AppendError::Refused(
+                "Unexpected writer count".to_owned(),
+            ));
         }
         Ok((ns, hashes))
+    }
+
+    /// An ordinary POST ahead of us can still be missing from the local
+    /// view. Even a live update can stop halfway through a batch. Require
+    /// a full read before writing, but a checked prefix can rule work out.
+    async fn decision_end(
+        &self,
+        first_n: u64,
+        at: Option<&AppendAt>,
+        bodies: &[Body],
+        selections: &[SelectionAck],
+    ) -> Result<Option<u64>, AppendError> {
+        let mut read = None;
+        loop {
+            {
+                let seen = self.checked_view()?;
+                let model = &seen.model;
+                let current =
+                    SelectionAck::capture(model, self.home(), bodies, at);
+                if current.as_deref() != Some(selections)
+                    || at
+                        .and_then(|at| at.choice.as_ref())
+                        .is_some_and(|choice| !choice.eligible())
+                {
+                    return Ok(None);
+                }
+                let end = model.seq();
+                if read == Some(end) {
+                    if model.next_n(&self.me) != first_n
+                        || at.is_some_and(|at| at.after != end)
+                    {
+                        return Err(AppendError::Refused(
+                            "Log moved".to_owned(),
+                        ));
+                    }
+                    return Ok(Some(end));
+                }
+            }
+            read = Some(tokio::select! {
+                biased;
+                error = self.ended() => return Err(error),
+                result = self.read_end() => result?,
+            });
+        }
     }
 
     /// Ends queued waits and reports the unsent records, including
@@ -2262,9 +2473,10 @@ impl HomeLog {
         // Whose record it is, once the model checked its signature.
         let outcome = match seen.model.apply(seq, record) {
             Ok(accepted) => {
-                if let Some(answered) = accepted.answered {
+                let answered = accepted.answered.map(|answered| {
                     seen.refusals.remove(&answered.re);
-                }
+                    answered.seq
+                });
                 let record = accepted.record;
                 let own = record.writer == self.me && !husk;
                 match &record.body {
@@ -2304,7 +2516,7 @@ impl HomeLog {
                         self.note_purge(seq, seqs, blobs),
                     _ => (),
                 }
-                (record.as_ref(), Ok(()))
+                (record.as_ref(), Ok(answered))
             }
             Err(NotApplied::Rejected { re, rejection }) => (re, Err(rejection)),
             Err(NotApplied::Dropped | NotApplied::OutOfOrder) => return false,

@@ -423,13 +423,18 @@ mod recovery {
     }
 
     fn calls(world: &World, sizes: &[usize], ordinary: usize) {
+        let expected = sizes.iter().map(|&size| (3, size)).collect::<Vec<_>>();
+        calls_at(world, &expected, ordinary);
+    }
+
+    fn calls_at(world: &World, expected: &[(u64, usize)], ordinary: usize) {
         let fake = &world.backend;
         let calls = fake.guarded_calls();
-        assert_eq!(calls.len(), sizes.len());
-        for (call, &size) in calls.iter().zip(sizes) {
+        assert_eq!(calls.len(), expected.len());
+        for (call, &(after, size)) in calls.iter().zip(expected) {
             assert_eq!(
                 (call.epoch, call.after, call.records.len()),
-                (0, 3, size)
+                (0, after, size)
             );
         }
         assert_eq!(fake.ordinary_calls(), ordinary);
@@ -447,6 +452,346 @@ mod recovery {
         let mut listing = models::provider("a", &["a", "b"]);
         listing.levels.insert(ModelId::from("b"), PrivacyLevel::Tee);
         listing
+    }
+
+    // Keep the writer unpolled until the competitors are in FIFO order.
+    async fn decisions(
+        world: &World,
+    ) -> (Arc<HomeLog>, impl Future<Output = ()> + use<>) {
+        let log = open(world);
+        within(log.catch_up()).await.unwrap();
+        let writer = log.clone().write_choices();
+        log.vouch(None);
+        (log, writer)
+    }
+
+    async fn queue_choice<'a>(
+        world: &'a World,
+        log: &'a HomeLog,
+        tap: &'a Arc<Tap>,
+        chat: ChatId,
+        re: RecordRef,
+    ) -> impl Future<Output = Result<Option<RecordRef>, AppendError>> + 'a {
+        let depth = log.waiting() + 1;
+        let mut choice = Box::pin(log.tee_choice(tap, chat, re));
+        tokio::select! {
+            result = &mut choice => panic!("Early result {result:?}"),
+            () = world.until("queued choice", |_| {
+                (log.waiting() == depth).then_some(())
+            }) => (),
+        }
+        choice
+    }
+
+    fn stale<T>(result: Result<T, AppendError>, expected: &[Body]) {
+        let Err(AppendError::Stale(batch)) = result else {
+            panic!("Expected an unsent batch");
+        };
+        assert_eq!(batch.0, expected);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_choice_excludes_queued_answers_and_mixed_batches() {
+        let mut world = World::without_computer().await;
+        let (chat, re) = choice(&mut world);
+        let (log, writer) = decisions(&world).await;
+        let (tap, sent) = Tap::for_choice(&offered());
+        let intent = world.model().selection_candidate(&re).unwrap().clone();
+        drop(queue_choice(&world, &log, &tap, chat, re).await);
+        let refused = log.queue(vec![refusal(re)]).await.unwrap();
+        let again = queue_choice(&world, &log, &tap, chat, re).await;
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        let mixed = vec![other.clone(), refusal(re)];
+        let cleanup = log.queue(mixed.clone()).await.unwrap();
+        log.hand(vec![refusal(re)]).await.unwrap();
+        let next = log.queue(vec![other.clone()]).await.unwrap();
+
+        tokio::spawn(writer);
+        stale(within(refused).await, &[refusal(re)]);
+        stale(within(again).await, &pair(&world, chat, re));
+        stale(within(cleanup).await, &mixed);
+        assert_eq!(within(next).await.unwrap(), [name(&world, 3)]);
+        let records = test_utils::records(&world.backend, &world.account);
+        assert_eq!(records.len(), 6);
+        let mut expected = pair(&world, chat, re);
+        expected.push(other);
+        for (i, body) in expected.into_iter().enumerate() {
+            assert_eq!(records[i + 3].as_ref(), name(&world, i as u64 + 1));
+            assert_eq!(records[i + 3].body, body);
+        }
+        log.read(|model| {
+            assert_eq!(
+                model.selection_result(&chat, &name(&world, 1)),
+                Some((re, &intent))
+            );
+            assert_eq!(model.next_n(&world.home.into()), 4);
+        });
+        assert!(tap.can_select_tee(&ModelId::from("b")));
+        assert_eq!(ack(&world, re), Some(Outcome::Done));
+        assert_eq!(sent(), 0);
+        calls(&world, &[2], 1);
+        world.assert_clean().await;
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_refusal_owns_the_queue_through_replay() {
+        let mut world = World::without_computer().await;
+        let (log, writer) = decisions(&world).await;
+        // No startup guard covers this request.
+        let (chat, re) = choice(&mut world);
+        within(log.catch_up()).await.unwrap();
+        let (tap, sent) = Tap::for_choice(&offered());
+        drop(log.queue(vec![refusal(re)]).await.unwrap());
+        let success = queue_choice(&world, &log, &tap, chat, re).await;
+        let again = log.queue(vec![refusal(re)]).await.unwrap();
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        let next = log.queue(vec![other]).await.unwrap();
+
+        let fake = &world.backend;
+        fake.hold_append_replies();
+        tokio::spawn(writer);
+        within(fake.wait_held()).await;
+        assert_eq!(ack(&world, re), refused("Unavailable"));
+        fake.hold_reads(2);
+        fake.release();
+        within(fake.wait_reads_left(1)).await;
+        assert_eq!(log.waiting(), 3);
+        assert_eq!(log.read(Model::seq), 3);
+        assert!(log.read(|m| m.selection_candidate(&re).is_some()));
+        calls(&world, &[1], 0);
+
+        fake.hold_reads(0);
+        stale(within(success).await, &pair(&world, chat, re));
+        stale(within(again).await, &[refusal(re)]);
+        assert_eq!(within(next).await.unwrap(), [name(&world, 2)]);
+        assert_eq!(ack(&world, re), refused("Unavailable"));
+        assert_eq!(world.chat_records(chat).len(), 1);
+        assert_eq!(fake.log().len(), 5);
+        assert_eq!(sent(), 0);
+        calls(&world, &[1], 1);
+        world.assert_clean().await;
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn an_unread_ordinary_write_displaces_only_the_success() {
+        let mut world = World::without_computer().await;
+        let (log, writer) = decisions(&world).await;
+        let (chat, re) = choice(&mut world);
+        let (tap, sent) = Tap::for_choice(&offered());
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        log.hand(vec![other]).await.unwrap();
+        let success = queue_choice(&world, &log, &tap, chat, re).await;
+        let failed = log.queue(vec![refusal(re)]).await.unwrap();
+        let fake = &world.backend;
+        fake.hold_reads(2);
+        tokio::spawn(writer);
+        within(fake.wait_reads_left(1)).await;
+        assert_eq!(fake.log().len(), 4);
+        assert_eq!(log.read(Model::seq), 3);
+        assert_eq!(log.waiting(), 1);
+        calls(&world, &[], 1);
+        // Replay can still prove the older refusal after a lost reply.
+        fake.lose_responses(1);
+        fake.hold_reads(0);
+
+        stale(within(success).await, &pair(&world, chat, re));
+        assert_eq!(within(failed).await.unwrap(), [name(&world, 2)]);
+        assert_eq!(ack(&world, re), refused("Unavailable"));
+        assert_eq!(world.chat_records(chat).len(), 1);
+        assert_eq!(sent(), 0);
+        calls_at(&world, &[(4, 1)], 1);
+        world.assert_clean().await;
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn a_device_can_displace_an_older_refusal_and_its_sibling() {
+        let mut world = World::without_computer().await;
+        let (chat, re) = choice(&mut world);
+        let fake = &world.backend;
+        world.device.write(fake, models::settings(None));
+        let (log, writer) = decisions(&world).await;
+        let other = chat_id();
+        let sibling = models::old_chat(&world, other, "a", None);
+        let mixed =
+            log.queue(vec![sibling.clone(), refusal(re)]).await.unwrap();
+        let next = log.queue(vec![sibling]).await.unwrap();
+        fake.hold_after(0);
+        tokio::spawn(writer);
+        within(fake.wait_held()).await;
+        assert_eq!(log.read(Model::seq), 4);
+        calls_at(&world, &[(4, 2)], 0);
+
+        // Delete after the check, before commit. An unconditional POST
+        // would still create the other chat with an Ack that answers nothing.
+        world.device.write(fake, Body::Delete { chat });
+        fake.release();
+        assert!(matches!(within(mixed).await, Err(AppendError::Refused(_))));
+        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
+        assert!(log.halted().is_some());
+        assert_eq!(log.read(Model::seq), 5);
+        assert_eq!(log.read(|m| m.next_n(&world.home.into())), 1);
+        assert_eq!(fake.appended(), 0);
+        assert_eq!(fake.log().len(), 5);
+        assert!(world.chat_records(other).is_empty());
+        assert_eq!(ack(&world, re), None);
+        calls_at(&world, &[(4, 2)], 0);
+        world.assert_clean().await;
+    }
+
+    #[tokio::test]
+    async fn a_queued_refusal_reads_past_the_winning_chat() {
+        let mut world = World::without_computer().await;
+        let (chat, re) = choice(&mut world);
+        let fake = &world.backend;
+        let old = fake.delay_append_if();
+        interrupt(&world, pair(&world, chat, re)).await;
+        let (log, writer) = decisions(&world).await;
+        let failed = log.queue(vec![refusal(re)]).await.unwrap();
+        assert_eq!(within(old).await.unwrap(), 4);
+        log.apply_live(4, &fake.log()[3].data);
+        fake.hold_reads(2);
+        tokio::spawn(writer);
+        within(fake.wait_reads_left(1)).await;
+        assert_eq!(log.waiting(), 0);
+        log.read(|model| {
+            assert_eq!(model.seq(), 4);
+            assert_eq!(model.next_n(&world.home.into()), 2);
+            assert!(model.pending(&world.home).any(|p| p.re == re));
+        });
+        calls(&world, &[2], 0);
+
+        fake.hold_reads(0);
+        stale(within(failed).await, &[refusal(re)]);
+        assert!(log.halted().is_none());
+        log.read(|model| {
+            assert_eq!(model.seq(), 5);
+            assert_eq!(model.next_n(&world.home.into()), 3);
+            let result = model.selection_result(&chat, &name(&world, 1));
+            assert_eq!(result.map(|(request, _)| request), Some(re));
+        });
+        assert_eq!(ack(&world, re), Some(Outcome::Done));
+        calls(&world, &[2], 0);
+
+        // Stale work left the original startup guard intact.
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        assert!(matches!(
+            within(log.append(vec![other.clone()])).await,
+            Err(AppendError::Refused(_))
+        ));
+        assert!(log.halted().is_some());
+        calls(&world, &[2], 0);
+        let (fresh, writer) = decisions(&world).await;
+        tokio::spawn(writer);
+        assert_eq!(
+            within(fresh.append(vec![other])).await.unwrap(),
+            [name(&world, 3)]
+        );
+        calls(&world, &[2], 1);
+        world.assert_clean().await;
+        fresh.close();
+    }
+
+    #[tokio::test]
+    async fn stale_work_leaves_the_first_write_guard_for_another_batch() {
+        let mut world = World::without_computer().await;
+        let (chat, re) = choice(&mut world);
+        let fake = &world.backend;
+        let old = fake.delay_append_if();
+        interrupt(&world, pair(&world, chat, re)).await;
+        let (log, writer) = decisions(&world).await;
+        let mut listing = offered();
+        let (tap, sent) = Tap::for_choice(&listing);
+        let withdrawn = queue_choice(&world, &log, &tap, chat, re).await;
+        listing.levels.clear();
+        tap.refill(&listing);
+        let duplicate = vec![refusal(re), refusal(re)];
+        let mixed = log.queue(duplicate.clone()).await.unwrap();
+        let raw = log.queue(pair(&world, chat, re)).await.unwrap();
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        let first = log.queue(vec![other]).await.unwrap();
+        tokio::spawn(writer);
+        stale(within(withdrawn).await, &pair(&world, chat, re));
+        stale(within(mixed).await, &duplicate);
+        stale(within(raw).await, &pair(&world, chat, re));
+        assert_eq!(within(first).await.unwrap(), [name(&world, 1)]);
+        assert_eq!(within(old).await, Err(BotErrorKind::LogMoved));
+        assert_eq!(sent(), 0);
+        calls(&world, &[2, 1], 0);
+        assert_eq!(ack(&world, re), None);
+
+        // Lose the reply and deny readback. Even without a waiter,
+        // the writer cannot release the number on uncertain delivery.
+        fake.lose_responses(1);
+        fake.hold_append_replies();
+        drop(log.queue(vec![refusal(re)]).await.unwrap());
+        within(fake.wait_held()).await;
+        let next = log.queue(vec![refusal(re)]).await.unwrap();
+        fake.refuse_reads(0, StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
+        fake.release();
+        within(fake.wait_refused_reads(1)).await;
+        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
+        assert!(log.halted().is_some());
+        assert_eq!(log.read(Model::seq), 4);
+        assert_eq!(log.read(|m| m.next_n(&world.home.into())), 2);
+        assert_eq!(ack(&world, re), refused("Unavailable"));
+        calls_at(&world, &[(3, 2), (3, 1), (4, 1)], 0);
+        world.assert_clean().await;
+    }
+
+    #[tokio::test]
+    async fn deletion_invalidates_the_whole_refusal_before_sealing() {
+        let mut world = World::without_computer().await;
+        let (log, writer) = decisions(&world).await;
+        let (chat, re) = choice(&mut world);
+        let other = chat_id();
+        world.write_as_home(vec![models::old_chat(&world, other, "a", None)]);
+        let send = world.send(other, "for a");
+        within(log.catch_up()).await.unwrap();
+        let mixed = vec![refusal(send), refusal(re)];
+        let cleanup = log.queue(mixed.clone()).await.unwrap();
+        world.device.write(&world.backend, Body::Delete { chat });
+        tokio::spawn(writer);
+        stale(within(cleanup).await, &mixed);
+        calls(&world, &[], 0);
+        assert_eq!(ack(&world, re), None);
+        assert_eq!(ack(&world, send), None);
+        // Late cleanup has lost the request kind. Only the still-pending
+        // send can be refused as ordinary work.
+        stale(within(log.append(vec![refusal(re)])).await, &[refusal(re)]);
+        assert_eq!(
+            within(log.append(vec![refusal(send)])).await.unwrap(),
+            [name(&world, 2)]
+        );
+        calls(&world, &[], 1);
+        assert_eq!(ack(&world, send), refused("Unavailable"));
+        world.assert_clean().await;
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn a_withheld_chatless_choice_can_only_be_refused_once() {
+        let world = World::new(HomeKind::Machine).await;
+        let body = world.asks(None, Request::SelectModel { intent: None });
+        let re = Device::new(&world.account).write(&world.backend, body);
+        let (log, writer) = decisions(&world).await;
+        assert_eq!(log.withheld(), [(re, Pairing::UNPAIRED)]);
+        let first = log.queue(vec![refusal(re)]).await.unwrap();
+        assert!(log.try_hand(vec![refusal(re)]));
+        let mut again = Box::pin(log.append_if(|_| vec![refusal(re)]));
+        assert!(again.as_mut().now_or_never().is_none());
+        assert_eq!(log.waiting(), 3);
+        tokio::spawn(writer);
+        assert_eq!(within(first).await.unwrap(), [name(&world, 0)]);
+        stale(within(again).await, &[refusal(re)]);
+        assert!(log.withheld().is_empty());
+        assert_eq!(ack(&world, re), refused("Unavailable"));
+        assert_eq!(world.backend.guarded_calls().len(), 1);
+        assert_eq!(world.backend.ordinary_calls(), 0);
+        world.assert_clean().await;
+        log.close();
     }
 
     struct Refill {
