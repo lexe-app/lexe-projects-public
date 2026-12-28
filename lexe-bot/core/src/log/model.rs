@@ -163,6 +163,9 @@ pub struct Model {
     epoch: Option<u32>,
     /// The last sequence number applied, 0 before any.
     seq: u64,
+    /// Positions counted for a writer, including counted rejections.
+    /// A replica may have only a hash for any other position.
+    counted: u64,
     homes: BTreeMap<HomeId, Home>,
     settings: Option<Settings>,
     privacy: PrivacyPreferences,
@@ -170,6 +173,9 @@ pub struct Model {
     deposits: Vec<Deposit>,
     /// Every chat created, deleted ones included.
     chats: BTreeMap<ChatId, Chat>,
+    /// Latest accepted records. Even a deleted chat needs its title's
+    /// sequence number until the purge clears it.
+    chat_records: BTreeMap<ChatId, ChatRecords>,
     /// Every chat a `delete` named, created or not.
     deleted: BTreeSet<ChatId>,
     /// Each chat that is a bot, or was one when deleted.
@@ -293,10 +299,30 @@ struct Erasable {
     /// Each file, with the records that refer to it, whether or not they
     /// hold content this release knows. Forgotten once none do.
     blobs: BTreeMap<BlobHash, BTreeSet<u64>>,
-    /// The record that last set each chat's title.
-    titles: BTreeMap<ChatId, u64>,
     /// The latest `memory` record of each home that cleared it.
     cleared: BTreeMap<HomeId, u64>,
+}
+
+/// The records a model selection must name in a live chat.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct SelectionContext {
+    pub selection: RecordRef,
+    pub history: Option<RecordRef>,
+    pub privacy: Option<PrivacyRevision>,
+}
+
+#[derive(Clone, Debug)]
+struct ChatRecords {
+    selection: ChatRevision,
+    history: Option<ChatRevision>,
+}
+
+/// The writer is always the chat's home. A husk still supersedes the
+/// previous revision, but supplies no count for a selection.
+#[derive(Copy, Clone, Debug)]
+struct ChatRevision {
+    seq: u64,
+    n: Option<u64>,
 }
 
 /// A chat, as its records leave it.
@@ -545,7 +571,7 @@ struct RequestState {
     cancelled: bool,
 }
 
-/// The signed source matched a device selection for an existing chat.
+/// The original device selection matched the log just before its request.
 #[derive(Copy, Clone, Debug)]
 struct OriginalSelection;
 
@@ -598,11 +624,13 @@ impl Model {
             account_pk,
             epoch: None,
             seq: 0,
+            counted: 0,
             homes: BTreeMap::new(),
             settings: None,
             privacy: PrivacyPreferences::default(),
             deposits: Vec::new(),
             chats: BTreeMap::new(),
+            chat_records: BTreeMap::new(),
             deleted: BTreeSet::new(),
             bots: BTreeMap::new(),
             bot_order: Vec::new(),
@@ -650,15 +678,22 @@ impl Model {
     ) -> Result<Accepted, NotApplied> {
         self.advance(seq)?;
         self.check_signature(seq, &record)?;
+        // Count the envelope first so the selection sees any gap here.
+        // Even an uncounted replay may have erasable content.
+        let counted = self.count(seq, &record.record);
         let original_selection = self.original_selection(&record);
+        let husk = matches!(record.record.body, Body::Purged { .. });
         let erasable = record.blanked().is_some();
         let record = record.into_record();
         self.note_erasable(seq, &record, erasable);
-        let result = self.count(seq, &record).and_then(|()| {
+        let result = counted.and_then(|()| {
             self.apply_body(seq, record.clone(), original_selection)
         });
         match result {
-            Ok(answered) => Ok(Accepted { record, answered }),
+            Ok(answered) => {
+                self.note_chat_record(seq, &record, husk);
+                Ok(Accepted { record, answered })
+            }
             Err(rejection) => {
                 self.rejected.push((seq, rejection));
                 let re = record.as_ref();
@@ -738,7 +773,10 @@ impl Model {
     ) -> Option<OriginalSelection> {
         let Body::Request {
             chat: Some(chat),
-            request: Request::SelectModel { intent: Some(_) },
+            request:
+                Request::SelectModel {
+                    intent: Some(intent),
+                },
             run: None,
             trial: None,
             ..
@@ -747,7 +785,7 @@ impl Model {
             return None;
         };
         self.check_device(signed.record.writer).ok()?;
-        self.chat(chat)?;
+        self.matching_selection(chat, intent)?;
 
         // Buffered tags accept ordinals. Compare the whole signed object
         // with the writer's shape, rejecting duplicates at every depth.
@@ -773,6 +811,7 @@ impl Model {
             });
         }
         *next_n = after;
+        self.counted += 1;
         Ok(())
     }
 
@@ -917,7 +956,6 @@ impl Model {
                 let answered =
                     self.answer(seq, home, re, Some(chat), Answer::Chat);
                 self.apply_chat(chat, home, title, model, effort, level);
-                self.erasable.titles.insert(chat, seq);
                 answered
             }
             Body::Node(node) => self.apply_node(seq, writer, node)?,
@@ -1286,6 +1324,30 @@ impl Model {
         trial.filter(|_| by_home && run.is_none())
     }
 
+    fn note_chat_record(&mut self, seq: u64, record: &Record, husk: bool) {
+        let revision = ChatRevision {
+            seq,
+            n: (!husk).then_some(record.n),
+        };
+        let chat = match &record.body {
+            Body::Chat { chat, .. } => {
+                self.chat_records
+                    .entry(*chat)
+                    .and_modify(|records| records.selection = revision)
+                    .or_insert(ChatRecords {
+                        selection: revision,
+                        history: None,
+                    });
+                return;
+            }
+            Body::Node(node) => node.chat,
+            Body::Head { chat, .. } => *chat,
+            _ => return,
+        };
+        let records = self.chat_records.get_mut(&chat).expect("Checked chat");
+        records.history = Some(revision);
+    }
+
     /// Creates `chat`, or changes its title, model and effort.
     fn apply_chat(
         &mut self,
@@ -1532,15 +1594,28 @@ impl Model {
     /// Empties what the model holds of the records `named`, and forgets
     /// them and `blobs`, which are erased.
     fn apply_purge(&mut self, named: &BTreeSet<u64>, blobs: &[BlobHash]) {
+        // A reader starting from a husk has no original request either.
+        for seq in named {
+            if let Some(pending) = self.pending.get(seq) {
+                let state = self.requests.get_mut(&pending.re).expect("Routed");
+                state.original_selection = None;
+            }
+        }
         for entry in self.nodes.values_mut() {
             if named.contains(&entry.seq) {
                 entry.node.blank();
             }
         }
-        for (chat, seq) in &self.erasable.titles {
-            if named.contains(seq) {
+        for (chat, records) in &mut self.chat_records {
+            if named.contains(&records.selection.seq) {
+                records.selection.n = None;
                 let chat = self.chats.get_mut(chat).expect("A chat's title");
                 chat.title.clear();
+            }
+            if let Some(history) = &mut records.history
+                && named.contains(&history.seq)
+            {
+                history.n = None;
             }
         }
 
@@ -1951,10 +2026,46 @@ impl Model {
         self.pending.values().filter(move |p| p.home == *home)
     }
 
-    /// An original device selection while pending and unwithheld.
-    /// The source alone grants no permission. A machine home must first
+    /// Current references for a live chat with intact revisions. Require a
+    /// counted record at every position because a replica reads records
+    /// kept only by hash as unreadable, even drops and repeats.
+    pub fn selection_context(&self, chat: &ChatId) -> Option<SelectionContext> {
+        let chat = self.chat(chat)?;
+        if self.home(&chat.home)?.retired
+            || self.counted != self.seq
+            || !self.skips.is_empty()
+        {
+            return None;
+        }
+        let records = self.chat_records.get(&chat.id)?;
+        let writer = chat.home.into();
+        let name = |n| RecordRef { writer, n };
+        Some(SelectionContext {
+            selection: name(records.selection.n?),
+            history: match records.history {
+                Some(history) => Some(name(history.n?)),
+                None => None,
+            },
+            privacy: self.privacy.revision,
+        })
+    }
+
+    fn matching_selection<'a>(
+        &self,
+        chat: &ChatId,
+        intent: &'a ModelSelection,
+    ) -> Option<&'a ModelSelection> {
+        let context = self.selection_context(chat)?;
+        (context.selection == intent.selection
+            && context.history == intent.history
+            && context.privacy == intent.privacy)
+            .then_some(intent)
+    }
+
+    /// An original pending selection that matched at its request and still
+    /// matches now. This grants no permission. A machine home must first
     /// [withhold](Self::withhold) requests from unpaired devices.
-    /// Every home must still check the choice and its references.
+    /// Every home must still check the target, policy and history path.
     pub fn selection_candidate(
         &self,
         re: &RecordRef,
@@ -1964,7 +2075,7 @@ impl Model {
         let pending = self.pending.get(&state.seq)?;
         match &pending.request {
             Request::SelectModel { intent } if !pending.withheld =>
-                intent.as_ref(),
+                self.matching_selection(&pending.chat?, intent.as_ref()?),
             _ => None,
         }
     }
