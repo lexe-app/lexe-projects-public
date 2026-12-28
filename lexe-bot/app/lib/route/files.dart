@@ -1840,7 +1840,7 @@ class _NewerBar extends StatelessWidget {
         ),
         Newer.gone => WarningCallout(
           child: Text(
-            "This file is no longer there.",
+            "This file no longer exists.",
             style: Fonts.fontUI.copyWith(color: p.foreground, height: 1.4),
           ),
         ),

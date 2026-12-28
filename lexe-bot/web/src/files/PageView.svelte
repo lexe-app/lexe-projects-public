@@ -57,7 +57,7 @@ const notice = $derived.by(() => {
 });
 const problem = $derived.by(() => {
   if (!chat || !file || text === null) return null;
-  if (file.newer === "gone") return "This file is no longer there.";
+  if (file.newer === "gone") return "This file no longer exists.";
   if (file.refresh_error) return file.refresh_error;
   return file.newer === "changed" ? "This file has changed." : null;
 });

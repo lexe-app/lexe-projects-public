@@ -1003,7 +1003,7 @@ describe("the Files page from this device's copies, on the fake", () => {
     expect(all(".callout p")).toEqual([]);
   });
 
-  it("says that an open file is no longer there, and keeps it on screen", {
+  it("says that an open file no longer exists, and keeps it on screen", {
     timeout: 30_000,
   }, async () => {
     const { show, all, control, text } = await start("files_change");
@@ -1011,9 +1011,7 @@ describe("the Files page from this device's copies, on the fake", () => {
     await until(() => expect(text()).toContain("Germany"));
     await until(
       () =>
-        expect(all(".callout.warn p")).toEqual([
-          "This file is no longer there.",
-        ]),
+        expect(all(".callout.warn p")).toEqual(["This file no longer exists."]),
       20_000,
     );
     expect(control("Show new version")).toBeUndefined();

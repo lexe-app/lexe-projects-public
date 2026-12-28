@@ -356,13 +356,13 @@ describe("the page's viewer", () => {
     expect(text()).toContain("Cloud is asleep.");
     expect(text()).toContain("This is your copy");
     show({ newer: "gone" });
-    expect(text()).toContain("This file is no longer there.");
+    expect(text()).toContain("This file no longer exists.");
     expect(send).not.toHaveBeenCalled();
     click("Try again");
     show();
     // Another Gone can supersede the pending read without a refresh error.
     show({ newer: "gone" });
-    expect(text()).toContain("This file is no longer there.");
+    expect(text()).toContain("This file no longer exists.");
     expect(frame()).toBe(original);
     click("Try again");
     show({ refresh_error: "File missing." });

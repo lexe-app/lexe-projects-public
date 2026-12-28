@@ -571,7 +571,7 @@ it. -->
   {:else if newer === "gone"}
     <div class="callout warn" role="status">
       <Icon name="alert" size={16} />
-      <p>This file is no longer there.</p>
+      <p>This file no longer exists.</p>
     </div>
   {/if}
 {/snippet}

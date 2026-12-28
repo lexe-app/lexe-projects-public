@@ -1825,7 +1825,7 @@ void main() {
       await tester.tap(find.text("data.csv"));
       await tester.pump();
       await untilShown(tester, csv);
-      await untilShown(tester, find.text("This file is no longer there."));
+      await untilShown(tester, find.text("This file no longer exists."));
       expect(find.text("Show new version"), findsNothing);
       expect(csv, findsOneWidget);
     });

@@ -402,7 +402,7 @@ describe("an edit of a file, on the fake", { timeout: 90_000 }, () => {
     await page.editTo("a,b\n1,2\n");
     await until(() =>
       expect(page.all(".under-text p")).toEqual([
-        "This file is no longer there.",
+        "This file no longer exists.",
       ]),
     );
     const at = page.address();

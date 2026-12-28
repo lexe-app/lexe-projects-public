@@ -2174,7 +2174,7 @@ impl ShownFile {
             if self.hash.is_none() {
                 // Neither a late range nor a pending local load can
                 // complete this download once its copy is gone.
-                let why = "This file is no longer there.".to_owned();
+                let why = "This file no longer exists.".to_owned();
                 self.fail_download(helpers::failed(why.clone()));
                 self.asked.state = FileState::Failed { why };
             }
