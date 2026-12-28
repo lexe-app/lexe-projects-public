@@ -4,14 +4,20 @@
 //! unless a file of its size is there already, as when a turn runs again.
 //! A purge that erases a file removes its folder ([`remove_erased`]).
 
-use std::{collections::BTreeSet, ffi::OsStr, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
+    path::Path,
+    sync::Arc,
+};
 
 use lexe_bot_agent::{
+    agent::images::{self, Restricted},
     computer::{Computer, ComputerError, EntryKind},
     uploads,
 };
 use lexe_bot_core::{
-    ids::{BlobHash, HomeId},
+    ids::{BlobHash, ChatId, HomeId, NodeId},
     log::{BlobRef, Part, Payload, Request, model::Model},
     seal::OpenError,
 };
@@ -20,7 +26,64 @@ use reqwest::StatusCode;
 use crate::{
     backend::{BackendError, Backoff},
     home::Home,
+    plan,
 };
+
+/// Prepares the applied history of this home's chat. The caller must
+/// bound each ciphertext before buffering it in `sealed`.
+///
+/// Even when `is_checked` is true and `unavailable` returns `None`, a
+/// device's mark can still be outstanding. The caller must verify that
+/// the log accepted the turn's preparation records and caught up through
+/// all outstanding marks before opening images and again before sending.
+///
+/// `authorized` runs under the log read lock. It must use the supplied
+/// model without reentering the log and verify the original grant for
+/// this route, model, image capability and ancestry through `head`,
+/// including revocation since the grant.
+///
+/// Stop on `None`. Check [`Restricted::is_current`] after every further
+/// wait and before each send, including retries.
+// TODO(ai): Remove the allowance when restricted turns are wired in.
+#[allow(dead_code)]
+pub(crate) async fn restricted_images(
+    home: &Home,
+    chat: ChatId,
+    head: NodeId,
+    sees: bool,
+    sealed: &BTreeMap<BlobHash, Vec<u8>>,
+    authorized: impl Fn(&Model) -> bool,
+) -> Option<Restricted<impl Fn() -> bool>> {
+    let log = &home.log;
+    let allowed = move |model: &Model| {
+        !home.stopping()
+            && log.is_checked()
+            && log.halted().is_none()
+            && log.unavailable().is_none()
+            && model.missing().is_empty()
+            && authorized(model)
+    };
+    let (seq, path, runs) = log.read(|model| {
+        let owner = home.config.home;
+        let selected = model.chat(&chat)?;
+        if selected.home != owner
+            || selected.head != Some(head)
+            || model.home(&owner)?.retired
+            || !allowed(model)
+        {
+            return None;
+        }
+        let path = model.path(&chat).into_iter().cloned().collect::<Vec<_>>();
+        let runs = plan::runs(model, &path);
+        Some((model.seq(), path, runs))
+    })?;
+
+    // Even a move away and back advances the log.
+    let current =
+        move || log.read(|model| model.seq() == seq && allowed(model));
+    let open = |hash: &BlobHash, bytes: &[u8]| log.open_blob(hash, bytes);
+    images::restricted(&path, head, &runs, sees, sealed, open, current).await
+}
 
 /// Puts each of `attachments` at its path on the home's computer; or says
 /// why one couldn't be, in the user's words, naming it. A home without a

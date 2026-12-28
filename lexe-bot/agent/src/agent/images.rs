@@ -1,5 +1,6 @@
 //! The images the model is shown: those the messages it reads attach, each
-//! read from its file on the computer, checked, and fitted to the bounds.
+//! checked and fitted to the bounds. Ordinary turns read files on the
+//! computer. [Restricted history](restricted) uses only sealed originals.
 //!
 //! - Only JPEG, PNG, GIF and WebP are shown, and only when both a file's label
 //!   and its bytes say one of them. It is sent under the type its bytes show.
@@ -16,7 +17,7 @@
 //! - Sizes are of an image's bytes. A request sends them in base64, a third
 //!   larger, so 8 MiB of images is about 10.7 MiB in a request.
 //! - An image that isn't shown keeps its line, which says why in a few words,
-//!   so a turn never fails for an image.
+//!   so an ordinary turn never fails for an image.
 //! - Decoding and scaling run off the async threads. The file is only read.
 //!
 //! [`decode`] is the check of a file's bytes, for any image made from bytes
@@ -36,13 +37,18 @@ use image::{
 };
 use lexe_bot_core::{
     ids::{BlobHash, NodeId},
-    log::BlobRef,
+    log::{BlobRef, Node},
+    seal::OpenError,
 };
 
 use crate::{
-    agent::history::{self, Item},
+    agent::{
+        compact,
+        history::{self, Item},
+    },
     computer::{Computer, ComputerError},
-    provider::Image,
+    harness::RunOf,
+    provider::{Image, Message},
     uploads,
 };
 
@@ -92,6 +98,82 @@ pub(super) type Seen = BTreeMap<Key, Result<Prepared, NotShown>>;
 /// attachment that isn't labelled an image has no entry.
 #[derive(Debug, Default)]
 pub(super) struct Shown(BTreeMap<Key, Result<Prepared, NotShown>>);
+
+/// The projected messages own their attachment lists, so each image's
+/// node and index still identify the original reference at rendering.
+pub struct Restricted<F> {
+    items: Vec<Item>,
+    shown: Shown,
+    current: F,
+}
+
+/// Prepares history without memory. The home must supply its log's
+/// `open_blob` and a `current` check that fails permanently if the grant
+/// for the path through `head` changes. Stop on `None`, including on retry.
+pub async fn restricted<F: Fn() -> bool>(
+    path: &[Node],
+    head: NodeId,
+    runs: &BTreeMap<NodeId, RunOf>,
+    sees: bool,
+    sealed: &BTreeMap<BlobHash, Vec<u8>>,
+    open_blob: impl Fn(&BlobHash, &[u8]) -> Result<Vec<u8>, OpenError>,
+    current: F,
+) -> Option<Restricted<F>> {
+    current().then_some(())?;
+    let items = history::without_memory(path, head, runs)?;
+    let mut shown = Shown::default();
+    let mut budget = Budget::default();
+    for (node, attachments) in history::attachments(&items).rev() {
+        let images = attachments.iter().enumerate();
+        let images = images.filter(|(_, blob)| helpers::is_image(blob));
+        for (index, blob) in images {
+            let outcome = if !sees {
+                Err(NotShown::Blind)
+            } else if budget.full || budget.bytes == REQUEST_BYTES {
+                Err(NotShown::Older)
+            } else if !helpers::supported(blob) {
+                Err(NotShown::Format)
+            } else {
+                if blob.size > MAX_FILE || !current() {
+                    return None;
+                }
+                let bytes = sealed.get(&blob.hash)?;
+                let data = open_blob(&blob.hash, bytes).ok()?;
+                if data.len() as u64 != blob.size {
+                    return None;
+                }
+                let prepared = helpers::prepare_async(data).await.ok()?;
+                current().then_some(())?;
+                budget.take(prepared)
+            };
+            shown.0.insert((node, index), outcome);
+        }
+    }
+    current().then_some(Restricted {
+        items,
+        shown,
+        current,
+    })
+}
+
+impl<F: Fn() -> bool> Restricted<F> {
+    /// The caller must check again after waits and right before each send.
+    pub fn is_current(&self) -> bool {
+        (self.current)()
+    }
+
+    /// Messages under a fresh system prompt without memory.
+    pub fn messages(&self, system: String) -> Option<Vec<Message>> {
+        self.is_current()
+            .then(|| history::messages(&self.items, system, &self.shown, None))
+    }
+
+    /// The message asking for a summary of the same projection.
+    pub fn summary(&self) -> Option<Message> {
+        self.is_current()
+            .then(|| compact::request(&self.items, &self.shown))
+    }
+}
 
 /// An image as a request sends it, and its size in pixels.
 #[derive(Clone, Debug)]
@@ -348,11 +430,7 @@ impl Store {
         computer: &dyn Computer,
         blob: &BlobRef,
     ) -> Result<Prepared, NotShown> {
-        let label = &blob.media_type;
-        if !SHOWN_TYPES
-            .iter()
-            .any(|shown| label.eq_ignore_ascii_case(shown))
-        {
+        if !helpers::supported(blob) {
             return Err(NotShown::Format);
         }
         let path = uploads::path(blob);
@@ -379,9 +457,7 @@ impl Store {
         if read.size != blob.size {
             return Err(NotShown::Changed);
         }
-        let prepare =
-            tokio::task::spawn_blocking(move || helpers::prepare(read.data));
-        let prepared = prepare.await.unwrap_or(Err(NotShown::Damaged))?;
+        let prepared = helpers::prepare_async(read.data).await?;
         self.put(blob.hash, prepared.clone());
         Ok(prepared)
     }
@@ -436,6 +512,20 @@ mod helpers {
     pub(super) fn is_image(blob: &BlobRef) -> bool {
         let kind = blob.media_type.get(..6);
         kind.is_some_and(|kind| kind.eq_ignore_ascii_case("image/"))
+    }
+
+    pub(super) fn supported(blob: &BlobRef) -> bool {
+        SHOWN_TYPES
+            .iter()
+            .any(|shown| blob.media_type.eq_ignore_ascii_case(shown))
+    }
+
+    pub(super) async fn prepare_async(
+        data: Vec<u8>,
+    ) -> Result<Prepared, NotShown> {
+        tokio::task::spawn_blocking(move || prepare(data))
+            .await
+            .unwrap_or(Err(NotShown::Damaged))
     }
 
     /// `data`, a file's bytes, as a request sends it: as it is if it is
@@ -524,15 +614,19 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::{array, ops::Range, sync::Arc};
+    use std::{array, cell::Cell, ops::Range, sync::Arc};
 
     use image::{Rgba, RgbaImage, codecs::png::PngEncoder};
     use lexe_bot_core::{
-        ids::WriterId,
+        ids::{ChatId, WriterId},
+        keys::AgentSecret,
         log::{MAX_ATTACHMENTS, Payload},
+        seal::LogKey,
         session::ComputerState,
     };
     use lexe_byte_array::ByteArray;
+    use lexe_crypto::rng::FastRng;
+    use secrecy::Secret;
     use serde_json::Map;
 
     use super::*;
@@ -586,14 +680,15 @@ mod test {
             .map(|(x, y)| luma.get_pixel(x, y).0[0] < 128)
     }
 
+    fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(data.len()).unwrap().to_be_bytes();
+        let crc = crc32(&[kind, data].concat()).to_be_bytes();
+        [&len[..], kind, data, &crc].concat()
+    }
+
     /// A PNG whose header says it is `width` by `height`, of `kind`, and
     /// whose pixels no decoder can read.
     fn canvas(width: u32, height: u32, kind: Kind) -> Vec<u8> {
-        let chunk = |kind: &[u8], data: &[u8]| {
-            let len = u32::try_from(data.len()).unwrap().to_be_bytes();
-            let crc = crc32(&[kind, data].concat()).to_be_bytes();
-            [&len[..], kind, data, &crc].concat()
-        };
         let (width, height) = (width.to_be_bytes(), height.to_be_bytes());
         let (depth, color) = kind;
         // Not interlaced.
@@ -661,6 +756,256 @@ mod test {
             entry: None,
             run_of: None,
         }
+    }
+
+    fn fork(key: &LogKey, data: &[u8]) -> (Vec<Node>, BlobRef, Vec<u8>) {
+        let sealed = key.seal_blob(&mut FastRng::new(), data).unwrap();
+        let blob = BlobRef {
+            hash: sealed.hash,
+            name: Some("cat.png".to_owned()),
+            media_type: "image/png".to_owned(),
+            size: data.len() as u64,
+            rest: Map::new(),
+        };
+        let root = Node {
+            id: NodeId::from_array([1; 16]),
+            chat: ChatId::from_array([1; 16]),
+            at: 0,
+            parent: None,
+            re: None,
+            harness: None,
+            payload: message(1, vec![blob.clone()]).payload,
+        };
+        let summary = Node {
+            id: NodeId::from_array([2; 16]),
+            parent: Some(root.id),
+            payload: Payload::Summary {
+                text: "Hidden".to_owned(),
+            },
+            ..root.clone()
+        };
+        let child = Node {
+            id: NodeId::from_array([3; 16]),
+            chat: ChatId::from_array([2; 16]),
+            parent: Some(summary.id),
+            payload: message(3, Vec::new()).payload,
+            ..root.clone()
+        };
+        (vec![root, summary, child], blob, sealed.data)
+    }
+
+    #[tokio::test]
+    async fn restricted_renderers_ignore_a_same_size_replacement() {
+        let key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
+        let original = png(1, 1, false);
+        let other = RgbImage::from_pixel(1, 1, Rgb([50, 100, 200]));
+        let replacement = encode(other.into());
+        assert_eq!(replacement.len(), original.len());
+        assert_ne!(replacement, original);
+        let (path, blob, bytes) = fork(&key, &original);
+        let sealed = BTreeMap::from([(blob.hash, bytes)]);
+        let runs = BTreeMap::new();
+        let head = path[2].id;
+        let open = |hash: &BlobHash, data: &[u8]| key.open_blob(hash, data);
+
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let file = uploads::path(&blob);
+        computer
+            .write(Path::new(&file), &replacement)
+            .await
+            .unwrap();
+        let store = Store::default();
+        let root = history::items(&path[..1], &runs).unwrap();
+        for warm in [false, true] {
+            if warm {
+                let shown =
+                    store.show(&computer, &root, true, &mut Seen::new()).await;
+                let images = shown.images(path[0].id);
+                assert_eq!(&*images[0].data, &replacement[..]);
+            }
+            let view =
+                restricted(&path, head, &runs, true, &sealed, open, || true)
+                    .await
+                    .unwrap();
+            let messages = view.messages("Fresh".to_owned()).unwrap();
+            let [Message::System { .. }, first, Message::User { images, .. }] =
+                messages.as_slice()
+            else {
+                panic!("Expected the two visible messages");
+            };
+            assert!(images.is_empty());
+            let summary = view.summary().unwrap();
+            for message in [first, &summary] {
+                let Message::User { text, images } = message else {
+                    panic!("Expected user content");
+                };
+                assert!(!text.contains("Hidden"));
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].media_type, "image/png");
+                assert_eq!(&*images[0].data, &original[..]);
+            }
+
+            // A retry without the original must stop even with a warm store.
+            let missing = BTreeMap::new();
+            assert!(
+                restricted(&path, head, &runs, true, &missing, open, || true)
+                    .await
+                    .is_none()
+            );
+            let cached = store.get(&blob.hash);
+            assert_eq!(
+                cached.as_ref().map(|p| &*p.image.data),
+                warm.then_some(replacement.as_slice())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn restricted_images_skip_an_older_blob_at_exactly_eight_mib() {
+        // A private ancillary chunk before IEND fills the PNG to 1 MiB.
+        let mut data = png(1, 1, false);
+        let padding = MAX_SENT - data.len() - 12;
+        let end = data.split_off(data.len() - 12);
+        data.extend(chunk(b"paDd", &vec![0; padding]));
+        data.extend(end);
+        assert_eq!(data.len(), MAX_SENT);
+
+        let key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
+        let (mut path, blob, bytes) = fork(&key, &data);
+        let sealed = BTreeMap::from([(blob.hash, bytes)]);
+        let runs = BTreeMap::new();
+        let head = path[2].id;
+        let open = |hash: &BlobHash, data: &[u8]| key.open_blob(hash, data);
+        let missing = BlobRef {
+            hash: hash(9),
+            ..blob.clone()
+        };
+        path[0].payload = message(1, vec![missing]).payload;
+        let count = REQUEST_BYTES / MAX_SENT;
+        assert_eq!(count * data.len(), REQUEST_BYTES);
+        path[2].payload = message(3, vec![blob.clone(); count]).payload;
+        let view = restricted(&path, head, &runs, true, &sealed, open, || true)
+            .await
+            .unwrap();
+        let messages = view.messages("Fresh".to_owned()).unwrap();
+        let Message::User { text, images } = &messages[1] else {
+            panic!("Expected the older message");
+        };
+        assert!(images.is_empty());
+        assert!(text.contains(&NotShown::Older.to_string()));
+        let summary = view.summary().unwrap();
+        for message in [&messages[2], &summary] {
+            let Message::User { images, .. } = message else {
+                panic!("Expected the newer images");
+            };
+            assert_eq!(images.len(), count);
+            assert!(images.iter().all(|image| *image.data == *data));
+        }
+
+        // One fewer image leaves room for the missing original.
+        path[2].payload = message(3, vec![blob; count - 1]).payload;
+        assert!(
+            restricted(&path, head, &runs, true, &sealed, open, || true)
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn restricted_images_refuse_oversized_files_before_opening() {
+        let key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
+        let (mut path, mut blob, bytes) = fork(&key, &png(1, 1, false));
+        // A small stand-in makes the lookup succeed without a large buffer.
+        let sealed = BTreeMap::from([(blob.hash, bytes)]);
+        blob.size = MAX_FILE + 1;
+        path[0].payload = message(1, vec![blob]).payload;
+        let denied = restricted(
+            &path,
+            path[2].id,
+            &BTreeMap::new(),
+            true,
+            &sealed,
+            |_, _| panic!("Opened an oversized image"),
+            || true,
+        )
+        .await;
+        assert!(denied.is_none());
+    }
+
+    #[tokio::test]
+    async fn restricted_images_require_the_exact_original() {
+        let key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
+        let data = png(1, 1, false);
+        let (mut path, blob, bytes) = fork(&key, &data);
+        let head = path[2].id;
+        let runs = BTreeMap::new();
+        let open = |hash: &BlobHash, data: &[u8]| key.open_blob(hash, data);
+        let other = key
+            .seal_blob(&mut FastRng::new(), &png(1, 1, true))
+            .unwrap();
+        let mut corrupt = bytes.clone();
+        corrupt[0] ^= 1;
+        let refused = async |path: &[Node], hash, data| {
+            let sealed = BTreeMap::from([(hash, data)]);
+            restricted(path, head, &runs, true, &sealed, open, || true)
+                .await
+                .is_none()
+        };
+        assert!(refused(&path, blob.hash, other.data).await);
+        assert!(refused(&path, blob.hash, corrupt).await);
+        assert!(refused(&path[..2], blob.hash, bytes.clone()).await);
+
+        let Payload::User { attachments, .. } = &mut path[0].payload else {
+            unreachable!();
+        };
+        attachments[0].size += 1;
+        assert!(refused(&path, blob.hash, bytes).await);
+
+        let (path, blob, bytes) = fork(&key, b"damaged");
+        assert!(refused(&path, blob.hash, bytes).await);
+    }
+
+    #[tokio::test]
+    async fn restricted_images_stop_on_revocation() {
+        let key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
+        let (path, blob, bytes) = fork(&key, &png(1, 1, false));
+        let sealed = BTreeMap::from([(blob.hash, bytes)]);
+        let head = path[2].id;
+        let runs = BTreeMap::new();
+        let allowed = Cell::new(true);
+        let current = || allowed.get();
+        let revoke = |hash: &BlobHash, data: &[u8]| {
+            let result = key.open_blob(hash, data);
+            allowed.set(false);
+            result
+        };
+        assert!(
+            restricted(&path, head, &runs, true, &sealed, revoke, current)
+                .await
+                .is_none()
+        );
+
+        // A separate grant expires after preparation, before either render.
+        let allowed = Cell::new(true);
+        let current = || allowed.get();
+        let open = |hash: &BlobHash, data: &[u8]| key.open_blob(hash, data);
+        let view = restricted(&path, head, &runs, true, &sealed, open, current)
+            .await
+            .unwrap();
+        allowed.set(false);
+        assert!(!view.is_current());
+        assert!(view.messages("Fresh".to_owned()).is_none());
+        assert!(view.summary().is_none());
+        let denied = restricted(
+            &path,
+            head,
+            &runs,
+            true,
+            &sealed,
+            |_, _| panic!("Reopened after revocation"),
+            current,
+        );
+        assert!(denied.await.is_none());
     }
 
     /// Why each image of `item` isn't shown, or `None` if it is.
