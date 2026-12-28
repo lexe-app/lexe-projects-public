@@ -81,8 +81,8 @@ use lexe_bot_core::{
     keys::HomeKey,
     log::{
         Body, HomeKind, Lossless, Memory, ModelTarget, Payload,
-        REPLICA_VERSION, Record, RecordRef, Schedule, SignedRecord, ToolAllow,
-        erase,
+        REPLICA_VERSION, Record, RecordRef, Request, Schedule, SignedRecord,
+        ToolAllow, erase,
         model::{Chat, Model, NotApplied, Rejection},
     },
     mark::Mark,
@@ -165,6 +165,16 @@ struct Applied {
     seq: u64,
     hash: [u8; 32],
     outcome: Result<(), Rejection>,
+}
+
+impl Applied {
+    fn check(&self, hash: &[u8; 32]) -> Result<(), AppendError> {
+        if self.hash != *hash {
+            let why = "Another record has its number".to_owned();
+            return Err(AppendError::Refused(why));
+        }
+        self.outcome.map_err(AppendError::Rejected)
+    }
 }
 
 /// What became of an append's records, by `n`, as the model applies them:
@@ -1107,11 +1117,7 @@ impl HomeLog {
         // husk, which carries its hash.
         let outcomes = self.outcomes(&awaited, ns.clone()).await?;
         for (hash, applied) in hashes.iter().zip(outcomes) {
-            if applied.hash != *hash {
-                let why = "Another record has its number".to_owned();
-                return Err(AppendError::Refused(why));
-            }
-            applied.outcome.map_err(AppendError::Rejected)?;
+            applied.check(hash)?;
         }
         Ok(ns.map(|n| RecordRef { writer: self.me, n }).collect())
     }
@@ -1155,6 +1161,36 @@ impl HomeLog {
     /// it leaves unsent: the next start writes it again from the log, as
     /// after a kill.
     pub async fn write(self: Arc<Self>) {
+        self.write_batches(None).await;
+    }
+
+    /// Construct this writer after the startup read, before spawning the
+    /// live reader. Capture the end now, even if a device must still
+    /// vouch for it before the writer can run.
+    ///
+    /// A selection can land only immediately after its request. Pairing
+    /// may have changed. Every recovery write uses that same position,
+    /// so another restart at this prefix finds the same guard.
+    // TODO(ai): Remove the allowance when homes opt into recovery.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn write_after_restart(
+        self: Arc<Self>,
+    ) -> impl Future<Output = ()> {
+        let home = self.home();
+        let recovery = self.read(|model| {
+            let mut pending = model.pending(&home).chain(model.withheld(&home));
+            let last = model.seq();
+            pending
+                .any(|p| {
+                    p.seq == last
+                        && matches!(p.request, Request::SelectModel { .. })
+                })
+                .then_some(last)
+        });
+        self.write_batches(recovery)
+    }
+
+    async fn write_batches(self: Arc<Self>, mut recovery: Option<u64>) {
         let mut writes = self.writer.lock().unwrap().take().expect("Once");
         if self.checked().await.is_err() {
             return self.leave_unsent(&mut writes, &[]);
@@ -1177,16 +1213,34 @@ impl HomeLog {
             // count, as before a restart, or after a refusal.
             next_n = next_n.max(self.read(|model| model.next_n(&self.me)));
             let kinds = bodies.iter().map(helpers::kind).collect::<Vec<_>>();
-            let result = self.write_one(next_n, bodies, awaited, after).await;
-            let ended = matches!(
-                result,
-                Err(AppendError::Stopped | AppendError::Halted(_))
-            );
+            let first = recovery.take();
+            let result = match first {
+                Some(start) =>
+                    self.write_first(start, next_n, bodies, awaited, after)
+                        .await,
+                None => self.write_one(next_n, bodies, awaited, after).await,
+            };
+            let ended = match &result {
+                Err(error) if first.is_some() => {
+                    // Some records may have applied. Rebuild later work
+                    // from the log on a fresh start.
+                    if !*self.closed.borrow() && self.halted().is_none() {
+                        self.halt(
+                            "Could not confirm the first write after restart",
+                            &error.to_string(),
+                        );
+                    }
+                    true
+                }
+                Err(AppendError::Stopped | AppendError::Halted(_)) => true,
+                _ => false,
+            };
             // An ordinary send reserves its range even before replay.
             // After a guarded send the next iteration uses the model's
             // count, including any numbers a competitor took. Unresolved
             // delivery stops this writer even if the caller left.
-            if after.is_none()
+            if first.is_none()
+                && after.is_none()
                 && let Ok((ns, _)) = &result
             {
                 next_n = ns.end;
@@ -1195,13 +1249,48 @@ impl HomeLog {
                 let _ = sent.send(result);
             }
             if ended {
-                return self.leave_unsent(&mut writes, &kinds);
+                let unsent = if first.is_some() {
+                    let batch = kinds.join(", ");
+                    tracing::warn!(
+                        "Unconfirmed first batch after restart: {batch}"
+                    );
+                    &[]
+                } else {
+                    kinds.as_slice()
+                };
+                return self.leave_unsent(&mut writes, unsent);
             }
         }
     }
 
-    /// Says what the writer leaves unsent as the home stops or halts: the
-    /// batch it was sending, of `kinds`, and those queued, which it ends.
+    /// Keep the evidence ourselves, including for a handoff with no
+    /// waiter. The writer may resume only if this entire batch won.
+    async fn write_first(
+        &self,
+        start: u64,
+        first_n: u64,
+        bodies: Vec<Body>,
+        awaited: Weak<Awaited>,
+        after: Option<u64>,
+    ) -> Written {
+        if after.is_some_and(|after| after != start) {
+            return Err(AppendError::Refused("Log moved".to_owned()));
+        }
+        let awaited = awaited.upgrade().unwrap_or_default();
+        let (ns, hashes) = self
+            .write_one(first_n, bodies, Arc::downgrade(&awaited), Some(start))
+            .await?;
+        // write_one checked every position. The caller cannot take
+        // these outcomes until the writer sends its result.
+        let applied = awaited.0.lock().unwrap();
+        for (n, hash) in ns.clone().zip(&hashes) {
+            applied[&n].check(hash)?;
+        }
+        Ok((ns, hashes))
+    }
+
+    /// Ends queued waits and reports the unsent records, including
+    /// `kinds` if the caller counts the current batch as unsent.
     fn leave_unsent(
         &self,
         writes: &mut mpsc::Receiver<Batch>,
@@ -1571,6 +1660,12 @@ impl HomeLog {
                 return Ok(());
             }
         }
+    }
+
+    /// Deliver one live entry without racing the rest of a test batch.
+    #[cfg(test)]
+    pub(crate) fn apply_live(&self, seq: u64, data: &SealedRecord) {
+        self.apply(seq, &data.0, true);
     }
 
     /// A live log message. One that doesn't read is a broken backend.
