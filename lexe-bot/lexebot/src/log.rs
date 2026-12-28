@@ -1460,9 +1460,9 @@ impl HomeLog {
     }
 
     /// Opt in before starting producers, at the same point as
-    /// [`Self::write_after_restart`]. A replacement must also fence
-    /// pending POSTs for older refusals. Startup cannot infer their
-    /// positions from the final request.
+    /// [`Self::write_after_restart`]. A refusal can follow later records,
+    /// so any unanswered selection for this home can have a batch in
+    /// flight at the startup position.
     // TODO(ai): Remove the allowance once lanes can replan stale batches
     // and replacements preserve stops and reconcile outstanding writes.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1476,20 +1476,22 @@ impl HomeLog {
     /// vouch for it before the writer can run.
     ///
     /// A successful choice can land only immediately after its request.
-    /// Pairing may have changed. Every recovery write uses that same
-    /// position, so another restart at this prefix finds the same guard.
+    /// Pairing can change, so include withheld requests. Another restart
+    /// at this prefix must guard the same position even if the interrupted
+    /// recovery batch was unrelated to the selection.
     // TODO(ai): Remove the allowance when homes opt into recovery.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn write_after_restart(
         self: Arc<Self>,
     ) -> impl Future<Output = ()> {
         let home = self.home();
+        let guard_refusals = self.decisions.get().is_some();
         let recovery = self.read(|model| {
             let mut pending = model.pending(&home).chain(model.withheld(&home));
             let last = model.seq();
             pending
                 .any(|p| {
-                    p.seq == last
+                    (guard_refusals || p.seq == last)
                         && matches!(p.request, Request::SelectModel { .. })
                 })
                 .then_some(last)

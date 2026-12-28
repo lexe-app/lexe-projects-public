@@ -411,7 +411,15 @@ mod recovery {
     // The fake keeps the delayed POST. Stop during the read after its
     // timeout, before the writer can retry.
     async fn interrupt(world: &World, bodies: Vec<Body>) {
-        let log = restart(world).await;
+        interrupt_at(world, restart(world).await, bodies, 3).await;
+    }
+
+    async fn interrupt_at(
+        world: &World,
+        log: Arc<HomeLog>,
+        bodies: Vec<Body>,
+        end: usize,
+    ) {
         let fake = &world.backend;
         fake.hold_reads(2);
         let wait = log.queue(bodies).await.unwrap();
@@ -419,7 +427,7 @@ mod recovery {
         log.close();
         assert!(matches!(within(wait).await, Err(AppendError::Stopped)));
         fake.hold_reads(0);
-        assert_eq!(fake.log().len(), 3);
+        assert_eq!(fake.log().len(), end);
     }
 
     fn calls(world: &World, sizes: &[usize], ordinary: usize) {
@@ -638,6 +646,161 @@ mod recovery {
         assert!(world.chat_records(other).is_empty());
         assert_eq!(ack(&world, re), None);
         calls_at(&world, &[(4, 2)], 0);
+        world.assert_clean().await;
+    }
+
+    async fn delay_refusal(
+        world: &World,
+        bodies: Vec<Body>,
+    ) -> impl Future<Output = Result<u64, BotErrorKind>> + '_ {
+        let fake = &world.backend;
+        Device::new(&world.account).write(fake, models::settings(None));
+        let (log, writer) = decisions(world).await;
+        let end = log.read(Model::seq);
+        let old = fake.delay_append_if();
+        let batch = log.queue(bodies).await.unwrap();
+
+        // The fake checks for refusal before holding a read. Let the
+        // decision read through and deny readback after the POST times out.
+        fake.hold_reads(2);
+        tokio::spawn(writer);
+        within(fake.wait_reads_left(1)).await;
+        fake.refuse_reads(0, StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
+        fake.hold_reads(0);
+        within(fake.wait_refused_reads(1)).await;
+        assert!(matches!(within(batch).await, Err(AppendError::Stopped)));
+        assert!(log.halted().is_some());
+        fake.let_reads_through();
+        assert_eq!(fake.log().len() as u64, end);
+        calls_at(world, &[(end, 2)], 0);
+        old
+    }
+
+    #[tokio::test]
+    async fn an_older_refusal_wins_after_only_its_sibling_arrives_live() {
+        let mut world = World::without_computer().await;
+        let (_, re) = choice(&mut world);
+        let fake = &world.backend;
+        let sibling = models::old_chat(&world, chat_id(), "a", None);
+        let batch = vec![sibling.clone(), refusal(re)];
+        let old = delay_refusal(&world, batch).await;
+
+        let (log, writer) = decisions(&world).await;
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        let first = log.queue(vec![other.clone()]).await.unwrap();
+        let next = log.queue(vec![refusal(re)]).await.unwrap();
+        fake.hold_after(0);
+        tokio::spawn(writer);
+        within(fake.wait_held()).await;
+        calls_at(&world, &[(4, 2), (4, 1)], 0);
+        assert_eq!(within(old).await.unwrap(), 5);
+        log.apply_live(5, &fake.log()[4].data);
+        log.read(|model| {
+            assert_eq!(model.seq(), 5);
+            assert_eq!(model.next_n(&world.home.into()), 2);
+            assert!(model.pending(&world.home).any(|p| p.re == re));
+        });
+        fake.release();
+
+        assert!(matches!(within(first).await, Err(AppendError::Refused(_))));
+        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
+        assert!(log.halted().is_some());
+        log.read(|model| {
+            assert_eq!(model.seq(), 6);
+            assert_eq!(model.next_n(&world.home.into()), 3);
+            assert!(model.pending(&world.home).next().is_none());
+        });
+        assert_eq!(ack(&world, re), refused("Unavailable"));
+
+        fake.lack_append_if();
+        let (fresh, writer) = decisions(&world).await;
+        tokio::spawn(writer);
+        assert_eq!(
+            within(fresh.append(vec![other.clone()])).await.unwrap(),
+            [name(&world, 3)]
+        );
+        let records = test_utils::records(fake, &world.account);
+        assert_eq!(records.len(), 7);
+        let expected = [sibling, refusal(re), other];
+        for (i, body) in expected.into_iter().enumerate() {
+            assert_eq!(records[i + 4].as_ref(), name(&world, i as u64 + 1));
+            assert_eq!(records[i + 4].body, body);
+        }
+        calls_at(&world, &[(4, 2), (4, 1)], 1);
+        world.assert_clean().await;
+        fresh.close();
+    }
+
+    #[tokio::test]
+    async fn a_third_start_fences_an_older_withheld_refusal() {
+        let mut world = World::new(HomeKind::Machine).await;
+        let (_, re) = choice(&mut world);
+        let fake = &world.backend;
+        let sibling = models::old_chat(&world, chat_id(), "a", None);
+        let old = delay_refusal(&world, vec![sibling, refusal(re)]).await;
+        fs::remove_file(world.dir.path().join(MachineFiles::PAIRED)).unwrap();
+
+        // The second writer loses its reply to an unrelated first write.
+        let (log, writer) = decisions(&world).await;
+        assert_eq!(log.withheld(), [(re, Pairing::UNPAIRED)]);
+        let second = fake.delay_append_if();
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        tokio::spawn(writer);
+        interrupt_at(&world, log, vec![other], 4).await;
+        calls_at(&world, &[(4, 2), (4, 1)], 0);
+
+        let (third, writer) = decisions(&world).await;
+        assert_eq!(third.withheld(), [(re, Pairing::UNPAIRED)]);
+        let duplicate = vec![refusal(re), refusal(re)];
+        let queued = third.queue(duplicate.clone()).await.unwrap();
+        let winner = models::old_chat(&world, chat_id(), "a", None);
+        let first = third.queue(vec![winner.clone()]).await.unwrap();
+        tokio::spawn(writer);
+        stale(within(queued).await, &duplicate);
+        assert_eq!(within(first).await.unwrap(), [name(&world, 1)]);
+        assert_eq!(within(old).await, Err(BotErrorKind::LogMoved));
+        assert_eq!(within(second).await, Err(BotErrorKind::LogMoved));
+        assert_eq!(third.read(Model::seq), 5);
+        assert_eq!(test_utils::records(fake, &world.account)[4].body, winner);
+        assert_eq!(ack(&world, re), None);
+        assert_eq!(third.withheld(), [(re, Pairing::UNPAIRED)]);
+        calls_at(&world, &[(4, 2), (4, 1), (4, 1)], 0);
+
+        assert_eq!(
+            within(third.append(vec![refusal(re)])).await.unwrap(),
+            [name(&world, 2)]
+        );
+        assert_eq!(third.read(Model::seq), 6);
+        assert!(third.withheld().is_empty());
+        assert_eq!(ack(&world, re), refused("Unavailable"));
+        calls_at(&world, &[(4, 2), (4, 1), (4, 1), (5, 1)], 0);
+        world.assert_clean().await;
+        third.close();
+    }
+
+    #[tokio::test]
+    async fn a_live_refusal_before_first_poll_cannot_erase_the_guard() {
+        let mut world = World::without_computer().await;
+        let re = world.request(None, Request::SelectModel { intent: None });
+        let fake = &world.backend;
+        let sibling = models::old_chat(&world, chat_id(), "a", None);
+        let old = delay_refusal(&world, vec![refusal(re), sibling]).await;
+        let (log, writer) = decisions(&world).await;
+
+        // Only the Ack of the winning batch arrives before the first poll.
+        assert_eq!(within(old).await.unwrap(), 4);
+        log.apply_live(4, &fake.log()[3].data);
+        assert!(log.read(|m| m.pending(&world.home).next().is_none()));
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        tokio::spawn(writer);
+        assert!(matches!(
+            within(log.append(vec![other])).await,
+            Err(AppendError::Refused(_))
+        ));
+        assert!(log.halted().is_some());
+        assert_eq!(log.read(|m| m.next_n(&world.home.into())), 1);
+        assert_eq!(world.model().next_n(&world.home.into()), 2);
+        calls(&world, &[2], 0);
         world.assert_clean().await;
     }
 
