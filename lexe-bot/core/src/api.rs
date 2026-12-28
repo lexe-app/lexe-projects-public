@@ -47,6 +47,8 @@
 //!   [`FeedbackResponse`].
 //! - `POST /v1/log/append`, account, agent or home: [`AppendRequest`] →
 //!   [`AppendResponse`].
+//! - `POST /v1/log/append-if`, account, agent or home: [`AppendIfRequest`] →
+//!   [`AppendResponse`].
 //! - `GET /v1/log/read`, account, agent or home: [`ReadQuery`] →
 //!   [`ReadResponse`].
 //! - `GET /v1/log/live`, account, agent or home: a WebSocket of [`LiveStart`],
@@ -1756,6 +1758,19 @@ pub struct AppendRequest {
     /// At most [`Self::MAX_RECORDS`], each at most
     /// [`MAX_RECORD_LEN`](crate::seal::MAX_RECORD_LEN) bytes and all at most
     /// [`MAX_APPEND_LEN`](crate::seal::MAX_APPEND_LEN).
+    pub records: Vec<SealedRecord>,
+}
+
+/// `POST /v1/log/append-if` appends as [`AppendRequest`] does, but only
+/// at the given log end. A different end in the same epoch returns
+/// 409 `LogMoved`. Never fall back to an ordinary append or advance
+/// `after` on retry. If the answer was lost, read back the records.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AppendIfRequest {
+    pub epoch: u32,
+    /// The last sequence number the writer checked, 0 for an empty log.
+    pub after: u64,
+    /// The same limits apply as for [`AppendRequest::records`].
     pub records: Vec<SealedRecord>,
 }
 
@@ -4031,8 +4046,8 @@ pub enum BotErrorKind {
     /// back, as it lately had no room for one: wake it again in a few
     /// minutes.
     NoHostCapacity = 128,
-    /// A purge's `after` isn't the log's last sequence number, as the log
-    /// grew since its device read it: read on, and plan again.
+    /// A conditional append or purge named an `after` other than the
+    /// log's last sequence number.
     LogMoved = 129,
     /// The deployment doesn't erase deleted chats yet, so it has no
     /// `POST /v1/log/purge`.
@@ -5780,6 +5795,14 @@ mod test {
                 ],
             },
             json!({ "epoch": 1, "records": ["AAEC", ""] }),
+        );
+        assert_round_trips(
+            &AppendIfRequest {
+                epoch: 1,
+                after: 6,
+                records: vec![SealedRecord(vec![0, 1, 2])],
+            },
+            json!({ "epoch": 1, "after": 6, "records": ["AAEC"] }),
         );
         assert_round_trips(
             &AppendResponse { first_seq: 7 },
