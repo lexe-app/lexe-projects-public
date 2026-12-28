@@ -338,6 +338,7 @@ struct AppendGate {
     /// this many wait.
     hold_after: Option<usize>,
     hold_replies: bool,
+    hold_refresh: bool,
     /// Bumped to drop the appends waiting, unapplied.
     epoch: u64,
 }
@@ -907,11 +908,17 @@ impl FakeBackend {
         self.state.gate.send_modify(|gate| gate.hold_replies = true);
     }
 
-    /// Takes the appends held, and every one after.
+    /// Return 401 on conditional appends and pause token issuance.
+    pub fn hold_append_refresh(&self) {
+        self.state.gate.send_modify(|gate| gate.hold_refresh = true);
+    }
+
+    /// Releases held appends and token requests.
     pub fn release(&self) {
         self.state.gate.send_modify(|gate| {
             gate.hold_after = None;
             gate.hold_replies = false;
+            gate.hold_refresh = false;
         });
     }
 
@@ -923,7 +930,7 @@ impl FakeBackend {
         });
     }
 
-    /// Waits until an append is held.
+    /// Waits until an append or token request is held.
     pub async fn wait_held(&self) {
         let mut held = self.state.held.subscribe();
         let _ = held.wait_for(|held| *held > 0).await;
@@ -1554,6 +1561,11 @@ async fn auth(
         fake.gone_sign_ins.fetch_add(1, Ordering::SeqCst);
         return gone_answer(error);
     }
+    let mut gate = fake.gate.subscribe();
+    if gate.borrow().hold_refresh {
+        let _held = Held::new(&fake.held);
+        let _ = gate.wait_for(|gate| !gate.hold_refresh).await;
+    }
     let token = fake.mint_token(home.flatten());
     let expires_at = time::now_secs() + u64::from(request.lifetime_secs);
     let response = AuthResponse {
@@ -1602,6 +1614,9 @@ async fn append_batch(
     {
         let _ = send.send((request, after));
         return StatusCode::REQUEST_TIMEOUT.into_response();
+    }
+    if after.is_some() && fake.gate.borrow().hold_refresh {
+        return unauthorized();
     }
     if take(&fake.refuse_appends) {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);

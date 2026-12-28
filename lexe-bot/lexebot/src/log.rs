@@ -64,7 +64,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex, RwLock, Weak},
+    sync::{Arc, Mutex, RwLock, RwLockReadGuard, Weak},
     time::{Duration, Instant},
 };
 
@@ -80,9 +80,9 @@ use lexe_bot_core::{
     },
     keys::HomeKey,
     log::{
-        Body, HomeKind, Lossless, Memory, ModelTarget, Payload,
-        REPLICA_VERSION, Record, RecordRef, Request, Schedule, SignedRecord,
-        ToolAllow, erase,
+        Body, Gate as ToolGate, GateReason, HomeKind, Lossless, Memory,
+        ModelSelection, ModelTarget, Outcome, Part, Payload, REPLICA_VERSION,
+        Record, RecordRef, Request, Schedule, SignedRecord, ToolAllow, erase,
         model::{Chat, Model, NotApplied, Rejection},
     },
     mark::Mark,
@@ -100,6 +100,7 @@ use crate::{
     backend::{Backend, BackendError, Backoff, Pings, Unreachable},
     pairing::Pairing,
     start::Limits,
+    tap::Tap,
     time,
 };
 
@@ -187,10 +188,94 @@ struct Awaited(Mutex<BTreeMap<u64, Applied>>);
 /// where it says what became of them: the `n`s they took and their
 /// ciphertexts' hashes, once the backend took them.
 struct Batch {
-    after: Option<u64>,
+    at: Option<AppendAt>,
     bodies: Vec<Body>,
     awaited: Weak<Awaited>,
     sent: Option<Sent>,
+}
+
+/// The writer keeps the check even if the caller drops its wait.
+struct AppendAt {
+    after: u64,
+    choice: Option<Arc<TeeChoice>>,
+}
+
+impl AppendAt {
+    fn position(after: u64) -> Self {
+        Self {
+            after,
+            choice: None,
+        }
+    }
+}
+
+/// Evidence for one attempt. A refill can still race a POST in flight.
+struct TeeChoice {
+    tap: Arc<Tap>,
+    epoch: u32,
+    chat: ChatId,
+    re: RecordRef,
+    intent: ModelSelection,
+}
+
+impl TeeChoice {
+    fn eligible(&self) -> bool {
+        let ModelTarget::Tee(id) = &self.intent.target else {
+            return false;
+        };
+        self.tap.can_select_tee(id)
+    }
+
+    fn confirm(
+        &self,
+        log: &HomeLog,
+        after: u64,
+        revision: RecordRef,
+    ) -> Result<RecordRef, AppendError> {
+        let seen = log.checked_view()?;
+        let model = &seen.model;
+        if model.seq().checked_sub(2) != Some(after)
+            || model.epoch() != Some(self.epoch)
+            || model.selection_result(&self.chat, &revision)
+                != Some((self.re, &self.intent))
+            || !self.eligible()
+        {
+            return Err(AppendError::Refused("Unconfirmed choice".to_owned()));
+        }
+        Ok(revision)
+    }
+}
+
+/// Decline unknown content and paths with blanked messages, including
+/// ancestors before a summary.
+fn known_history(payload: &Payload) -> bool {
+    match payload {
+        Payload::User {
+            text, attachments, ..
+        } =>
+            (!text.is_empty() || !attachments.is_empty())
+                && attachments.iter().all(|blob| blob.rest.is_empty()),
+        Payload::Assistant {
+            text, reasoning, ..
+        } => !text.is_empty() || reasoning.is_some(),
+        Payload::ToolCall {
+            call, gate, reason, ..
+        } =>
+            !call.is_empty()
+                && *gate != Some(ToolGate::Unknown)
+                && *reason != Some(GateReason::Unknown),
+        Payload::Approval { .. } => true,
+        Payload::ToolResult { call, output, .. } =>
+            !call.is_empty()
+                && output.iter().all(|part| match part {
+                    Part::Text { .. } => true,
+                    Part::Blob { blob } => blob.rest.is_empty(),
+                    Part::Unknown => false,
+                }),
+        Payload::Summary { text } => !text.is_empty(),
+        Payload::Effect { what, .. } => !what.is_empty(),
+        Payload::Unknown => false,
+    }
 }
 
 type Sent = oneshot::Sender<Written>;
@@ -204,11 +289,11 @@ struct Queued {
 
 impl Batch {
     /// A batch of `bodies`, and the wait on it for its appender.
-    fn awaited(bodies: Vec<Body>, after: Option<u64>) -> (Self, Queued) {
+    fn awaited(bodies: Vec<Body>, at: Option<AppendAt>) -> (Self, Queued) {
         let awaited = Arc::new(Awaited::default());
         let (sent, taken) = oneshot::channel();
         let batch = Self {
-            after,
+            at,
             bodies,
             awaited: Arc::downgrade(&awaited),
             sent: Some(sent),
@@ -219,7 +304,7 @@ impl Batch {
     /// A batch of `bodies` that nobody waits for.
     fn handed(bodies: Vec<Body>) -> Self {
         Self {
-            after: None,
+            at: None,
             bodies,
             awaited: Weak::new(),
             sent: None,
@@ -841,23 +926,22 @@ impl HomeLog {
     /// The position and requested model of a lone, current TEE request.
     /// This grants no permission. Check the route, listing and history
     /// separately and require the same log position at append.
-    // TODO(ai): Remove the allowance once appends can require a position.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn idle_tee_request(
         &self,
         chat: ChatId,
         re: RecordRef,
     ) -> Result<Option<(u64, ModelId)>, BackendError> {
-        let stopped = || *self.closed.borrow() || self.halted().is_some();
-        if !self.is_checked() || stopped() {
+        if !self.is_checked()
+            || *self.closed.borrow()
+            || self.halted().is_some()
+        {
             return Ok(None);
         }
         self.catch_up().await?;
 
-        let seen = self.seen.read().unwrap();
-        if stopped() || seen.is_behind() || self.unavailable().is_some() {
+        let Ok(seen) = self.checked_view() else {
             return Ok(None);
-        }
+        };
         let model = &seen.model;
         let target = self.idle_tee_target(model, chat, re);
         Ok(target.map(|id| (model.seq(), id)))
@@ -913,6 +997,112 @@ impl HomeLog {
             return None;
         }
         Some(id.clone())
+    }
+
+    /// Queue evidence for an idle lane. None means no handoff. A revision
+    /// identifies this applied pair only and grants no permission to send.
+    /// An error can follow a commit. The lane must own this request
+    /// through replay even if the waiter leaves. A queued refusal can
+    /// answer it twice. Reconcile first and recheck pending work.
+    // TODO(ai): Remove the allowance after ordering refills with commits
+    // and checking lane stops. Keep this out of dispatch until then.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn tee_choice(
+        &self,
+        tap: &Arc<Tap>,
+        chat: ChatId,
+        re: RecordRef,
+    ) -> Result<Option<RecordRef>, AppendError> {
+        let Some((after, id)) = self.idle_tee_request(chat, re).await? else {
+            return Ok(None);
+        };
+        let (choice, change) = {
+            let seen = self.checked_view()?;
+            let model = &seen.model;
+            if model.seq() != after || !tap.can_select_tee(&id) {
+                return Ok(None);
+            }
+            let Some(intent) = model.selection_candidate(&re) else {
+                return Ok(None);
+            };
+            let Some(change) = self.choice_chat(model, chat, id) else {
+                return Ok(None);
+            };
+            let choice = TeeChoice {
+                tap: tap.clone(),
+                epoch: model.epoch().expect("Checked log"),
+                chat,
+                re,
+                intent: intent.clone(),
+            };
+            (Arc::new(choice), change)
+        };
+        let ack = Body::Ack {
+            re,
+            outcome: Outcome::Done,
+            cut: false,
+        };
+        let written = self
+            .append_at(after, vec![change, ack], Some(choice.clone()))
+            .await?;
+        let [revision, _] = written.as_slice() else {
+            return Err(AppendError::Refused("Incomplete pair".to_owned()));
+        };
+        choice.confirm(self, after, *revision).map(Some)
+    }
+
+    /// A fork can inherit another chat's nodes. Follow every parent
+    /// explicitly, since Model::path returns a suffix on a broken path.
+    fn choice_chat(
+        &self,
+        model: &Model,
+        chat: ChatId,
+        id: ModelId,
+    ) -> Option<Body> {
+        let chat = model.chat(&chat)?;
+        let trusted = self.level(chat);
+        let mut level = trusted.or_else(|| {
+            (self.pairing.is_some() && !chat.nodes.is_empty())
+                .then_some(PrivacyLevel::Unchecked)
+        });
+        // As in plan::level_so_far, a machine may have sent legacy
+        // history unchecked. Account for an ancestor's own home too.
+        let mut source = chat.id;
+        let mut next = chat.head;
+        while let Some(parent) = next {
+            let node = &model.node(&parent)?.node;
+            if !known_history(&node.payload) {
+                return None;
+            }
+            if node.chat != source {
+                source = node.chat;
+                model.selection_context(&source)?;
+                let from = model.chat(&source)?;
+                let legacy = match *model.home(&from.home)?.home_kind {
+                    HomeKind::Machine => true,
+                    HomeKind::Cloud => self.pairing.is_some(),
+                    HomeKind::Unknown => return None,
+                };
+                level = level.max(
+                    self.level(from)
+                        .or(legacy.then_some(PrivacyLevel::Unchecked)),
+                );
+            }
+            next = node.parent;
+        }
+        // Do not relax an explicit guard to reconcile a suspect fork.
+        if trusted.is_some() && level > trusted {
+            return None;
+        }
+        Some(Body::Chat {
+            chat: chat.id,
+            home: chat.home,
+            title: chat.title.clone(),
+            model: Some(id),
+            effort: chat.effort.clone(),
+            level,
+            re: None,
+        })
     }
 
     /// The furthest record that a device's mark waits for, or 0.
@@ -997,33 +1187,41 @@ impl HomeLog {
 
     /// Appends one batch only if the log still ends at `after`.
     /// A refusal requires a new decision on the current log.
-    // TODO(ai): Remove the allowance once the selection writer calls this.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) async fn append_at(
+    async fn append_at(
         &self,
         after: u64,
         bodies: Vec<Body>,
+        choice: Option<Arc<TeeChoice>>,
     ) -> Result<Vec<RecordRef>, AppendError> {
         self.check_position(after)?;
+        let at = AppendAt { after, choice };
         tokio::select! {
             biased;
             error = self.ended() => Err(error),
-            result = self.append_batch(bodies, Some(after)) => result,
+            result = self.append_batch(bodies, Some(at)) => result,
         }
     }
 
     async fn append_batch(
         &self,
         bodies: Vec<Body>,
-        after: Option<u64>,
+        at: Option<AppendAt>,
     ) -> Result<Vec<RecordRef>, AppendError> {
-        match self.enqueue(bodies, after).await? {
+        match self.enqueue(bodies, at).await? {
             Some(queued) => self.taken(queued).await,
             None => Ok(Vec::new()),
         }
     }
 
     fn check_position(&self, after: u64) -> Result<u64, AppendError> {
+        let seen = self.checked_view()?;
+        if seen.model.seq() != after {
+            return Err(AppendError::Refused("Log moved".to_owned()));
+        }
+        Ok(seen.model.next_n(&self.me))
+    }
+
+    fn checked_view(&self) -> Result<RwLockReadGuard<'_, Seen>, AppendError> {
         let seen = self.seen.read().unwrap();
         if *self.closed.borrow() {
             return Err(AppendError::Stopped);
@@ -1038,10 +1236,7 @@ impl HomeLog {
         {
             return Err(AppendError::Refused("Log unavailable".to_owned()));
         }
-        if seen.model.seq() != after {
-            return Err(AppendError::Refused("Log moved".to_owned()));
-        }
-        Ok(seen.model.next_n(&self.me))
+        Ok(seen)
     }
 
     /// Appends the bodies `f` makes of the model, as [`Self::append`] does.
@@ -1091,12 +1286,12 @@ impl HomeLog {
     async fn enqueue(
         &self,
         bodies: Vec<Body>,
-        after: Option<u64>,
+        at: Option<AppendAt>,
     ) -> Result<Option<Queued>, AppendError> {
         if bodies.is_empty() {
             return Ok(None);
         }
-        let (batch, queued) = Batch::awaited(bodies, after);
+        let (batch, queued) = Batch::awaited(bodies, at);
         self.writes
             .send(batch)
             .await
@@ -1198,7 +1393,7 @@ impl HomeLog {
         let mut next_n = 0;
         loop {
             let Batch {
-                after,
+                at,
                 bodies,
                 awaited,
                 sent,
@@ -1214,33 +1409,39 @@ impl HomeLog {
             next_n = next_n.max(self.read(|model| model.next_n(&self.me)));
             let kinds = bodies.iter().map(helpers::kind).collect::<Vec<_>>();
             let first = recovery.take();
-            let result = match first {
-                Some(start) =>
-                    self.write_first(start, next_n, bodies, awaited, after)
-                        .await,
-                None => self.write_one(next_n, bodies, awaited, after).await,
+            let guarded = at.or_else(|| first.map(AppendAt::position));
+            let required = match &guarded {
+                Some(at) if at.choice.is_some() =>
+                    Some("Could not confirm the model choice"),
+                _ if first.is_some() =>
+                    Some("Could not confirm the first write after restart"),
+                _ => None,
             };
-            let ended = match &result {
-                Err(error) if first.is_some() => {
+            let result = match &guarded {
+                Some(at) if first.is_some_and(|start| start != at.after) =>
+                    Err(AppendError::Refused("Log moved".to_owned())),
+                Some(at) =>
+                    self.write_guarded(at, next_n, bodies, awaited).await,
+                None => self.write_one(next_n, bodies, awaited, None).await,
+            };
+            let ended = match (&result, required) {
+                (Err(error), Some(why)) => {
                     // Some records may have applied. Rebuild later work
                     // from the log on a fresh start.
                     if !*self.closed.borrow() && self.halted().is_none() {
-                        self.halt(
-                            "Could not confirm the first write after restart",
-                            &error.to_string(),
-                        );
+                        self.halt(why, &error.to_string());
                     }
                     true
                 }
-                Err(AppendError::Stopped | AppendError::Halted(_)) => true,
+                (Err(AppendError::Stopped | AppendError::Halted(_)), None) =>
+                    true,
                 _ => false,
             };
             // An ordinary send reserves its range even before replay.
             // After a guarded send the next iteration uses the model's
             // count, including any numbers a competitor took. Unresolved
             // delivery stops this writer even if the caller left.
-            if first.is_none()
-                && after.is_none()
+            if guarded.is_none()
                 && let Ok((ns, _)) = &result
             {
                 next_n = ns.end;
@@ -1249,11 +1450,9 @@ impl HomeLog {
                 let _ = sent.send(result);
             }
             if ended {
-                let unsent = if first.is_some() {
+                let unsent = if required.is_some() {
                     let batch = kinds.join(", ");
-                    tracing::warn!(
-                        "Unconfirmed first batch after restart: {batch}"
-                    );
+                    tracing::warn!("Unconfirmed guarded batch: {batch}");
                     &[]
                 } else {
                     kinds.as_slice()
@@ -1264,27 +1463,39 @@ impl HomeLog {
     }
 
     /// Keep the evidence ourselves, including for a handoff with no
-    /// waiter. The writer may resume only if this entire batch won.
-    async fn write_first(
+    /// waiter. After a restart the whole first batch must win.
+    async fn write_guarded(
         &self,
-        start: u64,
+        at: &AppendAt,
         first_n: u64,
         bodies: Vec<Body>,
         awaited: Weak<Awaited>,
-        after: Option<u64>,
     ) -> Written {
-        if after.is_some_and(|after| after != start) {
-            return Err(AppendError::Refused("Log moved".to_owned()));
-        }
         let awaited = awaited.upgrade().unwrap_or_default();
         let (ns, hashes) = self
-            .write_one(first_n, bodies, Arc::downgrade(&awaited), Some(start))
+            .write_one(first_n, bodies, Arc::downgrade(&awaited), Some(at))
             .await?;
-        // write_one checked every position. The caller cannot take
-        // these outcomes until the writer sends its result.
-        let applied = awaited.0.lock().unwrap();
-        for (n, hash) in ns.clone().zip(&hashes) {
-            applied[&n].check(hash)?;
+        // A competitor can take just one position or the same numbers
+        // elsewhere. Never wait for missing outcomes here.
+        {
+            let applied = awaited.0.lock().unwrap();
+            for ((n, hash), seq) in ns.clone().zip(&hashes).zip(at.after + 1..)
+            {
+                let entry = applied
+                    .get(&n)
+                    .filter(|entry| entry.seq == seq)
+                    .ok_or_else(|| {
+                        AppendError::Refused("Log moved".to_owned())
+                    })?;
+                entry.check(hash)?;
+            }
+        }
+        if let Some(choice) = &at.choice {
+            let revision = RecordRef {
+                writer: self.me,
+                n: first_n,
+            };
+            choice.confirm(self, at.after, revision)?;
         }
         Ok((ns, hashes))
     }
@@ -1327,7 +1538,7 @@ impl HomeLog {
         first_n: u64,
         bodies: Vec<Body>,
         awaited: Weak<Awaited>,
-        after: Option<u64>,
+        at: Option<&AppendAt>,
     ) -> Written {
         if let Some(why) = self.halted() {
             return Err(AppendError::Halted(why));
@@ -1351,32 +1562,29 @@ impl HomeLog {
             .iter()
             .map(|record| sha256::digest(&record.0).to_array())
             .collect::<Vec<_>>();
-        if let Some(after) = after {
+        if let Some(at) = at {
+            let after = at.after;
+            let epoch = self.epoch();
+            if at.choice.as_ref().is_some_and(|choice| {
+                choice.epoch != epoch || !choice.eligible()
+            }) {
+                return Err(AppendError::Refused(
+                    "Model unavailable".to_owned(),
+                ));
+            }
             // An earlier ordinary batch can be sent but still unread.
             if self.check_position(after)? != first_n {
                 return Err(AppendError::Refused("Log moved".to_owned()));
             }
             let request = AppendIfRequest {
-                epoch: self.epoch(),
+                epoch,
                 after,
                 records: sealed,
             };
             tokio::select! {
                 biased;
                 error = self.ended() => return Err(error),
-                result = self.send_at(&request) => result?,
-            }
-
-            // A conflict can fill just one position, or use the same
-            // numbers elsewhere. Never wait for missing outcomes here.
-            if let Some(awaited) = awaited.upgrade() {
-                let applied = awaited.0.lock().unwrap();
-                let mut positions = ns.clone().zip(after + 1..);
-                if !positions.all(|(n, seq)| {
-                    applied.get(&n).is_some_and(|a| a.seq == seq)
-                }) {
-                    return Err(AppendError::Refused("Log moved".to_owned()));
-                }
+                result = self.send_at(&request, at.choice.as_deref()) => result?,
             }
         } else {
             self.send(sealed, &ns).await?;
@@ -1526,9 +1734,15 @@ impl HomeLog {
     async fn send_at(
         &self,
         request: &AppendIfRequest,
+        choice: Option<&TeeChoice>,
     ) -> Result<(), AppendError> {
         let after = request.after;
-        let mut reply = match self.backend.append_if(request).await {
+        let eligible = || {
+            choice.is_none_or(|choice| {
+                self.check_position(after).is_ok() && choice.eligible()
+            })
+        };
+        let mut reply = match self.backend.append_if(request, eligible).await {
             Err(error)
                 if !error.is_transient() && !error.may_be_log_moved() =>
                 return Err(error.into()),
@@ -1575,8 +1789,13 @@ impl HomeLog {
             if retry {
                 drop(stuck.take());
                 if self.check_position(after).is_ok() {
+                    if choice.is_some_and(|choice| !choice.eligible()) {
+                        // The first POST can still land.
+                        return Err(AppendError::Stopped);
+                    }
                     retried = true;
-                    reply = self.backend.append_if(request).await;
+                    // Even a local veto must reconcile the earlier POST.
+                    reply = self.backend.append_if(request, eligible).await;
                 }
             }
         }
@@ -3057,7 +3276,7 @@ mod test {
         log: &HomeLog,
         bodies: Vec<Body>,
     ) -> impl Future<Output = Result<Vec<RecordRef>, AppendError>> + '_ {
-        let mut wait = Box::pin(log.append_at(log.seq(), bodies));
+        let mut wait = Box::pin(log.append_at(log.seq(), bodies, None));
         assert!(wait.as_mut().now_or_never().is_none());
         assert_eq!(log.waiting(), 1);
         wait
@@ -3068,23 +3287,23 @@ mod test {
         let fake = FakeBackend::start().await;
         let account = Account::new();
         let log = cloud_log(&fake, &account, Gate::Disk).await;
-        assert!(within(log.append_at(0, pair(&log))).await.is_err());
+        assert!(within(log.append_at(0, pair(&log), None)).await.is_err());
         log.check(None);
         log.note_broken(Some("unavailable".to_owned()));
-        assert!(within(log.append_at(0, pair(&log))).await.is_err());
+        assert!(within(log.append_at(0, pair(&log), None)).await.is_err());
         log.note_broken(None);
-        assert!(within(log.append_at(1, pair(&log))).await.is_err());
+        assert!(within(log.append_at(1, pair(&log), None)).await.is_err());
         calls(&fake, 0, 0);
 
         // No home is registered in the empty log. Even a successful
         // append at zero cannot make the model accept those records.
         tokio::spawn(log.clone().write());
-        assert!(within(log.append_at(0, pair(&log))).await.is_err());
+        assert!(within(log.append_at(0, pair(&log), None)).await.is_err());
         assert_eq!(fake.guarded_calls()[0].after, 0);
         assert_eq!(log.read(|model| model.dropped().count), 2);
         log.halt("halted", "test");
         assert!(matches!(
-            log.append_at(2, pair(&log)).await,
+            log.append_at(2, pair(&log), None).await,
             Err(AppendError::Halted(_))
         ));
         calls(&fake, 1, 0);
@@ -3094,7 +3313,7 @@ mod test {
     #[tokio::test]
     async fn append_at_checks_both_records_and_counts_rejections() {
         let (fake, _, log) = writing().await;
-        let written = within(log.append_at(1, pair(&log))).await.unwrap();
+        let written = within(log.append_at(1, pair(&log), None)).await.unwrap();
         assert_eq!(written, names(&log, 0..2));
         assert_eq!(log.seq(), 3);
         let request = &fake.guarded_calls()[0];
@@ -3103,11 +3322,11 @@ mod test {
         assert_eq!(request.records.len(), 2);
         assert_eq!(request.records[0], entries[1].data);
         assert_eq!(request.records[1], entries[2].data);
-        assert!(log.append_at(1, pair(&log)).await.is_err());
+        assert!(log.append_at(1, pair(&log), None).await.is_err());
 
         let chat = ChatId::from_array([1; 16]);
         let batch = vec![memory(&log, "three"), Body::Delete { chat }];
-        let refused = within(log.append_at(3, batch)).await;
+        let refused = within(log.append_at(3, batch, None)).await;
         assert!(matches!(
             refused,
             Err(AppendError::Rejected(Rejection::NotDevice))
@@ -3508,7 +3727,7 @@ mod test {
             assert!(matches!(result, Err(AppendError::Stopped)));
             assert!(matches!(within(next).await, Err(AppendError::Stopped)));
             assert!(matches!(
-                log.append_at(1, pair(&log)).await,
+                log.append_at(1, pair(&log), None).await,
                 Err(AppendError::Stopped)
             ));
             fake.drop_held();

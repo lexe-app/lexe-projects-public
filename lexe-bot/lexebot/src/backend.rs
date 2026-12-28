@@ -149,6 +149,9 @@ pub enum BackendError {
     /// A WebSocket heard nothing, not even a pong, for too long.
     #[error("The backend went silent")]
     Silent,
+    /// A local check stopped this attempt. An earlier POST can still land.
+    #[error("The conditional append is no longer eligible")]
+    NotSent,
     #[error("The backend sent more than {max} bytes")]
     TooLong { max: usize },
     #[error("The backend sent malformed JSON: {0}")]
@@ -212,7 +215,8 @@ impl BackendError {
             | Self::Broken(_)
             | Self::Closed { .. }
             | Self::KeyRefused { .. } => true,
-            Self::AccountDeleted
+            Self::NotSent
+            | Self::AccountDeleted
             | Self::AccountReset { .. }
             | Self::OtherEpoch => false,
             Self::Api { status, .. } =>
@@ -640,9 +644,16 @@ impl Backend {
     pub(crate) async fn append_if(
         &self,
         body: &AppendIfRequest,
+        eligible: impl Fn() -> bool,
     ) -> Result<AppendResponse, BackendError> {
-        self.call(Method::POST, "/v1/log/append-if", body, Self::MAX_BODY)
-            .await
+        self.call_if(
+            Method::POST,
+            "/v1/log/append-if",
+            body,
+            Self::MAX_BODY,
+            eligible,
+        )
+        .await
     }
 
     /// The records after `after`, at most `limit` of them, in a body of at
@@ -900,14 +911,27 @@ impl Backend {
         body: &B,
         max: usize,
     ) -> Result<R, BackendError> {
-        let mut result = self.call_once(method.clone(), path, body, max).await;
+        self.call_if(method, path, body, max, || true).await
+    }
+
+    async fn call_if<B: Serialize, R: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: &B,
+        max: usize,
+        eligible: impl Fn() -> bool,
+    ) -> Result<R, BackendError> {
+        let mut result = self
+            .call_once(method.clone(), path, body, max, &eligible)
+            .await;
         if let Err(BackendError::Api {
             status: StatusCode::UNAUTHORIZED,
             ..
         }) = result
         {
             self.sign_in.lock().await.token = None;
-            result = self.call_once(method, path, body, max).await;
+            result = self.call_once(method, path, body, max, &eligible).await;
         }
         result
     }
@@ -918,6 +942,7 @@ impl Backend {
         path: &str,
         body: &B,
         max: usize,
+        eligible: &impl Fn() -> bool,
     ) -> Result<R, BackendError> {
         let token = self.token().await?;
         let base = &self.url;
@@ -927,6 +952,10 @@ impl Backend {
             Method::GET | Method::DELETE => request.query(body),
             _ => request.json(body),
         };
+        // Getting a token can wait, including on the retry after a 401.
+        if !eligible() {
+            return Err(BackendError::NotSent);
+        }
         self.noted(Self::parse(request.send().await?, max).await)
     }
 
@@ -1320,6 +1349,7 @@ impl Pings {
 #[cfg(test)]
 mod test {
     use std::{
+        cell::Cell,
         collections::BTreeSet,
         iter,
         sync::atomic::{AtomicUsize, Ordering},
@@ -1334,6 +1364,32 @@ mod test {
 
     use super::*;
     use crate::test_utils::backend as fake;
+
+    #[tokio::test]
+    async fn a_conditional_append_checks_after_the_first_token_wait() {
+        crate::install_crypto();
+        let fake = fake::FakeBackend::start().await;
+        let key = ed25519::KeyPair::from_seed(&[1; 32]);
+        let backend = Backend::new(&fake.url, key);
+        let request = AppendIfRequest {
+            epoch: 0,
+            after: 0,
+            records: vec![SealedRecord(vec![1])],
+        };
+        let eligible = Cell::new(true);
+        fake.hold_append_refresh();
+        let withdraw = async {
+            tokio::time::timeout(Duration::from_secs(10), fake.wait_held())
+                .await
+                .unwrap();
+            eligible.set(false);
+            fake.release();
+        };
+        let send = backend.append_if(&request, || eligible.get());
+        let (reply, ()) = tokio::join!(send, withdraw);
+        assert!(matches!(reply, Err(BackendError::NotSent)));
+        assert!(fake.guarded_calls().is_empty());
+    }
 
     /// A redirect is an error naming its status, and the request, the auth
     /// secret's in login, goes nowhere else.

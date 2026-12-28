@@ -319,8 +319,6 @@ impl Tap {
 
     /// Route and listing evidence only. A writer must recheck the exact
     /// target at commit. Each later turn must authorize every attempt.
-    // TODO(ai): Remove the allowance once the selection writer uses this.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn can_select_tee(&self, model: &ModelId) -> bool {
         if model.0.is_empty() || model.0.contains(char::is_whitespace) {
             return false;
@@ -330,6 +328,7 @@ impl Tap {
             .listings
             .get(model)
             .is_some_and(|listing| listing.selectable_tee)
+            && client.authorize_turn(self.route, model) == Ok(PrivacyLevel::Tee)
     }
 
     pub fn can_prefill(&self, level: PrivacyLevel) -> bool {
@@ -1018,6 +1017,25 @@ mod test {
             AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
         let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
         Tap::new(connect, cache, provider, route, secrets, funding, None)
+    }
+
+    impl Tap {
+        pub(crate) fn for_choice(
+            provider: &api::Provider,
+        ) -> (Arc<Self>, impl Fn() -> u32 + use<>) {
+            let calls = Arc::new(Capped::new(0));
+            let tap = test_tap(
+                provider,
+                Route::Checked,
+                fixed(calls.clone()),
+                Arc::new(Funds::new(true)),
+            );
+            (Arc::new(tap), move || calls.sent())
+        }
+
+        pub(crate) fn refill(&self, provider: &api::Provider) {
+            assert!(!self.rekey(provider));
+        }
     }
 
     fn listing_tap(provider: &api::Provider, route: Route) -> Tap {

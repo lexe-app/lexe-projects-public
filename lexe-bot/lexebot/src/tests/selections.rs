@@ -1,4 +1,4 @@
-//! Inspect signed selections before the home refuses them.
+//! Signed selections and dormant queue checks. Live homes refuse them.
 
 use std::fs;
 
@@ -340,10 +340,14 @@ async fn a_stale_or_routine_selection_has_no_original_candidate() {
 
 mod recovery {
     use futures_util::FutureExt;
-    use lexe_bot_core::log::model::Rejection;
+    use lexe_bot_core::{
+        api::Provider,
+        ids::Effort,
+        log::{Privacy, PrivacyChange, model::Rejection},
+    };
 
     use super::*;
-    use crate::{backend::BackendError, log::AppendError};
+    use crate::{backend::BackendError, log::AppendError, tap::Tap};
 
     async fn within<T>(wait: impl Future<Output = T>) -> T {
         tokio::time::timeout(PATIENCE, wait).await.unwrap()
@@ -352,9 +356,7 @@ mod recovery {
     fn choice(world: &mut World) -> (ChatId, RecordRef) {
         let chat = chat_id();
         world.write_as_home(vec![models::old_chat(world, chat, "a", None)]);
-        let target = ModelTarget::Tee(ModelId::from("b"));
-        let body = selection(world, chat, target);
-        let re = world.device.write(&world.backend, body);
+        let re = choose_b(world, chat);
         assert_eq!(world.model().seq(), 3);
         (chat, re)
     }
@@ -426,6 +428,428 @@ mod recovery {
         let model = world.model();
         assert!(model.rejected().is_empty());
         assert!(model.skips().is_empty());
+    }
+
+    fn choose_b(world: &mut World, chat: ChatId) -> RecordRef {
+        let body = selection(world, chat, ModelTarget::Tee(ModelId::from("b")));
+        world.device.write(&world.backend, body)
+    }
+
+    fn offered() -> Provider {
+        let mut listing = models::provider("a", &["a", "b"]);
+        listing.levels.insert(ModelId::from("b"), PrivacyLevel::Tee);
+        listing
+    }
+
+    #[tokio::test]
+    async fn a_lost_reply_needs_this_exact_pair_even_for_the_same_model() {
+        let mut world = World::without_computer().await;
+        let (chat, re) = choice(&mut world);
+        let log = restart(&world).await;
+        let mut listing = offered();
+        let (tap, sent) = Tap::for_choice(&listing);
+        let before = world.model();
+        let intent = before.selection_candidate(&re).unwrap();
+        world.backend.lose_responses(1);
+        let revision = name(&world, 1);
+        assert_eq!(
+            within(log.tee_choice(&tap, chat, re)).await.unwrap(),
+            Some(revision)
+        );
+        calls(&world, &[2], 0);
+        let records = test_utils::records(&world.backend, &world.account);
+        assert_eq!(records.len(), 5);
+        assert_eq!(records[2].as_ref(), re);
+        let request = &world.backend.guarded_calls()[0];
+        let entries = world.backend.log();
+        for (i, body) in pair(&world, chat, re).into_iter().enumerate() {
+            assert_eq!(request.records[i], entries[i + 3].data);
+            assert_eq!(records[i + 3].as_ref(), name(&world, i as u64 + 1));
+            assert_eq!(records[i + 3].body, body);
+        }
+        log.read(|model| {
+            assert_eq!(
+                model.selection_result(&chat, &revision),
+                Some((re, intent))
+            );
+            assert!(!model.running(&chat));
+            assert_eq!(model.privacy(), before.privacy());
+        });
+
+        // A second click on b must earn its own revision.
+        let again = choose_b(&mut world, chat);
+        let second = name(&world, 3);
+        assert_eq!(
+            within(log.tee_choice(&tap, chat, again)).await.unwrap(),
+            Some(second)
+        );
+        let applied = world.model();
+        assert!(applied.selection_result(&chat, &revision).is_none());
+        let result = applied.selection_result(&chat, &second).unwrap();
+        assert_eq!(result.0, again);
+        assert_eq!(result.1.selection, revision);
+
+        // Losing positive evidence leaves ordinary authorization intact.
+        // An earlier success survives refusal but cannot answer this click.
+        listing.levels.clear();
+        tap.refill(&listing);
+        assert_eq!(tap.authorize(&ModelId::from("b")), Ok(PrivacyLevel::Tee));
+        let refused = choose_b(&mut world, chat);
+        assert_eq!(
+            within(log.tee_choice(&tap, chat, refused)).await.unwrap(),
+            None
+        );
+        within(log.append(vec![refusal(refused)])).await.unwrap();
+        let model = world.model();
+        assert_eq!(model.selection_result(&chat, &second), Some(result));
+        assert_eq!(model.privacy(), before.privacy());
+        assert_eq!(world.backend.guarded_calls().len(), 2);
+        assert_eq!(world.backend.ordinary_calls(), 1);
+        world.assert_clean().await;
+        world.write_node(
+            chat,
+            Payload::Summary {
+                text: "later".into(),
+            },
+        );
+        assert!(world.model().selection_result(&chat, &second).is_none());
+        assert_eq!(sent(), 0);
+        log.close();
+    }
+
+    fn fork(
+        world: &World,
+        source: ChatId,
+        payload: Payload,
+        level: Option<PrivacyLevel>,
+    ) -> ChatId {
+        let parent = world.write_node(source, payload);
+        let chat = chat_id();
+        world.write_as_home(vec![
+            Body::Chat {
+                chat,
+                home: world.home,
+                title: "Copy".into(),
+                model: Some(ModelId::from("b")),
+                effort: Some(Effort::from("high")),
+                level,
+                re: None,
+            },
+            Body::Head {
+                chat,
+                head: Some(parent),
+                re: None,
+            },
+        ]);
+        chat
+    }
+
+    fn summary() -> Payload {
+        Payload::Summary {
+            text: "known".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_choice_keeps_the_forks_exposure_and_effort() {
+        use PrivacyLevel::{Unchecked, Zdr};
+        for (kind, prior, own, expected) in [
+            (HomeKind::Cloud, Some(Zdr), None, Some(Zdr)),
+            (HomeKind::Cloud, None, None, None),
+            (HomeKind::Machine, None, None, Some(Unchecked)),
+            (
+                HomeKind::Machine,
+                Some(Zdr),
+                Some(Unchecked),
+                Some(Unchecked),
+            ),
+        ] {
+            let mut world = World::new(kind).await;
+            let source = chat_id();
+            world.write_as_home(vec![models::old_chat(
+                &world, source, "a", prior,
+            )]);
+            let chat = fork(&world, source, summary(), own);
+            let head = world.model().chat(&chat).unwrap().head;
+            let re = choose_b(&mut world, chat);
+            let log = restart(&world).await;
+            let (tap, sent) = Tap::for_choice(&offered());
+            let revision = within(log.tee_choice(&tap, chat, re))
+                .await
+                .unwrap()
+                .unwrap();
+            log.read(|model| {
+                let kept = model.chat(&chat).unwrap();
+                assert_eq!(kept.head, head);
+                assert_eq!(kept.title, "Copy");
+                assert_eq!(kept.effort, Some(Effort::from("high")));
+                assert_eq!(log.level(kept), expected);
+                assert!(model.selection_result(&chat, &revision).is_some());
+            });
+            assert_eq!(world.chat_levels(chat), [own, expected]);
+            assert_eq!(sent(), 0);
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_summary_cannot_hide_an_uncertain_parent() {
+        let unknown_part = Payload::ToolResult {
+            call: "c1".into(),
+            output: vec![Part::Unknown],
+            is_error: false,
+        };
+        for (parent, level, deleted) in [
+            (Payload::Unknown, None, false),
+            (unknown_part, None, false),
+            (summary(), Some(PrivacyLevel::Tee), false),
+            (summary(), None, true),
+        ] {
+            let mut world = World::without_computer().await;
+            let source = chat_id();
+            world.write_as_home(vec![models::old_chat(
+                &world,
+                source,
+                "a",
+                Some(PrivacyLevel::Zdr),
+            )]);
+            let chat = fork(&world, source, parent, level);
+            world.write_node(chat, summary());
+            if deleted {
+                world
+                    .device
+                    .write(&world.backend, Body::Delete { chat: source });
+            }
+            let re = choose_b(&mut world, chat);
+            let log = restart(&world).await;
+            let (tap, sent) = Tap::for_choice(&offered());
+            assert!(log.idle_tee_request(chat, re).await.unwrap().is_some());
+            assert_eq!(
+                within(log.tee_choice(&tap, chat, re)).await.unwrap(),
+                None
+            );
+            assert_eq!(ack(&world, re), None);
+            calls(&world, &[], 0);
+            assert_eq!(sent(), 0);
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_title_already_handed_off_takes_the_position() {
+        let mut world = World::without_computer().await;
+        let chat = chat_id();
+        let mut title = models::old_chat(&world, chat, "a", None);
+        world.write_as_home(vec![title.clone()]);
+        let log = open(&world);
+        log.catch_up().await.unwrap();
+        log.vouch(None);
+        tokio::spawn(log.clone().write());
+        world.backend.hold_after(0);
+        if let Body::Chat { title, .. } = &mut title {
+            *title = "Late".into();
+        }
+        log.hand(vec![title]).await.unwrap();
+        within(world.backend.wait_held()).await;
+        let re = choose_b(&mut world, chat);
+        let (tap, sent) = Tap::for_choice(&offered());
+        let release = async {
+            world
+                .until("choice behind title", |_| {
+                    (log.waiting() == 1).then_some(())
+                })
+                .await;
+            world.backend.release();
+        };
+        let (result, ()) =
+            tokio::join!(within(log.tee_choice(&tap, chat, re)), release);
+        assert!(result.is_err());
+        let fresh = restart(&world).await;
+        assert_eq!(
+            fresh.read(|m| m.chat(&chat).unwrap().title.clone()),
+            "Late"
+        );
+        assert_eq!(
+            within(fresh.tee_choice(&tap, chat, re)).await.unwrap(),
+            None
+        );
+        assert_eq!(ack(&world, re), None);
+        calls(&world, &[], 1);
+        assert_eq!(sent(), 0);
+        fresh.close();
+    }
+
+    #[tokio::test]
+    async fn a_choice_rechecks_the_listing_after_a_401() {
+        for withdraw in [true, false] {
+            let mut world = World::without_computer().await;
+            let (chat, re) = choice(&mut world);
+            let log = restart(&world).await;
+            let fake = &world.backend;
+            let mut listing = offered();
+            let (tap, sent) = Tap::for_choice(&listing);
+            fake.hold_append_refresh();
+            let refresh = async {
+                within(fake.wait_held()).await;
+                calls(&world, &[2], 0);
+                if withdraw {
+                    listing.levels.clear();
+                }
+                tap.refill(&listing);
+                fake.release();
+            };
+            let (result, ()) =
+                tokio::join!(within(log.tee_choice(&tap, chat, re)), refresh);
+            if withdraw {
+                assert!(result.is_err());
+                assert!(log.halted().is_some());
+                calls(&world, &[2], 0);
+                assert_eq!(fake.log().len(), 3);
+                assert_eq!(ack(&world, re), None);
+            } else {
+                assert_eq!(result.unwrap(), Some(name(&world, 1)));
+                calls(&world, &[2, 2], 0);
+                let posts = fake.guarded_calls();
+                assert_eq!(posts[0], posts[1]);
+                assert_eq!(ack(&world, re), Some(Outcome::Done));
+                world.assert_clean().await;
+            }
+            assert_eq!(sent(), 0);
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_veto_after_refresh_cannot_rule_out_a_timed_out_post() {
+        let mut world = World::without_computer().await;
+        let (chat, re) = choice(&mut world);
+        let log = restart(&world).await;
+        let fake = &world.backend;
+        let mut listing = offered();
+        let (tap, sent) = Tap::for_choice(&listing);
+        let old = fake.delay_append_if();
+        fake.hold_append_refresh();
+        // Drop the waiter during token refresh after the second POST.
+        tokio::select! {
+            result = log.tee_choice(&tap, chat, re) => panic!("Early result {result:?}"),
+            () = within(fake.wait_held()) => (),
+        }
+        calls(&world, &[2, 2], 0);
+        let reads = fake.answered_reads().len();
+        let next = log.queue(vec![refusal(re)]).await.unwrap();
+        listing.levels.clear();
+        tap.refill(&listing);
+        fake.release();
+        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
+        assert!(log.halted().is_some());
+        assert_eq!(fake.answered_reads().len(), reads + 1);
+        calls(&world, &[2, 2], 0);
+        assert_eq!(ack(&world, re), None);
+
+        assert_eq!(within(old).await.unwrap(), 4);
+        assert_eq!(ack(&world, re), Some(Outcome::Done));
+        world.assert_clean().await;
+        assert_eq!(sent(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_writer_keeps_the_listing_check_without_a_waiter() {
+        enum Post {
+            Queued,
+            Lost,
+            Committed,
+        }
+        for post in [Post::Queued, Post::Lost, Post::Committed] {
+            let mut world = World::without_computer().await;
+            let (chat, re) = choice(&mut world);
+            let log = open(&world);
+            log.catch_up().await.unwrap();
+            log.vouch(None);
+            let writer = log.clone().write();
+            let fake = &world.backend;
+            let mut listing = offered();
+            let (tap, sent) = Tap::for_choice(&listing);
+            tokio::select! {
+                result = log.tee_choice(&tap, chat, re) => panic!("Early result {result:?}"),
+                () = world.until("queued choice", |_| (log.waiting() == 1).then_some(())) => (),
+            }
+            let next = log.queue(vec![refusal(re)]).await.unwrap();
+            listing.levels.clear();
+            let queued = matches!(post, Post::Queued);
+            if queued {
+                tap.refill(&listing);
+                tokio::spawn(writer);
+            } else {
+                fake.hold_after(0);
+                tokio::spawn(writer);
+                within(fake.wait_held()).await;
+                tap.refill(&listing);
+                if matches!(post, Post::Lost) {
+                    fake.drop_held();
+                } else {
+                    fake.release();
+                }
+            }
+            assert!(matches!(within(next).await, Err(AppendError::Stopped)));
+            assert!(log.halted().is_some());
+            // A POST that left before the refill can still win. Do not
+            // release the next answer on the strength of that pair.
+            let won = matches!(post, Post::Committed);
+            assert_eq!(ack(&world, re), won.then_some(Outcome::Done));
+            calls(&world, if queued { &[] } else { &[2] }, 0);
+            assert_eq!(sent(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relock_can_win_before_the_pair_or_stop_can_hide_its_reply() {
+        for stop in [false, true] {
+            let mut world = World::without_computer().await;
+            let edit = |on| {
+                Body::Privacy(Privacy::V1 {
+                    after: None,
+                    change: PrivacyChange::TeeOnly(on),
+                })
+            };
+            if !stop {
+                world.device.write(&world.backend, edit(false));
+            }
+            let chat = chat_id();
+            world
+                .write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+            let re = choose_b(&mut world, chat);
+            let log = restart(&world).await;
+            let (tap, sent) = Tap::for_choice(&offered());
+            let fake = &world.backend;
+            if stop {
+                fake.hold_append_replies();
+            } else {
+                fake.hold_after(0);
+            }
+            let interrupt = async {
+                within(fake.wait_held()).await;
+                if stop {
+                    log.close();
+                } else {
+                    world.device.write(fake, edit(true));
+                }
+                fake.release();
+            };
+            let (result, ()) =
+                tokio::join!(within(log.tee_choice(&tap, chat, re)), interrupt);
+            assert!(result.is_err());
+            let fresh = restart(&world).await;
+            assert_eq!(
+                within(fresh.tee_choice(&tap, chat, re)).await.unwrap(),
+                None
+            );
+            assert!(fresh.read(|m| m.privacy().tee_only));
+            assert_eq!(ack(&world, re), stop.then_some(Outcome::Done));
+            assert_eq!(fake.guarded_calls().len(), 1);
+            assert_eq!(fake.ordinary_calls(), 0);
+            assert_eq!(sent(), 0);
+            fresh.close();
+        }
     }
 
     #[tokio::test]
