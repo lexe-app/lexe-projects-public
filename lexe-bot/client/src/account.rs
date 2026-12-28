@@ -530,7 +530,7 @@ pub(crate) struct LiveItem {
     pub tool_output: LiveOutput,
     /// Whether its home said the log has it.
     pub finished: bool,
-    /// Whether the log answered a request of its chat since it began.
+    /// Whether an ack lets us drop this unfinished item once the run is idle.
     pub answered: bool,
     /// When its run went idle without the log having it, in unix
     /// milliseconds: it goes [`AccountState::LIVE_GRACE_MS`] later.
@@ -1144,10 +1144,13 @@ impl AccountState {
         if let (Body::Ack { outcome, .. }, Some(answered)) =
             (&record.body, answered)
         {
-            // A selection refusal can arrive mid-reply, even for a
-            // malformed selection. It says nothing about the stream.
+            // A home can refuse a selection or an unknown request
+            // mid-reply, before it writes the reply's node.
             if let Some(chat) = answered.chat
-                && !matches!(answered.request, Request::SelectModel { .. })
+                && !matches!(
+                    answered.request,
+                    Request::SelectModel { .. } | Request::Unknown
+                )
             {
                 // A stopped turn can have written the page too.
                 if answered.request.is_turn() {

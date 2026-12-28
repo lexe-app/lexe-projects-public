@@ -1433,7 +1433,7 @@ pub(crate) mod test {
         session::{ComputerState, DeltaField, Run, RunState, ToClient},
     };
     use lexe_byte_array::ByteArray;
-    use lexe_crypto::ed25519;
+    use lexe_crypto::{ed25519, rng::SysRng};
     use lexe_sha256::sha256;
     use serde_json::Map;
 
@@ -1564,6 +1564,11 @@ pub(crate) mod test {
             writer: WriterId,
             body: Body,
         ) -> RecordRef {
+            let record = self.next_record(writer, body);
+            self.append(record)
+        }
+
+        fn next_record(&mut self, writer: WriterId, body: Body) -> Record {
             let n = self.counts.entry(writer).or_default();
             let record = Record {
                 v: Record::VERSION,
@@ -1575,24 +1580,45 @@ pub(crate) mod test {
                 device: None,
             };
             *n += 1;
-            self.append(record)
+            record
         }
 
         /// Appends `record`, signed by its writer's key. This device's own
         /// are taken as written earlier, or as next in the outbox.
         fn append(&mut self, record: Record) -> RecordRef {
-            self.seq += 1;
             let re = record.as_ref();
             let key = match HomeId::from_array(record.writer.to_array()) {
                 h if h == home() => home_key(),
                 h if h == other_home() => other_home_key(),
                 _ => account_key(),
             };
-            let signed = SignedRecord::sign(&key, record);
+            self.append_signed(SignedRecord::sign(&key, record));
+            re
+        }
+
+        fn append_signed(&mut self, signed: SignedRecord) {
+            self.seq += 1;
             self.records.push(signed.clone());
             self.state
                 .apply(self.seq, Some(signed), None, false)
                 .unwrap();
+        }
+
+        fn future_request(&mut self, writer: WriterId) -> RecordRef {
+            let body = asks(Some(chat()), Request::Unknown);
+            let record = self.next_record(writer, body);
+            let re = record.as_ref();
+            let mut json = serde_json::to_value(record).unwrap();
+            json["body"]["request"] = serde_json::json!({
+                "kind": "future_request", "extra": true,
+            });
+            let json = serde_json::to_vec(&json).unwrap();
+            let keys = keys();
+            let sealed = keys
+                .log
+                .seal_record_json(&mut SysRng::new(), &keys.account, &json)
+                .unwrap();
+            self.append_signed(keys.log.open_record(&sealed).unwrap());
             re
         }
 
@@ -1774,6 +1800,83 @@ pub(crate) mod test {
         // Legacy acks still clear unfinished streams after idle.
         refuse(&mut log, Request::SetEffort { effort: None });
         assert!(log.state.live.is_empty());
+    }
+
+    fn reply_after_unknown_ack(idle_first: bool, outcome: Outcome) -> Log {
+        let mut log = started();
+        let turn = ask_turn(&mut log, message("Go on"));
+        log.user(id(3), "Go on", turn);
+        log.state.on_message(home(), run(RunState::Thinking), 0);
+        log.delta(id(4), DeltaField::Text, "Working");
+        let streamed = log.block(id(4)).unwrap();
+        assert!(matches!(
+            streamed,
+            BlockContent::Assistant {
+                streaming: true,
+                ..
+            }
+        ));
+
+        let re = log.future_request(other_device());
+        assert!(log.state.unanswered().any(|p| {
+            p.re == re
+                && p.chat == Some(chat())
+                && p.request == &Request::Unknown
+        }));
+        if idle_first {
+            log.state.on_message(home(), run(RunState::Idle), 1);
+        }
+        ack(&mut log, re, outcome);
+        if !idle_first {
+            log.state.on_message(home(), run(RunState::Idle), 1);
+        }
+
+        let pending = log.state.unanswered().map(|p| p.re);
+        assert_eq!(pending.collect::<Vec<_>>(), [turn]);
+        assert!(log.state.once.is_empty());
+        assert_eq!(log.state.run(&chat()), RunView::Idle);
+        let reply = log.block(id(4));
+        assert_eq!(reply, Some(streamed), "idle_first={idle_first}");
+        assert!(!log.state.live[0].answered);
+        log
+    }
+
+    #[test]
+    fn an_unknown_ack_leaves_the_reply_until_its_node() {
+        for idle_first in [true, false] {
+            let refusal = failed("Update");
+            let mut log = reply_after_unknown_ack(idle_first, refusal);
+            log.assistant(id(4), "Working", "");
+            assert!(log.state.live.is_empty());
+            assert!(matches!(
+                log.block(id(4)),
+                Some(BlockContent::Assistant {
+                    streaming: false,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn an_unknown_ack_keeps_the_idle_grace_period() {
+        let mut log = reply_after_unknown_ack(true, Outcome::Done);
+        let expiry = 1 + AccountState::LIVE_GRACE_MS;
+        log.state.prune_live(expiry - 1);
+        assert!(log.block(id(4)).is_some());
+        log.state.prune_live(expiry);
+        assert!(log.block(id(4)).is_none());
+    }
+
+    #[test]
+    fn this_devices_unknown_request_still_shows_its_refusal() {
+        let mut log = started();
+        let re = log.future_request(device());
+        ack(&mut log, re, failed("Update"));
+        assert!(matches!(
+            log.state.once.as_slice(),
+            [Update::Error { error }] if error.message.contains("Update")
+        ));
     }
 
     /// A message's block holds what the person wrote alone, which is what a
@@ -5111,7 +5214,7 @@ pub(crate) mod test {
         log.write(device(), asks(Some(chat()), request))
     }
 
-    /// Ends turn `re` as its home.
+    /// Answers request `re` as its home.
     fn ack(log: &mut Log, re: RecordRef, outcome: Outcome) {
         log.write(
             home().into(),
