@@ -474,11 +474,11 @@ async fn shows_a_refused_plan_payment() {
     }
     sign_up(&client, &mut watch).await;
     watch.until("the credit", |w| w.credits.is_some()).await;
-    let reads = platform.servers().homes_reads;
+    let readers = account_readers(&platform).await;
     client.dispatch(Intent::PayPlan { by: PayWith::Card });
     let words = "A card subscription renews the plan";
     watch.until("refused", failed(words)).await;
-    let read = |s: &Servers| s.homes_reads > reads;
+    let read = |s: &Servers| s.account_readers.len() > readers;
     servers_hold(&platform, "the credit read", read).await;
     assert!(platform.servers().payments.is_empty());
 }

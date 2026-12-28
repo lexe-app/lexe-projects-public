@@ -7020,12 +7020,17 @@ async fn a_late_listing_deletes_a_home_once() {
 /// and the store answers that late.
 #[tokio::test(start_paused = true)]
 async fn a_restart_deletes_a_listed_home_once() {
-    let (client, platform, mut watch, laptop) = laptop_shown().await;
+    let (client, platform, watch, laptop) = laptop_shown().await;
     platform.servers().keeps_deleted_homes = true;
     client.dispatch(delete_laptop(laptop));
-    watch.until("gone", |w| !shows(laptop)(w)).await;
-    let reads = platform.servers().homes_reads;
-    servers_hold(&platform, "later reads", |s| s.homes_reads > reads + 1).await;
+    let noted = async || {
+        client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            account.state.deleted.contains(&laptop)
+        })
+    };
+    poll_until("the deletion noted", noted).await;
+    homes_polled(&platform).await;
     assert_eq!(platform.servers().deleted_homes, [laptop]);
     drop(watch);
     drop(client);
@@ -7045,8 +7050,10 @@ async fn a_restart_deletes_a_listed_home_once() {
     })
     .await;
     drop(release);
-    let reads = platform.servers().homes_reads;
-    servers_hold(&platform, "later reads", |s| s.homes_reads > reads + 1).await;
+    // The log's next record is taken only once the homes were acted on.
+    let desk = machine_home(&platform, &Writer::of(&client), "Desk", false);
+    watch.until("the desk", shows(desk)).await;
+    homes_polled(&platform).await;
     assert_eq!(platform.servers().deleted_homes, [laptop, laptop]);
 }
 
@@ -7698,6 +7705,24 @@ async fn servers_hold(
     done: impl Fn(&Servers) -> bool,
 ) {
     poll_until(what, async || done(&platform.servers())).await;
+}
+
+/// Waits until the homes' poll, in a test where it alone reads the account
+/// twice from one task, has acted on a listing made after this call: it
+/// reads again only once it has acted on what it read before.
+async fn homes_polled(platform: &TestPlatform) {
+    let polls = platform.servers().repeated_reads;
+    servers_hold(platform, "later polls", |s| s.repeated_reads > polls + 1)
+        .await;
+}
+
+/// How many tasks have read the account, once the two that read it unasked
+/// after a sign-up have: the homes' poll, and the log's going live. A later
+/// one is then a read that something asked for.
+async fn account_readers(platform: &TestPlatform) -> usize {
+    servers_hold(platform, "first reads", |s| s.account_readers.len() >= 2)
+        .await;
+    platform.servers().account_readers.len()
 }
 
 /// The payment's state, as the UI shows it.
@@ -10143,10 +10168,10 @@ async fn stops_reading_a_dismissed_payment() {
     client.dispatch(Intent::DismissPayment);
     watch.until("dismissed", |w| payment(w).is_none()).await;
 
-    let homes_reads = platform.servers().homes_reads;
+    let readers = account_readers(&platform).await;
     client.dispatch(Intent::CheckPayment);
-    servers_hold(&platform, "the account", |s| s.homes_reads > homes_reads)
-        .await;
+    let read = |s: &Servers| s.account_readers.len() > readers;
+    servers_hold(&platform, "the check's read", read).await;
     tokio::time::sleep(Ctx::PAYMENT_POLL + Duration::from_millis(300)).await;
     assert_eq!(platform.servers().payment_reads, 0);
 }

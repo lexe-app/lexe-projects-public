@@ -87,8 +87,7 @@ async fn only_a_device_that_may_shows_the_wake() {
         .until("asleep", state_is(home, HomeState::Asleep))
         .await;
     platform.servers().lists_without_computer = Some(DesktopState::Waking);
-    let reads = platform.servers().homes_reads;
-    servers_hold(&platform, "later reads", |s| s.homes_reads > reads + 1).await;
+    homes_polled(&platform).await;
 
     let shown = client.inner().read(|state| {
         let account = state.session.account().expect("Unlocked");
