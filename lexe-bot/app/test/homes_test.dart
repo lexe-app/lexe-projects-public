@@ -57,23 +57,28 @@ Finder homeLine(String name) => find.widgetWithText(HomeLine, name);
 
 /// Scrolls the chats list to home `name`'s line, as the list builds only
 /// the lines near its view.
-Future<void> showHomeLine(WidgetTester tester, String name) =>
-    tester.scrollUntilVisible(
-      homeLine(name),
-      200,
-      scrollable: find
-          .descendant(
-            of: find.byType(ChatsList),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
+Future<void> showHomeLine(WidgetTester tester, String name) async {
+  await tester.scrollUntilVisible(
+    homeLine(name),
+    200,
+    scrollable: find
+        .descendant(
+          of: find.byType(ChatsList),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  // The final ensureVisible can change the scroll offset between frames.
+  await tester.pump();
+}
 
 /// Opens Settings at home `name`, by its line in the chats list, past the
 /// page's way in and its scroll to the home's tile.
 Future<void> openHome(WidgetTester tester, String name) async {
   await showHomeLine(tester, name);
-  await tester.tap(homeLine(name));
+  final line = homeLine(name);
+  expect(line.hitTestable(), findsOne);
+  await tester.tap(line);
   // Each of the page's way in and the scroll starts its clock on the frame
   // after it starts, so each takes a frame more than its time.
   await tester.pump();
