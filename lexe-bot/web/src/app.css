@@ -19,9 +19,10 @@
   --surface-2: var(--lx-grey-925);
   --surface-3: var(--lx-grey-875);
   /* A setting's options: the chosen one's fill, which contrasts most with
-   * the words; the others' fill, at rest and under a pointer; and the others'
-   * words. The chosen fill is the lightest in the light theme and the darkest
-   * in the dark one. */
+   * the words; the others' fill, at rest and, nearer to the chosen one's,
+   * under a pointer; and the others' words. In the light theme the chosen fill
+   * is the card's surface and the others' is darker. In the dark one the
+   * chosen fill is darker than the surface and the others' is lighter. */
   --option-bg-chosen: var(--surface);
   --option-bg: var(--lx-grey-875);
   --option-bg-hover: var(--lx-grey-900);
@@ -135,8 +136,12 @@
   --surface-2: var(--lx-grey-225);
   --surface-3: var(--lx-grey-300);
   --option-bg-chosen: var(--lx-grey-100);
-  --option-bg: var(--surface);
-  --option-bg-hover: var(--lx-grey-175);
+  --option-bg: var(--lx-grey-275);
+  --option-bg-hover: color-mix(
+    in srgb,
+    var(--option-bg) 75%,
+    var(--option-bg-chosen)
+  );
   --option-text: var(--lx-grey-700);
   --border: var(--lx-clear-w-100);
   --border-strong: var(--lx-clear-w-200);
