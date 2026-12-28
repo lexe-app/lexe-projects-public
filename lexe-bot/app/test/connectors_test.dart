@@ -8,9 +8,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         AddressConnectTarget,
         AlwaysAllowIntent,
         ApprovalBlockContent,
+        ApprovalMode,
         AskAgainIntent,
         AskedApprovalState,
         Block,
+        CheckingDepositView,
         ConnectConnectorIntent,
         ConnectFlowView,
         ConnectState,
@@ -42,6 +44,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PreviewView,
         ReadyConnectableView,
         RunView,
+        SendMode,
+        SendView,
+        SettingsUpdate,
+        SettingsView,
         SignInConnectorStateView,
         StartingConnectState,
         TextPreviewRow,
@@ -63,7 +69,15 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 
 import 'block_list_test.dart' show pumpList;
 import 'fake.dart';
-import 'fixtures.dart' show RecordingLauncher, TestStore, copies, homes;
+import 'fixtures.dart'
+    show
+        RecordingLauncher,
+        TestStore,
+        aboutNothing,
+        copies,
+        homes,
+        sendAsk,
+        unverified;
 
 const hey = ListedConnectorView(
   key: "hey",
@@ -98,6 +112,7 @@ ConnectorView heyConnector({
   bool allowed = false,
   bool alwaysAsks = false,
   ListedConnectorView? service = hey,
+  List<ConnectorToolView> extraTools = const [],
 }) => ConnectorView(
   id: "c1",
   name: service?.name ?? "HEY",
@@ -120,6 +135,7 @@ ConnectorView heyConnector({
       alwaysAllowed: allowed && !alwaysAsks,
       alwaysAsks: alwaysAsks,
     ),
+    ...extraTools,
   ],
   removing: false,
 );
@@ -184,11 +200,11 @@ Future<TestStore> show(
       theme: LxTheme.light(),
       home: Scaffold(
         body: SingleChildScrollView(
-          child: ValueListenableBuilder(
-            valueListenable: t.store.homes,
-            builder: (context, homes, _) => HomeConnections(
-              home: homes.single,
-              settings: null,
+          child: ListenableBuilder(
+            listenable: Listenable.merge([t.store.homes, t.store.settings]),
+            builder: (context, _) => HomeConnections(
+              home: t.store.homes.value.single,
+              settings: t.store.settings.value,
               store: t.store,
             ),
           ),
@@ -198,6 +214,26 @@ Future<TestStore> show(
   );
   return t;
 }
+
+SettingsUpdate approvals(ApprovalMode mode, SendMode send) => SettingsUpdate(
+  settings: SettingsView(
+    modelFixed: false,
+    mode: mode,
+    send: SendView(
+      mode: send,
+      label: "",
+      detail: "",
+      mail: "",
+      confirm: sendAsk.confirm,
+    ),
+    memory: true,
+    about: aboutNothing,
+    deposit: const CheckingDepositView(),
+    earlierDeposits: const [],
+    verification: unverified,
+    version: "lexe.bot",
+  ),
+);
 
 /// The button whose words are labelled `label` for a screen reader.
 Finder labelled(String label) => find.byWidgetPredicate(
@@ -667,14 +703,88 @@ void main() {
       ]);
     });
 
-    testWidgets("a tool that always asks first says so, with no Ask again", (
+    testWidgets("the open tool list follows chat and send approvals", (
       tester,
     ) async {
-      await show(tester, home(connectors: [heyConnector(alwaysAsks: true)]));
+      final connector = heyConnector(
+        alwaysAsks: true,
+        extraTools: const [
+          ConnectorToolView(
+            name: "another_tool",
+            asks: true,
+            alwaysAllowed: false,
+            alwaysAsks: true,
+          ),
+        ],
+      );
+      final t = await show(tester, home(connectors: [connector]), width: 320);
       await tap(tester, "Its tools");
-      expect(find.text("Always asks first"), findsOneWidget);
+      final unavailable = find.text("‘Always allow’ unavailable");
+      final alwaysAsks = find.text("Always asks first");
+      final routines = find.text(
+        "For new chat requests, the agent asks before sending. Routines set "
+        "to go ahead without asking can still send with eligible tools.",
+      );
+      final auto = find.text(
+        "For new chat requests and routine runs, the agent can send "
+        "without asking if the tool supports it.",
+      );
+      expect(unavailable, findsNWidgets(2));
+      expect(alwaysAsks, findsNothing);
+      expect(routines, findsNothing);
+      expect(auto, findsNothing);
+
+      t.apply(approvals(ApprovalMode.ask, SendMode.auto));
+      await tester.pump();
+      expect(unavailable, findsNWidgets(2));
+      expect(alwaysAsks, findsNothing);
+      expect(routines, findsOneWidget);
+      expect(auto, findsNothing);
+
+      t.apply(approvals(ApprovalMode.auto, SendMode.auto));
+      await tester.pump();
+      expect(unavailable, findsNWidgets(2));
+      expect(alwaysAsks, findsNothing);
+      expect(routines, findsNothing);
+      expect(auto, findsOneWidget);
+
+      t.apply(
+        HomesUpdate(
+          homes: [
+            home(connectors: [heyConnector(alwaysAsks: true)]),
+          ],
+        ),
+      );
+      await tester.pump();
+      expect(unavailable, findsOneWidget);
+      expect(auto, findsOneWidget);
+
+      t.apply(approvals(ApprovalMode.auto, SendMode.ask));
+      await tester.pump();
+      expect(alwaysAsks, findsOneWidget);
+      expect(unavailable, findsNothing);
+      expect(routines, findsNothing);
+      expect(auto, findsNothing);
       expect(find.text("Always allowed"), findsNothing);
       expect(find.text("Asks first"), findsNothing);
+      expect(find.text("Ask again"), findsNothing);
+      expect(t.dispatched, isEmpty);
+    });
+
+    testWidgets("an address at a listed host keeps its always-asks label", (
+      tester,
+    ) async {
+      final connector = heyConnector(alwaysAsks: true, service: null);
+      final t = await show(tester, home(connectors: [connector]));
+      t.apply(approvals(ApprovalMode.auto, SendMode.auto));
+      await tester.pump();
+      await tap(tester, "Its tools");
+      expect(find.text("Always asks first"), findsOneWidget);
+      expect(find.text("‘Always allow’ unavailable"), findsNothing);
+      expect(
+        find.textContaining("the agent can send without asking"),
+        findsNothing,
+      );
       expect(find.text("Ask again"), findsNothing);
     });
 

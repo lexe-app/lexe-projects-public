@@ -8,6 +8,7 @@ import 'dart:async' show Timer, unawaited;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AddressConnectTarget,
+        ApprovalMode,
         AskAgainIntent,
         BrokenConnectionState,
         CompletingConnectState,
@@ -33,6 +34,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RejectedConnectState,
         RemoveConnectorIntent,
         RemovedConnectorStateView,
+        SendMode,
         SettingsView,
         SignInConnectorStateView,
         StartingConnectState,
@@ -1184,6 +1186,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
               child: _Connector(
                 home: home.id,
                 connector: connector,
+                settings: this.widget.settings,
                 signInAgain: canConnectService(home)
                     ? () => this.show(againStep(connector))
                     : null,
@@ -1353,12 +1356,14 @@ class _Connector extends StatelessWidget {
   const _Connector({
     required this.home,
     required this.connector,
+    required this.settings,
     required this.signInAgain,
     required this.dispatch,
   });
 
   final String home;
   final ConnectorView connector;
+  final SettingsView? settings;
 
   /// Opens the step that signs in to it again: "Sign in again", while it
   /// needs a sign-in and the home can start a flow.
@@ -1374,6 +1379,10 @@ class _Connector extends StatelessWidget {
       fontSize: Fonts.size200,
       height: 1.35,
     );
+    final approvalStyle = secondary.copyWith(color: p.fgTertiary);
+    final sendMode = connector.listed == null
+        ? SendMode.ask
+        : this.settings?.send.mode;
     final line = connectorLine(connector);
     final signIn = connector.state is SignInConnectorStateView;
     final kept = connector.state is! RemovedConnectorStateView;
@@ -1429,6 +1438,21 @@ class _Connector extends StatelessWidget {
             shape: const Border(),
             collapsedShape: const Border(),
             children: [
+              if (sendMode == SendMode.auto &&
+                  connector.tools.any((tool) => tool.alwaysAsks))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Space.s100),
+                  child: Text(
+                    this.settings?.mode == ApprovalMode.ask
+                        ? "For new chat requests, the agent asks before "
+                              "sending. Routines set to go ahead without "
+                              "asking can still send with eligible tools."
+                        : "For new chat requests and routine runs, the "
+                              "agent can send without asking if the tool "
+                              "supports it.",
+                    style: approvalStyle,
+                  ),
+                ),
               for (final tool in connector.tools)
                 Wrap(
                   spacing: Space.s200,
@@ -1437,14 +1461,13 @@ class _Connector extends StatelessWidget {
                     Text(tool.title ?? tool.name, style: secondary),
                     if (tool.alwaysAsks)
                       Text(
-                        "Always asks first",
-                        style: secondary.copyWith(color: p.fgTertiary),
+                        sendMode == SendMode.ask
+                            ? "Always asks first"
+                            : "‘Always allow’ unavailable",
+                        style: approvalStyle,
                       )
                     else if (tool.alwaysAllowed) ...[
-                      Text(
-                        "Always allowed",
-                        style: secondary.copyWith(color: p.fgTertiary),
-                      ),
+                      Text("Always allowed", style: approvalStyle),
                       TextButton(
                         onPressed: () => this.dispatch(
                           AskAgainIntent(
@@ -1465,10 +1488,7 @@ class _Connector extends StatelessWidget {
                         ),
                       ),
                     ] else if (tool.asks)
-                      Text(
-                        "Asks first",
-                        style: secondary.copyWith(color: p.fgTertiary),
-                      ),
+                      Text("Asks first", style: approvalStyle),
                   ],
                 ),
             ],

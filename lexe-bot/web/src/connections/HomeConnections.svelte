@@ -7,7 +7,7 @@ import type {
   Grant,
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
-import { dispatch, signInOwner } from "../lib/views.svelte";
+import { dispatch, signInOwner, views } from "../lib/views.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import ConnectSteps from "./ConnectSteps.svelte";
@@ -46,6 +46,7 @@ const id = $props.id();
 const can = $derived(connectable(home));
 const providers = $derived(can?.kind === "ready" ? can.providers : []);
 const listed = $derived(services(home));
+const settings = $derived(views.settings);
 const update = $derived(updateLine(home));
 /** What the user ticked at each provider, once they tick there. */
 let ticked = $state<Partial<Record<ConnectionProvider, Grant[]>>>({});
@@ -153,14 +154,35 @@ async function remove(connector: ConnectorView) {
             <p class="muted small">{connectorSummary(connector)}</p>
             {#if said}<p class="hint">{said}</p>{/if}
             {#if connector.tools.length && kind !== "removed"}
+              {@const sendMode =
+                connector.listed === null ? "ask" : settings?.send.mode}
+              {@const showsSendHint =
+                sendMode === "auto" &&
+                connector.tools.some((tool) => tool.always_asks)}
               <details class="tools">
                 <summary>Its tools</summary>
+                {#if showsSendHint}
+                  <p class="asks tools-hint">
+                    {#if settings?.mode === "ask"}
+                      For new chat requests, the agent asks before sending.
+                      Routines set to go ahead without asking can still send
+                      with eligible tools.
+                    {:else}
+                      For new chat requests and routine runs, the agent can send
+                      without asking if the tool supports it.
+                    {/if}
+                  </p>
+                {/if}
                 {#each connector.tools as tool (tool.name)}
                   {@const named = tool.title ?? tool.name}
                   <p class="tool">
                     <span class="tool-name">{named}</span>
                     {#if tool.always_asks}
-                      <span class="asks">Always asks first</span>
+                      <span class="asks">
+                        {sendMode === "ask"
+                          ? "Always asks first"
+                          : "‘Always allow’ unavailable"}
+                      </span>
                     {:else if tool.always_allowed}
                       <span class="asks">Always allowed</span>
                       <button
@@ -345,6 +367,11 @@ async function remove(connector: ConnectorView) {
   .asks {
     color: var(--text-muted);
     font-size: var(--fs-xs);
+  }
+
+  .tools-hint {
+    margin-top: var(--space-1);
+    overflow-wrap: anywhere;
   }
 
   @media (max-width: 639px) {

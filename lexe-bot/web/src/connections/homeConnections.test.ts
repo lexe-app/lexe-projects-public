@@ -10,6 +10,7 @@ import type {
   ConnectorView,
   HomeView,
   ListedConnectorView,
+  SettingsView,
   Update,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect } from "../lib/views.svelte";
@@ -40,6 +41,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   update({ kind: "homes", homes: [] });
+  update({ kind: "settings", settings: null });
   sent.length = 0;
   confirmDialog.mockClear();
   vi.restoreAllMocks();
@@ -544,6 +546,17 @@ const hey = (state: ConnectorStateView = { kind: "connected" }) =>
     removing: false,
   }) as ConnectorView;
 
+function approvals(
+  mode: SettingsView["mode"],
+  send: SettingsView["send"]["mode"],
+) {
+  update({
+    kind: "settings",
+    settings: { mode, send: { mode: send } } as SettingsView,
+  });
+  flushSync();
+}
+
 describe("a home's connectors, in Settings", () => {
   it("shows a connector and its tools, which Disconnect ends", async () => {
     const { lines, click, target } = section(listing([hey()]));
@@ -624,15 +637,65 @@ describe("a home's connectors, in Settings", () => {
     ]);
   });
 
-  it("says which tools always ask first, with no Ask again", () => {
-    const sends = hey();
-    sends.tools[1].always_asks = true;
-    const { target } = section(listing([sends]));
-    const tools = [...target.querySelectorAll(".tool")].map((tool) =>
-      tool.textContent?.replace(/\s+/g, " ").trim(),
+  it("updates the open tool list as chat and send approvals change", () => {
+    const connector = { ...hey(), service: null };
+    connector.tools[1].always_asks = true;
+    connector.tools.push({ ...connector.tools[1], name: "another_tool" });
+    const { target, set } = section(listing([connector]));
+    const details = target.querySelector<HTMLDetailsElement>(".tools")!;
+    details.open = true;
+    const labels = () =>
+      [...details.querySelectorAll(".tool .asks")].map((label) =>
+        label.textContent?.trim(),
+      );
+    const notes = () =>
+      [...details.querySelectorAll(".tools-hint")].map((note) =>
+        note.textContent?.replace(/\s+/g, " ").trim(),
+      );
+
+    const unavailable = "‘Always allow’ unavailable";
+    const autoNote =
+      "For new chat requests and routine runs, the agent can send " +
+      "without asking if the tool supports it.";
+    expect(labels()).toEqual([unavailable, unavailable]);
+    expect(notes()).toEqual([]);
+
+    approvals("ask", "auto");
+    expect(labels()).toEqual([unavailable, unavailable]);
+    expect(notes()).toEqual([
+      "For new chat requests, the agent asks before sending. Routines set " +
+        "to go ahead without asking can still send with eligible tools.",
+    ]);
+
+    approvals("auto", "auto");
+    expect(labels()).toEqual([unavailable, unavailable]);
+    expect(notes()).toEqual([autoNote]);
+
+    const singleFlagged = { ...connector, tools: connector.tools.slice(0, 2) };
+    set({ home: listing([singleFlagged]) });
+    expect(labels()).toEqual([unavailable]);
+    expect(notes()).toEqual([autoNote]);
+
+    approvals("auto", "ask");
+    expect(labels()).toEqual(["Always asks first"]);
+    expect(notes()).toEqual([]);
+    expect(target.querySelector(".tools[open]")).toBe(details);
+    expect(details.querySelector("button")).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it("keeps the always-asks label for an address at a listed host", () => {
+    const manual = { ...hey(), listed: null, service: null };
+    manual.tools[1].always_asks = true;
+    approvals("auto", "auto");
+    const { target } = section(listing([manual]));
+    const details = target.querySelector<HTMLDetailsElement>(".tools")!;
+    details.open = true;
+    expect(details.querySelector(".tool .asks")?.textContent?.trim()).toBe(
+      "Always asks first",
     );
-    expect(tools).toEqual(["List the mail", "add_todo Always asks first"]);
-    expect(target.querySelector(".tool button")).toBeNull();
+    expect(details.querySelector(".tools-hint")).toBeNull();
+    expect(details.querySelector("button")).toBeNull();
   });
 
   it("connects a listed service by its sign-in, with a tab", () => {
