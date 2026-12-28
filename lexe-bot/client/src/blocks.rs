@@ -1424,7 +1424,10 @@ pub(crate) mod test {
             CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, Offer,
             PayMethods,
         },
-        ids::{BlobHash, ConnectionId, HomeId, ModelId, RoutineId, WriterId},
+        ids::{
+            BlobHash, ConnectionId, Effort, HomeId, ModelId, RoutineId,
+            WriterId,
+        },
         log::{
             BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
             Grant, Home, HomeKind, Outcome, Record, Routine, RoutineRun,
@@ -1769,21 +1772,7 @@ pub(crate) mod test {
         let send = log.send("Go on");
         log.append(send);
         log.delta(id(3), DeltaField::Text, "Working");
-        log.state.live[0].idle_since = Some(1);
-        let refuse = |log: &mut Log, request| {
-            let re = log.write(other_device(), asks(Some(chat()), request));
-            let outcome = Outcome::Failed {
-                message: "Update".to_owned(),
-            };
-            log.write(
-                home().into(),
-                Body::Ack {
-                    re,
-                    outcome,
-                    cut: false,
-                },
-            );
-        };
+        log.state.on_message(home(), run(RunState::Idle), 1);
         for target in [
             serde_json::json!({"tee":"a"}),
             serde_json::json!({"later":"a"}),
@@ -1794,20 +1783,46 @@ pub(crate) mod test {
                 "selection": RecordRef { writer: home().into(), n: 0 },
                 "history": null, "privacy": null,
             });
-            refuse(&mut log, serde_json::from_value(request).unwrap());
+            let request = serde_json::from_value(request).unwrap();
+            let re = log.write(other_device(), asks(Some(chat()), request));
+            ack(&mut log, re, failed("Update"));
             assert!(!log.state.live[0].answered);
         }
-        // Legacy acks still clear unfinished streams after idle.
-        refuse(&mut log, Request::SetEffort { effort: None });
-        assert!(log.state.live.is_empty());
     }
 
-    fn reply_after_unknown_ack(idle_first: bool, outcome: Outcome) -> Log {
-        let mut log = started();
+    fn thinking() -> (Log, RecordRef) {
+        thinking_on(started())
+    }
+
+    fn thinking_on(mut log: Log) -> (Log, RecordRef) {
         let turn = ask_turn(&mut log, message("Go on"));
         log.user(id(3), "Go on", turn);
         log.state.on_message(home(), run(RunState::Thinking), 0);
-        log.delta(id(4), DeltaField::Text, "Working");
+        (log, turn)
+    }
+
+    fn ack_and_idle(
+        log: &mut Log,
+        re: RecordRef,
+        outcome: Outcome,
+        idle_first: bool,
+    ) {
+        if idle_first {
+            log.state.on_message(home(), run(RunState::Idle), 1);
+        }
+        ack(log, re, outcome);
+        if !idle_first {
+            log.state.on_message(home(), run(RunState::Idle), 1);
+        }
+    }
+
+    fn reply_survives(
+        log: &mut Log,
+        turn: RecordRef,
+        re: RecordRef,
+        outcome: Outcome,
+        idle_first: bool,
+    ) {
         let streamed = log.block(id(4)).unwrap();
         assert!(matches!(
             streamed,
@@ -1817,20 +1832,9 @@ pub(crate) mod test {
             }
         ));
 
-        let re = log.future_request(other_device());
-        assert!(log.state.unanswered().any(|p| {
-            p.re == re
-                && p.chat == Some(chat())
-                && p.request == &Request::Unknown
-        }));
-        if idle_first {
-            log.state.on_message(home(), run(RunState::Idle), 1);
-        }
-        ack(&mut log, re, outcome);
-        if !idle_first {
-            log.state.on_message(home(), run(RunState::Idle), 1);
-        }
-
+        let pending = log.state.unanswered().map(|p| p.re);
+        assert_eq!(pending.collect::<Vec<_>>(), [turn, re]);
+        ack_and_idle(log, re, outcome, idle_first);
         let pending = log.state.unanswered().map(|p| p.re);
         assert_eq!(pending.collect::<Vec<_>>(), [turn]);
         assert!(log.state.once.is_empty());
@@ -1838,7 +1842,239 @@ pub(crate) mod test {
         let reply = log.block(id(4));
         assert_eq!(reply, Some(streamed), "idle_first={idle_first}");
         assert!(!log.state.live[0].answered);
+    }
+
+    fn reply_after_unknown_ack(idle_first: bool, outcome: Outcome) -> Log {
+        let (mut log, turn) = thinking();
+        log.delta(id(4), DeltaField::Text, "Working");
+        let re = log.future_request(other_device());
+        assert!(log.state.unanswered().any(|p| {
+            p.re == re
+                && p.chat == Some(chat())
+                && p.request == &Request::Unknown
+        }));
+        reply_survives(&mut log, turn, re, outcome, idle_first);
         log
+    }
+
+    #[test]
+    fn effort_changes_leave_the_live_reply_alone() {
+        let change = |log: &mut Log, name: &str| {
+            let effort = Some(Effort::from(name));
+            let request = Request::SetEffort { effort };
+            log.write(other_device(), asks(Some(chat()), request))
+        };
+        for idle_first in [true, false] {
+            let (mut log, turn) = thinking();
+            log.delta(id(4), DeltaField::Text, "Working");
+            let re = change(&mut log, "xhigh");
+            let refusal = failed("This model doesn't take that effort.");
+            reply_survives(&mut log, turn, re, refusal, idle_first);
+
+            let (mut log, turn) = thinking();
+            log.delta(id(4), DeltaField::Text, "Working");
+            let re = change(&mut log, "high");
+            log.write(
+                home().into(),
+                Body::Chat {
+                    chat: chat(),
+                    home: home(),
+                    title: "Hi".to_owned(),
+                    model: None,
+                    effort: Some(Effort::from("high")),
+                    level: None,
+                    re: None,
+                },
+            );
+            reply_survives(&mut log, turn, re, Outcome::Done, idle_first);
+        }
+    }
+
+    fn oversized_send() -> Request {
+        let file = picture_blob(7, "image/jpeg", 1);
+        Request::Send {
+            text: "More".to_owned(),
+            attachments: vec![file; log::MAX_ATTACHMENTS + 1],
+            tz: None,
+            after_stop: None,
+        }
+    }
+
+    #[test]
+    fn refusing_a_follow_up_keeps_the_live_reply() {
+        for idle_first in [true, false] {
+            // The home can also refuse a withheld send within the limit.
+            for (request, refusal) in [
+                (oversized_send(), failed(&log::too_many_files())),
+                (message("More"), failed("Refused")),
+            ] {
+                let machine = started_on(Log::with_home(HomeKind::Machine));
+                let (mut log, turn) = thinking_on(machine);
+                let body = asks(Some(chat()), request);
+                let re = log.write(other_device(), body);
+                log.delta(id(4), DeltaField::Text, "Working");
+                reply_survives(&mut log, turn, re, refusal, idle_first);
+                assert!(log.keys().contains(&request_key("end", re)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_queued_send_does_not_delay_the_openers_cleanup() {
+        for idle_first in [true, false] {
+            let (mut log, turn) = thinking();
+            log.delta(id(4), DeltaField::Text, "Cut");
+            let next = ask_turn(&mut log, message("More"));
+            assert!(log.block(id(4)).is_some());
+            ack_and_idle(&mut log, turn, failed("Down"), idle_first);
+            let pending = log.state.unanswered().map(|p| p.re);
+            assert_eq!(pending.collect::<Vec<_>>(), [next]);
+            assert!(log.block(id(4)).is_none());
+        }
+    }
+
+    #[test]
+    fn an_oversized_send_refusal_leaves_time_for_the_reply_node() {
+        for idle_first in [true, false] {
+            let mut log = started();
+            let bad =
+                log.write(other_device(), asks(Some(chat()), oversized_send()));
+            log.state.on_message(home(), run(RunState::Thinking), 0);
+            log.delta(id(4), DeltaField::Text, "Working");
+            let streamed = log.block(id(4)).unwrap();
+            let refusal = failed(&log::too_many_files());
+            ack_and_idle(&mut log, bad, refusal, idle_first);
+            assert!(log.state.unanswered().next().is_none());
+            let expiry = 1 + AccountState::LIVE_GRACE_MS;
+            log.state.prune_live(expiry - 1);
+            assert_eq!(log.block(id(4)), Some(streamed));
+
+            let turn = ask_turn(&mut log, message("Go on"));
+            log.user(id(3), "Go on", turn);
+            log.assistant(id(4), "Working", "");
+            assert!(log.state.live.is_empty());
+            assert_eq!(log.keys()[2..], [id(3).to_string(), id(4).to_string()]);
+        }
+    }
+
+    #[test]
+    fn a_machine_refusal_keeps_the_reply_to_a_later_linked_send() {
+        for idle_first in [true, false] {
+            let mut log = started_on(Log::with_home(HomeKind::Machine));
+            // The machine can withhold the first send outside the lane.
+            let bad =
+                log.write(other_device(), asks(Some(chat()), message("More")));
+            let turn = ask_turn(&mut log, message("Go on"));
+            log.user(id(3), "Go on", turn);
+            log.state.on_message(home(), run(RunState::Thinking), 0);
+            log.delta(id(4), DeltaField::Text, "Working");
+            let streamed = log.block(id(4)).unwrap();
+            ack_and_idle(&mut log, bad, failed("Down"), idle_first);
+            let pending = log.state.unanswered().map(|p| p.re);
+            assert_eq!(pending.collect::<Vec<_>>(), [turn]);
+            assert_eq!(log.block(id(4)), Some(streamed));
+            log.assistant(id(4), "Working", "");
+            assert!(log.state.live.is_empty());
+        }
+    }
+
+    fn writing_call(log: &mut Log) {
+        log.state.on_message(home(), run(RunState::Thinking), 0);
+        log.delta(id(4), DeltaField::ToolName, "write_file");
+        assert!(matches!(
+            log.block(id(4)),
+            Some(BlockContent::ToolCall {
+                status: ToolStatus::Writing,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_withheld_send_does_not_delay_a_failed_turns_cleanup() {
+        for idle_first in [true, false] {
+            for linked in [true, false] {
+                let mut log = started_on(Log::with_home(HomeKind::Machine));
+                let body = asks(Some(chat()), message("More"));
+                let withheld = log.write(other_device(), body);
+                let first = ask_turn(&mut log, message("Write"));
+                // Preparation can fail before the user node is written.
+                if linked {
+                    log.user(id(3), "Write", first);
+                }
+                writing_call(&mut log);
+                ack_and_idle(&mut log, first, failed("Down"), idle_first);
+                let pending = log.state.unanswered().map(|p| p.re);
+                assert_eq!(pending.collect::<Vec<_>>(), [withheld]);
+                assert!(log.block(id(4)).is_none());
+
+                // The machine refuses the earlier send only after the
+                // next turn has started, still within the idle grace.
+                let next = ask_turn(&mut log, message("Again"));
+                log.state.on_message(home(), run(RunState::Thinking), 2);
+                log.user(id(5), "Again", next);
+                assert!(log.block(id(4)).is_none());
+                log.delta(id(6), DeltaField::Text, "Working");
+                let streamed = log.block(id(6)).unwrap();
+                ack(&mut log, withheld, failed("Down"));
+                let pending = log.state.unanswered().map(|p| p.re);
+                assert_eq!(pending.collect::<Vec<_>>(), [next]);
+                assert!(log.block(id(4)).is_none());
+                log.state.on_message(home(), run(RunState::Idle), 3);
+                assert_eq!(log.block(id(6)), Some(streamed));
+                log.assistant(id(6), "Working", "");
+                assert!(log.state.live.is_empty());
+                ack(&mut log, next, Outcome::Done);
+            }
+        }
+    }
+
+    // The next turn finishes before the idle grace expires. Inspect it
+    // before its own ack could clear a stale call.
+    fn next_turn_without_call(log: &mut Log, nodes: &[u8]) {
+        let next = ask_turn(log, message("Again"));
+        log.state.on_message(home(), run(RunState::Thinking), 2);
+        log.user(id(5), "Again", next);
+        assert!(log.block(id(4)).is_none());
+        log.assistant(id(6), "Done", "");
+        let path = nodes.iter().map(|&n| id(n).to_string()).collect::<Vec<_>>();
+        assert_eq!(log.keys()[2..], path[..]);
+        ack(log, next, Outcome::Done);
+        log.state.on_message(home(), run(RunState::Idle), 3);
+        assert_eq!(log.keys()[2..], path[..]);
+    }
+
+    #[test]
+    fn a_failed_machine_preparation_clears_the_unfinished_call() {
+        for idle_first in [true, false] {
+            let mut log = started_on(Log::with_home(HomeKind::Machine));
+            let first = ask_turn(&mut log, message("Write"));
+            writing_call(&mut log);
+            // The preparation failed before the user node was written.
+            ack_and_idle(&mut log, first, failed("Down"), idle_first);
+            assert!(log.state.unanswered().next().is_none());
+            assert_eq!(log.keys()[2..], [request_key("end", first)]);
+            next_turn_without_call(&mut log, &[5, 6]);
+        }
+    }
+
+    #[test]
+    fn a_linked_opener_clears_a_call_streamed_before_its_request() {
+        for idle_first in [true, false] {
+            for kind in [HomeKind::Cloud, HomeKind::Machine] {
+                let mut log = started_on(Log::with_home(kind));
+                writing_call(&mut log);
+                let first = ask_turn(&mut log, message("Write"));
+                log.user(id(3), "Write", first);
+                ack_and_idle(&mut log, first, failed("Down"), idle_first);
+                assert!(log.state.unanswered().next().is_none());
+                assert_eq!(
+                    log.keys()[2..],
+                    [id(3).to_string(), request_key("end", first)]
+                );
+                next_turn_without_call(&mut log, &[3, 5, 6]);
+            }
+        }
     }
 
     #[test]

@@ -1144,23 +1144,12 @@ impl AccountState {
         if let (Body::Ack { outcome, .. }, Some(answered)) =
             (&record.body, answered)
         {
-            // A home can refuse a selection or an unknown request
-            // mid-reply, before it writes the reply's node.
             if let Some(chat) = answered.chat
-                && !matches!(
-                    answered.request,
-                    Request::SelectModel { .. } | Request::Unknown
-                )
+                && answered.request.is_turn()
             {
                 // A stopped turn can have written the page too.
-                if answered.request.is_turn() {
-                    self.page_turn_ended(answered.home, chat);
-                }
-                let live = self.live.iter_mut();
-                for live in live.filter(|live| live.chat == chat) {
-                    live.answered = true;
-                }
-                self.drop_unfinished(chat);
+                self.page_turn_ended(answered.home, chat);
+                self.answer_live(chat, &answered, outcome);
             }
             self.note_ack(answered, outcome);
         }
@@ -1772,8 +1761,43 @@ impl AccountState {
         }
     }
 
+    /// Marks live items answered when this ack can end the turn.
+    /// A machine can refuse a withheld request before or after it
+    /// answers a later message it took.
+    fn answer_live(
+        &mut self,
+        chat: ChatId,
+        answered: &PendingRequest,
+        outcome: &Outcome,
+    ) {
+        if self.live.is_empty() {
+            return;
+        }
+        if let Request::NewChat { attachments, .. }
+        | Request::Send { attachments, .. }
+        | Request::Edit { attachments, .. } = &answered.request
+            && attachments.len() > MAX_ATTACHMENTS
+        {
+            // A message over the limit can't open a turn.
+            return;
+        }
+        // A failed preparation can leave no user node. Defer cleanup
+        // only if another message the home took still awaits its ack.
+        if answered.user_node.is_none()
+            && matches!(outcome, Outcome::Failed { .. })
+            && self.model.open_turn(&chat).any(|p| p.user_node.is_some())
+        {
+            return;
+        }
+        // The first delta can reach this device before the opener does.
+        for live in self.live.iter_mut().filter(|live| live.chat == chat) {
+            live.answered = true;
+        }
+        self.drop_unfinished(chat);
+    }
+
     /// Drops what `chat`'s home streamed and never finished, once its run
-    /// went idle and the log answered the chat. A home writes a turn's
+    /// went idle and the log answered the turn. A home writes a turn's
     /// nodes, a stopped one's too, before the answers that end it, so by
     /// then the log will never have them. What the home finished waits for
     /// its node.
