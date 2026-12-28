@@ -180,6 +180,9 @@ bool isPicture(String name) {
 /// Whether the file `name` is a PDF, by its name's ending.
 bool isPdf(String name) => name.toLowerCase().endsWith(".pdf");
 
+/// Whether the file `name`, if it is text, shows as text, to edit.
+bool isEditable(String name) => !isPicture(name) && !isPdf(name);
+
 /// Whether the file `name` is a CSV, by its name's ending, as the core reads
 /// it.
 bool isCsv(String name) => name.toLowerCase().endsWith(".csv");

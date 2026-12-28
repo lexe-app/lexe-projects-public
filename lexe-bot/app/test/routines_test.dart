@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -14,8 +16,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorKind,
         ErrorView,
         FailedHomeState,
+        HomeFilesView,
         HomeKind,
         HomeView,
+        HomesUpdate,
         LiveSyncState,
         MissedView,
         NextComputer,
@@ -38,6 +42,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart' show DateFormat;
 import 'package:lexe_bot/date_format.dart' as date_format;
+import 'package:lexe_bot/file_edit.dart' show editsOf;
+import 'package:lexe_bot/route/files.dart' show FilesPage, openFilesPage;
 import 'package:lexe_bot/route/routines.dart'
     show
         Repeat,
@@ -48,11 +54,13 @@ import 'package:lexe_bot/route/routines.dart'
         chatChoices,
         cronWords,
         describeSchedule,
+        openRoutines,
         switchLabel;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show ApprovalAnswer;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
+import 'package:lexe_bot/widget/file_edit.dart' show FileText;
 
 import 'fake.dart';
 import 'fixtures.dart';
@@ -349,6 +357,106 @@ void main() {
       expect(find.byType(Switch), findsNothing);
       expect(find.byTooltip("Delete"), findsOneWidget);
     });
+  });
+
+  group("a routine's link, over Files", () {
+    final files = find.byType(FilesPage, skipOffstage: false);
+    // The nearest: its row is one too.
+    final link = find
+        .ancestor(
+          of: find.textContaining("Waiting for you since "),
+          matching: find.byType(InkWell),
+        )
+        .first;
+
+    /// Lets a page or a question come or go.
+    Future<void> pass(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    /// The routines over Files, each opened as the app does in a window of
+    /// `window`: Files on a file, edited to "two" if `edited`. With the chats
+    /// that the routines opened.
+    Future<(ClientStore, List<String>)> show(
+      WidgetTester tester,
+      Size window, {
+      required bool edited,
+    }) async {
+      tester.view.physicalSize = window;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final t = TestStore()..signIn();
+      const waiting = WaitingView(chat: "run", since: 1795046400000);
+      t.apply(RoutinesUpdate(routines: [routine(waiting: waiting)]));
+      await tester.pumpWidget(
+        MaterialApp(theme: LxTheme.light(), home: const Scaffold()),
+      );
+      final app = tester.element(find.byType(Scaffold));
+      final file = textFile("one");
+      unawaited(
+        openFilesPage(app, t.store, home: "cloud", file: file.askedPath),
+      );
+      await pass(tester);
+      final view = HomeFilesView(
+        changesFiles: true,
+        hasTrash: false,
+        file: file,
+      );
+      t.apply(HomesUpdate(homes: [cloudWith(view)]));
+      await pass(tester);
+      if (edited) {
+        await tester.tap(find.text("Edit"));
+        await pass(tester);
+        await tester.enterText(find.byType(FileText), "two");
+        await pass(tester);
+        expect(editsOf(t.store).atStake, isTrue);
+      }
+
+      final chats = <String>[];
+      unawaited(openRoutines(app, t.store, onChat: chats.add));
+      await pass(tester);
+      return (t.store, chats);
+    }
+
+    for (final (where, window) in [
+      ("on a phone", const Size(390, 800)),
+      ("in a wide window", const Size(1280, 800)),
+    ]) {
+      testWidgets("asks about an edit's changes first, $where", (tester) async {
+        final (store, chats) = await show(tester, window, edited: true);
+        await tester.tap(link);
+        await pass(tester);
+        expect(find.text("Discard changes?"), findsOneWidget);
+        await tester.tap(find.text("Keep editing"));
+        await pass(tester);
+        expect(find.byType(RoutinesPage), findsOneWidget);
+        expect(files, findsOneWidget);
+        expect(find.text("two", skipOffstage: false), findsOneWidget);
+        expect(editsOf(store).atStake, isTrue);
+        expect(chats, isEmpty);
+
+        await tester.tap(link);
+        await pass(tester);
+        await tester.tap(find.text("Discard"));
+        await pass(tester);
+        expect(find.byType(RoutinesPage), findsNothing);
+        expect(files, findsNothing);
+        expect(chats, ["run"]);
+      });
+
+      testWidgets("goes at once with no edit, $where", (tester) async {
+        final (_, chats) = await show(tester, window, edited: false);
+        final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+        tester.widget<InkWell>(link).onTap!();
+        // Before anything is waited for.
+        expect(chats, ["run"]);
+        expect(navigator.canPop(), isFalse);
+        await pass(tester);
+        expect(find.byType(RoutinesPage), findsNothing);
+        expect(files, findsNothing);
+      });
+    }
   });
 
   group("a routine's form", () {

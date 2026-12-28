@@ -230,49 +230,116 @@ class _FlavorTag extends StatelessWidget {
 }
 
 /// Asks to be sure of an act that can't be undone: `body`, under `title` if
-/// it has one, with "Cancel", focused, so Enter takes it, and `action`, in
-/// the error color. True once confirmed.
+/// it has one, with `cancel`, focused, so Enter takes it, and `action`, in
+/// the error color. True once confirmed. With `settles`, it closes by itself
+/// once that gives an answer.
 Future<bool> confirmForGood(
   BuildContext context, {
   String? title,
   required String body,
+  String cancel = "Cancel",
   required String action,
+  Settles<bool>? settles,
 }) async {
   final p = LxPalette.of(context);
   final confirmed = await showDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: title == null ? null : Text(title),
-      content: SizedBox(
-        width: 380,
-        child: Text(
+    builder: (context) => SelfAnswering(
+      settles: settles,
+      child: AlertDialog(
+        title: title == null ? null : Text(title),
+        // Untitled, it is the question.
+        content: DialogWords(
           body,
-          style: Fonts.fontUI.copyWith(
-            // Untitled, it is the question.
-            color: title == null ? p.foreground : p.fgSecondary,
-            height: 1.4,
-          ),
+          color: title == null ? p.foreground : p.fgSecondary,
         ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: forGoodFilled(p),
+            child: Text(action),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          autofocus: true,
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text("Cancel"),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          style: FilledButton.styleFrom(
-            backgroundColor: p.error,
-            foregroundColor: LxColors.grey1000,
-            minimumSize: const Size(96, 44),
-          ),
-          child: Text(action),
-        ),
-      ],
     ),
   );
   return confirmed ?? false;
+}
+
+/// The style of a dialog's button that does what can't be undone.
+ButtonStyle forGoodFilled(LxPalette p) => FilledButton.styleFrom(
+  backgroundColor: p.error,
+  foregroundColor: LxColors.grey1000,
+  minimumSize: const Size(96, 44),
+);
+
+/// What a dialog says, `text`, as wide as a dialog's text goes.
+class DialogWords extends StatelessWidget {
+  const DialogWords(this.text, {super.key, required this.color});
+
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 380,
+    child: Text(
+      this.text,
+      style: Fonts.fontUI.copyWith(color: this.color, height: 1.4),
+    ),
+  );
+}
+
+/// What answers a dialog without its user: once `on` tells of a change after
+/// which `answer` gives one, the dialog closes with its value.
+typedef Settles<T> = ({Listenable on, ({T? value})? Function() answer});
+
+/// A dialog, `child`, which `settles` may answer, if given.
+class SelfAnswering<T> extends StatefulWidget {
+  const SelfAnswering({super.key, required this.settles, required this.child});
+
+  final Settles<T>? settles;
+  final Widget child;
+
+  @override
+  State<SelfAnswering<T>> createState() => _SelfAnsweringState<T>();
+}
+
+class _SelfAnsweringState<T> extends State<SelfAnswering<T>> {
+  @override
+  void initState() {
+    super.initState();
+    this.widget.settles?.on.addListener(this.check);
+    // What it asks may have settled before it showed.
+    WidgetsBinding.instance.addPostFrameCallback((_) => this.check());
+  }
+
+  @override
+  void dispose() {
+    this.widget.settles?.on.removeListener(this.check);
+    super.dispose();
+  }
+
+  void check() {
+    if (!this.mounted) return;
+    final route = ModalRoute.of<T>(this.context);
+    // Its user answered it, and it is on its way out.
+    if (route == null || !route.isActive) return;
+    final answer = this.widget.settles?.answer();
+    if (answer == null) return;
+    final navigator = Navigator.of(this.context);
+    if (route.isCurrent) return navigator.pop(answer.value);
+    // Another dialog came over it, which stays.
+    navigator.removeRoute(route, answer.value);
+  }
+
+  @override
+  Widget build(BuildContext context) => this.widget.child;
 }
 
 /// Opens the page `page` builds: pushed on a phone, and in a dialog on a
@@ -718,11 +785,22 @@ class UsageBar extends StatelessWidget {
 
 /// A small outlined button's style, for an action beside a line of text.
 ButtonStyle smallOutlined() => OutlinedButton.styleFrom(
-  minimumSize: const Size(56, 32),
-  padding: const EdgeInsets.symmetric(horizontal: Space.s300),
+  minimumSize: _smallSize,
+  padding: _smallPadding,
   visualDensity: VisualDensity.compact,
   textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
 );
+
+/// A small filled button's style, for the main action beside outlined ones.
+ButtonStyle smallFilled() => FilledButton.styleFrom(
+  minimumSize: _smallSize,
+  padding: _smallPadding,
+  visualDensity: VisualDensity.compact,
+  textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
+);
+
+const _smallSize = Size(56, 32);
+const _smallPadding = EdgeInsets.symmetric(horizontal: Space.s300);
 
 /// A warning's box: `child` beside the warning's icon, bordered in its color.
 class WarningCallout extends StatelessWidget {

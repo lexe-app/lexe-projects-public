@@ -9,8 +9,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatSummary,
         ChatsUpdate,
+        FileSaveState,
+        HomeFilesView,
+        HomesUpdate,
         LockedSessionView,
         RunView,
+        SavingFileSaveState,
         SendIntent,
         SessionUpdate,
         SignedOutSessionView,
@@ -23,6 +27,7 @@ import 'package:flutter/services.dart'
     show LogicalKeyboardKey, MethodCall, MethodChannel, StandardMethodCodec;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp, UpdateGate;
+import 'package:lexe_bot/file_edit.dart' show FileEdit, FileEditHost;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
     show UpdateReadyPage, UpdateRequiredPage;
@@ -68,6 +73,40 @@ ChatsUpdate chatAt(RunView run) => ChatsUpdate(
     ),
   ],
 );
+
+/// An edit of a file that holds "one", begun in `t`'s app.
+class TestEdit implements FileEditHost {
+  TestEdit(this.t) {
+    addTearDown(this.edit.dispose);
+    this.shows("one");
+    final home = this.t.store.homes.value.first;
+    this.edit.start(home, home.files.file!, "a.txt");
+  }
+
+  final TestStore t;
+  late final FileEdit edit = FileEdit(store: this.t.store, host: this);
+
+  /// The file's home shows it, as it holds `text`.
+  void shows(String text, {String version = "v1", FileSaveState? save}) {
+    final files = HomeFilesView(
+      changesFiles: true,
+      hasTrash: false,
+      file: textFile(text, version: version, save: save),
+    );
+    this.t.apply(HomesUpdate(homes: [cloudWith(files)]));
+  }
+
+  /// A page with nothing to show or ask.
+  @override
+  Object? noSuchMethod(Invocation invocation) => null;
+}
+
+/// Lets the app hear that an edit ended, in a microtask, then draws what
+/// comes of it.
+Future<void> told(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump();
+}
 
 const String mustUpdate =
     "This version of lexe.bot is too old, so update lexe.bot to go on";
@@ -122,6 +161,48 @@ void main() {
       // Once shown, a turn that starts doesn't take it away.
       t.apply(chatAt(RunView.tool));
       await tester.pump();
+      expect(find.text(ready), findsOneWidget);
+    });
+
+    testWidgets("waits for an edit of a file with changes to end", (
+      tester,
+    ) async {
+      final updater = FakeUpdater(const UpdateReady(FakeUpdater.version));
+      final edit = TestEdit(await pumpApp(tester, updater)).edit;
+      edit.box.text = "two";
+      await tester.pump(UpdateGate.quietTime);
+      expect(find.text(ready), findsNothing);
+      expect(find.byType(HomeShell), findsOneWidget);
+
+      edit.stop();
+      await told(tester);
+      expect(find.text(ready), findsOneWidget);
+    });
+
+    testWidgets("waits for a save of a file to land", (tester) async {
+      final updater = FakeUpdater(const UpdateReady(FakeUpdater.version));
+      final t = TestEdit(await pumpApp(tester, updater));
+      t.edit
+        ..box.text = "two"
+        ..save();
+      t.shows("one", save: const SavingFileSaveState(waking: false));
+      await tester.pump(UpdateGate.quietTime);
+      expect(t.edit.saving, isTrue);
+      expect(find.text(ready), findsNothing);
+
+      t.shows("two", version: "v2");
+      expect(t.edit.editing, isFalse);
+      await told(tester);
+      expect(find.text(ready), findsOneWidget);
+    });
+
+    testWidgets("doesn't wait for an edit of a file with no changes", (
+      tester,
+    ) async {
+      final updater = FakeUpdater(const UpdateReady(FakeUpdater.version));
+      final edit = TestEdit(await pumpApp(tester, updater)).edit;
+      await tester.pump(UpdateGate.quietTime);
+      expect(edit.editing, isTrue);
       expect(find.text(ready), findsOneWidget);
     });
 

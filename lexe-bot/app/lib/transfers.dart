@@ -156,6 +156,43 @@ class ClientFileCalls implements FileCalls {
       this.client.emptyTrash(home: home);
 }
 
+/// Writes `data` to the file at `path` on `home`, a piece at a time, over the
+/// file that is there if `replace`. A home that has gathered part of it is
+/// told to drop that where a piece fails. Throws as [FileCalls.writeFile]
+/// does.
+Future<void> writeBytes(
+  FileCalls calls, {
+  required String home,
+  required String path,
+  required Uint8List data,
+  required bool replace,
+}) async {
+  String? upload;
+  var done = 0;
+  try {
+    do {
+      final end = min(done + filePiece, data.length);
+      final written = await calls.writeFile(
+        home: home,
+        path: path,
+        upload: upload,
+        offset: done,
+        data: Uint8List.sublistView(data, done, end),
+        last: end == data.length,
+        replace: replace,
+      );
+      upload = written.upload;
+      done = written.taken;
+    } while (done < data.length);
+  } on Object {
+    // A piece that failed on this side, unanswered or cut off, may have
+    // reached the home, which then keeps what it gathered until the upload
+    // idles out, unless told now.
+    if (upload != null) calls.cancelUpload(home: home, upload: upload);
+    rethrow;
+  }
+}
+
 /// Where this device puts a file downloaded from a home.
 abstract interface class Saver {
   /// Where the file `name` is written as it downloads; none if the user

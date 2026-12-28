@@ -1,8 +1,8 @@
 // Files: what is on a home's computer, read live from it while its session
-// is open, with uploads, downloads, new folders, renames and deletions, and a
-// cloud home's Trash.
+// is open, with uploads, downloads, new folders, renames and deletions, a
+// text file's edits, and a cloud home's Trash.
 
-import 'dart:async' show StreamSubscription, unawaited;
+import 'dart:async' show StreamSubscription, Timer, unawaited;
 import 'dart:convert' show utf8;
 import 'dart:math' show max, min;
 import 'dart:typed_data' show Uint8List;
@@ -40,7 +40,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WakeIntent;
 import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox;
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:lexe_bot/date_format.dart' show formatWhenAgo;
+import 'package:lexe_bot/file_edit.dart'
+    show ChangedAnswer, FileEdit, FileEditHost, editsOf, maxEdit;
 import 'package:lexe_bot/files.dart'
     show
         Crumb,
@@ -53,6 +58,7 @@ import 'package:lexe_bot/files.dart'
         crumbs,
         filesNotice,
         isCsv,
+        isEditable,
         isPdf,
         isPicture,
         pageCount,
@@ -72,12 +78,22 @@ import 'package:lexe_bot/widget/components.dart'
         Spinner,
         WarningCallout,
         confirmForGood,
+        isApple,
         isDesktop,
         openPage,
+        smallFilled,
         smallOutlined;
 import 'package:lexe_bot/widget/composer.dart' show PickFiles;
 import 'package:lexe_bot/widget/drop.dart'
     show DashedOutline, Dropped, FileDrop;
+import 'package:lexe_bot/widget/file_edit.dart'
+    show
+        FileText,
+        FileTextState,
+        askAboutNewer,
+        askDiscard,
+        askLeaveSaving,
+        fileTextStyle;
 import 'package:lexe_bot/widget/file_picture.dart' show FilePicture;
 import 'package:lexe_bot/widget/homes.dart' show showPairDialog;
 import 'package:lexe_bot/widget/markdown.dart' show Markdown;
@@ -87,23 +103,30 @@ import 'package:lexe_bot/widget/transfers.dart' show TransferList;
 
 /// Opens the files of `home`, else of the home where new chats go: a page
 /// on a phone, a dialog on a wide screen. With `file`, opens that file, in
-/// its folder; else with `folder`, opens at that folder.
+/// its folder; else with `folder`, opens at that folder. The core holds one
+/// open file a home, so another Files would take the file of an edit under
+/// way from it, and the edit could save no more: its question comes first,
+/// and no Files opens over an edit that its user keeps.
 Future<void> openFilesPage(
   BuildContext context,
   ClientStore store, {
   String? home,
   String? file,
   String? folder,
-}) => openPage(
-  context,
-  (inDialog) => FilesPage(
-    store: store,
-    inDialog: inDialog,
-    home: home,
-    file: file,
-    folder: folder,
-  ),
-);
+}) async {
+  final edits = editsOf(store);
+  if (edits.editing && (!await edits.mayLeave() || !context.mounted)) return;
+  await openPage(
+    context,
+    (inDialog) => FilesPage(
+      store: store,
+      inDialog: inDialog,
+      home: home,
+      file: file,
+      folder: folder,
+    ),
+  );
+}
 
 /// A home's files: the folder shown, its path as a trail up, and what it
 /// holds; or a file, in the list's place, as the home reads it whole or
@@ -115,7 +138,9 @@ Future<void> openFilesPage(
 /// in the list's place, and a delete where the folder trashes moves the
 /// entry there at once, with a way to undo it. As a page, not a dialog, the
 /// system's back goes up a folder, or closes the file or the Trash, before it
-/// leaves.
+/// leaves. A text that its home lets change is edited where it shows, or in
+/// the place of what it renders as, and nothing leaves an edit without asking
+/// about its changes.
 class FilesPage extends StatefulWidget {
   const FilesPage({
     super.key,
@@ -151,14 +176,14 @@ class FilesPage extends StatefulWidget {
 typedef _OpenFile = ({String path, String name, int? size});
 
 /// An open file as its home read it, with what of it shows: a picture's
-/// bytes, or else its text in pieces to lay out.
+/// bytes, or else, of a text that no [FileText] shows, pieces to lay out.
 typedef _Read = ({FileState state, Uint8List? picture, List<String>? pieces});
 
 /// The Trash, shown in the list's place, with its entries as they were,
 /// shown while it's listed again.
 typedef _Trash = ({List<TrashEntryView>? kept});
 
-class _FilesPageState extends State<FilesPage> {
+class _FilesPageState extends State<FilesPage> implements FileEditHost {
   /// The home picked here; else the one where new chats go.
   String? picked;
 
@@ -198,11 +223,56 @@ class _FilesPageState extends State<FilesPage> {
 
   late final StreamSubscription<({String home, String folder})> uploads;
 
+  /// The open file's edit, and the box that its text shows in.
+  late final FileEdit edit;
+
+  /// The edited file's home as it was at Edit.
+  HomeView? editedHome;
+
+  /// Whether the file was edited, and its text busy, as [edit] last told.
+  ({bool editing, bool busy}) told = (editing: false, busy: false);
+
+  /// How far a rendered page was scrolled as its source took its place.
+  double? readAt;
+
+  /// Runs for a moment after one set of the head's buttons gave way to the
+  /// other, which then takes no press: a double click's second would land on
+  /// the button that came under the pointer.
+  Timer? switched;
+
+  /// Runs for a while after a save landed, when Download takes no press: one
+  /// may be meant for Save, whose place it took.
+  Timer? landed;
+
+  /// The most height that the bars under the open file's text have had, with
+  /// the room round them. The page keeps it at its end while the file is
+  /// open, so that the end of the text stays put as a bar goes.
+  double barRoom = 0;
+
+  /// What scrolls, which keeps its place while one file is open, though it
+  /// goes in and out of a [MessageSelection]. A new one as a file opens or
+  /// closes makes the file and its folder each begin at the top.
+  GlobalKey scroller = GlobalKey();
+  final head = GlobalKey();
+  final text = GlobalKey<FileTextState>();
+
+  /// Has the focus while anything in the page does.
+  final scope = FocusScopeNode(debugLabel: "Files");
+
+  /// Has the focus while anything in the open file's head does.
+  final headFocus = FocusNode(canRequestFocus: false, skipTraversal: true);
+  final editButton = FocusNode(debugLabel: "Edit");
+
+  /// The key that [onKey] last acted on, whose repeats [onHeld] takes.
+  LogicalKeyboardKey? held;
+
   ClientStore get store => this.widget.store;
 
-  /// The home picked, or where new chats go; none if the picked one is gone.
+  /// The home picked, or where new chats go; none if the picked one is gone,
+  /// unless a file of it is edited.
   HomeView? get home => switch (this.picked) {
-    final picked? => this.store.home(picked),
+    final picked? =>
+      this.store.home(picked) ?? (this.edit.editing ? this.editedHome : null),
     null => this.store.selectedHome ?? this.store.homes.value.firstOrNull,
   };
 
@@ -212,6 +282,8 @@ class _FilesPageState extends State<FilesPage> {
   @override
   void initState() {
     super.initState();
+    this.edit = FileEdit(store: this.store, host: this)
+      ..addListener(this.editTold);
     this.picked = this.widget.home;
     this.path = this.widget.folder ?? "";
     if (this.widget.file case final file?) {
@@ -236,6 +308,15 @@ class _FilesPageState extends State<FilesPage> {
       ..removeListener(this.list)
       ..removeListener(this.keepRead);
     unawaited(this.uploads.cancel());
+    this.switched?.cancel();
+    this.landed?.cancel();
+    this.edit
+      ..removeListener(this.editTold)
+      ..dispose();
+    FocusManager.instance.removeEarlyKeyEventHandler(this.onHeld);
+    this.scope.dispose();
+    this.headFocus.dispose();
+    this.editButton.dispose();
     super.dispose();
   }
 
@@ -249,6 +330,7 @@ class _FilesPageState extends State<FilesPage> {
   }
 
   /// Lists the folder again, showing it as it was meanwhile.
+  @override
   void relist() {
     final home = this.home;
     if (home == null || !this.mounted) return;
@@ -260,7 +342,8 @@ class _FilesPageState extends State<FilesPage> {
 
   /// Shows page `page` of the folder at `path`, forgetting the page it was
   /// left at.
-  void go(String path, {int page = 1}) {
+  Future<void> go(String path, {int page = 1}) async {
+    if (this.edit.editing && !await this.mayLeave()) return;
     this.leftAt.remove(path);
     this.setState(() {
       this.closeFile();
@@ -273,23 +356,32 @@ class _FilesPageState extends State<FilesPage> {
   }
 
   /// Shows the files of home `id`, from its agent's working directory.
-  void pickHome(String? id) {
+  Future<void> pickHome(String? id) async {
+    if (this.edit.editing && !await this.mayLeave()) return;
     this.closeFile();
     this.picked = id;
     this.asked = null;
     this.leftAt.clear();
-    this.go("");
+    await this.go("");
   }
 
   /// Closes the file open or the Trash, or goes up a folder, to the page it
   /// was left at: from a computer's shared folder, to the list of them.
-  void up() {
+  Future<void> up() async {
+    if (this.edit.editing && !await this.mayLeave()) return;
     if (this.open != null) return this.setState(this.closeFile);
     if (this.trash != null) return this.closeTrash();
     final share = this.home?.files.folder?.share;
     final shown = this.shownPath;
     final to = shown == share ? "" : parentPath(shown);
-    this.go(to, page: this.leftAt[to] ?? 1);
+    await this.go(to, page: this.leftAt[to] ?? 1);
+  }
+
+  /// Leaves the page, from wherever it is.
+  Future<void> close() async {
+    final navigator = Navigator.of(this.context);
+    if (this.edit.editing && !await this.mayLeave()) return;
+    navigator.pop();
   }
 
   /// Shows page `page` of the folder, from the top of the list that
@@ -301,13 +393,15 @@ class _FilesPageState extends State<FilesPage> {
 
   /// Opens the file `entry`, at `path`, in the list's place.
   void openFile(String path, FileEntryView entry) {
-    this.setState(
-      () => this.open = (path: path, name: entry.name, size: entry.size),
-    );
+    this.setState(() {
+      this.open = (path: path, name: entry.name, size: entry.size);
+      this.scroller = GlobalKey();
+    });
     this.readFile();
   }
 
   /// Asks the home for the file open, anew.
+  @override
   void readFile() {
     final (home, open) = (this.home, this.open);
     if (home == null || open == null) return;
@@ -326,7 +420,10 @@ class _FilesPageState extends State<FilesPage> {
     final home = this.home;
     if (this.open == null) return;
     this.open = null;
+    this.scroller = GlobalKey();
     this.read = null;
+    this.readAt = null;
+    this.barRoom = 0;
     if (home != null) this.store.dispatch(CloseFileIntent(home: home.id));
   }
 
@@ -363,9 +460,212 @@ class _FilesPageState extends State<FilesPage> {
 
   /// Asks anew for what shows: the file open, the Trash, or the folder.
   void refresh() {
-    if (this.open != null) return this.readFile();
+    if (this.open != null) return unawaited(this.showNew());
     if (this.trash != null) return this.listTrash();
     this.relist();
+  }
+
+  /// Shows the open file as it is now, once any edit of it may go, but not
+  /// while it saves.
+  Future<void> showNew() async {
+    if (this.edit.editing) {
+      if (this.edit.busy || !await this.mayLeave()) return;
+    }
+    this.readFile();
+  }
+
+  // --- Editing --- //
+
+  /// Makes the open file's text editable where it is, or its source in the
+  /// place of what it renders as, on `home`, which the page then stays on.
+  void startEdit(HomeView home) {
+    final (file, open) = (home.files.file, this.open);
+    if (file == null || open == null) return;
+    final state = this.read?.state;
+    if (state is TextFileState && state.markdown != null) {
+      this.readAt = this.scrolled?.pixels;
+    }
+    this.picked = home.id;
+    this.editedHome = home;
+    // The field is made anew, and hears only of a focus that it gets then.
+    this.edit.focus.unfocus();
+    this.edit.start(home, file, open.name);
+    this.afterFrame(() {
+      final head = this.head.currentContext?.findRenderObject();
+      if (!this.edit.editing || head is! RenderBox) return;
+      final under = head.localToGlobal(Offset(0, head.size.height)).dy;
+      this.text.currentState?.begin(under);
+    });
+  }
+
+  /// Ends the edit, once its changes, if any, may go. Not while it saves.
+  Future<void> cancelEdit() async {
+    final edit = this.edit;
+    if (!edit.editing || edit.busy) return;
+    if (edit.unsaved && !await this.ask(askDiscard)) return;
+    edit.stop();
+  }
+
+  /// Asks whether the page may leave the file being edited, if anything is at
+  /// stake, and ends the edit if so.
+  @override
+  Future<bool> mayLeave() async {
+    final edit = this.edit;
+    final asks = edit.saving
+        ? askLeaveSaving
+        : edit.unsaved
+        ? askDiscard
+        : null;
+    if (asks != null && !await this.ask(asks)) return false;
+    if (!this.mounted) return false;
+    edit.stop();
+    return true;
+  }
+
+  /// Asks `question` over the text being edited. If the edit then goes on,
+  /// the text has the focus again, with the page where it was.
+  Future<T> ask<T>(
+    Future<T> Function(BuildContext context, FileEdit edit) question,
+  ) async {
+    this.text.currentState?.hold();
+    final answer = await question(this.context, this.edit);
+    this.focusText(always: true);
+    return answer;
+  }
+
+  @override
+  Future<ChangedAnswer?> askChanged(String name, Newer newer) =>
+      this.ask((context, edit) => askAboutNewer(context, edit, newer));
+
+  @override
+  void saved() {
+    this.landed?.cancel();
+    this.landed = Timer(const Duration(seconds: 1), () => this.setState(() {}));
+  }
+
+  /// Follows the edit as it begins, ends, or its text takes changes again.
+  void editTold() {
+    final was = this.told;
+    final now = this.told = (editing: this.edit.editing, busy: this.edit.busy);
+    if (now.editing == was.editing) {
+      // Save, pressed, may have had the focus, and lost it while disabled.
+      if (was.busy && !now.busy) this.focusText();
+      return;
+    }
+
+    this.switched?.cancel();
+    this.switched = Timer(
+      const Duration(milliseconds: 300),
+      () => this.setState(() {}),
+    );
+    if (now.editing) return;
+    final readAt = this.readAt;
+    this.readAt = null;
+    this.afterFrame(() {
+      final scrolled = this.scrolled;
+      if (readAt != null && scrolled != null) {
+        scrolled.jumpTo(min(readAt, scrolled.maxScrollExtent));
+      }
+      if (this.focusStrays && this.editButton.context != null) {
+        this.editButton.requestFocus();
+      }
+    });
+  }
+
+  /// Gives the text being edited the focus, if [focusStrays], or `always`,
+  /// but never from under a dialog.
+  void focusText({bool always = false}) => this.afterFrame(() {
+    if (!this.edit.editing || !this.onTop) return;
+    if (always || this.focusStrays) this.text.currentState?.focus();
+  });
+
+  /// Whether no dialog or page is over this one.
+  bool get onTop => ModalRoute.of(this.context)?.isCurrent ?? true;
+
+  /// Whether the focus is the edit's to move: in the open file, or nowhere in
+  /// the page, as after a button that had it was disabled, or while a dialog
+  /// over the page goes. Elsewhere, the user has put it there.
+  bool get focusStrays {
+    if (!this.onTop) return false;
+    final at = FocusManager.instance.primaryFocus;
+    return !this.scope.hasFocus ||
+        at is FocusScopeNode ||
+        this.edit.focus.hasFocus ||
+        this.headFocus.hasFocus;
+  }
+
+  /// Where the page is scrolled, once a file shows. The page has no
+  /// controller of its own, which would keep a phone's status bar from
+  /// scrolling it to its top.
+  ScrollPosition? get scrolled => switch (this.head.currentContext) {
+    final head? => Scrollable.maybeOf(head)?.position,
+    null => null,
+  };
+
+  /// Does `job` once the next frame is laid out, if the page is there still.
+  void afterFrame(VoidCallback job) {
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (this.mounted) job();
+      })
+      ..ensureVisualUpdate();
+  }
+
+  /// While a file is edited, Escape cancels the edit, unless it is an input
+  /// method's, and Command-S or Control-S saves it: once, however long it is
+  /// held.
+  KeyEventResult onKey(FocusNode node, KeyEvent event) {
+    if (!this.edit.editing) return KeyEventResult.ignored;
+    const escape = SingleActivator(LogicalKeyboardKey.escape);
+    final save = SingleActivator(
+      LogicalKeyboardKey.keyS,
+      meta: isApple,
+      control: !isApple,
+    );
+    final keyboard = HardwareKeyboard.instance;
+    final saves = save.accepts(event, keyboard);
+    final cancels =
+        escape.accepts(event, keyboard) &&
+        !this.edit.box.value.composing.isValid;
+    if (!saves && !cancels) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent) return KeyEventResult.handled;
+    this.held = event.logicalKey;
+    FocusManager.instance
+      ..removeEarlyKeyEventHandler(this.onHeld)
+      ..addEarlyKeyEventHandler(this.onHeld);
+    if (saves) {
+      this.edit.save();
+    } else {
+      unawaited(this.cancelEdit());
+    }
+    return KeyEventResult.handled;
+  }
+
+  /// Takes the repeats of the key [held], before anything else can: the
+  /// question that it asked, or the dialog once the edit has ended.
+  KeyEventResult onHeld(KeyEvent event) {
+    if (event is KeyRepeatEvent && event.logicalKey == this.held) {
+      return KeyEventResult.handled;
+    }
+    if (event is KeyDownEvent || event.logicalKey == this.held) {
+      FocusManager.instance.removeEarlyKeyEventHandler(this.onHeld);
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Whether `state`, of the file `name`, shows in a [FileText]: a text that
+  /// shows as it is, and isn't too long to edit.
+  static bool inField(FileState? state, String name) =>
+      state is TextFileState &&
+      state.markdown == null &&
+      state.size <= maxEdit &&
+      isEditable(name);
+
+  /// Keeps the room that the bars under a text take, `height`, once they are
+  /// laid out.
+  void keepRoom(double height) {
+    if (!this.mounted || this.open == null || height <= this.barRoom) return;
+    this.setState(() => this.barRoom = height);
   }
 
   /// Keeps the open file as its home gave it, unless it's equal to [read].
@@ -386,13 +686,14 @@ class _FilesPageState extends State<FilesPage> {
         picture: data,
         pieces: null,
       ),
-      TextFileState(markdown: null, :final text) => (
-        state: state,
-        picture: null,
-        pieces: textPieces(text),
-      ),
+      TextFileState(markdown: null, :final text)
+          when !inField(state, open.name) =>
+        (state: state, picture: null, pieces: textPieces(text)),
       _ => (state: state, picture: null, pieces: null),
     };
+    if (state case TextFileState(:final text) when inField(state, open.name)) {
+      this.edit.show(text);
+    }
   }
 
   /// Asks the computer of `home`, else of the home shown, for a change with
@@ -416,6 +717,7 @@ class _FilesPageState extends State<FilesPage> {
 
   /// Says `text` in a bar at the foot of the screen, as the app says a thing
   /// is done, with `action` if given.
+  @override
   void say(String text, {SnackBarAction? action}) {
     if (!this.mounted) return;
     const inset = LxRadius.r400 - LxRadius.r200;
@@ -572,7 +874,11 @@ class _FilesPageState extends State<FilesPage> {
     final p = LxPalette.of(context);
     final background = this.widget.inDialog ? p.surface : p.background;
     final page = ListenableBuilder(
-      listenable: Listenable.merge([this.store.homes, this.store.credits]),
+      listenable: Listenable.merge([
+        this.store.homes,
+        this.store.credits,
+        this.edit,
+      ]),
       builder: (context, _) {
         final home = this.home;
         final notice = home == null
@@ -606,11 +912,14 @@ class _FilesPageState extends State<FilesPage> {
             ? listing?.entries.where((entry) => entry.hidden).length ?? 0
             : 0;
 
-        // A dialog closes at once, on Escape or a tap outside it.
+        // A dialog closes at once, on Escape or a tap outside it, but for an
+        // edit, which they cancel first.
+        final inDialog = this.widget.inDialog;
         return PopScope(
-          canPop: this.widget.inDialog || atTop,
+          canPop: inDialog ? !this.edit.editing : atTop,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop) this.up();
+            if (didPop) return;
+            unawaited(inDialog ? this.cancelEdit() : this.up());
           },
           child: Scaffold(
             backgroundColor: background,
@@ -628,7 +937,7 @@ class _FilesPageState extends State<FilesPage> {
               automaticallyImplyLeading: false,
               leading: IconButton(
                 tooltip: "Close",
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: () => unawaited(this.close()),
                 // As a page too: it leaves from any folder, where a page's
                 // usual arrow would read as the way up.
                 icon: const Icon(LxIcons.close),
@@ -674,31 +983,27 @@ class _FilesPageState extends State<FilesPage> {
                     : null,
                 child: child,
               ),
-              child: this.selectable(
-                CustomScrollView(
-                  slivers: [
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(
-                        Space.s400,
-                        Space.s100,
-                        Space.s400,
-                        Space.s600,
-                      ),
-                      sliver: SliverMainAxisGroup(
-                        slivers: home == null
-                            ? [SliverList.list(children: this.noHome(context))]
-                            : this.sections(
-                                context,
-                                home: home,
-                                notice: notice,
-                                copy: copy,
-                                listing: listing,
-                                callable: callable,
-                                changeable: changeable,
-                              ),
-                      ),
-                    ),
-                  ],
+              child: this.barred(
+                context,
+                home: home,
+                notice: notice,
+                copy: copy,
+                child: this.selectable(
+                  CustomScrollView(
+                    key: this.scroller,
+                    slivers: home == null
+                        ? [_listed(this.noHome(context))]
+                        : this.sections(
+                            context,
+                            home: home,
+                            notice: notice,
+                            copy: copy,
+                            listing: listing,
+                            callable: callable,
+                            changeable: changeable,
+                            background: background,
+                          ),
+                  ),
                 ),
               ),
             ),
@@ -707,8 +1012,8 @@ class _FilesPageState extends State<FilesPage> {
       },
     );
     // A dialog's bars show in it, not also on the window beneath it.
-    if (!this.widget.inDialog) return page;
-    return ScaffoldMessenger(key: this.messenger, child: page);
+    if (!this.widget.inDialog) return this.keyed(page);
+    return ScaffoldMessenger(key: this.messenger, child: this.keyed(page));
   }
 
   /// The header's controls after the changes: Refresh, with `refresh`;
@@ -789,7 +1094,7 @@ class _FilesPageState extends State<FilesPage> {
       Align(
         alignment: Alignment.centerLeft,
         child: TextButton(
-          onPressed: () => this.pickHome(null),
+          onPressed: () => unawaited(this.pickHome(null)),
           style: TextButton.styleFrom(padding: EdgeInsets.zero),
           child: Text("See ${newChats.name}'s files"),
         ),
@@ -797,13 +1102,135 @@ class _FilesPageState extends State<FilesPage> {
     ];
   }
 
+  /// `page`, whose keys are an edit's first. It has a focus scope of its own,
+  /// so that they are where the focus is on nothing in it, too.
+  Widget keyed(Widget page) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    includeSemantics: false,
+    onKeyEvent: this.onKey,
+    child: FocusScope(node: this.scope, child: page),
+  );
+
+  /// Whether the open file's text shows in a [FileText].
+  bool get fieldShown {
+    final open = this.open;
+    return this.edit.editing ||
+        (open != null && inField(this.read?.state, open.name));
+  }
+
   /// An open file's text can be selected and copied, as a reply's can, in
-  /// one selection across its pieces. A folder's listing is left as it is.
-  Widget selectable(Widget child) => this.open == null
+  /// one selection across its pieces, but for one in a field, which has its
+  /// own. A folder's listing is left as it is.
+  Widget selectable(Widget child) => this.open == null || this.fieldShown
       ? child
       : MessageSelection(actions: const [], child: child);
 
+  /// Whether the open file shows as text or is edited, while `notice` says
+  /// why its home can't be asked, if it can't, and it may have a `copy`: then
+  /// no bar may come above the text and move it.
+  bool asText(FilesNotice? notice, CopyView? copy) {
+    if (this.edit.editing) return true;
+    final open = this.open;
+    return open != null &&
+        (notice == null || copy != null) &&
+        this.read?.state is TextFileState &&
+        isEditable(open.name);
+  }
+
+  /// `child`, which scrolls, with what there is to say of an open text and
+  /// its `home` in bars over its bottom.
+  Widget barred(
+    BuildContext context, {
+    required HomeView? home,
+    required FilesNotice? notice,
+    required CopyView? copy,
+    required Widget child,
+  }) {
+    final under = home != null && this.asText(notice, copy);
+    final newer = under ? home.files.file?.newer : null;
+    final note = !under
+        ? null
+        : copy == null
+        ? notice
+        : copyNotice(home, this.store.readCredit, copy.matchedAt);
+    return Stack(
+      children: [
+        Positioned.fill(child: child),
+        if (newer != null || note != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: _Measured(
+              onHeight: this.keepRoom,
+              child: SafeArea(
+                top: false,
+                // A dialog sits clear of the window's insets.
+                bottom: !this.widget.inDialog,
+                minimum: const EdgeInsets.fromLTRB(
+                  Space.s400,
+                  0,
+                  Space.s400,
+                  Space.s400,
+                ),
+                // A press here leaves the text its focus.
+                child: TextFieldTapRegion(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: Space.s200,
+                    children: [
+                      if (newer != null)
+                        _Raised(
+                          // A warning has its own edge.
+                          edge: newer != Newer.gone,
+                          child: _NewerBar(
+                            newer: newer,
+                            onShow: () => unawaited(this.showNew()),
+                          ),
+                        ),
+                      if (note != null)
+                        _Raised(child: this.homeNote(context, home!, note)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Why `home` can't be asked, or when a copy is from, and what mends it.
+  Widget homeNote(BuildContext context, HomeView home, FilesNotice notice) =>
+      _Notice(
+        icon: home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop,
+        title: notice.title,
+        text: notice.text,
+        action: switch (notice.action) {
+          NoticeAction.wake => OutlinedButton(
+            onPressed: () => this.store.dispatch(WakeIntent(home: home.id)),
+            style: smallOutlined(),
+            child: Text(notice.wakeLabel ?? "Wake now"),
+          ),
+          NoticeAction.credits => TextButton(
+            onPressed: () => unawaited(openCredits(context, this.store)),
+            style: TextButton.styleFrom(padding: EdgeInsets.zero),
+            child: const Text("See your credit"),
+          ),
+          NoticeAction.pair when !this.edit.editing => OutlinedButton(
+            onPressed: () =>
+                unawaited(showPairDialog(context, this.store, home.id)),
+            style: smallOutlined(),
+            child: const Text("Pair this device"),
+          ),
+          NoticeAction.pair || null => null,
+        },
+      );
+
   /// The folder's trail, the transfers, and the folder or file, as slivers.
+  /// An open file's head stays, opaque, in the page's `background`.
   List<Widget> sections(
     BuildContext context, {
     required HomeView home,
@@ -812,6 +1239,7 @@ class _FilesPageState extends State<FilesPage> {
     required ListedFolderState? listing,
     required bool callable,
     required bool changeable,
+    required Color background,
   }) {
     final p = LxPalette.of(context);
     final note = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
@@ -819,48 +1247,78 @@ class _FilesPageState extends State<FilesPage> {
     final parts = crumbs(home.name, folder, home.files.folder?.share);
     final open = this.open;
 
-    // Why the home can't be asked, or when a copy is from, and what mends it.
-    Widget homeNote(FilesNotice notice) => _Notice(
-      icon: home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop,
-      title: notice.title,
-      text: notice.text,
-      action: switch (notice.action) {
-        NoticeAction.wake => OutlinedButton(
-          onPressed: () => this.store.dispatch(WakeIntent(home: home.id)),
-          style: smallOutlined(),
-          child: Text(notice.wakeLabel ?? "Wake now"),
+    final asText = this.asText(notice, copy);
+    final fileShown =
+        this.edit.editing || (open != null && (notice == null || copy != null));
+
+    // Over a picture, say, or a folder. Those of a text are over its bottom.
+    final newer = home.files.file?.newer;
+    final notes = [
+      if (copy != null && !asText)
+        this.homeNote(
+          context,
+          home,
+          copyNotice(home, this.store.readCredit, copy.matchedAt),
         ),
-        NoticeAction.credits => TextButton(
-          onPressed: () => unawaited(openCredits(context, this.store)),
-          style: TextButton.styleFrom(padding: EdgeInsets.zero),
-          child: const Text("See your credit"),
+      if (newer != null && fileShown && !asText)
+        _NewerBar(newer: newer, onShow: this.readFile),
+    ];
+
+    final trail = _Trail(crumbs: parts, file: open?.name, onGo: this.go);
+    // Not part of an open file's selection: only its text is.
+    final above = [
+      SelectionContainer.disabled(
+        child: this.trash == null
+            ? trail
+            : _TrailBack(
+                trail: trail,
+                folder: parts.last.label,
+                onBack: this.closeTrash,
+              ),
+      ),
+      const SizedBox(height: Space.s300),
+      SelectionContainer.disabled(
+        child: TransferList(transfers: this.store.transfers),
+      ),
+      if (this.problem case final problem?)
+        SelectionContainer.disabled(
+          child: Padding(
+            padding: const EdgeInsets.only(top: Space.s300),
+            child: Row(
+              children: [
+                Expanded(child: ErrorLine(problem)),
+                TextButton(
+                  onPressed: () => this.setState(() => this.problem = null),
+                  child: const Text("Dismiss"),
+                ),
+              ],
+            ),
+          ),
         ),
-        NoticeAction.pair => OutlinedButton(
-          onPressed: () =>
-              unawaited(showPairDialog(context, this.store, home.id)),
-          style: smallOutlined(),
-          child: const Text("Pair this device"),
-        ),
-        null => null,
-      },
-    );
+      for (final note in notes) ...[
+        const SizedBox(height: Space.s300),
+        SelectionContainer.disabled(child: note),
+      ],
+      // The rest of the room over an open file's head is the head's own.
+      SizedBox(height: fileShown ? Space.s300 - _FileHead.room : Space.s300),
+    ];
+    if (open != null && fileShown) {
+      return this.fileSections(
+        context,
+        home,
+        open,
+        above: above,
+        asText: asText,
+        back: parts.last.label,
+        background: background,
+      );
+    }
 
     final List<Widget> shown;
     if (notice != null && copy == null) {
-      shown = [SliverToBoxAdapter(child: homeNote(notice))];
+      shown = [SliverToBoxAdapter(child: this.homeNote(context, home, notice))];
     } else if (this.trash case final trash?) {
       shown = this.trashSections(context, home, trash);
-    } else if (open != null) {
-      shown = [
-        SliverList.list(
-          children: this.fileSections(
-            context,
-            home,
-            open,
-            back: parts.last.label,
-          ),
-        ),
-      ];
     } else if (home.files.folder?.state case FailedFolderState(:final why)) {
       shown = [
         SliverToBoxAdapter(
@@ -903,7 +1361,7 @@ class _FilesPageState extends State<FilesPage> {
               final path = childPath(folder, entry.name);
               if (entry.kind != FileKind.dir) return this.openFile(path, entry);
               this.leftAt[folder] = page;
-              this.go(path);
+              unawaited(this.go(path));
             },
             onDownload: (entry) => this.download(
               home.id,
@@ -956,71 +1414,41 @@ class _FilesPageState extends State<FilesPage> {
       ];
     }
 
-    final trail = _Trail(crumbs: parts, file: open?.name, onGo: this.go);
     return [
-      // Not part of an open file's selection: only its text is.
-      SliverList.list(
-        children: [
-          SelectionContainer.disabled(
-            child: this.trash == null
-                ? trail
-                : _TrailBack(
-                    trail: trail,
-                    folder: parts.last.label,
-                    onBack: this.closeTrash,
-                  ),
-          ),
-          const SizedBox(height: Space.s300),
-          SelectionContainer.disabled(
-            child: TransferList(transfers: this.store.transfers),
-          ),
-          if (this.problem case final problem?)
-            SelectionContainer.disabled(
-              child: Padding(
-                padding: const EdgeInsets.only(top: Space.s300),
-                child: Row(
-                  children: [
-                    Expanded(child: ErrorLine(problem)),
-                    TextButton(
-                      onPressed: () => this.setState(() => this.problem = null),
-                      child: const Text("Dismiss"),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          const SizedBox(height: Space.s300),
-          if (copy != null)
-            SelectionContainer.disabled(
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: Space.s300),
-                child: homeNote(
-                  copyNotice(home, this.store.readCredit, copy.matchedAt),
-                ),
-              ),
-            ),
-        ],
+      SliverPadding(
+        padding: _pagePadding,
+        sliver: SliverMainAxisGroup(
+          slivers: [
+            SliverList.list(children: above),
+            ...shown,
+          ],
+        ),
       ),
-      ...shown,
     ];
   }
 
-  /// The open file, in the list's place: its name and size, Download if
-  /// it can, what it holds as the web shows it, and the way back to the
-  /// folder labelled `back`. Its text comes in pieces, for the list to lay
-  /// out only those in view.
+  /// The open file, in the list's place, under what is `above` it: its name
+  /// and size, with Edit and Download if it can, what it holds as the web
+  /// shows it, and the way back to the folder labelled `back`. A long text
+  /// comes in pieces, for the list to lay out only those in view. Its head
+  /// stays at the top over a text, if `asText`.
   List<Widget> fileSections(
     BuildContext context,
     HomeView home,
     _OpenFile open, {
+    required List<Widget> above,
+    required bool asText,
     required String back,
+    required Color background,
   }) {
     final p = LxPalette.of(context);
     final note = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
-    final read = this.read;
+    final (read, edit) = (this.read, this.edit);
+    final editing = edit.editing;
     final state = read?.state ?? const LoadingFileState();
-    final name = open.name;
+    final name = editing ? edit.name : open.name;
     final size = switch (state) {
+      _ when editing => edit.size,
       TextFileState(:final size) ||
       BinaryFileState(:final size) ||
       TooLargeFileState(:final size) => size,
@@ -1031,6 +1459,8 @@ class _FilesPageState extends State<FilesPage> {
     // reads in the home's place.
     final ranges = home.files.changesFiles || home.files.file?.copy != null;
     final download = switch (state) {
+      // Unseen, it keeps its room.
+      _ when editing => () {},
       TextFileState(:final text) => () => this.download(
         home.id,
         open.path,
@@ -1071,8 +1501,17 @@ class _FilesPageState extends State<FilesPage> {
       data: data,
     );
 
+    final file = home.files.file;
+    final canEdit =
+        file != null &&
+        file.editable &&
+        file.version != null &&
+        state is TextFileState &&
+        state.size <= maxEdit &&
+        isEditable(name);
+
     final bytes = read?.picture;
-    final List<Widget> shown = switch (state) {
+    List<Widget> shown() => switch (state) {
       LoadingFileState() => [
         const SelectionContainer.disabled(child: _Loading()),
       ],
@@ -1111,35 +1550,88 @@ class _FilesPageState extends State<FilesPage> {
       ],
     };
 
-    return [
-      if (home.files.file?.newer case final newer?)
-        SelectionContainer.disabled(
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: Space.s300),
-            child: _NewerBar(newer: newer, onShow: this.readFile),
+    // A press in the head leaves the text its focus.
+    final head = TextFieldTapRegion(
+      child: ColoredBox(
+        key: this.head,
+        color: background,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s400,
+            vertical: _FileHead.room,
+          ),
+          child: SelectionContainer.disabled(
+            child: Focus(
+              focusNode: this.headFocus,
+              includeSemantics: false,
+              child: _FileHead(
+                name: name,
+                size: size,
+                edit: edit,
+                editButton: this.editButton,
+                deaf: this.switched?.isActive ?? false,
+                downloadDeaf: this.landed?.isActive ?? false,
+                onOpen: pdf == null
+                    ? null
+                    : () => unawaited(this.showPdf(name, pdf())),
+                onEdit: canEdit || editing ? () => this.startEdit(home) : null,
+                onCancel: () => unawaited(this.cancelEdit()),
+                onDownload: download,
+              ),
+            ),
           ),
         ),
-      SelectionContainer.disabled(
-        child: _FileHead(
-          name: name,
-          size: size,
-          onOpen: pdf == null
-              ? null
-              : () => unawaited(this.showPdf(name, pdf())),
-          onDownload: download,
-        ),
       ),
-      const SizedBox(height: Space.s300),
-      ...shown,
-      const SizedBox(height: Space.s300),
-      SelectionContainer.disabled(
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: this.up,
-            style: TextButton.styleFrom(padding: EdgeInsets.zero),
-            icon: const Icon(LxIcons.chevronLeft, size: 18),
-            label: Text("Back to $back"),
+    );
+
+    return [
+      SliverPadding(
+        padding: _pagePadding.copyWith(bottom: 0),
+        sliver: SliverList.list(children: above),
+      ),
+      // One of the viewport's own slivers, as only those does it keep clear
+      // of as it brings a caret into view.
+      if (asText)
+        SliverLayoutBuilder(
+          builder: (context, constraints) => PinnedHeaderSliver(
+            child: _Underlined(on: constraints.scrollOffset > 0, child: head),
+          ),
+        )
+      else
+        SliverToBoxAdapter(child: head),
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(
+          Space.s400,
+          Space.s300 - _FileHead.room,
+          Space.s400,
+          Space.s300,
+        ),
+        sliver: this.fieldShown
+            ? SliverToBoxAdapter(
+                child: FileText(
+                  key: this.text,
+                  edit: edit,
+                  clear: this.barRoom + Space.s600,
+                ),
+              )
+            : SliverList.list(children: shown()),
+      ),
+      SliverPadding(
+        padding: _pagePadding.copyWith(
+          top: 0,
+          bottom: _pagePadding.bottom + this.barRoom,
+        ),
+        sliver: SliverToBoxAdapter(
+          child: SelectionContainer.disabled(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => unawaited(this.up()),
+                style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                icon: const Icon(LxIcons.chevronLeft, size: 18),
+                label: Text("Back to $back"),
+              ),
+            ),
           ),
         ),
       ),
@@ -1187,6 +1679,103 @@ class _FilesPageState extends State<FilesPage> {
         ),
       },
     ];
+  }
+}
+
+/// What the page keeps free round what it shows.
+const _pagePadding = EdgeInsets.fromLTRB(
+  Space.s400,
+  Space.s100,
+  Space.s400,
+  Space.s600,
+);
+
+/// `children`, as all that the page shows.
+Widget _listed(List<Widget> children) => SliverPadding(
+  padding: _pagePadding,
+  sliver: SliverList.list(children: children),
+);
+
+/// `child`, with a line under it while `on`, which takes no room.
+class _Underlined extends StatelessWidget {
+  const _Underlined({required this.on, required this.child});
+
+  final bool on;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    position: DecorationPosition.foreground,
+    decoration: BoxDecoration(
+      border: this.on
+          ? Border(bottom: BorderSide(color: LxPalette.of(context).border))
+          : null,
+    ),
+    child: this.child,
+  );
+}
+
+/// `child`, a bar over a text: opaque, with a shadow, and an `edge` unless it
+/// has one, so that it stands out from the text.
+class _Raised extends StatelessWidget {
+  const _Raised({this.edge = true, required this.child});
+
+  final bool edge;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final radius = BorderRadius.circular(LxRadius.r300);
+    return Container(
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: radius,
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x29000000),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: radius,
+        border: this.edge ? Border.all(color: p.border) : null,
+      ),
+      child: this.child,
+    );
+  }
+}
+
+/// `child`, whose height `onHeight` hears after each frame that changed it.
+class _Measured extends SingleChildRenderObjectWidget {
+  const _Measured({required this.onHeight, required super.child});
+
+  final ValueChanged<double> onHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderMeasured(this.onHeight);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderMeasured renderObject) =>
+      renderObject.onHeight = this.onHeight;
+}
+
+class _RenderMeasured extends RenderProxyBox {
+  _RenderMeasured(this.onHeight);
+
+  ValueChanged<double> onHeight;
+  double? told;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final height = this.size.height;
+    if (height == this.told) return;
+    this.told = height;
+    WidgetsBinding.instance.addPostFrameCallback((_) => this.onHeight(height));
   }
 }
 
@@ -1849,26 +2438,52 @@ class _NewerBar extends StatelessWidget {
   }
 }
 
-/// An open file's name and size, with Open PDF and Download if given.
+/// An open file's name and size, with Open PDF, Edit and Download if given;
+/// and while `edit` is under way, Cancel and Save in their place. Each set of
+/// buttons keeps its room while the other shows, so that the head keeps its
+/// size.
 class _FileHead extends StatelessWidget {
   const _FileHead({
     required this.name,
     required this.size,
+    required this.edit,
+    required this.editButton,
+    required this.deaf,
+    required this.downloadDeaf,
     required this.onOpen,
+    required this.onEdit,
+    required this.onCancel,
     required this.onDownload,
   });
 
   final String name;
   final int? size;
+  final FileEdit edit;
+
+  /// Edit's focus.
+  final FocusNode editButton;
+
+  /// Whether no button takes a press.
+  final bool deaf;
+
+  /// Whether Download takes none.
+  final bool downloadDeaf;
 
   /// Opens a PDF in the system's viewer.
   final VoidCallback? onOpen;
+  final VoidCallback? onEdit;
+  final VoidCallback onCancel;
   final VoidCallback? onDownload;
+
+  /// The part of the room over and under the head that is its own, opaque as
+  /// it stays over a text.
+  static const double room = Space.s200;
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final size = this.size;
+    final editing = this.edit.editing;
     return Wrap(
       spacing: Space.s300,
       runSpacing: Space.s200,
@@ -1887,20 +2502,117 @@ class _FileHead extends StatelessWidget {
             formatBytes(size),
             style: Fonts.fontUI.copyWith(color: p.fgSecondary),
           ),
-        if (this.onOpen case final onOpen?)
-          OutlinedButton(
-            onPressed: onOpen,
-            style: smallOutlined(),
-            child: const Text("Open PDF"),
-          ),
-        if (this.onDownload case final onDownload?)
-          OutlinedButton.icon(
-            onPressed: onDownload,
-            style: smallOutlined(),
-            icon: const Icon(LxIcons.download, size: 16),
-            label: const Text("Download"),
+        if (this.onOpen != null || this.onDownload != null)
+          AbsorbPointer(
+            absorbing: this.deaf,
+            child: Stack(
+              alignment: AlignmentDirectional.centerStart,
+              children: [
+                _Buttons(
+                  shown: !editing,
+                  children: [
+                    if (this.onOpen case final onOpen?)
+                      OutlinedButton(
+                        onPressed: onOpen,
+                        style: smallOutlined(),
+                        child: const Text("Open PDF"),
+                      ),
+                    if (this.onEdit case final onEdit?)
+                      OutlinedButton.icon(
+                        focusNode: this.editButton,
+                        onPressed: onEdit,
+                        style: smallOutlined(),
+                        icon: const Icon(LxIcons.edit, size: 16),
+                        label: const Text("Edit"),
+                      ),
+                    if (this.onDownload case final onDownload?)
+                      AbsorbPointer(
+                        absorbing: this.downloadDeaf,
+                        child: OutlinedButton.icon(
+                          onPressed: onDownload,
+                          style: smallOutlined(),
+                          icon: const Icon(LxIcons.download, size: 16),
+                          label: const Text("Download"),
+                        ),
+                      ),
+                  ],
+                ),
+                if (this.onEdit != null)
+                  _Buttons(
+                    shown: editing,
+                    children: [
+                      OutlinedButton(
+                        onPressed: this.edit.busy ? null : this.onCancel,
+                        style: smallOutlined(),
+                        child: const Text("Cancel"),
+                      ),
+                      _Save(edit: this.edit),
+                    ],
+                  ),
+              ],
+            ),
           ),
       ],
+    );
+  }
+}
+
+/// One of the head's sets of buttons, which keeps its room unless `shown`.
+class _Buttons extends StatelessWidget {
+  const _Buttons({required this.shown, required this.children});
+
+  final bool shown;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Visibility(
+    visible: this.shown,
+    maintainSize: true,
+    maintainAnimation: true,
+    maintainState: true,
+    child: Wrap(
+      spacing: Space.s300,
+      runSpacing: Space.s200,
+      children: this.children,
+    ),
+  );
+}
+
+/// Saves `edit`'s text, or says that it saves, or waits for its home to wake:
+/// as wide for each, so that Cancel stays in place.
+class _Save extends StatelessWidget {
+  const _Save({required this.edit});
+
+  final FileEdit edit;
+
+  @override
+  Widget build(BuildContext context) {
+    final edit = this.edit;
+    final shown = edit.waking
+        ? 2
+        : edit.busy
+        ? 1
+        : 0;
+    // A spinner that no one sees doesn't turn.
+    Widget under(int index, String label) => Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: Space.s200,
+      children: [
+        if (shown == index)
+          const Spinner()
+        else
+          const SizedBox.square(dimension: 14),
+        Text(label),
+      ],
+    );
+    return FilledButton(
+      onPressed: edit.unsaved && !edit.busy ? edit.save : null,
+      style: smallFilled(),
+      child: IndexedStack(
+        alignment: Alignment.center,
+        index: shown,
+        children: [const Text("Save"), under(1, "Saving"), under(2, "Waking")],
+      ),
     );
   }
 }
@@ -1932,14 +2644,7 @@ class _TextPiece extends StatelessWidget {
           bottom: this.last ? radius : Radius.zero,
         ),
       ),
-      child: Text(
-        this.text,
-        style: Fonts.fontMono.copyWith(
-          color: p.foreground,
-          fontSize: Fonts.size200,
-          height: 1.55,
-        ),
-      ),
+      child: Text(this.text, style: fileTextStyle(context)),
     );
   }
 }

@@ -401,6 +401,25 @@ class ClientStore {
   /// Failures that no view shows, for a moment's notice.
   Stream<ErrorView> get errors => this._errors.stream;
 
+  final List<bool Function(ErrorView error)> _takers = [];
+
+  /// Offers each of the client's errors to `take` before [errors] gets it,
+  /// for what says its own failure where its user looks: [errors] doesn't
+  /// get one that `take` takes. Gives what stops it.
+  VoidCallback takeErrors(bool Function(ErrorView error) take) {
+    this._takers.add(take);
+    return () => this._takers.remove(take);
+  }
+
+  /// Gives `error` to the first of [_takers] that takes it, else to [errors].
+  void _tell(ErrorView error) {
+    // A taker may stop taking as it takes.
+    for (final take in this._takers.toList()) {
+      if (take(error)) return;
+    }
+    this._errors.add(error);
+  }
+
   /// How each `change_password` ended.
   Stream<PasswordChangedUpdate> get passwordChanged =>
       this._passwordChanged.stream;
@@ -939,9 +958,9 @@ class ClientStore {
         }
         final refusal = this._awaitingConnect.isEmpty ? this._refusal : null;
         if (refusal != null) this._refusal = null;
-        (refusal ?? this._errors.add)(error);
+        (refusal ?? this._tell)(error);
       case ErrorUpdate(:final error):
-        this._errors.add(error);
+        this._tell(error);
     }
     this._liveUpdates = this._live ? this._liveUpdates + 1 : 0;
     if (this._listComplete) this._forgetUnlisted();

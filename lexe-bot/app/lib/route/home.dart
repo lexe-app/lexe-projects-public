@@ -1,9 +1,12 @@
 // The signed-in app: the chats beside the open chat on a wide screen, or the
 // chats with the open chat pushed over them on a phone.
 
+import 'dart:async' show unawaited;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/credits.dart' show checksOnReturn;
+import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/files.dart' show openFilesPage;
@@ -24,6 +27,14 @@ import 'package:lexe_bot/widget/sync.dart'
     show SyncNote, SyncOfflineLine, SyncRefusedBanner;
 
 typedef _OpenChat = void Function(String? chat, {String? at});
+
+/// Opens Files, as the app's menu and its own buttons do. It opens nothing
+/// while an edit has text that isn't saved or a save under way: the Files
+/// that holds the edit is open, and its user asked for no other file.
+void _openFiles(BuildContext context, ClientStore store) {
+  if (editsOf(store).atStake) return;
+  unawaited(openFilesPage(context, store));
+}
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.store});
@@ -102,7 +113,7 @@ class _WideHome extends StatelessWidget {
       newChat: () => openChat(null),
       settings: () => openSettings(context, store, onChat: openChat),
       routines: () => openRoutines(context, store, onChat: openChat),
-      files: () => openFilesPage(context, store),
+      files: () => _openFiles(context, store),
       credits: () => openCredits(context, store),
     );
     return AppMenus(
@@ -311,7 +322,7 @@ class _NarrowHome extends StatelessWidget {
       newChat: () => openChat(null),
       settings: () => openSettings(context, store, onChat: openChat),
       routines: () => openRoutines(context, store, onChat: openChat),
-      files: () => openFilesPage(context, store),
+      files: () => _openFiles(context, store),
       credits: () => openCredits(context, store),
     );
     return AppMenus(

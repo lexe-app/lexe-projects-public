@@ -21,6 +21,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatUpdate,
         ChatView,
         ChatsUpdate,
+        ComputerView,
         ConfirmView,
         CostView,
         CreditsUpdate,
@@ -31,6 +32,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorView,
         ExportParts,
         FileCache,
+        FileSaveState,
+        FileView,
         HaltView,
         HomeConnectView,
         HomeFilesView,
@@ -46,6 +49,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         MethodsView,
         NeedsCodePairingState,
         OfferView,
+        OnlineHomeState,
         ParagraphMdBlock,
         PlainNewChatView,
         PlanView,
@@ -58,6 +62,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SignupPolicy,
         SyncState,
         SyncView,
+        TextFileState,
         TextInline,
         UnpairedHomeState,
         Update,
@@ -457,6 +462,40 @@ HomeView homeAt(
     enclave: enclave,
   );
 }
+
+/// The cloud home of [homes] in `state`, which has `files`.
+HomeView cloudWith(
+  HomeFilesView files, {
+  HomeState state = const OnlineHomeState(computer: ComputerView.ready),
+}) {
+  final home = homes.first;
+  return HomeView(
+    id: home.id,
+    kind: home.kind,
+    name: home.name,
+    selected: home.selected,
+    connections: home.connections,
+    connectors: home.connectors,
+    connect: home.connect,
+    newChat: home.newChat,
+    files: files,
+    memory: home.memory,
+    secrets: home.secrets,
+    state: state,
+  );
+}
+
+/// The file "notes/a.txt", which holds `text` at `version`, and may be edited.
+FileView textFile(String text, {String version = "v1", FileSaveState? save}) =>
+    FileView(
+      path: "notes/a.txt",
+      askedPath: "notes/a.txt",
+      name: "a.txt",
+      state: TextFileState(size: utf8.encode(text).length, text: text),
+      version: version,
+      editable: true,
+      save: save,
+    );
 
 /// [chatView] at `level`, on the home `home`.
 ChatView chatAt(PrivacyLevelView? level, {String home = "cloud"}) => ChatView(

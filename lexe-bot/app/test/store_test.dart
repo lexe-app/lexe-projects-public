@@ -298,6 +298,37 @@ void main() {
       expect((await error).message, "Offline");
     });
 
+    test("streams no error that is taken first", () async {
+      final t = TestStore();
+      final told = <String>[];
+      final listening = t.store.errors.listen((e) => told.add(e.message));
+      addTearDown(listening.cancel);
+      Future<void> fails(String message) {
+        final error = ErrorView(kind: ErrorKind.other, message: message);
+        t.apply(ErrorUpdate(error: error));
+        return pumpEventQueue();
+      }
+
+      final offered = <String>[];
+      var takes = false;
+      final stop = t.store.takeErrors((error) {
+        offered.add(error.message);
+        return takes;
+      });
+      await fails("Left");
+      expect(offered, ["Left"]);
+      expect(told, ["Left"]);
+      takes = true;
+      await fails("Taken");
+      expect(offered, ["Left", "Taken"]);
+      expect(told, ["Left"]);
+
+      stop();
+      await fails("After");
+      expect(offered, ["Left", "Taken"]);
+      expect(told, ["Left", "After"]);
+    });
+
     test("gives a step only the error of the connect it sent", () async {
       final t = TestStore()..signIn();
       final refused = <ErrorView>[];

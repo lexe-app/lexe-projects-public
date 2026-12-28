@@ -1415,6 +1415,19 @@ void main() {
       expect(find.text("To do: book flights"), findsOneWidget);
       expect(find.text("# Summary"), findsNothing);
       expect(find.text("Download"), findsOneWidget);
+      // Selectable, as a reply is; a folder's listing isn't. The trail, the
+      // file's head and the way back stand outside the selection.
+      expect(find.byType(SelectionArea), findsOneWidget);
+      final outside = find.byWidgetPredicate(
+        (widget) => widget is SelectionContainer && widget.registrar == null,
+      );
+      for (final text in ["Back to notes", "summary.md"]) {
+        expect(
+          find.ancestor(of: find.text(text), matching: outside),
+          findsWidgets,
+          reason: "$text is selectable",
+        );
+      }
     });
 
     testWidgets("a paragraph wrapped in the file is one", (tester) async {
@@ -1461,22 +1474,12 @@ void main() {
       await uploaded(tester, store, file);
       final lines = find.textContaining("Germany,42");
       await open(tester, "data.txt", lines);
-      final shown = tester.widget<Text>(lines);
-      expect(shown.data, text);
+      // In a field, whose text can be selected, but not changed.
+      final shown = tester.widget<TextField>(find.byType(TextField));
+      expect(shown.controller!.text, text);
+      expect(shown.readOnly, isTrue);
       expect(shown.style?.fontFamily, Fonts.fontMono.fontFamily);
-      // Selectable, as a reply is; a folder's listing isn't. The trail, the
-      // file's head and the way back stand outside the selection.
-      expect(find.byType(SelectionArea), findsOneWidget);
-      final outside = find.byWidgetPredicate(
-        (widget) => widget is SelectionContainer && widget.registrar == null,
-      );
-      for (final text in ["Back to Cloud", "data.txt"]) {
-        expect(
-          find.ancestor(of: find.text(text), matching: outside),
-          findsWidgets,
-          reason: "$text is selectable",
-        );
-      }
+      expect(find.byType(SelectionArea), findsNothing);
 
       await tester.tap(find.text("Download"));
       await drawUntil(

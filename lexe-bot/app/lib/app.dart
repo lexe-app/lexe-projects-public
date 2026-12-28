@@ -27,6 +27,7 @@ import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/code_link.dart' show CodeLinks, CodeLinksScope;
+import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/places.dart' show placesOf;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
@@ -312,10 +313,11 @@ class _SessionGateState extends State<SessionGate> {
 }
 
 /// Over the app, the page of an update that is ready, once the app has seen
-/// no key or pointer input for [quietTime] and no chat's turn runs, so that
-/// it interrupts neither the user's typing nor a turn they follow. Once
-/// shown, the page stays until "Later" hides it for a day. The must-update
-/// page has its own restart.
+/// no key or pointer input for [quietTime], no chat's turn runs, and no edit
+/// of a file has text that isn't saved or a save under way, so that it
+/// interrupts neither the user's typing nor a turn they follow, and its
+/// restart loses no edit. Once shown, the page stays until "Later" hides it
+/// for a day. The must-update page has its own restart.
 class UpdateGate extends StatefulWidget {
   const UpdateGate({
     super.key,
@@ -341,6 +343,7 @@ class _UpdateGateState extends State<UpdateGate> {
     this.widget.updater.state,
     this.widget.store.session,
     this.widget.store.chats,
+    editsOf(this.widget.store),
   ]);
   bool showing = false;
 
@@ -392,6 +395,7 @@ class _UpdateGateState extends State<UpdateGate> {
       this.widget.store.session.value is! UpdateRequiredSessionView &&
       (this.showing ||
           (!this.quiet.isActive &&
+              !editsOf(this.widget.store).atStake &&
               !this.widget.store.chats.value.any(
                 (chat) => running.contains(chat.run),
               )));

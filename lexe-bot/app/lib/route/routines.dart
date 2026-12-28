@@ -26,6 +26,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WontRunMissedView;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/date_format.dart' as date_format;
+import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, Space;
@@ -111,7 +112,13 @@ class RoutinesPage extends StatelessWidget {
                     home: store.home(routine.home),
                     chatTitle: _chatTitle(store, routine.chat),
                     onEdit: () => editRoutine(context, store, routine),
-                    onChat: (chat) {
+                    onChat: (chat) async {
+                      // Every page goes, Files too, which an edit may be in.
+                      final edits = editsOf(store);
+                      if (edits.editing &&
+                          (!await edits.mayLeave() || !context.mounted)) {
+                        return;
+                      }
                       Navigator.of(context).popUntil((route) => route.isFirst);
                       this.onChat(chat);
                     },
