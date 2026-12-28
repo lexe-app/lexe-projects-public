@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::log::{
-    ModelTarget,
     PrivacyChange::{NonTeeMemory, TeeOnly, UnlockedModel, WarnOnSwitch},
     erase::{entry_hash, replaces},
 };
@@ -571,6 +570,14 @@ fn select_at(
         history: context.history,
         privacy: context.privacy,
     };
+    select_model(log, chat, intent)
+}
+
+fn select_model(
+    log: &mut Log,
+    chat: ChatId,
+    intent: ModelSelection,
+) -> RecordRef {
     let request = Request::SelectModel {
         intent: Some(intent),
     };
@@ -882,6 +889,17 @@ fn counted_rejections_and_unknown_kinds_keep_selection_context() {
     assert!(model.selection_candidate(&re).is_some());
 }
 
+fn empty_husk(signed: &SignedRecord, seq: u64, hash: [u8; 32]) -> Record {
+    let mut record = signed.record.clone();
+    record.body = Body::Purged {
+        v: 8,
+        seq,
+        hash,
+        was: Box::new(record.body),
+    };
+    record
+}
+
 #[test]
 fn purging_a_selection_removes_only_its_evidence() {
     let (mut log, choice) = selection_request();
@@ -904,13 +922,7 @@ fn purging_a_selection_removes_only_its_evidence() {
     let original = log.records[index].as_ref().unwrap();
     let hash = [0xab; 32];
     assert!(husk(original, seq, hash).is_none());
-    let mut record = original.record.clone();
-    record.body = Body::Purged {
-        v: 8,
-        seq,
-        hash,
-        was: Box::new(record.body),
-    };
+    let record = empty_husk(original, seq, hash);
     let replacement = SignedRecord::sign(&account_key(), record);
     assert!(!replaces(
         account_key().public_key(),
@@ -962,6 +974,416 @@ fn a_husk_cannot_supply_either_chat_revision() {
         held.apply(held.seq() + 1, signed).unwrap();
         assert_eq!(held.selection_context(&c), None);
         assert_eq!(held.selection_candidate(&re), None);
+    }
+}
+
+fn model_chat(model: &str, re: Option<RecordRef>) -> Body {
+    titled_chat("Chat", model, re)
+}
+
+fn titled_chat(title: &str, model: &str, re: Option<RecordRef>) -> Body {
+    Body::Chat {
+        chat: chat(1),
+        home: home(),
+        title: title.to_owned(),
+        model: Some(ModelId::from(model)),
+        effort: None,
+        level: None,
+        re,
+    }
+}
+
+fn pending_selection() -> (Log, RecordRef) {
+    let (mut log, choice) = selection_request();
+    let re = log.request(choice.body);
+    (log, re)
+}
+
+fn no_result(log: &Log, revision: RecordRef) {
+    for model in [&log.model, &replay(&log.records)] {
+        assert_eq!(model.selection_result(&chat(1), &revision), None);
+    }
+}
+
+#[test]
+fn only_the_selection_the_ack_answers_succeeds() {
+    let (mut log, _) = selection_request();
+    let c = chat(1);
+    log.ok(home(), user(1, c, None, None));
+    update(&mut log, TeeOnly(false));
+    let context = log.model.selection_context(&c).unwrap();
+    let first = select_at(&mut log, c, context);
+    let first_seq = log.model.seq();
+    let re = select_at(&mut log, c, context);
+    let intent = log.model.selection_candidate(&re).unwrap().clone();
+    let revision = log.ok(home(), model_chat("a", None));
+    no_result(&log, revision);
+    assert_eq!(log.model.selection_candidate(&re), None);
+
+    // Another writer can interleave without changing any revision.
+    log.ok(device(), Body::Read { chat: c, seen: 1 });
+    let (_, _, accepted) = log.write(home(), ack(re));
+    assert_eq!(accepted.unwrap().answered.unwrap().re, re);
+    assert_eq!(pending(&log.model, home()), [first]);
+    log.ok(home(), ack(first));
+    log.ok(
+        device(),
+        Body::Purge {
+            seqs: vec![(first_seq, 1)],
+            blobs: vec![],
+        },
+    );
+    for model in [&log.model, &replay(&log.records)] {
+        assert_eq!(model.selection_result(&c, &revision), Some((re, &intent)));
+        assert_eq!(model.selection_result(&c, &context.selection), None);
+        assert_eq!(model.selection_result(&chat(2), &revision), None);
+        let other = RecordRef {
+            writer: other_home().into(),
+            ..revision
+        };
+        assert_eq!(model.selection_result(&c, &other), None);
+    }
+    let rewrite = log.ok(home(), model_chat("a", None));
+    no_result(&log, revision);
+    no_result(&log, rewrite);
+}
+
+#[test]
+fn a_same_model_selection_keeps_the_exact_request_and_warning_choice() {
+    let c = chat(1);
+    let id = ModelId::from("a");
+    for target in [
+        ModelTarget::ZdrConfirmed(id.clone()),
+        ModelTarget::ZdrWarningOff(id),
+    ] {
+        let mut log = Log::new();
+        let selection = log.ok(home(), model_chat("a", None));
+        let intent = ModelSelection {
+            target,
+            selection,
+            history: None,
+            privacy: None,
+        };
+        let first = select_model(&mut log, c, intent.clone());
+
+        let revision = log.ok(home(), titled_chat("New title", "a", None));
+        no_result(&log, revision);
+        log.ok(home(), ack(first));
+        let expected = Some((first, &intent));
+        assert_eq!(log.model.selection_result(&c, &revision), expected);
+
+        let again = ModelSelection {
+            selection: revision,
+            ..intent.clone()
+        };
+        let second = select_model(&mut log, c, again);
+        assert!(log.model.selection_candidate(&second).is_some());
+        log.ok(
+            home(),
+            Body::Ack {
+                re: second,
+                outcome: refusal(),
+                cut: false,
+            },
+        );
+        for model in [&log.model, &replay(&log.records)] {
+            assert_eq!(model.selection_result(&c, &revision), expected);
+        }
+    }
+}
+
+fn refusal() -> Outcome {
+    Outcome::Failed {
+        message: "Refused".to_owned(),
+    }
+}
+
+#[test]
+fn a_title_change_and_an_ack_for_another_request_prove_no_selection() {
+    let mut log = Log::new();
+    let c = chat(1);
+    let selection = log.ok(home(), model_chat("a", None));
+    let re = log.request(about(c, tee_selection(selection)));
+    let other = log.request(about(c, Request::SetEffort { effort: None }));
+    let revision = log.ok(home(), titled_chat("New title", "a", None));
+    let (_, _, answer) = log.write(home(), ack(other));
+    assert_eq!(answer.unwrap().answered.unwrap().re, other);
+    no_result(&log, revision);
+    log.ok(home(), ack(re));
+    no_result(&log, revision);
+}
+
+#[test]
+fn a_replayed_ack_breaks_continuity_even_from_a_hash() {
+    let (mut log, re) = pending_selection();
+    let revision = log.ok(home(), model_chat("a", None));
+    log.ok(home(), ack(re));
+    let c = chat(1);
+    assert!(log.model.selection_result(&c, &revision).is_some());
+    let repeated = log.records.last().unwrap().clone();
+    for entry in [repeated, None] {
+        let mut records = log.records.clone();
+        records.push(entry);
+        let model = replay(&records);
+        assert!(model.skips().is_empty() && model.missing().is_empty());
+        assert_eq!(model.selection_result(&c, &revision), None);
+    }
+}
+
+#[test]
+fn a_selection_result_needs_the_original_device_request() {
+    for own in [false, true] {
+        let (mut log, choice) = selection_request();
+        let re = if own {
+            log.ok(home(), choice.body)
+        } else {
+            log.request(with_trial(choice.body, routine_of(home()).id))
+        };
+        let revision = log.ok(home(), model_chat("a", None));
+        log.ok(home(), ack(re));
+        no_result(&log, revision);
+    }
+
+    let (mut log, re) = pending_selection();
+    let mut restarted = replay(&log.records);
+    // A machine reapplies its pairing gate when it reads the request.
+    assert!(restarted.selection_candidate(&re).is_some());
+    restarted.withhold(&re);
+    assert_eq!(restarted.selection_candidate(&re), None);
+    let next = log.records.len();
+    let revision = log.ok(home(), model_chat("a", None));
+    log.model.withhold(&re);
+    let (_, _, accepted) = log.write(home(), ack(re));
+    assert!(accepted.unwrap().answered.unwrap().withheld);
+    assert_eq!(log.model.selection_result(&chat(1), &revision), None);
+    for entry in &log.records[next..] {
+        restarted
+            .apply(restarted.seq() + 1, entry.clone().unwrap())
+            .unwrap();
+    }
+    assert_eq!(restarted.selection_result(&chat(1), &revision), None);
+}
+
+#[test]
+fn a_selection_needs_one_matching_chat_then_the_homes_next_count() {
+    for (model, linked) in
+        [(None, false), (Some("A"), false), (Some("a"), true)]
+    {
+        let (mut log, re) = pending_selection();
+        let body = match model {
+            Some(id) => model_chat(id, linked.then_some(re)),
+            None => chat_body(chat(1), "Chat", None),
+        };
+        let revision = log.ok(home(), body);
+        log.ok(home(), ack(re));
+        no_result(&log, revision);
+    }
+
+    // A matching chat written before the request cannot be its result.
+    let (mut log, _) = selection_request();
+    let revision = log.ok(home(), model_chat("a", None));
+    let re = log.request(about(chat(1), tee_selection(revision)));
+    log.ok(home(), ack(re));
+    no_result(&log, revision);
+
+    let (mut log, re) = pending_selection();
+    let first = log.ok(home(), model_chat("a", None));
+    let second = log.ok(home(), model_chat("a", None));
+    log.ok(home(), ack(re));
+    no_result(&log, first);
+    no_result(&log, second);
+}
+
+#[test]
+fn even_a_rejected_record_interrupts_the_homes_answer() {
+    let (mut log, re) = pending_selection();
+    let revision = log.ok(home(), model_chat("a", None));
+    assert_eq!(
+        log.rejects(home(), edit(None, TeeOnly(true))),
+        Rejection::NotDevice
+    );
+    log.ok(home(), ack(re));
+    assert!(log.model.selection_context(&chat(1)).is_some());
+    no_result(&log, revision);
+
+    let (mut log, re) = pending_selection();
+    let revision = log.ok(home(), model_chat("a", None));
+    let writer = WriterId::from(home());
+    *log.counts.get_mut(&writer).unwrap() += 1;
+    log.ok(home(), ack(re));
+    no_result(&log, revision);
+}
+
+#[test]
+fn early_stray_and_failed_acks_cannot_confirm_a_selection() {
+    let (mut log, choice) = selection_request();
+    let re = choice.as_ref();
+    log.ok(home(), ack(re));
+    assert_eq!(log.request(choice.body), re);
+    let revision = log.ok(home(), model_chat("a", None));
+    let (_, _, second) = log.write(home(), ack(re));
+    assert!(second.unwrap().answered.is_none());
+    no_result(&log, revision);
+
+    let (mut log, re) = pending_selection();
+    log.ok(device(), home_body(other_home(), false));
+    // Even if the count would fit, the other home cannot answer.
+    log.ok(other_home(), Body::Unknown);
+    log.ok(other_home(), Body::Unknown);
+    let revision = log.ok(home(), model_chat("a", None));
+    let (_, wrong, stray) = log.write(other_home(), ack(re));
+    assert_eq!(wrong.n, revision.n + 1);
+    assert!(stray.unwrap().answered.is_none());
+    no_result(&log, revision);
+
+    for (outcome, cut) in [
+        (Outcome::Done, true),
+        (Outcome::Stopped, false),
+        (refusal(), false),
+    ] {
+        let (mut log, re) = pending_selection();
+        let revision = log.ok(home(), model_chat("a", None));
+        log.ok(home(), Body::Ack { re, outcome, cut });
+        log.ok(home(), ack(re));
+        no_result(&log, revision);
+    }
+}
+
+#[test]
+fn a_selection_result_requires_unchanged_context() {
+    let (mut log, re) = pending_selection();
+    let revision = log.ok(home(), model_chat("a", None));
+    update(&mut log, TeeOnly(true));
+    log.ok(home(), ack(re));
+    no_result(&log, revision);
+
+    let (mut log, re) = pending_selection();
+    log.ok(home(), head(chat(1), None, None));
+    let revision = log.ok(home(), model_chat("a", None));
+    log.ok(home(), ack(re));
+    no_result(&log, revision);
+
+    for (writer, change) in [
+        (home().into(), head(chat(1), None, None)),
+        (device(), edit(None, TeeOnly(true))),
+        (device(), Body::Delete { chat: chat(1) }),
+        (device(), home_body(home(), true)),
+    ] {
+        let (mut log, re) = pending_selection();
+        let revision = log.ok(home(), model_chat("a", None));
+        log.ok(home(), ack(re));
+        assert!(log.model.selection_result(&chat(1), &revision).is_some());
+        log.ok(writer, change);
+        no_result(&log, revision);
+    }
+}
+
+#[test]
+fn a_selection_result_needs_every_original_on_replay_and_after_purge() {
+    let (mut log, _) = selection_request();
+    let c = chat(1);
+    let previous = log.model.seq();
+    log.ok(home(), user(1, c, None, None));
+    let history = log.model.seq();
+    let context = log.model.selection_context(&c).unwrap();
+    let re = select_at(&mut log, c, context);
+    let request = log.model.seq();
+    let revision = log.ok(home(), model_chat("a", None));
+    let written = log.model.seq();
+    log.ok(home(), ack(re));
+    let confirmed = log.model.seq();
+    assert!(
+        replay(&log.records)
+            .selection_result(&c, &revision)
+            .is_some()
+    );
+
+    for seq in [previous, history, request, written, confirmed] {
+        // Even a content-free request or Done can have a standalone husk.
+        let mut records = log.records.clone();
+        let entry = &mut records[seq as usize - 1];
+        let signed = entry.as_ref().unwrap();
+        let hash = [0xab; 32];
+        let replacement = husk(signed, seq, hash)
+            .unwrap_or_else(|| empty_husk(signed, seq, hash));
+        *entry = Some(SignedRecord::sign(&account_key(), replacement));
+        let erased = replay(&records);
+        assert_eq!(erased.dropped().count, 0);
+        assert!(erased.rejected().is_empty());
+        assert_eq!(erased.selection_result(&c, &revision), None);
+
+        // Readers holding originals can see the purge on either side
+        // of the ack, after the chat has replaced its predecessor.
+        let purge = Body::Purge {
+            seqs: vec![(seq, 1)],
+            blobs: vec![],
+        };
+        let signed = parse(&log, &json!(purge).to_string()).unwrap();
+        for after in [written, confirmed] {
+            if seq > after {
+                continue;
+            }
+            let mut records = log.records.clone();
+            records.insert(after as usize, Some(signed.clone()));
+            let held = replay(&records);
+            assert!(held.skips().is_empty() && held.rejected().is_empty());
+            assert_eq!(held.selection_result(&c, &revision), None);
+        }
+    }
+}
+
+#[test]
+fn a_later_list_can_hide_a_rewrite_of_another_chat() {
+    let (a, b) = (chat(1), chat(2));
+    for changed in [a, b] {
+        let (mut log, re) = pending_selection();
+        let revision = log.ok(home(), model_chat("a", None));
+        log.ok(home(), ack(re));
+        let next = log.request(about(a, tee_selection(revision)));
+        let index = log.records.len();
+        log.ok(home(), chat_body(changed, "Title", None));
+        let seq = log.model.seq();
+        log.ok(
+            device(),
+            Body::Purge {
+                seqs: vec![(seq, 1)],
+                blobs: vec![],
+            },
+        );
+
+        let check = |model: &Model, intact: bool| {
+            assert_eq!(model.selection_context(&a).is_some(), intact);
+            assert_eq!(model.selection_candidate(&next).is_some(), intact);
+            assert_eq!(model.selection_result(&a, &revision).is_some(), intact);
+            assert!(model.writers().eq(log.model.writers()));
+            assert!(model.rejected().is_empty() && model.dropped().count == 0);
+        };
+        check(&log.model, changed == b);
+        check(&replay(&log.records), changed == b);
+
+        let held = log.records[index].as_ref().unwrap();
+        let hash = [0xab; 32];
+        for (list, destination) in
+            [(7, changed), (HUSK_VERSION, b), (HUSK_VERSION + 1, b)]
+        {
+            let mut record = husk(held, seq, hash).unwrap();
+            let Body::Purged { v, was, .. } = &mut record.body else {
+                panic!()
+            };
+            *v = list;
+            **was = chat_body(destination, "", None);
+            let signed = SignedRecord::sign(&account_key(), record);
+            let allowed =
+                replaces(account_key().public_key(), seq, &signed, held, hash);
+            assert_eq!(allowed, list > HUSK_VERSION || changed == destination);
+            if allowed {
+                let mut records = log.records.clone();
+                records[index] = Some(signed);
+                let model = replay(&records);
+                assert!(model.chat(&destination).unwrap().title.is_empty());
+                check(&model, changed == b && list <= HUSK_VERSION);
+            }
+        }
     }
 }
 

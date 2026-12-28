@@ -147,9 +147,11 @@ use crate::{
     log::{
         About, Body, Connection, ConnectionState, Connector, ConnectorState,
         Deposit, Home, MAX_MEMORY_LEN, Memory, ModelChoice, ModelSelection,
-        Node, Payload, Privacy, PrivacyChange, PrivacyField, PrivacyRevision,
-        Prompt, Record, RecordRef, Request, Routine, RoutineRun, Settings,
-        SignedRecord, ToolAllow, Usage, UserSecret, erase::Owed,
+        ModelTarget, Node, Outcome, Payload, Privacy, PrivacyChange,
+        PrivacyField, PrivacyRevision, Prompt, Record, RecordRef, Request,
+        Routine, RoutineRun, Settings, SignedRecord, ToolAllow, Usage,
+        UserSecret,
+        erase::{HUSK_VERSION, Owed},
     },
 };
 
@@ -163,9 +165,9 @@ pub struct Model {
     epoch: Option<u32>,
     /// The last sequence number applied, 0 before any.
     seq: u64,
-    /// Positions counted for a writer, including counted rejections.
-    /// A replica may have only a hash for any other position.
-    counted: u64,
+    /// Counted positions whose meaning is known for model selection.
+    /// A replica may have only a hash for an uncounted position.
+    selection_positions: u64,
     homes: BTreeMap<HomeId, Home>,
     settings: Option<Settings>,
     privacy: PrivacyPreferences,
@@ -311,10 +313,43 @@ pub struct SelectionContext {
     pub privacy: Option<PrivacyRevision>,
 }
 
+impl SelectionContext {
+    fn unchanged_except_chat(&self, intent: &ModelSelection) -> bool {
+        self.history == intent.history && self.privacy == intent.privacy
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ChatRecords {
     selection: ChatRevision,
     history: Option<ChatRevision>,
+    change: Option<SelectionChange>,
+}
+
+/// A chat record with no `re`. Only the home's next count can confirm it.
+#[derive(Clone, Debug)]
+struct SelectionChange {
+    previous: ChatRevision,
+    result: Option<Box<SelectionResult>>,
+}
+
+impl SelectionChange {
+    fn purged(&self, named: &BTreeSet<u64>) -> bool {
+        named.contains(&self.previous.seq)
+            || self.result.as_ref().is_some_and(|result| {
+                named.contains(&result.request_seq)
+                    || named.contains(&result.ack_seq)
+            })
+    }
+}
+
+/// The original choice and the positions a later purge can name.
+#[derive(Clone, Debug)]
+struct SelectionResult {
+    request: RecordRef,
+    request_seq: u64,
+    ack_seq: u64,
+    intent: ModelSelection,
 }
 
 /// The writer is always the chat's home. A husk still supersedes the
@@ -624,7 +659,7 @@ impl Model {
             account_pk,
             epoch: None,
             seq: 0,
-            counted: 0,
+            selection_positions: 0,
             homes: BTreeMap::new(),
             settings: None,
             privacy: PrivacyPreferences::default(),
@@ -691,7 +726,7 @@ impl Model {
         });
         match result {
             Ok(answered) => {
-                self.note_chat_record(seq, &record, husk);
+                self.note_chat_record(seq, &record, husk, answered.as_ref());
                 Ok(Accepted { record, answered })
             }
             Err(rejection) => {
@@ -811,7 +846,13 @@ impl Model {
             });
         }
         *next_n = after;
-        self.counted += 1;
+
+        // For a later list, `erase::replaces` checks only the body
+        // kind. Even a rejected replacement could hide another chat's
+        // rewrite, so it cannot establish continuity for any selection.
+        if !matches!(record.body, Body::Purged { v, .. } if v > HUSK_VERSION) {
+            self.selection_positions += 1;
+        }
         Ok(())
     }
 
@@ -1324,20 +1365,45 @@ impl Model {
         trial.filter(|_| by_home && run.is_none())
     }
 
-    fn note_chat_record(&mut self, seq: u64, record: &Record, husk: bool) {
+    fn note_chat_record(
+        &mut self,
+        seq: u64,
+        record: &Record,
+        husk: bool,
+        answered: Option<&PendingRequest>,
+    ) {
         let revision = ChatRevision {
             seq,
             n: (!husk).then_some(record.n),
         };
         let chat = match &record.body {
-            Body::Chat { chat, .. } => {
+            Body::Chat { chat, re, .. } => {
                 self.chat_records
                     .entry(*chat)
-                    .and_modify(|records| records.selection = revision)
+                    .and_modify(|records| {
+                        records.change = (!husk && re.is_none()).then_some(
+                            SelectionChange {
+                                previous: records.selection,
+                                result: None,
+                            },
+                        );
+                        records.selection = revision;
+                    })
                     .or_insert(ChatRecords {
                         selection: revision,
                         history: None,
+                        change: None,
                     });
+                return;
+            }
+            Body::Ack {
+                outcome: Outcome::Done,
+                cut: false,
+                ..
+            } if !husk => {
+                if let Some(request) = answered {
+                    self.note_selection_result(seq, record.n, request);
+                }
                 return;
             }
             Body::Node(node) => node.chat,
@@ -1346,6 +1412,48 @@ impl Model {
         };
         let records = self.chat_records.get_mut(&chat).expect("Checked chat");
         records.history = Some(revision);
+        records.change = None;
+    }
+
+    fn note_selection_result(
+        &mut self,
+        seq: u64,
+        n: u64,
+        request: &PendingRequest,
+    ) {
+        let Some((chat, intent)) = request.selection() else {
+            return;
+        };
+        let Some(context) = self.selection_context(&chat) else {
+            return;
+        };
+        let records = self.chat_records.get_mut(&chat).expect("Live chat");
+        let Some(change) = &mut records.change else {
+            return;
+        };
+
+        let model = match &intent.target {
+            ModelTarget::Tee(id)
+            | ModelTarget::ZdrConfirmed(id)
+            | ModelTarget::ZdrWarningOff(id) => id,
+        };
+
+        // Routing and answer matching fix the writer. Compare counts
+        // against the chat just replaced and the ack that answered.
+        if self.requests[&request.re].original_selection.is_some()
+            && request.seq < records.selection.seq
+            && change.previous.n == Some(intent.selection.n)
+            && context.selection.n.checked_add(1) == Some(n)
+            && context.unchanged_except_chat(intent)
+            && self.chats[&chat].model.as_ref() == Some(model)
+        {
+            change.result = Some(Box::new(SelectionResult {
+                request: request.re,
+                request_seq: request.seq,
+                ack_seq: seq,
+                intent: intent.clone(),
+            }));
+        }
     }
 
     /// Creates `chat`, or changes its title, model and effort.
@@ -1607,8 +1715,12 @@ impl Model {
             }
         }
         for (chat, records) in &mut self.chat_records {
+            if records.change.as_ref().is_some_and(|c| c.purged(named)) {
+                records.change = None;
+            }
             if named.contains(&records.selection.seq) {
                 records.selection.n = None;
+                records.change = None;
                 let chat = self.chats.get_mut(chat).expect("A chat's title");
                 chat.title.clear();
             }
@@ -1616,6 +1728,7 @@ impl Model {
                 && named.contains(&history.seq)
             {
                 history.n = None;
+                records.change = None;
             }
         }
 
@@ -2026,13 +2139,12 @@ impl Model {
         self.pending.values().filter(move |p| p.home == *home)
     }
 
-    /// Current references for a live chat with intact revisions. Require a
-    /// counted record at every position because a replica reads records
-    /// kept only by hash as unreadable, even drops and repeats.
+    /// Current references for a live chat with intact revisions. Every
+    /// position must count and every husk must use a known list.
     pub fn selection_context(&self, chat: &ChatId) -> Option<SelectionContext> {
         let chat = self.chat(chat)?;
         if self.home(&chat.home)?.retired
-            || self.counted != self.seq
+            || self.selection_positions != self.seq
             || !self.skips.is_empty()
         {
             return None;
@@ -2057,9 +2169,8 @@ impl Model {
     ) -> Option<&'a ModelSelection> {
         let context = self.selection_context(chat)?;
         (context.selection == intent.selection
-            && context.history == intent.history
-            && context.privacy == intent.privacy)
-            .then_some(intent)
+            && context.unchanged_except_chat(intent))
+        .then_some(intent)
     }
 
     /// An original pending selection that matched at its request and still
@@ -2072,12 +2183,26 @@ impl Model {
     ) -> Option<&ModelSelection> {
         let state = self.requests.get(re)?;
         state.original_selection?;
-        let pending = self.pending.get(&state.seq)?;
-        match &pending.request {
-            Request::SelectModel { intent } if !pending.withheld =>
-                self.matching_selection(&pending.chat?, intent.as_ref()?),
-            _ => None,
-        }
+        let (chat, intent) = self.pending.get(&state.seq)?.selection()?;
+        self.matching_selection(&chat, intent)
+    }
+
+    /// The request and exact choice the home confirmed at this chat
+    /// revision, while the history and privacy revisions still match.
+    /// Compare the request reference and full target with the intended
+    /// switch. A refusal leaves an earlier success at this revision intact.
+    /// Like [`Self::selection_candidate`], this grants no permission.
+    pub fn selection_result(
+        &self,
+        chat: &ChatId,
+        revision: &RecordRef,
+    ) -> Option<(RecordRef, &ModelSelection)> {
+        let context = self.selection_context(chat)?;
+        let change = self.chat_records.get(chat)?.change.as_ref()?;
+        let result = change.result.as_ref()?;
+        (*revision == context.selection
+            && context.unchanged_except_chat(&result.intent))
+        .then_some((result.request, &result.intent))
     }
 
     /// The routine whose run or try by hand `request` is, if it is a routed
@@ -2208,6 +2333,14 @@ impl PendingRequest {
     pub fn routine(&self) -> Option<RoutineId> {
         self.run.map(|run| run.routine).or(self.trial)
     }
+
+    fn selection(&self) -> Option<(ChatId, &ModelSelection)> {
+        match &self.request {
+            Request::SelectModel { intent } if !self.withheld =>
+                Some((self.chat?, intent.as_ref()?)),
+            _ => None,
+        }
+    }
 }
 
 impl AboutEntry {
@@ -2268,8 +2401,7 @@ mod test {
         log::{
             AllowedTool, BlobRef, ConnectionProvider, ConnectionState,
             ConnectorState, DeviceSig, Gate, GateReason, Grant, HeldDeposit,
-            HomeKind, KeyHost, Mode, Outcome, Part, Schedule, Usage,
-            erase::{HUSK_VERSION, husk},
+            HomeKind, KeyHost, Mode, Part, Schedule, Usage, erase::husk,
         },
     };
 
