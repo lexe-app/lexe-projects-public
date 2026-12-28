@@ -209,7 +209,7 @@ impl AppendAt {
     }
 }
 
-/// Evidence for one attempt. A refill can still race a POST in flight.
+/// Evidence for one attempt on this tap.
 struct TeeChoice {
     tap: Arc<Tap>,
     epoch: u32,
@@ -1004,8 +1004,8 @@ impl HomeLog {
     /// An error can follow a commit. The lane must own this request
     /// through replay even if the waiter leaves. A queued refusal can
     /// answer it twice. Reconcile first and recheck pending work.
-    // TODO(ai): Remove the allowance after ordering refills with commits
-    // and checking lane stops. Keep this out of dispatch until then.
+    // TODO(ai): Remove the allowance once the lane checks stops and
+    // startup reconciles unresolved writes. Keep out of dispatch until then.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn tee_choice(
         &self,
@@ -1471,6 +1471,17 @@ impl HomeLog {
         bodies: Vec<Body>,
         awaited: Weak<Awaited>,
     ) -> Written {
+        // Wait before write_one rechecks the position and listing. Keep
+        // refills out through retries, readback and exact confirmation.
+        // This cannot fence a remote change or a POST that outlives us.
+        let _refills = match &at.choice {
+            Some(choice) => tokio::select! {
+                biased;
+                error = self.ended() => return Err(error),
+                guard = choice.tap.hold_refills() => Some(guard),
+            },
+            None => None,
+        };
         let awaited = awaited.upgrade().unwrap_or_default();
         let (ns, hashes) = self
             .write_one(first_n, bodies, Arc::downgrade(&awaited), Some(at))

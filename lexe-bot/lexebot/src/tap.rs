@@ -31,7 +31,11 @@ use lexe_byte_array::ByteArray;
 use lexe_hex::hex;
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
-use tokio::{task::JoinHandle, time::Instant};
+use tokio::{
+    sync::{RwLock, RwLockWriteGuard},
+    task::JoinHandle,
+    time::Instant,
+};
 
 use crate::secrets::Secrets;
 
@@ -68,6 +72,8 @@ pub struct Tap {
     secrets: Arc<Secrets>,
     /// Whether the account may yet lift the key's cap.
     funding: Arc<dyn Funding>,
+    /// Probes may overlap each other. A choice excludes them on this tap.
+    refills: RwLock<()>,
     /// A cloud home's reports of its slow requests.
     slow: Option<Arc<SlowReports>>,
 }
@@ -250,7 +256,7 @@ impl Tap {
     } else {
         Duration::from_secs(120)
     };
-    /// How long the backend has to answer each probe.
+    /// Each probe's budget includes waiting for a choice on this tap.
     const PROBE_TIMEOUT: Duration = if cfg!(test) {
         Duration::from_millis(50)
     } else {
@@ -287,6 +293,7 @@ impl Tap {
             prefill_used: Mutex::new(BTreeMap::new()),
             secrets,
             funding,
+            refills: RwLock::new(()),
             slow: slow.map(Arc::new),
         }
     }
@@ -315,6 +322,10 @@ impl Tap {
             .lock()
             .unwrap()
             .authorize_turn(self.route, model)
+    }
+
+    pub(crate) async fn hold_refills(&self) -> RwLockWriteGuard<'_, ()> {
+        self.refills.write().await
     }
 
     /// Route and listing evidence only. A writer must recheck the exact
@@ -478,6 +489,17 @@ impl Tap {
         *total = total.saturating_add(usage);
     }
 
+    /// Keep the probe and publication together. Only a new key warrants
+    /// an immediate retry.
+    async fn probe(&self) -> Result<bool, ProviderError> {
+        let _probe = self.refills.read().await;
+        match self.funding.probe().await {
+            Probe::Funded(provider) => Ok(self.rekey(&provider)),
+            Probe::NoCredit => Err(ProviderError::NoCredit),
+            Probe::Unknown => Ok(false),
+        }
+    }
+
     /// A refill may withdraw a model or change its level even with the
     /// same key. Never widen access until the home starts again.
     fn rekey(&self, provider: &api::Provider) -> bool {
@@ -612,15 +634,12 @@ impl Tap {
                 {
                     let deadline = *cap_deadline
                         .get_or_insert_with(|| Instant::now() + Self::CAP_WAIT);
-                    let probe = self.funding.probe();
-                    match tokio::time::timeout(Self::PROBE_TIMEOUT, probe).await
+                    let probe =
+                        tokio::time::timeout(Self::PROBE_TIMEOUT, self.probe());
+                    if let Ok(changed) = probe.await
+                        && changed?
                     {
-                        Ok(Probe::NoCredit) =>
-                            return Err(ProviderError::NoCredit),
-                        Ok(Probe::Funded(provider))
-                            if self.rekey(&provider) =>
-                            continue,
-                        Ok(Probe::Funded(_) | Probe::Unknown) | Err(_) => (),
+                        continue;
                     }
                     let left =
                         deadline.saturating_duration_since(Instant::now());
@@ -1011,7 +1030,7 @@ mod test {
         provider: &api::Provider,
         route: Route,
         connect: Connect,
-        funding: Arc<Funds>,
+        funding: Arc<dyn Funding>,
     ) -> Tap {
         let cache =
             AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
@@ -1023,16 +1042,32 @@ mod test {
         pub(crate) fn for_choice(
             provider: &api::Provider,
         ) -> (Arc<Self>, impl Fn() -> u32 + use<>) {
-            let calls = Arc::new(Capped::new(0));
+            Self::with_cap(provider, 0, Arc::new(Funds::new(true)))
+        }
+
+        pub(crate) fn with_cap(
+            provider: &api::Provider,
+            refused: u32,
+            funding: Arc<dyn Funding>,
+        ) -> (Arc<Self>, impl Fn() -> u32 + use<>) {
+            let calls = Arc::new(Capped::new(refused));
             let tap = test_tap(
                 provider,
                 Route::Checked,
                 fixed(calls.clone()),
-                Arc::new(Funds::new(true)),
+                funding,
             );
             (Arc::new(tap), move || calls.sent())
         }
 
+        pub(crate) async fn test_turn(
+            &self,
+            model: &str,
+        ) -> Result<ResponseStream, ProviderError> {
+            self.stream(request(model, None)).await
+        }
+
+        // Bypass ordering to challenge the checks at send and confirmation.
         pub(crate) fn refill(&self, provider: &api::Provider) {
             assert!(!self.rekey(provider));
         }
@@ -1281,6 +1316,45 @@ mod test {
         prefill.await;
         assert_eq!(inner.sent.lock().unwrap().len(), 2);
         assert_eq!(*funds.asked.lock().unwrap(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocked_probe_resumes_when_the_choice_ends() {
+        let funds = Arc::new(Funds::new(true));
+        let (tap, sent) = Tap::with_cap(&provider("key"), 1, funds.clone());
+        let held = tap.hold_refills().await;
+        let turn = tap.test_turn("glm-5-3");
+        tokio::pin!(turn);
+        assert!(turn.as_mut().now_or_never().is_none());
+        assert_eq!(sent(), 1);
+        assert_eq!(*funds.asked.lock().unwrap(), 0);
+        drop(held);
+        tokio::time::timeout(Tap::CAP_WAIT, turn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sent(), 2);
+        assert_eq!(*funds.asked.lock().unwrap(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_probe_still_observes_the_cap_deadline() {
+        let funds = Arc::new(Funds::new(true));
+        let (tap, sent) =
+            Tap::with_cap(&provider("key"), u32::MAX, funds.clone());
+        let held = tap.hold_refills().await;
+        let turn = tap.test_turn("glm-5-3");
+        tokio::pin!(turn);
+        let started = Instant::now();
+        assert!(turn.as_mut().now_or_never().is_none());
+        assert_eq!(sent(), 1);
+        let result = tokio::time::timeout(Tap::CAP_WAIT * 2, turn).await;
+        assert_eq!(result.unwrap().err(), Some(ProviderError::NoCredit));
+        assert!(started.elapsed() >= Tap::CAP_WAIT);
+        assert!(sent() > 1);
+        assert_eq!(*funds.asked.lock().unwrap(), 0);
+        drop(held);
+        assert!(tap.hold_refills().now_or_never().is_some());
     }
 
     /// A key at its cap is sent again until a refill lifts it, while its

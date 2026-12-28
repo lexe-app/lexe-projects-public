@@ -339,15 +339,23 @@ async fn a_stale_or_routine_selection_has_no_original_candidate() {
 }
 
 mod recovery {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
     use futures_util::FutureExt;
     use lexe_bot_core::{
         api::Provider,
         ids::Effort,
         log::{Privacy, PrivacyChange, model::Rejection},
     };
+    use tokio::sync::Notify;
 
     use super::*;
-    use crate::{backend::BackendError, log::AppendError, tap::Tap};
+    use crate::{
+        backend::BackendError,
+        log::AppendError,
+        tap::{Funding, Probe, Tap},
+    };
 
     async fn within<T>(wait: impl Future<Output = T>) -> T {
         tokio::time::timeout(PATIENCE, wait).await.unwrap()
@@ -439,6 +447,224 @@ mod recovery {
         let mut listing = models::provider("a", &["a", "b"]);
         listing.levels.insert(ModelId::from("b"), PrivacyLevel::Tee);
         listing
+    }
+
+    struct Refill {
+        listing: Provider,
+        probes: AtomicUsize,
+        release: Notify,
+    }
+
+    impl Refill {
+        fn new(withdraw: bool) -> Arc<Self> {
+            let mut listing = offered();
+            if withdraw {
+                listing.levels.clear();
+            }
+            Arc::new(Self {
+                listing,
+                probes: AtomicUsize::new(0),
+                release: Notify::new(),
+            })
+        }
+
+        fn probes(&self) -> usize {
+            self.probes.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl Funding for Refill {
+        async fn probe(&self) -> Probe {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            self.release.notified().await;
+            Probe::Funded(self.listing.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queued_choice_rechecks_the_log_and_listing_after_a_probe() {
+        enum End {
+            Withdraw,
+            Keep,
+            Moved,
+            Close,
+        }
+        for end in [End::Withdraw, End::Keep, End::Moved, End::Close] {
+            let mut world = World::without_computer().await;
+            let (chat, re) = choice(&mut world);
+            let log = open(&world);
+            within(log.catch_up()).await.unwrap();
+            log.vouch(None);
+            let withdraw = matches!(end, End::Withdraw);
+            let refill = Refill::new(withdraw);
+            let (tap, sent) = Tap::with_cap(&offered(), 3, refill.clone());
+            let b = ModelId::from("b");
+            tokio::select! {
+                result = log.tee_choice(&tap, chat, re) =>
+                    panic!("Early result {result:?}"),
+                () = world.until("queued choice", |_| {
+                    (log.waiting() == 1).then_some(())
+                }) => (),
+            }
+
+            // The queued choice excludes neither probe. Cancel the second.
+            let turn = tap.test_turn("b");
+            tokio::pin!(turn);
+            // The first poll starts the cap deadline. Freeze it while
+            // we control the probe and writer by hand.
+            tokio::time::pause();
+            assert!(turn.as_mut().now_or_never().is_none());
+            assert!(tap.test_turn("b").now_or_never().is_none());
+            assert_eq!((sent(), refill.probes()), (2, 2));
+
+            let mut writer = Box::pin(log.clone().write());
+            assert!(writer.as_mut().now_or_never().is_none());
+            assert_eq!(log.waiting(), 0);
+            // A later probe queues behind the waiting writer.
+            assert!(tap.test_turn("b").now_or_never().is_none());
+            assert_eq!((sent(), refill.probes()), (3, 2));
+            assert!(tap.can_select_tee(&b));
+            assert!(log.halted().is_none());
+            calls(&world, &[], 0);
+
+            let moved = matches!(end, End::Moved);
+            if moved {
+                send_from_another_device(&world, chat);
+                log.apply_live(4, &world.backend.log()[3].data);
+                assert_eq!(log.read(Model::seq), 4);
+            }
+            let body = models::old_chat(&world, chat_id(), "a", None);
+            let next = log.queue(vec![body]).await.unwrap();
+            if matches!(end, End::Close) {
+                log.close();
+                assert!(writer.as_mut().now_or_never().is_some());
+                tokio::time::resume();
+                assert!(matches!(
+                    within(next).await,
+                    Err(AppendError::Stopped)
+                ));
+                calls(&world, &[], 0);
+                assert_eq!(world.backend.log().len(), 3);
+                continue;
+            }
+
+            refill.release.notify_one();
+            assert!(turn.as_mut().now_or_never().is_none());
+            tokio::time::resume();
+            assert_eq!(tap.can_select_tee(&b), !withdraw);
+            assert_eq!(tap.authorize(&b), Ok(PrivacyLevel::Tee));
+            tokio::spawn(writer);
+            within(turn).await.unwrap();
+            assert_eq!((sent(), refill.probes()), (4, 2));
+            if withdraw || moved {
+                assert!(matches!(
+                    within(next).await,
+                    Err(AppendError::Stopped)
+                ));
+                assert!(log.halted().is_some());
+                calls(&world, &[], 0);
+                assert_eq!(
+                    world.backend.log().len(),
+                    if moved { 4 } else { 3 }
+                );
+                assert_eq!(ack(&world, re), None);
+            } else {
+                assert_eq!(within(next).await.unwrap(), [name(&world, 3)]);
+                calls(&world, &[2], 1);
+                assert_eq!(world.backend.log().len(), 6);
+                assert_eq!(ack(&world, re), Some(Outcome::Done));
+                world.assert_clean().await;
+            }
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refill_waits_for_the_pair_after_the_waiter_leaves() {
+        enum Hold {
+            Post,
+            Refresh,
+            LostReply,
+        }
+        for hold in [Hold::Post, Hold::Refresh, Hold::LostReply] {
+            let mut world = World::without_computer().await;
+            let (chat, re) = choice(&mut world);
+            let log = restart(&world).await;
+            let fake = &world.backend;
+            let b = ModelId::from("b");
+            let refill = Refill::new(true);
+            let (tap, sent) = Tap::with_cap(&offered(), 3, refill.clone());
+            match hold {
+                Hold::Post => fake.hold_after(0),
+                Hold::Refresh => fake.hold_append_refresh(),
+                Hold::LostReply => {
+                    fake.hold_append_replies();
+                    fake.lose_responses(1);
+                }
+            }
+            tokio::select! {
+                result = log.tee_choice(&tap, chat, re) =>
+                    panic!("Early result {result:?}"),
+                () = within(fake.wait_held()) => (),
+            }
+            calls(&world, &[2], 0);
+            let committed = matches!(hold, Hold::LostReply);
+            assert_eq!(fake.log().len(), if committed { 5 } else { 3 });
+            // Keep a probe queued while the writer retries or reads back.
+            let mut waiting = Box::pin(tap.test_turn("b"));
+            assert!(waiting.as_mut().now_or_never().is_none());
+            assert_eq!((sent(), refill.probes()), (1, 0));
+
+            let (other, other_sent) =
+                Tap::with_cap(&offered(), 1, refill.clone());
+            assert!(other.test_turn("b").now_or_never().is_none());
+            assert_eq!((other_sent(), refill.probes()), (1, 1));
+
+            fake.hold_reads(2);
+            fake.release();
+            within(fake.wait_reads_left(1)).await;
+            assert_eq!(log.read(Model::seq), 3);
+            assert_eq!(fake.log().len(), 5);
+            assert!(tap.test_turn("b").now_or_never().is_none());
+            assert_eq!((sent(), refill.probes()), (2, 1));
+            assert!(tap.can_select_tee(&b));
+
+            // Reaching the next ordinary POST proves the writer confirmed
+            // the pair. That POST must let a real refill through.
+            fake.hold_after(2);
+            let body = models::old_chat(&world, chat_id(), "a", None);
+            let next = log.queue(vec![body]).await.unwrap();
+            fake.hold_reads(0);
+            within(fake.wait_held()).await;
+            drop(waiting);
+            assert_eq!(log.read(Model::seq), 5);
+            log.read(|model| {
+                let result = model.selection_result(&chat, &name(&world, 1));
+                assert_eq!(result.map(|(request, _)| request), Some(re));
+            });
+            let records = test_utils::records(fake, &world.account);
+            assert_eq!(records.len(), 5);
+            for (record, body) in
+                records[3..].iter().zip(pair(&world, chat, re))
+            {
+                assert_eq!(record.body, body);
+            }
+
+            refill.release.notify_one();
+            within(tap.test_turn("b")).await.unwrap();
+            assert_eq!((sent(), refill.probes()), (4, 2));
+            assert!(!tap.can_select_tee(&b));
+            assert_eq!(tap.authorize(&b), Ok(PrivacyLevel::Tee));
+            assert!(other.can_select_tee(&b));
+            fake.release();
+            assert_eq!(within(next).await.unwrap(), [name(&world, 3)]);
+            let refresh = matches!(hold, Hold::Refresh);
+            calls(&world, if refresh { &[2, 2] } else { &[2] }, 1);
+            assert_eq!(fake.log().len(), 6);
+            world.assert_clean().await;
+            log.close();
+        }
     }
 
     #[tokio::test]
