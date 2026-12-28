@@ -18,7 +18,8 @@ const INCLUDE = `Include the chat "${TITLE}"`;
 const INCLUDED =
   "When you send, Lexe's team gets a copy of the current branch of this " +
   "chat as saved on this device. It can include messages, replies, " +
-  "model reasoning, saved instructions, and what the agent read and did.";
+  "model reasoning, saved instructions, and what the agent read and did. " +
+  "Uncheck to leave the chat out.";
 const FOOT =
   "Feedback includes your account number and app version. " +
   "Leave sensitive details out of your text and screenshots.";
@@ -178,7 +179,8 @@ describe("sharing feedback, on the fake", () => {
   it("offers the chat in view, from the left bar and each chat's menu", {
     timeout: 30_000,
   }, async () => {
-    const { open, openChat, fromBar, fromMenu, flushSync } = await start();
+    const { open, openChat, fromBar, fromMenu, sent, flushSync } =
+      await start();
 
     // On a new chat, no chat is offered.
     let shown = await fromBar();
@@ -200,8 +202,7 @@ describe("sharing feedback, on the fake", () => {
     shown.button("Cancel").click();
     await shown.closed();
 
-    // Each chat's menu offers it, never ticked; once ticked, it says what
-    // Lexe's team will read.
+    // Each chat's menu offers it checked and says what Lexe's team gets.
     expect(open(`More for ${TITLE}`)).toEqual([
       "Rename",
       "Export",
@@ -210,11 +211,11 @@ describe("sharing feedback, on the fake", () => {
     ]);
     shown = await fromMenu();
     expect(words(shown.checkbox()!.closest("label"))).toBe(INCLUDE);
-    expect(shown.checkbox()!.checked).toBe(false);
-    expect(shown.lines()).toEqual([FOOT]);
-    shown.tick();
+    expect(shown.checkbox()!.checked).toBe(true);
     expect(shown.lines()).toEqual([INCLUDED, FOOT]);
+    expect(shown.button("Send feedback").disabled).toBe(true);
     shown.tick();
+    expect(shown.checkbox()!.checked).toBe(false);
     expect(shown.lines()).toEqual([FOOT]);
     // A click on the backdrop, which targets the dialog itself, closes it
     // only while it holds nothing.
@@ -234,7 +235,7 @@ describe("sharing feedback, on the fake", () => {
       "Delete",
     ]);
     shown = await fromMenu();
-    expect(shown.checkbox()!.checked).toBe(false);
+    expect(shown.checkbox()!.checked).toBe(true);
     expect(shown.pressEscape()).toBe(true);
     shown.dialog.close();
     await shown.closed();
@@ -243,6 +244,11 @@ describe("sharing feedback, on the fake", () => {
     // The left bar offers the chat open.
     shown = await fromBar();
     expect(words(shown.checkbox()!.closest("label"))).toBe(INCLUDE);
+    expect(shown.checkbox()!.checked).toBe(true);
+    shown.type("Search misses older chats.");
+    shown.button("Cancel").click();
+    await shown.closed();
+    expect(sent).not.toHaveBeenCalled();
   });
 
   it("takes pictures only, at most 20, by its button, a paste or a drop", {
@@ -355,15 +361,16 @@ describe("sharing feedback, on the fake", () => {
     expect(shown.lines()).toEqual([FOOT]);
   });
 
-  it("holds all while it sends, and keeps it when the send fails", {
+  it("keeps the chat unchecked through edits, a failed send and retry", {
     timeout: 30_000,
   }, async () => {
-    const { open, fromMenu, sent, chat, shows, flushSync } = await start();
+    const { open, fromMenu, sent, shows, flushSync } = await start();
     open(`More for ${TITLE}`);
     const shown = await fromMenu();
+    shown.tick();
     shown.type("The reply stopped halfway.");
     shown.pick(screenshot("one.png"), screenshot("two.png"));
-    shown.tick();
+    expect(shown.checkbox()!.checked).toBe(false);
 
     // A refusal is said, and the form keeps all it held.
     let refuse = (_: ErrorView) => {};
@@ -388,24 +395,32 @@ describe("sharing feedback, on the fake", () => {
     expect(shown.dialog.open).toBe(true);
 
     // The pictures are read before the send starts.
-    await until(() => expect(sent).toHaveBeenCalledTimes(1));
+    await until(() =>
+      expect(sent).toHaveBeenCalledExactlyOnceWith(
+        "The reply stopped halfway.",
+        [PNG, PNG],
+        undefined,
+      ),
+    );
     const spent = "You have sent a lot of feedback today. Try again tomorrow.";
     refuse({ kind: "rate_limited", message: spent });
     await until(() => expect(shown.lines()).toContain(spent));
     expect(shown.box.disabled).toBe(false);
     expect(shown.box.value).toBe("The reply stopped halfway.");
     expect(shown.thumbnails()).toEqual(["Screenshot 1", "Screenshot 2"]);
-    expect(shown.checkbox()!.checked).toBe(true);
+    expect(shown.checkbox()!.checked).toBe(false);
+    expect(shown.lines()).not.toContain(INCLUDED);
     expect(sent).toHaveBeenCalledTimes(1);
 
     // Sent again, on the fake: it closes and says so.
     shown.button("Send feedback").click();
     await shown.closed();
     await shows("Sent. Thank you.");
+    expect(sent).toHaveBeenCalledTimes(2);
     expect(sent).toHaveBeenLastCalledWith(
       "The reply stopped halfway.",
       [PNG, PNG],
-      chat.id,
+      undefined,
     );
   });
 
@@ -443,18 +458,21 @@ describe("sharing feedback, on the fake", () => {
     await shows(spent);
   });
 
-  it("sends the id of the chat whose row's menu opened it", {
+  it("sends the offered chat even when the underlying chat closes", {
     timeout: 30_000,
   }, async () => {
-    const { views, open, openChat, fromMenu, sent, chat, shows } =
+    const { views, dispatch, open, openChat, fromMenu, sent, chat, shows } =
       await start();
     const other = views.chats.find((c) => c.title === "Three days in Lisbon")!;
     await openChat(other.title);
+    await until(() => expect(views.chat?.id).toBe(other.id));
     open(`More for ${TITLE}`);
     const shown = await fromMenu();
+    dispatch({ kind: "open_chat", chat: null });
+    await until(() => expect(views.chat).toBeNull());
     expect(words(shown.checkbox()!.closest("label"))).toBe(INCLUDE);
+    expect(shown.checkbox()!.checked).toBe(true);
     shown.type("Its reply was cut off.");
-    shown.tick();
     shown.button("Send feedback").click();
     await shown.closed();
     await shows("Sent. Thank you.");
@@ -466,10 +484,19 @@ describe("sharing feedback, on the fake", () => {
     );
   });
 
-  it("sends no chat unless ticked", { timeout: 30_000 }, async () => {
-    const { open, fromMenu, sent, shows } = await start();
+  it("sends no chat if the device does not hold it", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, chat, open, fromMenu, sent, shows, flushSync } =
+      await start();
+    views.chats = views.chats.map((c) =>
+      c.id === chat.id ? { ...c, held: false } : c,
+    );
+    flushSync();
     open(`More for ${TITLE}`);
     const shown = await fromMenu();
+    expect(shown.checkbox()).toBeNull();
+    expect(shown.lines()).toEqual([FOOT]);
     shown.type("Search could find older chats.");
     shown.button("Send feedback").click();
     await shown.closed();

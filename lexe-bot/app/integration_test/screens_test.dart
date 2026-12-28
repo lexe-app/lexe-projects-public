@@ -263,6 +263,11 @@ void main() {
         ),
       );
       await h.shoot("123-feedback-empty");
+      final include = find.widgetWithText(
+        CheckboxListTile,
+        'Include the chat "${chatView.title}"',
+      );
+      expect(tester.widget<CheckboxListTile>(include).value, isTrue);
 
       await tour.type(
         find.descendant(
@@ -273,7 +278,6 @@ void main() {
       );
       await tour.hideKeyboard();
       await h.tap(find.text("Add screenshots"));
-      await h.tap(find.text('Include the chat "${chatView.title}"'));
       await h.shoot("123-feedback-filled");
 
       await h.tap(find.text("Send feedback"));

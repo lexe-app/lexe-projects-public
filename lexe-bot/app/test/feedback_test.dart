@@ -4,7 +4,7 @@
 // it; and the form, which takes pictures only, at most 20 of at most 32 MiB
 // and 100 MiB together, names them by place and a file it refuses by its
 // name, holds all while it sends, keeps all on a failure, closes on Escape,
-// and on a tap outside only while empty, and sends the chat only if ticked.
+// and on a tap outside only while empty. The offered chat starts checked.
 
 import 'dart:async' show Completer, FutureOr, unawaited;
 import 'dart:convert' show base64Decode;
@@ -14,6 +14,7 @@ import 'dart:typed_data' show Uint8List;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountView,
+        ChatUpdate,
         ChatsUpdate,
         ErrorKind,
         ErrorView,
@@ -43,6 +44,11 @@ const String title = "Look at my notes";
 const String include = 'Include the chat "$title"';
 const invitation =
     "Even if it worked, tell us what felt off or took too many steps.";
+const disclosure =
+    "When you send, Lexe's team gets a copy of the current branch of this "
+    "chat as saved on this device. It can include messages, replies, "
+    "model reasoning, saved instructions, and what the agent read and did. "
+    "Uncheck to leave the chat out.";
 
 /// A 1x1 white PNG.
 final png = base64Decode(
@@ -146,6 +152,15 @@ final Finder field = find.descendant(
   matching: find.byType(TextField),
 );
 
+/// The form's checkbox, if it offers a chat.
+final Finder chatOption = find.descendant(
+  of: find.byType(FeedbackDialog),
+  matching: find.byType(CheckboxListTile),
+);
+
+bool? includesChat(WidgetTester tester) =>
+    tester.widget<CheckboxListTile>(chatOption).value;
+
 /// The pictures the form shows.
 final Finder thumbnails = find.descendant(
   of: find.byType(FeedbackDialog),
@@ -193,7 +208,7 @@ void main() {
     semantics.dispose();
     await tapAndSettle(tester, find.text("Share feedback"));
     expect(find.text(feedback.title), findsWidgets);
-    expect(find.text(include), findsNothing);
+    expect(chatOption, findsNothing);
     await tapAndSettle(tester, find.widgetWithText(TextButton, "Cancel"));
     expect(open(), isFalse);
 
@@ -201,7 +216,16 @@ void main() {
     await tester.pumpAndSettle();
     await tapAndSettle(tester, find.text("Share feedback"));
     expect(find.text(include), findsOne);
+    expect(includesChat(tester), isTrue);
+    await tapAndSettle(tester, find.text(include));
+    expect(includesChat(tester), isFalse);
+    await tester.enterText(field, "The menu was hard to find.");
+    await tapAndSettle(tester, find.widgetWithText(TextButton, "Cancel"));
+    expect(open(), isFalse);
     expect(t.sentFeedback, isEmpty);
+
+    await tapAndSettle(tester, find.text("Share feedback"));
+    expect(includesChat(tester), isTrue);
   });
 
   testWidgets("both chat menus offer it, with their chat once held", (
@@ -229,7 +253,7 @@ void main() {
     expect(find.text(include), findsOne);
     await tapAndSettle(tester, find.widgetWithText(TextButton, "Cancel"));
 
-    // Another chat's row offers that chat, not the one open.
+    // The row's offered chat stays put as the open chat closes.
     const other = "Tide tables";
     t.apply(
       ChatsUpdate(chats: [chatSummary("a", title), chatSummary("b", other)]),
@@ -238,8 +262,10 @@ void main() {
     await tester.longPress(find.widgetWithText(ChatTile, other));
     await tester.pumpAndSettle();
     await tapAndSettle(tester, menuItem);
-    expect(find.text(include), findsNothing);
-    await tapAndSettle(tester, find.text('Include the chat "$other"'));
+    t.apply(const ChatUpdate(chat: null));
+    await tester.pumpAndSettle();
+    expect(find.text('Include the chat "$other"'), findsOne);
+    expect(includesChat(tester), isTrue);
     await tester.enterText(field, "Its times are a day off.");
     await tester.pump();
     await tapAndSettle(tester, find.text("Send feedback"));
@@ -253,7 +279,8 @@ void main() {
     await tester.pumpAndSettle();
     await tapAndSettle(tester, menuItem);
     expect(open(), isTrue);
-    expect(find.text(include), findsNothing);
+    expect(chatOption, findsNothing);
+    expect(find.text(disclosure), findsNothing);
   });
 
   testWidgets("a client that can't send it offers it nowhere", (tester) async {
@@ -283,14 +310,18 @@ void main() {
   });
 
   testWidgets("a phone's Settings has it, offering no chat", (tester) async {
-    await pumpApp(tester, size: const Size(390, 844));
+    final t = await pumpApp(tester, size: const Size(390, 844));
     await tapAndSettle(tester, find.byTooltip("Settings"));
     final row = find.widgetWithText(ListTile, "Share feedback");
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
     await tapAndSettle(tester, row);
     expect(open(), isTrue);
-    expect(find.text(include), findsNothing);
+    expect(chatOption, findsNothing);
+    await tester.enterText(field, "The menu was hard to find.");
+    await tester.pump();
+    await tapAndSettle(tester, find.text("Send feedback"));
+    expect(t.sentFeedback.single.chat, isNull);
   });
 
   testWidgets("a wide screen's Settings leaves it to the left bar", (
@@ -317,6 +348,8 @@ void main() {
       findsOne,
     );
     expect(find.text(include), findsOne);
+    expect(includesChat(tester), isTrue);
+    expect(find.text(disclosure), findsOne);
     expect(sendButton(tester).onPressed, isNull);
 
     await tester.enterText(field, " ");
@@ -418,19 +451,14 @@ void main() {
     expect(find.textContaining("too large"), findsNothing);
   });
 
-  testWidgets("it holds all while sending, keeps all on a failure, and "
-      "sends the chat only if ticked", (tester) async {
+  testWidgets("it keeps the chat unchecked through edits, a failed send "
+      "and retry", (tester) async {
     final t = await pumpForm(tester, [shots(3)]);
+    await tapAndSettle(tester, find.text(include));
     await tester.enterText(field, "The tide table is a day off.");
     await tapAndSettle(tester, find.text("Add screenshots"));
-    final warning = find.text(
-      "When you send, Lexe's team gets a copy of the current branch of this "
-      "chat as saved on this device. It can include messages, replies, "
-      "model reasoning, saved instructions, and what the agent read and did.",
-    );
-    expect(warning, findsNothing);
-    await tapAndSettle(tester, find.text(include));
-    expect(warning, findsOne);
+    expect(includesChat(tester), isFalse);
+    expect(find.text(disclosure), findsNothing);
 
     final sent = Completer<ErrorView?>();
     t.answerFeedback = (text, pictures, chat) => sent.future;
@@ -438,11 +466,12 @@ void main() {
     await tester.tap(find.text("Send feedback"));
     await tester.tap(find.text("Send feedback"));
     await tester.pump();
-    expect(t.sentFeedback, hasLength(1));
+    expect(t.sentFeedback.single.chat, isNull);
     expect(find.text("Sending"), findsOne);
     expect(find.byType(Spinner), findsOne);
     expect(sendButton(tester).onPressed, isNull);
     expect(tester.widget<TextField>(field).enabled, isFalse);
+    expect(tester.widget<CheckboxListTile>(chatOption).onChanged, isNull);
     expect(tester.widget<IconButton>(removeButton(1)).onPressed, isNull);
 
     // Neither Back, Cancel nor a tap outside closes it while it sends.
@@ -459,6 +488,8 @@ void main() {
     expect(find.text(words), findsOne);
     expect(find.text("The tide table is a day off."), findsOne);
     expect(thumbnails, findsExactly(3));
+    expect(includesChat(tester), isFalse);
+    expect(find.text(disclosure), findsNothing);
     expect(sendButton(tester).onPressed, isNotNull);
 
     t.answerFeedback = (text, pictures, chat) async => null;
@@ -469,7 +500,7 @@ void main() {
     final last = t.sentFeedback.last;
     expect(last.text, "The tide table is a day off.");
     expect(last.pictures, [png, png, png]);
-    expect(last.chat, "a");
+    expect(last.chat, isNull);
   });
 
   testWidgets("a file it can't read is named, and the rest are added", (

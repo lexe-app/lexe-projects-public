@@ -1,6 +1,6 @@
 /**
  * Sharing feedback: the form that sends Lexe what the person writes, the
- * screenshots they add and, if they tick it, the offered chat.
+ * screenshots they add and the offered chat while its box is checked.
  */
 
 import { mount, unmount } from "svelte";
@@ -52,7 +52,8 @@ export const FEEDBACK = {
   included:
     "When you send, Lexe's team gets a copy of the current branch of this " +
     "chat as saved on this device. It can include messages, replies, " +
-    "model reasoning, saved instructions, and what the agent read and did.",
+    "model reasoning, saved instructions, and what the agent read and did. " +
+    "Uncheck to leave the chat out.",
   foot:
     "Feedback includes your account number and app version. " +
     "Leave sensitive details out of your text and screenshots.",
@@ -79,9 +80,8 @@ export type OfferedChat = Pick<ChatSummary, "id" | "title" | "held">;
  * holds it.
  */
 export function shareFeedback(chat?: OfferedChat | null): void {
-  const offered = chat?.held ? chat : null;
   const dialog = mount(FeedbackDialog, {
     target: document.body,
-    props: { chat: offered, onclose: () => unmount(dialog) },
+    props: { chat: chat ?? null, onclose: () => unmount(dialog) },
   });
 }

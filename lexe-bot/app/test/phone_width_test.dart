@@ -216,7 +216,7 @@ void main() {
       expect(tester.getBottomLeft(send).dy, lessThanOrEqualTo(keyboardTop));
       expect(send.hitTestable(), findsOne);
       await tapAndSettle(tester, send);
-      expect(t.sentFeedback.single.chat, isNull);
+      expect(t.sentFeedback.single.chat, "a");
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );

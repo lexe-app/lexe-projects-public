@@ -1,5 +1,5 @@
 // Sharing feedback: the form that sends Lexe what the person writes, the
-// screenshots they add and, if they tick it, the offered chat.
+// screenshots they add and the offered chat while its box is checked.
 
 import 'dart:async' show unawaited;
 import 'dart:typed_data' show Uint8List;
@@ -47,7 +47,8 @@ final feedback = (
   included:
       "When you send, Lexe's team gets a copy of the current branch of this "
       "chat as saved on this device. It can include messages, replies, "
-      "model reasoning, saved instructions, and what the agent read and did.",
+      "model reasoning, saved instructions, and what the agent read and did. "
+      "Uncheck to leave the chat out.",
   foot:
       "Feedback includes your account number and app version. "
       "Leave sensitive details out of your text and screenshots.",
@@ -116,19 +117,16 @@ Future<void> shareFeedback(
   context: context,
   // The form takes a tap outside and Escape itself, which this turns off.
   barrierDismissible: false,
-  builder: (_) => FeedbackDialog(
-    send: send,
-    chat: chat != null && chat.held ? chat : null,
-    pickPictures: pickPictures,
-  ),
+  builder: (_) =>
+      FeedbackDialog(send: send, chat: chat, pickPictures: pickPictures),
 );
 
 /// Sends Lexe feedback: what the person writes, the screenshots they add,
-/// each named by its place, and `chat` if they tick it. A failure says why
-/// and keeps all it held; once sent, it closes and says so. Escape and
-/// Cancel close it whatever it holds, a tap outside only while it holds
-/// nothing, and nothing while it sends. Open it by [shareFeedback], whose
-/// route leaves that tap and Escape to it.
+/// each named by its place, and the offered chat while its box is checked.
+/// A failure says why and keeps all it held. On success it closes and says
+/// so. Escape and Cancel close it whatever it holds, and a tap outside
+/// only while it holds nothing. It stays open while it sends. Open it by
+/// [shareFeedback], whose route leaves that tap and Escape to it.
 class FeedbackDialog extends StatefulWidget {
   const FeedbackDialog({
     super.key,
@@ -150,7 +148,8 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
 
   /// The screenshots added, each a picture's file.
   final List<Uint8List> pictures = [];
-  bool include = false;
+  late final OfferedChat? chat;
+  late bool include;
 
   /// Whether it reads the files just picked.
   bool reading = false;
@@ -164,6 +163,10 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
   @override
   void initState() {
     super.initState();
+    // Keep the offered chat and its title for this dialog.
+    final offered = this.widget.chat;
+    this.chat = offered != null && offered.held ? offered : null;
+    this.include = this.chat != null;
     // The button follows whether there is anything to send.
     this.text.addListener(() => this.setState(() {}));
   }
@@ -226,7 +229,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
       this.failed = null;
     });
     final route = ModalRoute.of(this.context)!;
-    final chat = this.include ? this.widget.chat?.id : null;
+    final chat = this.include ? this.chat?.id : null;
     String? failed;
     try {
       // So that "Sending" shows before the pictures are copied to the client.
@@ -270,7 +273,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
       fontSize: Fonts.size200,
       height: 1.4,
     );
-    final chat = this.widget.chat;
+    final chat = this.chat;
     final full = this.pictures.length >= maxPictures;
     final dialog = AlertDialog(
       title: Text(feedback.title),

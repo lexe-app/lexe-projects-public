@@ -1,5 +1,5 @@
 <script lang="ts">
-import { onMount, tick } from "svelte";
+import { onMount, tick, untrack } from "svelte";
 import type { ErrorView } from "../../wasm/lexe_bot_wasm.js";
 import { connected } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
@@ -17,13 +17,21 @@ import {
 /**
  * A modal dialog that sends Lexe feedback: what the person writes, the
  * screenshots they add by its button, a paste or a drop, each named by its
- * place, and `chat` if they tick it. A failure says why and keeps all it
- * held; once sent, it closes and a toast says so. It opens on mount and
- * calls `onclose` once closed, by Cancel, Escape, Back or, while it holds
- * nothing, a click outside, none of which closes it while it sends.
+ * place, and the offered chat while its box is checked. A failure says why
+ * and keeps all it held. On success it closes and a toast says so. It opens
+ * on mount and calls `onclose` once closed. Cancel, Escape and Back close
+ * it, as does a click outside while it holds nothing. It stays open while
+ * it sends.
  */
-let { chat, onclose }: { chat: OfferedChat | null; onclose: () => void } =
-  $props();
+let {
+  chat: offered,
+  onclose,
+}: { chat: OfferedChat | null; onclose: () => void } = $props();
+
+// Keep the offered chat and its title for this dialog.
+const chat = untrack(() =>
+  offered?.held ? { id: offered.id, title: offered.title } : null,
+);
 
 /** A screenshot added, with the URL its thumbnail shows. */
 interface Picture {
@@ -38,7 +46,7 @@ let addButton: HTMLButtonElement;
 let list = $state<HTMLUListElement>();
 let text = $state("");
 let pictures = $state<Picture[]>([]);
-let include = $state(false);
+let include = $state(chat !== null);
 let sending = $state(false);
 /** Why the last send failed, or why files weren't added. */
 let failed = $state("");
@@ -122,6 +130,7 @@ async function send() {
   if (sending || empty) return;
   sending = true;
   failed = "";
+  const chatId = include ? chat?.id : undefined;
   try {
     const sent: Uint8Array[] = [];
     // A file moved or deleted since it was added can't be read.
@@ -131,7 +140,7 @@ async function send() {
       sent.push(new Uint8Array(data));
     }
     const client = await connected();
-    await client.sendFeedback(text, sent, include ? chat?.id : undefined);
+    await client.sendFeedback(text, sent, chatId);
     // Svelte unbinds the dialog once the form is gone.
     dialog?.close();
     toast({ message: FEEDBACK.sent, tone: "success" });
@@ -243,10 +252,15 @@ function onkeydown(e: KeyboardEvent) {
     {#if chat}
       <div class="include">
         <label class="check">
-          <input type="checkbox" disabled={sending} bind:checked={include} />
+          <input
+            type="checkbox"
+            aria-describedby={include ? `${id}-included` : undefined}
+            disabled={sending}
+            bind:checked={include}
+          />
           {FEEDBACK.include(chat.title)}
         </label>
-        {#if include}<p>{FEEDBACK.included}</p>{/if}
+        {#if include}<p id="{id}-included">{FEEDBACK.included}</p>{/if}
       </div>
     {/if}
 
