@@ -41,10 +41,10 @@ use axum::{
 };
 use lexe_bot_core::{
     api::{
-        Account, AlarmRequest, AppendRequest, AppendResponse, AttachQuery,
-        AttachRead, AttachWrite, AuthResponse, BotErrorKind, BusyRequest,
-        ConnectClients, ConnectReturn, Empty, ErrorData, ErrorResponse,
-        FlowResponse, HomeConnectQuery, HomeConnectRequest,
+        Account, AlarmRequest, AppendIfRequest, AppendRequest, AppendResponse,
+        AttachQuery, AttachRead, AttachWrite, AuthResponse, BotErrorKind,
+        BusyRequest, ConnectClients, ConnectReturn, Empty, ErrorData,
+        ErrorResponse, FlowResponse, HomeConnectQuery, HomeConnectRequest,
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
@@ -68,7 +68,7 @@ use lexe_hex::hex;
 use lexe_sha256::sha256;
 use tokio::{
     net::TcpListener,
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -127,6 +127,11 @@ struct Fake {
     read_hold: watch::Sender<Option<usize>>,
     /// How many times the live sockets open so far were stalled.
     stalls: watch::Sender<u64>,
+    ordinary_calls: AtomicUsize,
+    guarded_calls: Mutex<Vec<AppendIfRequest>>,
+    lack_append_if: AtomicBool,
+    delay_append_if: Mutex<Option<oneshot::Sender<(AppendRequest, u64)>>>,
+    truncate_conflict: AtomicBool,
     /// How many appends to take but answer as failed.
     lose: AtomicUsize,
     /// How many appends to answer as taken but never keep.
@@ -332,6 +337,7 @@ struct AppendGate {
     /// Appends that would take the records appended through the route past
     /// this many wait.
     hold_after: Option<usize>,
+    hold_replies: bool,
     /// Bumped to drop the appends waiting, unapplied.
     epoch: u64,
 }
@@ -359,6 +365,11 @@ impl FakeBackend {
             held: watch::channel(0).0,
             read_hold: watch::channel(None).0,
             stalls: watch::channel(0).0,
+            ordinary_calls: AtomicUsize::new(0),
+            guarded_calls: Mutex::default(),
+            lack_append_if: AtomicBool::new(false),
+            delay_append_if: Mutex::default(),
+            truncate_conflict: AtomicBool::new(false),
             lose: AtomicUsize::new(0),
             hide: AtomicUsize::new(0),
             refuse_appends: AtomicUsize::new(0),
@@ -423,6 +434,7 @@ impl FakeBackend {
             .route("/v1/attach/2", get(attach_reply))
             .route("/v1/attach/3", post(attach_answer))
             .route("/v1/log/append", post(append))
+            .route("/v1/log/append-if", post(append_if))
             .route("/v1/log/read", get(read))
             .route("/v1/log/live", get(live))
             .route("/v1/log/purge", post(purge))
@@ -707,6 +719,35 @@ impl FakeBackend {
         routes.get(&route).map_or(0, |(calls, _)| *calls)
     }
 
+    pub fn ordinary_calls(&self) -> usize {
+        self.state.ordinary_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn guarded_calls(&self) -> Vec<AppendIfRequest> {
+        self.state.guarded_calls.lock().unwrap().clone()
+    }
+
+    pub fn lack_append_if(&self) {
+        self.state.lack_append_if.store(true, Ordering::SeqCst);
+    }
+
+    /// Time out the next guarded POST. Poll the returned future to
+    /// deliver that same request, even after the writer has stopped.
+    pub fn delay_append_if(
+        &self,
+    ) -> impl Future<Output = Result<u64, BotErrorKind>> + '_ {
+        let (send, receive) = oneshot::channel();
+        *self.state.delay_append_if.lock().unwrap() = Some(send);
+        async move {
+            let (request, after) = receive.await.unwrap();
+            self.state.commit(request, Some(after))
+        }
+    }
+
+    pub fn truncate_conflict(&self) {
+        self.state.truncate_conflict.store(true, Ordering::SeqCst);
+    }
+
     /// Takes the next `appends` appends, but answers them as failed.
     pub fn lose_responses(&self, appends: usize) {
         self.state.lose.store(appends, Ordering::SeqCst);
@@ -861,9 +902,17 @@ impl FakeBackend {
         self.state.inner.lock().unwrap().appended
     }
 
+    /// Holds replies after commit until [`Self::release`].
+    pub fn hold_append_replies(&self) {
+        self.state.gate.send_modify(|gate| gate.hold_replies = true);
+    }
+
     /// Takes the appends held, and every one after.
     pub fn release(&self) {
-        self.state.gate.send_modify(|gate| gate.hold_after = None);
+        self.state.gate.send_modify(|gate| {
+            gate.hold_after = None;
+            gate.hold_replies = false;
+        });
     }
 
     /// Drops the appends held, unapplied, and takes every one after.
@@ -1183,6 +1232,28 @@ impl Fake {
         first_seq
     }
 
+    /// Check the position and append under the same lock, including
+    /// for a POST delivered after its caller timed out.
+    fn commit(
+        &self,
+        request: AppendRequest,
+        after: Option<u64>,
+    ) -> Result<u64, BotErrorKind> {
+        let mut inner = self.inner.lock().unwrap();
+        let epochs = self.epochs.lock().unwrap();
+        if after.is_some() && request.epoch != epochs.append {
+            return Err(BotErrorKind::WrongEpoch);
+        }
+        let end = inner.log.len() as u64;
+        if after.is_some_and(|after| after != end) {
+            return Err(BotErrorKind::LogMoved);
+        }
+        inner.appended += request.records.len();
+        let first_seq = inner.push(request.records);
+        self.latest.send_replace(inner.log.len() as u64);
+        Ok(first_seq)
+    }
+
     /// Erases records in place, as [`PurgeRequest`] says, in one go: replaces
     /// each husk's entry, keeping its time, appends the purge, and deletes
     /// the blobs. Or refuses it all, with why: first, as the backend does, a
@@ -1498,8 +1569,39 @@ async fn append(
     headers: HeaderMap,
     Json(request): Json<AppendRequest>,
 ) -> Response {
+    fake.ordinary_calls.fetch_add(1, Ordering::SeqCst);
+    append_batch(&fake, headers, request, None).await
+}
+
+async fn append_if(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<AppendIfRequest>,
+) -> Response {
+    fake.guarded_calls.lock().unwrap().push(request.clone());
+    let AppendIfRequest {
+        epoch,
+        after,
+        records,
+    } = request;
+    let batch = AppendRequest { epoch, records };
+    append_batch(&fake, headers, batch, Some(after)).await
+}
+
+async fn append_batch(
+    fake: &Fake,
+    headers: HeaderMap,
+    request: AppendRequest,
+    after: Option<u64>,
+) -> Response {
     if !fake.authorized(&headers) {
         return unauthorized();
+    }
+    if let Some(after) = after
+        && let Some(send) = fake.delay_append_if.lock().unwrap().take()
+    {
+        let _ = send.send((request, after));
+        return StatusCode::REQUEST_TIMEOUT.into_response();
     }
     if take(&fake.refuse_appends) {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
@@ -1507,7 +1609,7 @@ async fn append(
     if take(&fake.reject_appends) {
         return error(StatusCode::BAD_REQUEST, BotErrorKind::Rejection);
     }
-    if request.epoch != fake.epochs.lock().unwrap().append {
+    if after.is_none() && request.epoch != fake.epochs.lock().unwrap().append {
         return error(StatusCode::CONFLICT, BotErrorKind::WrongEpoch);
     }
     let mut gate = fake.gate.subscribe();
@@ -1536,13 +1638,24 @@ async fn append(
     if !taken {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }
-    let hidden = take(&fake.hide);
-    if hidden {
+    if after.is_some() && fake.lack_append_if.load(Ordering::SeqCst) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if take(&fake.hide) {
         let first_seq = fake.inner.lock().unwrap().log.len() as u64 + 1;
         return Json(AppendResponse { first_seq }).into_response();
     }
-    fake.inner.lock().unwrap().appended += request.records.len();
-    let first_seq = fake.push(request.records);
+    let first_seq = match fake.commit(request, after) {
+        Ok(seq) => seq,
+        Err(BotErrorKind::LogMoved)
+            if fake.truncate_conflict.swap(false, Ordering::SeqCst) =>
+            return (StatusCode::CONFLICT, "{").into_response(),
+        Err(kind) => return error(StatusCode::CONFLICT, kind),
+    };
+    if gate.borrow().hold_replies {
+        let _held = Held::new(&fake.held);
+        let _ = gate.wait_for(|gate| !gate.hold_replies).await;
+    }
     if take(&fake.lose) {
         return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
     }

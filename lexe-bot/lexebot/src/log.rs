@@ -70,7 +70,9 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
-    api::{LiveEpoch, LiveMessage, SealedRecord},
+    api::{
+        AppendIfRequest, BotErrorKind, LiveEpoch, LiveMessage, SealedRecord,
+    },
     enclave::PrivacyLevel,
     ids::{
         BlobHash, ChatId, ConnectorId, HomeId, ModelId, NodeId, RoutineId,
@@ -159,11 +161,15 @@ pub struct HomeLog {
     unavailable: watch::Sender<Unavailable>,
 }
 
-type Applied = ([u8; 32], Result<(), Rejection>);
+struct Applied {
+    seq: u64,
+    hash: [u8; 32],
+    outcome: Result<(), Rejection>,
+}
 
 /// What became of an append's records, by `n`, as the model applies them:
-/// the hash of the first entry seen with that `n` ([`erase::entry_hash`]),
-/// and whether the model took it.
+/// the position and hash of the first entry with that `n`
+/// ([`erase::entry_hash`]), and whether the model took it.
 #[derive(Default)]
 struct Awaited(Mutex<BTreeMap<u64, Applied>>);
 
@@ -171,6 +177,7 @@ struct Awaited(Mutex<BTreeMap<u64, Applied>>);
 /// where it says what became of them: the `n`s they took and their
 /// ciphertexts' hashes, once the backend took them.
 struct Batch {
+    after: Option<u64>,
     bodies: Vec<Body>,
     awaited: Weak<Awaited>,
     sent: Option<Sent>,
@@ -187,10 +194,11 @@ struct Queued {
 
 impl Batch {
     /// A batch of `bodies`, and the wait on it for its appender.
-    fn awaited(bodies: Vec<Body>) -> (Self, Queued) {
+    fn awaited(bodies: Vec<Body>, after: Option<u64>) -> (Self, Queued) {
         let awaited = Arc::new(Awaited::default());
         let (sent, taken) = oneshot::channel();
         let batch = Self {
+            after,
             bodies,
             awaited: Arc::downgrade(&awaited),
             sent: Some(sent),
@@ -201,6 +209,7 @@ impl Batch {
     /// A batch of `bodies` that nobody waits for.
     fn handed(bodies: Vec<Body>) -> Self {
         Self {
+            after: None,
             bodies,
             awaited: Weak::new(),
             sent: None,
@@ -425,7 +434,7 @@ pub enum AppendError {
     Backend(#[from] BackendError),
     #[error(transparent)]
     TooLong(#[from] TooLong),
-    /// The log has another record with its `n`.
+    /// The log or the record at this writer's number changed.
     #[error("This home's change was refused. Reason: {0}")]
     Refused(String),
     /// The model rejected it.
@@ -973,10 +982,56 @@ impl HomeLog {
         &self,
         bodies: Vec<Body>,
     ) -> Result<Vec<RecordRef>, AppendError> {
-        match self.enqueue(bodies).await? {
+        self.append_batch(bodies, None).await
+    }
+
+    /// Appends one batch only if the log still ends at `after`.
+    /// A refusal requires a new decision on the current log.
+    // TODO(ai): Remove the allowance once the selection writer calls this.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn append_at(
+        &self,
+        after: u64,
+        bodies: Vec<Body>,
+    ) -> Result<Vec<RecordRef>, AppendError> {
+        self.check_position(after)?;
+        tokio::select! {
+            biased;
+            error = self.ended() => Err(error),
+            result = self.append_batch(bodies, Some(after)) => result,
+        }
+    }
+
+    async fn append_batch(
+        &self,
+        bodies: Vec<Body>,
+        after: Option<u64>,
+    ) -> Result<Vec<RecordRef>, AppendError> {
+        match self.enqueue(bodies, after).await? {
             Some(queued) => self.taken(queued).await,
             None => Ok(Vec::new()),
         }
+    }
+
+    fn check_position(&self, after: u64) -> Result<u64, AppendError> {
+        let seen = self.seen.read().unwrap();
+        if *self.closed.borrow() {
+            return Err(AppendError::Stopped);
+        }
+        if let Some(why) = self.halted() {
+            return Err(AppendError::Halted(why));
+        }
+        if !self.is_checked()
+            || seen.model.epoch().is_none()
+            || seen.is_behind()
+            || self.unavailable().is_some()
+        {
+            return Err(AppendError::Refused("Log unavailable".to_owned()));
+        }
+        if seen.model.seq() != after {
+            return Err(AppendError::Refused("Log moved".to_owned()));
+        }
+        Ok(seen.model.next_n(&self.me))
     }
 
     /// Appends the bodies `f` makes of the model, as [`Self::append`] does.
@@ -998,7 +1053,7 @@ impl HomeLog {
             if bodies.is_empty() {
                 return Ok(Vec::new());
             }
-            let (batch, queued) = Batch::awaited(bodies);
+            let (batch, queued) = Batch::awaited(bodies, None);
             permit.send(batch);
             queued
         };
@@ -1011,7 +1066,7 @@ impl HomeLog {
         self: &Arc<Self>,
         bodies: Vec<Body>,
     ) -> Result<Append, AppendError> {
-        let queued = self.enqueue(bodies).await?;
+        let queued = self.enqueue(bodies, None).await?;
         let log = self.clone();
         Ok(Box::pin(async move {
             match queued {
@@ -1026,11 +1081,12 @@ impl HomeLog {
     async fn enqueue(
         &self,
         bodies: Vec<Body>,
+        after: Option<u64>,
     ) -> Result<Option<Queued>, AppendError> {
         if bodies.is_empty() {
             return Ok(None);
         }
-        let (batch, queued) = Batch::awaited(bodies);
+        let (batch, queued) = Batch::awaited(bodies, after);
         self.writes
             .send(batch)
             .await
@@ -1050,12 +1106,12 @@ impl HomeLog {
         // that a device erased before the home read it back shows as its
         // husk, which carries its hash.
         let outcomes = self.outcomes(&awaited, ns.clone()).await?;
-        for (hash, (theirs, outcome)) in hashes.iter().zip(outcomes) {
-            if theirs != *hash {
+        for (hash, applied) in hashes.iter().zip(outcomes) {
+            if applied.hash != *hash {
                 let why = "Another record has its number".to_owned();
                 return Err(AppendError::Refused(why));
             }
-            outcome.map_err(AppendError::Rejected)?;
+            applied.outcome.map_err(AppendError::Rejected)?;
         }
         Ok(ns.map(|n| RecordRef { writer: self.me, n }).collect())
     }
@@ -1106,6 +1162,7 @@ impl HomeLog {
         let mut next_n = 0;
         loop {
             let Batch {
+                after,
                 bodies,
                 awaited,
                 sent,
@@ -1119,14 +1176,19 @@ impl HomeLog {
             // The log may hold records of this home that the writer didn't
             // count, as before a restart, or after a refusal.
             next_n = next_n.max(self.read(|model| model.next_n(&self.me)));
-            let ns = next_n..next_n + bodies.len() as u64;
             let kinds = bodies.iter().map(helpers::kind).collect::<Vec<_>>();
-            let result = self.write_one(ns.clone(), bodies, awaited).await;
+            let result = self.write_one(next_n, bodies, awaited, after).await;
             let ended = matches!(
                 result,
                 Err(AppendError::Stopped | AppendError::Halted(_))
             );
-            if result.is_ok() {
+            // An ordinary send reserves its range even before replay.
+            // After a guarded send the next iteration uses the model's
+            // count, including any numbers a competitor took. Unresolved
+            // delivery stops this writer even if the caller left.
+            if after.is_none()
+                && let Ok((ns, _)) = &result
+            {
                 next_n = ns.end;
             }
             if let Some(sent) = sent {
@@ -1170,18 +1232,23 @@ impl HomeLog {
         }
     }
 
-    /// Seals and sends `bodies` as records `ns`, for `awaited`, if it
-    /// waits, and returns their hashes.
+    /// Seals and sends one batch and returns its numbers and hashes.
     async fn write_one(
         &self,
-        ns: Range<u64>,
+        first_n: u64,
         bodies: Vec<Body>,
         awaited: Weak<Awaited>,
-    ) -> Result<(Range<u64>, Vec<[u8; 32]>), AppendError> {
+        after: Option<u64>,
+    ) -> Written {
         if let Some(why) = self.halted() {
             return Err(AppendError::Halted(why));
         }
-        let sealed = self.seal(ns.start, bodies)?;
+        let end =
+            first_n.checked_add(bodies.len() as u64).ok_or_else(|| {
+                AppendError::Refused("No writer numbers left".to_owned())
+            })?;
+        let ns = first_n..end;
+        let sealed = self.seal(first_n, bodies)?;
         {
             let mut mine = self.mine.lock().unwrap();
             mine.retain(|_, waiter| waiter.strong_count() > 0);
@@ -1195,7 +1262,36 @@ impl HomeLog {
             .iter()
             .map(|record| sha256::digest(&record.0).to_array())
             .collect::<Vec<_>>();
-        self.send(sealed, &ns).await?;
+        if let Some(after) = after {
+            // An earlier ordinary batch can be sent but still unread.
+            if self.check_position(after)? != first_n {
+                return Err(AppendError::Refused("Log moved".to_owned()));
+            }
+            let request = AppendIfRequest {
+                epoch: self.epoch(),
+                after,
+                records: sealed,
+            };
+            tokio::select! {
+                biased;
+                error = self.ended() => return Err(error),
+                result = self.send_at(&request) => result?,
+            }
+
+            // A conflict can fill just one position, or use the same
+            // numbers elsewhere. Never wait for missing outcomes here.
+            if let Some(awaited) = awaited.upgrade() {
+                let applied = awaited.0.lock().unwrap();
+                let mut positions = ns.clone().zip(after + 1..);
+                if !positions.all(|(n, seq)| {
+                    applied.get(&n).is_some_and(|a| a.seq == seq)
+                }) {
+                    return Err(AppendError::Refused("Log moved".to_owned()));
+                }
+            }
+        } else {
+            self.send(sealed, &ns).await?;
+        }
         Ok((ns, hashes))
     }
 
@@ -1336,6 +1432,79 @@ impl HomeLog {
         }
     }
 
+    /// A retry can conflict with the original batch. Keep the writer
+    /// until a checked read resolves which numbers the log took.
+    async fn send_at(
+        &self,
+        request: &AppendIfRequest,
+    ) -> Result<(), AppendError> {
+        let after = request.after;
+        let mut reply = match self.backend.append_if(request).await {
+            Err(error)
+                if !error.is_transient() && !error.may_be_log_moved() =>
+                return Err(error.into()),
+            reply => reply,
+        };
+        let mut retried = false;
+
+        let start = Instant::now();
+        let mut backoff = Backoff::new();
+        let mut stuck = None;
+        // Live entries have no batch boundary. A winner longer than our
+        // request can still have unread numbers, so read to a checked end.
+        loop {
+            let retry = reply.as_ref().is_err_and(BackendError::is_transient);
+            let read = self.read_end().await;
+            if let Some(why) = self.halted() {
+                return Err(AppendError::Halted(why));
+            }
+            match read {
+                Ok(end) if end > after => break,
+                // The live reader advanced during this read. Finish
+                // reading the batch before counting its numbers.
+                Ok(_) if self.seq() > after => continue,
+                // A refusal of the retry says nothing about the first
+                // POST. It could still take the unoccupied position.
+                Ok(_) if retried && !retry => return Err(AppendError::Stopped),
+                Ok(_) if !retry => {
+                    reply?;
+                    return Err(AppendError::Refused(
+                        "Missing batch".to_owned(),
+                    ));
+                }
+                Err(error) if !error.is_transient() => {
+                    tracing::warn!("Cannot resolve the append: {error}");
+                    return Err(AppendError::Stopped);
+                }
+                _ => (),
+            }
+
+            if stuck.is_none() && start.elapsed() >= Self::PATIENCE {
+                stuck = Some(Stuck::new(&self.unavailable));
+            }
+            backoff.wait().await;
+            if retry {
+                drop(stuck.take());
+                if self.check_position(after).is_ok() {
+                    retried = true;
+                    reply = self.backend.append_if(request).await;
+                }
+            }
+        }
+
+        match reply {
+            Ok(response) if response.first_seq != after + 1 =>
+                Err(AppendError::Refused("Wrong batch position".to_owned())),
+            Err(error)
+                if error.kind() == Some(BotErrorKind::WrongEpoch)
+                    || error.gone().is_some() =>
+                Err(error.into()),
+            // Even a refused retry can follow a successful first POST.
+            // Check the original positions, hashes and outcomes.
+            _ => Ok(()),
+        }
+    }
+
     /// Follows the live log for good, reconnecting as needed.
     pub async fn follow(self: Arc<Self>) {
         let mut backoff = Backoff::new();
@@ -1446,6 +1615,12 @@ impl HomeLog {
     /// what the home read, or below a device's mark given before the read,
     /// halts the home.
     pub async fn catch_up(&self) -> Result<(), BackendError> {
+        self.read_end().await.map(drop)
+    }
+
+    /// Return the end of the last page. The live reader can already
+    /// be partway through another batch when this read finishes.
+    async fn read_end(&self) -> Result<u64, BackendError> {
         let mut limit = Self::READ_LIMIT;
         loop {
             let after = self.seq();
@@ -1468,7 +1643,7 @@ impl HomeLog {
                 let detail =
                     format!("its last is {latest}, but the home read {after}");
                 self.halt(Self::SHORTER_LOG, &detail);
-                return Ok(());
+                return Ok(latest);
             }
             if read.latest < furthest {
                 let latest = read.latest;
@@ -1476,7 +1651,7 @@ impl HomeLog {
                     "its last is {latest}, but a device's mark is at {furthest}"
                 );
                 self.halt(Self::SHORTER_THAN_A_DEVICE, &detail);
-                return Ok(());
+                return Ok(latest);
             }
             let seqs = read.records.iter().map(|entry| entry.seq);
             let last = read.records.last().map_or(from, |entry| entry.seq);
@@ -1507,7 +1682,7 @@ impl HomeLog {
                     self.halt(Self::SHORTER_LOG, &detail);
                 }
                 self.note_broken(None);
-                return Ok(());
+                return Ok(latest);
             }
         }
     }
@@ -1813,7 +1988,8 @@ impl HomeLog {
         if re.writer == self.me {
             let waiter = self.mine.lock().unwrap().remove(&re.n);
             if let Some(awaited) = waiter.and_then(|waiter| waiter.upgrade()) {
-                awaited.0.lock().unwrap().insert(re.n, (hash, outcome));
+                let applied = Applied { seq, hash, outcome };
+                awaited.0.lock().unwrap().insert(re.n, applied);
             }
         }
         true
@@ -2386,9 +2562,8 @@ mod test {
 
     use futures_util::FutureExt;
     use lexe_bot_core::{
-        api::BotErrorKind,
         ids::HomeId,
-        log::{HomeKind, Routine, samples::Sample},
+        log::{HomeKind, Privacy, PrivacyChange, Routine, samples::Sample},
     };
     use proptest::{prelude::*, sample::Index};
     use reqwest::StatusCode;
@@ -2716,9 +2891,10 @@ mod test {
     ) -> Arc<HomeLog> {
         let agent = account.agent_secret().derive_agent_key_pair();
         let backend = Backend::new(&fake.url, agent);
+        let home = HomeId::from_array([0x99; 16]);
         let log = HomeLog::new(
-            WriterId::from_array([0x99; 16]),
-            HomeKey::from_rng(&mut SysRng::new()),
+            WriterId::from(home),
+            account.home_key(&home, HomeKind::Cloud),
             account.log_key(),
             *account.account_key().public_key(),
             Arc::new(backend),
@@ -2735,6 +2911,561 @@ mod test {
             let chat = ChatId::from_rng(&mut SysRng::new());
             device.write(fake, Body::Delete { chat });
         }
+    }
+
+    async fn within<T>(wait: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("The writer should have finished")
+    }
+
+    async fn writing() -> (FakeBackend, Account, Arc<HomeLog>) {
+        let fake = FakeBackend::start().await;
+        let account = Account::new();
+        let home = HomeId::from_array([0x99; 16]);
+        Device::new(&account).add_home(&fake, home, HomeKind::Cloud, "Cloud");
+        let log = cloud_log(&fake, &account, Gate::Disk).await;
+        log.check(None);
+        tokio::spawn(log.clone().write());
+        (fake, account, log)
+    }
+
+    fn memory(log: &HomeLog, text: &str) -> Body {
+        Body::Memory(Memory {
+            home: log.home(),
+            text: text.to_owned(),
+            rest: Map::new(),
+        })
+    }
+
+    fn pair(log: &HomeLog) -> Vec<Body> {
+        vec![memory(log, "one"), memory(log, "two")]
+    }
+
+    fn names(log: &HomeLog, ns: Range<u64>) -> Vec<RecordRef> {
+        ns.map(|n| RecordRef { writer: log.me, n }).collect()
+    }
+
+    fn calls(fake: &FakeBackend, guarded: usize, ordinary: usize) {
+        assert_eq!(fake.guarded_calls().len(), guarded);
+        assert_eq!(fake.ordinary_calls(), ordinary);
+    }
+
+    fn begin(
+        log: &HomeLog,
+    ) -> impl Future<Output = Result<Vec<RecordRef>, AppendError>> + '_ {
+        begin_batch(log, pair(log))
+    }
+
+    /// Poll through handoff so we can drop the wait or queue another batch.
+    fn begin_batch(
+        log: &HomeLog,
+        bodies: Vec<Body>,
+    ) -> impl Future<Output = Result<Vec<RecordRef>, AppendError>> + '_ {
+        let mut wait = Box::pin(log.append_at(log.seq(), bodies));
+        assert!(wait.as_mut().now_or_never().is_none());
+        assert_eq!(log.waiting(), 1);
+        wait
+    }
+
+    #[tokio::test]
+    async fn append_at_requires_a_checked_available_log() {
+        let fake = FakeBackend::start().await;
+        let account = Account::new();
+        let log = cloud_log(&fake, &account, Gate::Disk).await;
+        assert!(within(log.append_at(0, pair(&log))).await.is_err());
+        log.check(None);
+        log.note_broken(Some("unavailable".to_owned()));
+        assert!(within(log.append_at(0, pair(&log))).await.is_err());
+        log.note_broken(None);
+        assert!(within(log.append_at(1, pair(&log))).await.is_err());
+        calls(&fake, 0, 0);
+
+        // No home is registered in the empty log. Even a successful
+        // append at zero cannot make the model accept those records.
+        tokio::spawn(log.clone().write());
+        assert!(within(log.append_at(0, pair(&log))).await.is_err());
+        assert_eq!(fake.guarded_calls()[0].after, 0);
+        assert_eq!(log.read(|model| model.dropped().count), 2);
+        log.halt("halted", "test");
+        assert!(matches!(
+            log.append_at(2, pair(&log)).await,
+            Err(AppendError::Halted(_))
+        ));
+        calls(&fake, 1, 0);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_checks_both_records_and_counts_rejections() {
+        let (fake, _, log) = writing().await;
+        let written = within(log.append_at(1, pair(&log))).await.unwrap();
+        assert_eq!(written, names(&log, 0..2));
+        assert_eq!(log.seq(), 3);
+        let request = &fake.guarded_calls()[0];
+        assert_eq!(request.after, 1);
+        let entries = fake.log();
+        assert_eq!(request.records.len(), 2);
+        assert_eq!(request.records[0], entries[1].data);
+        assert_eq!(request.records[1], entries[2].data);
+        assert!(log.append_at(1, pair(&log)).await.is_err());
+
+        let chat = ChatId::from_array([1; 16]);
+        let batch = vec![memory(&log, "three"), Body::Delete { chat }];
+        let refused = within(log.append_at(3, batch)).await;
+        assert!(matches!(
+            refused,
+            Err(AppendError::Rejected(Rejection::NotDevice))
+        ));
+        let next = within(log.append_if(|_| pair(&log))).await.unwrap();
+        assert_eq!(next, names(&log, 4..6));
+        calls(&fake, 2, 1);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_rechecks_the_queue_and_device_marks() {
+        let (fake, account, log) = writing().await;
+        fake.hold_after(0);
+        let first = log.queue(pair(&log)).await.unwrap();
+        within(fake.wait_held()).await;
+        let guarded = begin(&log);
+        fake.release();
+        assert!(within(guarded).await.is_err());
+        assert_eq!(within(first).await.unwrap(), names(&log, 0..2));
+        calls(&fake, 0, 1);
+
+        // The mark arrives after handoff but before the writer runs.
+        let guarded = begin(&log);
+        write(&fake, &mut Device::new(&account), 1);
+        log.vouch(Some(test_utils::seen(&fake, &account, 4)));
+        assert!(within(guarded).await.is_err());
+        calls(&fake, 0, 1);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_loses_to_a_device_relock() {
+        let (fake, account, log) = writing().await;
+        let mut device = Device::new(&account);
+        let edit = |on| {
+            Body::Privacy(Privacy::V1 {
+                after: None,
+                change: PrivacyChange::TeeOnly(on),
+            })
+        };
+        device.write(&fake, edit(false));
+        log.catch_up().await.unwrap();
+        assert!(!log.read(|model| model.privacy().tee_only));
+        fake.hold_after(0);
+        let guarded = begin(&log);
+        within(fake.wait_held()).await;
+        device.write(&fake, edit(true));
+        fake.release();
+        assert!(within(guarded).await.is_err());
+        assert!(log.read(|model| model.privacy().tee_only));
+        assert_eq!(fake.appended(), 0);
+        assert_eq!(
+            within(log.append(pair(&log))).await.unwrap(),
+            names(&log, 0..2)
+        );
+        calls(&fake, 1, 1);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_replays_only_the_original_batch() {
+        for committed in [false, true] {
+            let (fake, _, log) = writing().await;
+            if committed {
+                fake.lose_responses(1);
+                fake.refuse_reads(
+                    0,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    BotErrorKind::Server,
+                );
+            } else {
+                fake.refuse_appends(1);
+            }
+            let guarded = begin(&log);
+            if committed {
+                // The retry got LogMoved. Allow the next read.
+                within(fake.wait_refused_reads(2)).await;
+                fake.let_reads_through();
+            }
+            assert_eq!(within(guarded).await.unwrap(), names(&log, 0..2));
+            calls(&fake, 2, 0);
+            let sent = fake.guarded_calls();
+            assert_eq!(sent[0], sent[1]);
+            assert_eq!(sent[0].after, 1);
+            assert_eq!(fake.appended(), 2);
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn append_at_reconciles_a_timeout_even_if_the_retry_is_refused() {
+        enum First {
+            Pending,
+            Committed,
+            Superseded,
+        }
+        for first in [First::Pending, First::Committed, First::Superseded] {
+            let (fake, _, log) = writing().await;
+            let pending = fake.delay_append_if();
+            fake.hold_after(0);
+            let guarded = begin(&log);
+            let next = log.queue(pair(&log)).await.unwrap();
+
+            // The timeout and an unchanged read led to this retry.
+            within(fake.wait_held()).await;
+            calls(&fake, 2, 0);
+            let sent = fake.guarded_calls();
+            assert_eq!(sent[0], sent[1]);
+            assert_eq!(fake.answered_reads(), [0, 0]);
+            fake.lack_append_if();
+
+            match first {
+                First::Pending => {
+                    fake.release();
+                    assert!(matches!(
+                        within(guarded).await,
+                        Err(AppendError::Stopped)
+                    ));
+                    assert!(matches!(
+                        within(next).await,
+                        Err(AppendError::Stopped)
+                    ));
+                    assert_eq!(fake.answered_reads(), [0, 0, 0]);
+                    assert!(matches!(
+                        within(log.append(pair(&log))).await,
+                        Err(AppendError::Stopped)
+                    ));
+                    calls(&fake, 2, 0);
+                    assert_eq!(within(pending).await.unwrap(), 2);
+                }
+                First::Committed => {
+                    assert_eq!(within(pending).await.unwrap(), 2);
+                    fake.release();
+                    assert_eq!(
+                        within(guarded).await.unwrap(),
+                        names(&log, 0..2)
+                    );
+                    assert_eq!(within(next).await.unwrap(), names(&log, 2..4));
+                    calls(&fake, 2, 1);
+                }
+                First::Superseded => {
+                    fake.append(
+                        log.seal(0, vec![memory(&log, "other")]).unwrap(),
+                    );
+                    fake.release();
+                    assert!(matches!(
+                        within(guarded).await,
+                        Err(AppendError::Refused(_))
+                    ));
+                    assert_eq!(within(next).await.unwrap(), names(&log, 1..3));
+                    assert_eq!(
+                        within(pending).await,
+                        Err(BotErrorKind::LogMoved)
+                    );
+                    calls(&fake, 2, 1);
+                }
+            }
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn append_at_first_refusal_leaves_numbers_free() {
+        let (fake, _, log) = writing().await;
+        fake.lack_append_if();
+        let guarded = begin(&log);
+        let next = log.queue(pair(&log)).await.unwrap();
+        assert!(matches!(
+            within(guarded).await,
+            Err(AppendError::Backend(BackendError::Api {
+                status: StatusCode::NOT_FOUND,
+                ..
+            }))
+        ));
+        assert_eq!(fake.answered_reads(), [0]);
+        assert_eq!(within(next).await.unwrap(), names(&log, 0..2));
+        calls(&fake, 1, 1);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_reads_a_competitor_after_a_truncated_conflict() {
+        let (fake, _, log) = writing().await;
+        fake.truncate_conflict();
+        fake.hold_after(0);
+        let guarded = begin(&log);
+        within(fake.wait_held()).await;
+        let next = log.queue(pair(&log)).await.unwrap();
+        fake.append(log.seal(0, vec![memory(&log, "other")]).unwrap());
+        fake.release();
+        assert!(matches!(
+            within(guarded).await,
+            Err(AppendError::Refused(_))
+        ));
+        assert_eq!(within(next).await.unwrap(), names(&log, 1..3));
+        calls(&fake, 1, 1);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_recognizes_erasure_before_a_lost_reply() {
+        let (fake, account, log) = writing().await;
+        fake.hold_append_replies();
+        fake.lose_responses(1);
+        let guarded = begin(&log);
+        within(fake.wait_held()).await;
+        let mut device = Device::new(&account);
+        device.write(&fake, memory(&log, ""));
+        assert_eq!(device.erase(&fake, &account), [2, 3]);
+        log.catch_up().await.unwrap();
+        fake.release();
+        assert_eq!(within(guarded).await.unwrap(), names(&log, 0..2));
+        calls(&fake, 1, 0);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn dropping_append_at_does_not_release_its_numbers() {
+        let cases = [(false, false), (true, false), (true, true)];
+        for (committed, read_early) in cases {
+            let (fake, _, log) = writing().await;
+            if committed {
+                fake.hold_append_replies();
+                fake.lose_responses(1);
+            } else {
+                fake.hold_after(0);
+            }
+            let guarded = begin(&log);
+            within(fake.wait_held()).await;
+            let next = log.queue(pair(&log)).await.unwrap();
+            drop(guarded);
+            if read_early {
+                log.catch_up().await.unwrap();
+            }
+            if committed {
+                fake.release();
+            } else {
+                fake.drop_held();
+            }
+            assert_eq!(within(next).await.unwrap(), names(&log, 2..4));
+            calls(&fake, if committed { 1 } else { 2 }, 1);
+            assert_eq!(fake.appended(), 4);
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn append_at_refuses_other_records_at_its_numbers_or_positions() {
+        for shifted in [false, true] {
+            let (fake, account, log) = writing().await;
+            fake.hold_after(0);
+            let guarded = begin(&log);
+            within(fake.wait_held()).await;
+            if shifted {
+                // Even the exact bytes are wrong one position later.
+                write(&fake, &mut Device::new(&account), 1);
+                fake.append(fake.guarded_calls()[0].records.clone());
+            } else {
+                // The same home and bodies with different entry hashes.
+                fake.append(log.seal(0, pair(&log)).unwrap());
+            }
+            let next = log.queue(pair(&log)).await.unwrap();
+            fake.release();
+            assert!(within(guarded).await.is_err());
+            assert_eq!(within(next).await.unwrap(), names(&log, 2..4));
+            calls(&fake, 1, 1);
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn append_at_counts_only_the_number_taken_by_a_competitor() {
+        let (fake, _, log) = writing().await;
+        fake.hold_after(0);
+        let guarded = begin(&log);
+        within(fake.wait_held()).await;
+        let next = log.queue(pair(&log)).await.unwrap();
+        fake.append(log.seal(0, vec![memory(&log, "other")]).unwrap());
+        fake.drop_held();
+        assert!(within(guarded).await.is_err());
+        assert_eq!(within(next).await.unwrap(), names(&log, 1..3));
+        calls(&fake, 1, 1);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_counts_a_longer_batch_after_one_live_record() {
+        for conflict in [true, false] {
+            let (fake, _, log) = writing().await;
+            fake.hold_after(0);
+            let guarded = begin_batch(&log, vec![memory(&log, "short")]);
+            within(fake.wait_held()).await;
+            let next = log.queue(pair(&log)).await.unwrap();
+
+            // Both records committed together. Only the first has
+            // reached the live reader when the guarded POST answers.
+            fake.append(log.seal(0, pair(&log)).unwrap());
+            log.apply(2, &fake.log()[1].data.0, true);
+            assert_eq!(log.seq(), 2);
+            if conflict {
+                fake.release();
+            } else {
+                fake.drop_held();
+            }
+            assert!(matches!(
+                within(guarded).await,
+                Err(AppendError::Refused(_))
+            ));
+            assert_eq!(log.seq(), 3);
+            assert_eq!(within(next).await.unwrap(), names(&log, 2..4));
+            calls(&fake, 1, 1);
+            log.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn append_at_checks_the_record_already_applied_live() {
+        let (fake, _, log) = writing().await;
+        fake.hold_append_replies();
+        let guarded = begin(&log);
+        within(fake.wait_held()).await;
+        let other = log.seal(0, pair(&log)).unwrap();
+        log.apply(2, &other[0].0, true);
+        log.apply(3, &fake.log()[2].data.0, true);
+        fake.release();
+        assert!(within(guarded).await.is_err());
+        calls(&fake, 1, 0);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_never_falls_back() {
+        let (fake, _, log) = writing().await;
+        fake.hide_appends(1);
+        assert!(within(begin(&log)).await.is_err());
+        fake.reject_appends(1);
+        assert!(within(begin(&log)).await.is_err());
+        let mut epochs = fake.epochs();
+        epochs.append += 1;
+        fake.set_epochs(epochs);
+        let wrong = within(begin(&log)).await.unwrap_err();
+        let AppendError::Backend(error) = wrong else {
+            panic!("Expected a backend refusal");
+        };
+        assert_eq!(error.kind(), Some(BotErrorKind::WrongEpoch));
+        fake.lack_append_if();
+        let old = within(begin(&log)).await;
+        assert!(matches!(
+            old,
+            Err(AppendError::Backend(BackendError::Api {
+                status: StatusCode::NOT_FOUND,
+                ..
+            }))
+        ));
+        calls(&fake, 4, 0);
+        assert_eq!(fake.appended(), 0);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn append_at_stops_the_writer_if_replay_finds_a_reset() {
+        let (fake, _, log) = writing().await;
+        fake.hold_append_replies();
+        fake.lose_responses(1);
+        let guarded = begin(&log);
+        within(fake.wait_held()).await;
+        let next = log.queue(pair(&log)).await.unwrap();
+        let mut epochs = fake.epochs();
+        epochs.read += 1;
+        fake.set_epochs(epochs);
+        fake.release();
+        let result = within(guarded).await;
+        assert!(matches!(result, Err(AppendError::Stopped)));
+        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
+        calls(&fake, 1, 0);
+        log.close();
+    }
+
+    #[tokio::test]
+    async fn stopping_append_at_leaves_restart_to_the_log() {
+        for committed in [false, true] {
+            let (fake, account, log) = writing().await;
+            if committed {
+                fake.hold_reads(2);
+            } else {
+                fake.hold_after(0);
+            }
+            let guarded = begin(&log);
+            if committed {
+                within(fake.wait_reads_left(1)).await;
+            } else {
+                within(fake.wait_held()).await;
+            }
+            let next = log.queue(pair(&log)).await.unwrap();
+            log.close();
+            let result = within(guarded).await;
+            assert!(matches!(result, Err(AppendError::Stopped)));
+            assert!(matches!(within(next).await, Err(AppendError::Stopped)));
+            assert!(matches!(
+                log.append_at(1, pair(&log)).await,
+                Err(AppendError::Stopped)
+            ));
+            fake.drop_held();
+            fake.hold_reads(0);
+            let restarted = cloud_log(&fake, &account, Gate::Disk).await;
+            restarted.check(None);
+            tokio::spawn(restarted.clone().write());
+            let next =
+                within(restarted.append(pair(&restarted))).await.unwrap();
+            let ns = if committed { 2..4 } else { 0..2 };
+            assert_eq!(next, names(&restarted, ns));
+            calls(&fake, 1, 1);
+            restarted.close();
+        }
+    }
+
+    #[tokio::test]
+    async fn late_append_at_after_restart_cannot_confirm_another_batch() {
+        let (fake, account, log) = writing().await;
+        let pending = fake.delay_append_if();
+        fake.hold_reads(2);
+        let guarded = begin(&log);
+        within(fake.wait_reads_left(1)).await;
+        let queued = log.queue(pair(&log)).await.unwrap();
+        log.close();
+        assert!(matches!(within(guarded).await, Err(AppendError::Stopped)));
+        assert!(matches!(within(queued).await, Err(AppendError::Stopped)));
+        calls(&fake, 1, 0);
+
+        fake.hold_reads(0);
+        let restarted = cloud_log(&fake, &account, Gate::Disk).await;
+        restarted.check(None);
+        assert_eq!(restarted.seq(), 1);
+        assert_eq!(within(pending).await.unwrap(), 2);
+        assert_eq!(test_utils::model(&fake, &account).next_n(&log.me), 2);
+
+        // The startup read did not fence the old POST. Before the next
+        // read an ordinary send can reuse its numbers, but the old
+        // entries cannot satisfy that send's waiter.
+        tokio::spawn(restarted.clone().write());
+        let fresh = within(restarted.append(pair(&restarted))).await;
+        assert!(matches!(fresh, Err(AppendError::Refused(_))));
+        restarted.read(|model| {
+            assert_eq!(
+                model.rejected(),
+                &[(4, Rejection::Replayed), (5, Rejection::Replayed)]
+            );
+        });
+        let next = within(restarted.append(pair(&restarted))).await.unwrap();
+        assert_eq!(next, names(&restarted, 2..4));
+        calls(&fake, 1, 2);
+        restarted.close();
     }
 
     /// The home notes a routine's change only when it changes when the

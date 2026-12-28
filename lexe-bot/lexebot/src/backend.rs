@@ -17,10 +17,10 @@ use async_trait::async_trait;
 use futures_util::SinkExt;
 use lexe_bot_core::{
     api::{
-        Account, AlarmRequest, AppendRequest, AppendResponse, AttachQuery,
-        AttachRead, AttachWrite, AuthRequest, AuthResponse, BotErrorKind,
-        BusyRequest, ConnectReturn, Empty, ErrorCode, ErrorData, ErrorResponse,
-        FlowResponse, HomeConnectQuery, HomeConnectRequest,
+        Account, AlarmRequest, AppendIfRequest, AppendRequest, AppendResponse,
+        AttachQuery, AttachRead, AttachWrite, AuthRequest, AuthResponse,
+        BotErrorKind, BusyRequest, ConnectReturn, Empty, ErrorCode, ErrorData,
+        ErrorResponse, FlowResponse, HomeConnectQuery, HomeConnectRequest,
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse,
@@ -244,6 +244,18 @@ impl BackendError {
                     ),
             _ => false,
         }
+    }
+
+    /// A truncated conflict response can lose the LogMoved code.
+    pub(crate) fn may_be_log_moved(&self) -> bool {
+        self.kind() == Some(BotErrorKind::LogMoved)
+            || matches!(
+                self,
+                Self::Api {
+                    status: StatusCode::CONFLICT,
+                    said: None,
+                }
+            )
     }
 
     /// Whether the backend refused the key at `/v1/auth` as one it doesn't
@@ -622,6 +634,14 @@ impl Backend {
     ) -> Result<AppendResponse, BackendError> {
         let body = AppendRequest { epoch, records };
         self.call(Method::POST, "/v1/log/append", &body, Self::MAX_BODY)
+            .await
+    }
+
+    pub(crate) async fn append_if(
+        &self,
+        body: &AppendIfRequest,
+    ) -> Result<AppendResponse, BackendError> {
+        self.call(Method::POST, "/v1/log/append-if", body, Self::MAX_BODY)
             .await
     }
 
