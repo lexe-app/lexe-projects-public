@@ -1101,6 +1101,8 @@ pub(crate) const LIST: &[Listed] = &[
     },
     // https://dev.wix.com/docs/sdk/articles/use-the-wix-mcp/about-the-wix-mcp,
     // probed 2026-12-20: DCR, S256.
+    // https://github.com/wix/wix-mcp#available-tools lists the account-level
+    // tools as of 2026-12-28.
     Listed {
         key: "wix",
         name: "Wix",
@@ -1108,9 +1110,19 @@ pub(crate) const LIST: &[Listed] = &[
         what: "sites and stores",
         server: "https://mcp.wix.com/mcp",
         issuer: "https://mcp.wix.com",
-        always_ask: &[],
-        sends: None,
-        others: &[],
+        always_ask: &["CallWixSiteAPI", "ManageWixSite"],
+        sends: Some(&["CallWixSiteAPI", "ManageWixSite", "SupportAndFeedback"]),
+        others: &[
+            "ListWixSites",
+            "ReadFullDocsArticle",
+            "ReadFullDocsMethodSchema",
+            "SearchBuildAppsDocumentation",
+            "SearchWixHeadlessDocumentation",
+            "SearchWixRESTDocumentation",
+            "SearchWixSDKDocumentation",
+            "SearchWixWDSDocumentation",
+            "WixBusinessFlowsDocumentation",
+        ],
         token_at: None,
     },
     // https://wordpress.com/support/mcp/mcp-server/, probed 2026-12-20:
@@ -1204,7 +1216,7 @@ mod test {
         assert!(read.offered(Deployment::Prod));
 
         let prod = Listed::all_offered(Deployment::Prod.origins().backend);
-        assert!(!prod.is_empty());
+        assert!(prod.iter().any(|listed| listed.key == "wix"));
         assert!(prod.iter().all(|listed| listed.sends.is_some()));
         let staging = Deployment::Staging.origins().backend;
         assert_eq!(Listed::all_offered(staging).len(), LIST.len());

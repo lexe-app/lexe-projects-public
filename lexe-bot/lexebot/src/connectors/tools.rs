@@ -849,6 +849,19 @@ mod test {
             ("evernote", "edit_note", None, None),
             ("fireflies", "fireflies_update_meeting_title", None, None),
             ("granola", "update_summary", None, None),
+            ("wix", "CallWixSiteAPI", signed, asks),
+            ("wix", "ManageWixSite", signed, asks),
+            ("wix", "SupportAndFeedback", signed, None),
+            ("wix", "ListWixSites", None, None),
+            ("wix", "ReadFullDocsArticle", None, None),
+            ("wix", "ReadFullDocsMethodSchema", None, None),
+            ("wix", "SearchBuildAppsDocumentation", None, None),
+            ("wix", "SearchWixHeadlessDocumentation", None, None),
+            ("wix", "SearchWixRESTDocumentation", None, None),
+            ("wix", "SearchWixSDKDocumentation", None, None),
+            ("wix", "SearchWixWDSDocumentation", None, None),
+            ("wix", "WixBusinessFlowsDocumentation", None, None),
+            ("wix", "UnlistedWixWrite", signed, asks),
         ];
         for (key, name, ask, auto) in cases {
             let listed = Listed::find(key).unwrap();
