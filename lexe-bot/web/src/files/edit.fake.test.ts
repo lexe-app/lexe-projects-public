@@ -339,6 +339,25 @@ describe("an edit of a file, on the fake", { timeout: 90_000 }, () => {
     expect(slot()).toBeNull();
   });
 
+  it("keeps the caret out from under a head of any height", async () => {
+    // happy-dom lays nothing out: a head whose buttons wrap is 80px tall.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.matches(".file-head") ? 80 : 0;
+      },
+    );
+    const page = await start("connections_none", NOTES);
+    const padding = () =>
+      page.target
+        .querySelector<HTMLElement>(".files")
+        ?.style.getPropertyValue("--file-head");
+    await until(() => expect(padding()).toBe("80px"));
+
+    // The folder, which has no such head.
+    page.click("notes");
+    await until(() => expect(padding()).toBe(""));
+  });
+
   it("goes on after a save that fails, which says why each time", async () => {
     const page = await start("connections_none", "notes/locked/rates.txt");
     const why =

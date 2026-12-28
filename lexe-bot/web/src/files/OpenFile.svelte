@@ -8,6 +8,7 @@ import type {
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
 import Markdown from "../chat/Markdown.svelte";
+import { device } from "../lib/device.svelte";
 import { dispatch, taken } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -29,6 +30,7 @@ import {
   toFile,
 } from "./edit.svelte";
 import { formatSize, isCsv, isEditable, shownAs } from "./files";
+import { keepPlace } from "./keepPlace";
 import { openPage } from "./openPage";
 import {
   Changed,
@@ -57,6 +59,7 @@ let {
   home,
   name,
   file,
+  headHeight = $bindable(0),
   onretry,
   onsaved,
   scrolled = false,
@@ -65,6 +68,8 @@ let {
   /** Its name, as the address gives it until the core has it. */
   name: string;
   file: FileView | null;
+  /** How tall its head is, in px, for the page to keep a caret clear of. */
+  headHeight?: number;
   /** Reads it again. */
   onretry: () => void;
   /** Hears that an edit of it was written to its home. */
@@ -259,7 +264,7 @@ const AFTER_SAVE = 1000;
 
 /** How far a rendered page was scrolled when its source took its place. */
 let scrolledTo: number | undefined;
-const scroller = () => head?.closest(".files");
+const scroller = () => head?.closest<HTMLElement>(".files");
 
 /**
  * Ends editing, back at the place in a rendered page where it began. Edit
@@ -493,6 +498,18 @@ function onkeydown(e: KeyboardEvent) {
   }
 }
 
+/** Wraps the text's long lines, or no longer, with the page where it was. */
+async function toggleWrap() {
+  const toggle = () => {
+    device.setWordWrap(!device.wordWrap);
+    return tick();
+  };
+  const page = scroller();
+  if (box && head && page) {
+    await keepPlace({ box, head, scroller: page }, editing, toggle);
+  } else await toggle();
+}
+
 /** What the box takes while it is edited. */
 const editingBox = $derived({
   role: "textbox",
@@ -534,6 +551,7 @@ function save() {
   <header
     class={["file-head", text !== null && "stays", scrolled && "scrolled"]}
     bind:this={head}
+    bind:offsetHeight={headHeight}
   >
     <h2 id="{id}-name" class="file-name">{named}</h2>
     {#if size !== null}
@@ -650,12 +668,27 @@ function save() {
       <Markdown blocks={contents.markdown} />
     </div>
   {:else if contents.kind === "text"}
+    <!-- Word wrap, over the text's corner. Its press takes no focus from
+    the text. -->
+    <div class={["corner", editing && "editing"]}>
+      <button
+        type="button"
+        class="ghost icon sm word-wrap"
+        aria-label="Word wrap"
+        title="Word wrap"
+        aria-pressed={device.wordWrap}
+        onmousedown={(e) => e.preventDefault()}
+        onclick={toggleWrap}
+      >
+        <Icon name="wrap-text" />
+      </button>
+    </div>
     <!-- The same element while it is edited, so that nothing in it moves. -->
     <!-- Focusable, so that the keyboard can scroll long lines. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: as above. -->
     <pre tabindex="0"
-      class={["text", editing && "editing"]}
+      class={["text", device.wordWrap && "wrap", editing && "editing"]}
       contenteditable={editing ? "plaintext-only" : undefined}
       bind:this={box}
       {...editing ? editingBox : {}}
@@ -682,6 +715,13 @@ function save() {
 
 <style>
   .open-file {
+    /* Word wrap's button: its size, how far it is from the top and right
+       edges of the text it is over, how tall its corner so is, and how wide
+       the strip that the text leaves it. */
+    --wrap-size: 1.75rem;
+    --wrap-inset: var(--space-3);
+    --wrap-corner: calc(var(--wrap-size) + 2 * var(--wrap-inset));
+    --wrap-strip: calc(var(--wrap-size) + var(--wrap-inset) + var(--space-1));
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
@@ -789,6 +829,77 @@ function save() {
     }
   }
 
+  /* Word wrap's button, at the text's top right corner: over the text, and
+     under the head once the page scrolls. The corner is as tall as the
+     button with the room over and under it, so the button stops that far
+     above the text's end. It is under the bars that are under the text. */
+  .corner {
+    --corner-edge: 1px;
+    position: sticky;
+    z-index: 1;
+    top: calc(var(--bar) + var(--file-head, 3rem));
+    display: flex;
+    justify-content: flex-end;
+    height: var(--wrap-corner);
+    pointer-events: none;
+  }
+
+  /* The ring of a text being edited is wider than its border. */
+  .corner.editing {
+    --corner-edge: 2px;
+  }
+
+  /* A plate of the text's colour under the button, from a little before it
+     to the text's edge, so that no letter of a long line shows through the
+     button, touches it or shows past it. The edge is the text's border. */
+  .corner::before {
+    position: absolute;
+    top: var(--wrap-inset);
+    right: var(--corner-edge);
+    width: calc(var(--wrap-strip) - var(--corner-edge));
+    height: var(--wrap-size);
+    background: var(--surface-2);
+    content: "";
+  }
+
+  .corner.editing::before {
+    background: var(--surface);
+  }
+
+  /* On the text's first line, and as far from the right edge. Its edge
+     marks it as a button among the text's lines. Quiet until hovered or on,
+     as a code block's Wrap. */
+  .corner .word-wrap {
+    position: relative;
+    width: var(--wrap-size);
+    height: var(--wrap-size);
+    margin: var(--wrap-inset) var(--wrap-inset) 0 0;
+    border-color: var(--border);
+    color: var(--text-muted);
+    pointer-events: auto;
+  }
+
+  .corner .word-wrap:hover,
+  .corner .word-wrap[aria-pressed="true"] {
+    background: var(--surface-3);
+    color: var(--text-strong);
+  }
+
+  /* On: a darker edge too, so that it isn't taken for the fill that a
+     pointer over a button gives. */
+  .corner .word-wrap[aria-pressed="true"] {
+    border-color: var(--text-muted);
+  }
+
+  /* A touch leaves a button "under the pointer": no fill then, which would
+     look pressed after a press that turned it off. */
+  @media (hover: none) {
+    .corner .word-wrap[aria-pressed="false"]:hover {
+      background: transparent;
+      color: var(--text-muted);
+    }
+  }
+
   .text {
     margin: 0;
     padding: var(--space-4);
@@ -798,6 +909,23 @@ function save() {
     background: var(--surface-2);
     font-size: 0.8125rem;
     line-height: 1.55;
+
+    /* A strip at its right edge for Word wrap's button and its plate: no
+       wrapped line ends under them, and the caret at a long line's end stops
+       before them. A long line that goes on past the edge still runs under
+       them. An empty text is as tall as the corner, for the button to be in
+       it. */
+    min-height: var(--wrap-corner);
+    padding-right: var(--wrap-strip);
+    scroll-padding-right: var(--wrap-strip);
+  }
+
+  /* The same read and edited, so that Edit moves no line. The spaces at a
+     line's end keep their room, for the caret to go after them, and a word
+     longer than a line breaks, so that nothing scrolls sideways. */
+  .text.wrap {
+    overflow-wrap: anywhere;
+    white-space: break-spaces;
   }
 
   /* While it is edited, only its colours change, to those of the app's text
@@ -815,6 +943,12 @@ function save() {
        the half after the caret throws the text up the window: at Enter, at
        a paste of several lines, and when either is undone. */
     overflow-anchor: none;
+  }
+
+  /* The text begins where Word wrap's corner does: the corner takes no room
+     of its own, and neither does the gap after it. */
+  .corner + .text {
+    margin-top: calc(-1 * (var(--wrap-corner) + var(--space-4)));
   }
 
   .loading {

@@ -154,6 +154,8 @@ let where = $state<HTMLElement>();
 let scrolled = $state(false);
 /** The path bar's height, under which an open file's own head stays. */
 let barHeight = $state(0);
+/** That head's height, once the open file's is measured. */
+let fileHeadHeight = $state(0);
 /**
  * The most height that the bars under the open text have had, at the window's
  * bottom. They keep that room while the file is open, as the text would move
@@ -589,6 +591,9 @@ it. -->
 <div
   class="files"
   style:--bar="{barHeight}px"
+  style:--file-head={filePath !== null && fileHeadHeight
+    ? `${fileHeadHeight}px`
+    : null}
   style:--note="{noted ? noteRoom : 0}px"
   bind:this={page}
   onscroll={(e) =>
@@ -853,6 +858,7 @@ it. -->
             onretry={reread}
             onsaved={relist}
             {scrolled}
+            bind:headHeight={fileHeadHeight}
             bind:this={openFile}
           />
           {#if noted || noteRoom > 0}
@@ -1041,8 +1047,9 @@ it. -->
 <style>
   .files {
     /* Keeps the caret of a text being edited out from under the path and the
-       file's head, 3rem tall, as it moves. */
-    scroll-padding-top: calc(var(--bar) + 3rem);
+       file's head, as it moves. The head is 3rem tall in one row, and taller
+       where its buttons wrap under its name. */
+    scroll-padding-top: calc(var(--bar) + var(--file-head, 3rem));
     /* And above the bars under the text, which are a space off the bottom. */
     scroll-padding-bottom: calc(var(--note) + var(--space-4));
     display: flex;

@@ -9,6 +9,7 @@ import type {
   HomeView,
   Intent,
 } from "../../wasm/lexe_bot_wasm.js";
+import { device } from "../lib/device.svelte";
 import { render } from "../test/mount.svelte";
 import { edits } from "./edit.svelte";
 import OpenFile from "./OpenFile.svelte";
@@ -31,6 +32,7 @@ vi.mock("../ui/toast.svelte", () => ({ toast }));
 beforeEach(() => {
   vi.resetAllMocks();
   document.body.replaceChildren();
+  device.setWordWrap(false);
 });
 
 const until = (check: () => void) =>
@@ -107,19 +109,22 @@ function open(shown: FileView) {
     flushSync();
   };
   const box = () => page.target.querySelector("pre")!;
-  /** The buttons that show, by their words; of Save's, the one that shows. */
+  /** The Word wrap button, where the file's text shows as text. */
+  const wrap = () =>
+    page.target.querySelector<HTMLButtonElement>("button[aria-pressed]");
+  /** The buttons that show, but for Word wrap. */
+  const showing = () =>
+    [...page.target.querySelectorAll("button")].filter(
+      (b) => !b.closest(".actions.away") && b !== wrap(),
+    );
+  /** Their words; of Save's, the one that shows. */
   const buttons = () =>
-    [...page.target.querySelectorAll("button")]
-      .filter((b) => !b.closest(".actions.away"))
-      .map((b) =>
-        (b.querySelector(".word:not(.away)") ?? b).textContent.trim(),
-      );
+    showing().map((b) =>
+      (b.querySelector(".word:not(.away)") ?? b).textContent.trim(),
+    );
   /** The button that shows as `name`. */
   const button = (name: string) => {
-    const all = [...page.target.querySelectorAll("button")];
-    const found = all.filter((b) => !b.closest(".actions.away"))[
-      buttons().indexOf(name)
-    ];
+    const found = showing()[buttons().indexOf(name)];
     if (!found) throw new Error(`No ${name}: ${buttons()}`);
     return found;
   };
@@ -171,6 +176,7 @@ function open(shown: FileView) {
     editTo,
     save,
     saving,
+    wrap,
   };
 }
 
@@ -1153,5 +1159,197 @@ describe("an edit", () => {
       expect(page.button("Save").disabled).toBe(false);
       expect(page.text()).toContain("3 bytes");
     }
+  });
+});
+
+describe("Word wrap", () => {
+  const markdown: FileState = {
+    kind: "text",
+    size: 1,
+    text: "a",
+    markdown: [],
+  };
+  const pressed = (page: ReturnType<typeof open>) =>
+    page.wrap()?.getAttribute("aria-pressed");
+  const wraps = (page: ReturnType<typeof open>) =>
+    page.box().classList.contains("wrap");
+  /** Presses it, and waits until the page has taken the press. */
+  const toggle = async (page: ReturnType<typeof open>) => {
+    const was = pressed(page);
+    page.wrap()!.click();
+    await until(() => expect(pressed(page)).not.toBe(was));
+  };
+
+  it("is one button through Edit and Cancel", async () => {
+    const page = open(file("one"));
+    const button = page.wrap()!;
+    expect(pressed(page)).toBe("false");
+    await page.editTo("one");
+    expect(page.wrap()).toBe(button);
+    expect(pressed(page)).toBe("false");
+    page.press("Cancel");
+    await until(() => expect(page.buttons()).toEqual(["Edit", "Download"]));
+    expect(page.wrap()).toBe(button);
+  });
+
+  it("is an icon, named for a screen reader and a pointer", () => {
+    const button = open(file("one")).wrap()!;
+    expect(button.querySelector("svg")).not.toBeNull();
+    expect(button.textContent.trim()).toBe("");
+    expect(button.getAttribute("aria-label")).toBe("Word wrap");
+    expect(button.title).toBe("Word wrap");
+  });
+
+  it("is outside the head, and before the text for the keyboard", () => {
+    const page = open(file("one"));
+    const button = page.wrap()!;
+    expect(button.closest("header")).toBeNull();
+    const after = Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(button.compareDocumentPosition(page.box()) & after).toBe(after);
+    expect(button.tabIndex).toBe(0);
+  });
+
+  it("is over a rendered file's source alone, from Edit to Cancel", async () => {
+    const page = open(file("", { name: "a.md", state: markdown }));
+    expect(page.wrap()).toBeNull();
+    page.press("Edit");
+    await until(() => expect(pressed(page)).toBe("false"));
+    page.press("Cancel");
+    await until(() => expect(page.box()).toBeNull());
+    expect(page.wrap()).toBeNull();
+  });
+
+  it.each<[string, Partial<FileView>]>([
+    [
+      "a rendered file with no Edit",
+      { name: "a.md", state: markdown, editable: false },
+    ],
+    ["a picture", { name: "a.svg" }],
+    [
+      "a file that isn't text",
+      { name: "a.bin", state: { kind: "binary", size: 1, data: "AA==" } },
+    ],
+  ])("isn't there for %s", (_, change) => {
+    expect(open(file("<svg/>", change)).wrap()).toBeNull();
+  });
+
+  it("wraps the text, and no longer at a second press", async () => {
+    const page = open(file("one"));
+    expect(wraps(page)).toBe(false);
+    await toggle(page);
+    expect(pressed(page)).toBe("true");
+    expect(wraps(page)).toBe(true);
+    expect(localStorage.getItem("lexe-bot:word-wrap")).toBe("on");
+    await toggle(page);
+    expect(pressed(page)).toBe("false");
+    expect(wraps(page)).toBe(false);
+    expect(localStorage.getItem("lexe-bot:word-wrap")).toBeNull();
+  });
+
+  it("wraps from the start where it was left on", () => {
+    device.setWordWrap(true);
+    const page = open(file("one"));
+    expect(pressed(page)).toBe("true");
+    expect(wraps(page)).toBe(true);
+  });
+
+  it("changes nothing in the text being edited, nor what a save sends", async () => {
+    const page = open(file("one\n"));
+    await page.editTo("one\n");
+    await toggle(page);
+    expect(edits.unsaved).toBe(false);
+
+    page.type("a  \nb\n");
+    page.box().append("c");
+    const nodes = [...page.box().childNodes];
+    expect(nodes).toHaveLength(2);
+    page.box().dispatchEvent(new Event("input", { bubbles: true }));
+    expect(edits.unsaved).toBe(true);
+    /** What Save sends, from a save that fails. */
+    const sent = async () => {
+      dispatch.mockImplementation(() => page.saving({ ...FAILED }));
+      await page.save();
+      return dispatch.mock.lastCall![0];
+    };
+    const wrapped = await sent();
+    await toggle(page);
+    expect(wraps(page)).toBe(false);
+    const after = [...page.box().childNodes];
+    expect(after).toHaveLength(2);
+    for (const [i, node] of nodes.entries()) expect(after[i]).toBe(node);
+    expect(edits.unsaved).toBe(true);
+    expect(wrapped).toMatchObject({ kind: "save_file", text: "a  \nb\nc\n" });
+    expect(await sent()).toEqual(wrapped);
+  });
+
+  it("takes no focus at a press, not even at a double click's", () => {
+    const button = open(file("one")).wrap()!;
+    for (const detail of [1, 2]) {
+      const init = { bubbles: true, cancelable: true, detail };
+      const down = new MouseEvent("mousedown", init);
+      button.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true);
+    }
+  });
+
+  it("takes both clicks of a double click", async () => {
+    const page = open(file("one"));
+    for (const [detail, now] of [
+      [1, "true"],
+      [2, "false"],
+    ] as const) {
+      page
+        .wrap()!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, detail }));
+      await until(() => expect(pressed(page)).toBe(now));
+    }
+  });
+
+  it("works while a save is under way", async () => {
+    const page = open(file("one"));
+    await page.editTo("two");
+    dispatch.mockImplementation(() => page.saving(WAITING));
+    await page.save();
+    expect(page.buttons()).toEqual(["Cancel", "Saving"]);
+    expect(page.wrap()!.disabled).toBe(false);
+    await toggle(page);
+    expect(wraps(page)).toBe(true);
+  });
+
+  describe("in a page that scrolls", () => {
+    /** An edit in such a page, its caret in the text. */
+    async function scrolling() {
+      const page = open(file("one\ntwo"));
+      page.target.className = "files";
+      await page.editTo("one\ntwo");
+      getSelection()?.collapse(page.box().firstChild, 2);
+      return page;
+    }
+
+    it("toggles where the browser tells no caret position", async () => {
+      expect(document.caretPositionFromPoint).toBeUndefined();
+      expect(document.caretRangeFromPoint).toBeUndefined();
+      const page = await scrolling();
+      await toggle(page);
+      expect(wraps(page)).toBe(true);
+      await toggle(page);
+      expect(wraps(page)).toBe(false);
+    });
+
+    it("toggles where no character has a box", async () => {
+      const page = await scrolling();
+      const position = { offsetNode: page.box().firstChild!, offset: 0 };
+      const at = vi.fn(() => position);
+      Object.assign(document, { caretPositionFromPoint: at });
+      try {
+        await toggle(page);
+        expect(wraps(page)).toBe(true);
+        expect(at).toHaveBeenCalled();
+        await toggle(page);
+        expect(wraps(page)).toBe(false);
+      } finally {
+        Reflect.deleteProperty(document, "caretPositionFromPoint");
+      }
+    });
   });
 });

@@ -1,6 +1,7 @@
 /**
  * What the user chose for this device alone: whether a turn's end notifies,
- * and the page's theme. Kept in this origin's `localStorage`, never sent.
+ * the page's theme, and whether a file's text wraps. Kept in this origin's
+ * `localStorage`, never sent.
  */
 
 /** "on" while a turn's end notifies; absent while it doesn't. */
@@ -13,6 +14,12 @@ const NOTIFY = "lexe-bot:notify";
  */
 const THEME = "lexe-bot:theme";
 
+/** "on" while the lines of a file's text wrap; absent while they don't. */
+const WORD_WRAP = "lexe-bot:word-wrap";
+
+/** The keys whose change in another tab this one follows. */
+const KEYS = [NOTIFY, THEME, WORD_WRAP];
+
 /** The page's colours: the system's, or always light or dark. */
 export type Theme = "system" | "light" | "dark";
 
@@ -22,12 +29,16 @@ class DeviceChoices {
 
   theme = $state<Theme>(themeOf(read(THEME)));
 
+  /** Whether a file's long lines wrap, read or edited, rather than scroll. */
+  wordWrap = $state(read(WORD_WRAP) === "on");
+
   constructor() {
     // A choice made in another tab.
     window.addEventListener("storage", (e) => {
-      if (e.key !== null && e.key !== NOTIFY && e.key !== THEME) return;
+      if (e.key !== null && !KEYS.includes(e.key)) return;
       this.notify = read(NOTIFY) === "on";
       this.theme = themeOf(read(THEME));
+      this.wordWrap = read(WORD_WRAP) === "on";
     });
   }
 
@@ -40,6 +51,11 @@ class DeviceChoices {
     this.theme = theme;
     write(THEME, theme === "system" ? null : theme);
     window.dispatchEvent(new CustomEvent(THEME, { detail: theme }));
+  }
+
+  setWordWrap(on: boolean): void {
+    this.wordWrap = on;
+    write(WORD_WRAP, on ? "on" : null);
   }
 }
 
