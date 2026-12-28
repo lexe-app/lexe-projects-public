@@ -295,12 +295,20 @@ async fn a_stop_names_the_chats_newest_request() {
 async fn a_held_stop_keeps_its_name_past_another_devices_message() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
-    let (chat, _) = asked(&client, &platform, home);
+    let (chat, first) = asked(&client, &platform, home);
     slept(&platform, &mut watch, home).await;
-    platform.servers().hold_appends = true;
+
+    // Sync can't read her message while it awaits an append. Delay the
+    // outbox store's completion so sync can keep reading the socket.
+    let (release, held) = oneshot::channel();
+    *platform.clearing.hold_outbox.lock().unwrap() = Some(held);
     send(&client, Some(chat), "And this");
+    let mine = client.inner().read(|state| {
+        let account = state.session.account().expect("Unlocked");
+        account.state.outbox.last().unwrap().record.as_ref()
+    });
     stopped(&client, &mut watch, chat).await;
-    let named = held_name(&client, chat);
+    assert_eq!(held_name(&client, chat), Some(mine));
 
     let writer = Writer::of(&client);
     let request = Request::Send {
@@ -316,24 +324,30 @@ async fn a_held_stop_keeps_its_name_past_another_devices_message() {
         run: None,
         trial: None,
     };
-    writer.write(&mut platform.servers(), Writer::device(), hers);
+    let hers = writer.write(&mut platform.servers(), Writer::device(), hers);
     poll_until("hers read", async || {
-        let pending = client.inner().read(|state| {
-            let model = &state.session.account()?.state.model;
-            Some(model.pending(&home).count())
-        });
-        pending == Some(2)
+        client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            let pending = account.state.model.pending(&home);
+            pending.map(|p| p.re).eq([first, hers])
+        })
     })
     .await;
-    assert_eq!(held_name(&client, chat), named);
+    assert!(client.inner().read(|state| {
+        let account = state.session.account().expect("Unlocked");
+        let mut outbox = account.state.outbox.iter();
+        outbox.any(|m| !m.kept && m.record.as_ref() == mine)
+    }));
+    assert_eq!(held_name(&client, chat), Some(mine));
+    watch.apply_sent();
     assert_eq!(run_in(&watch, chat), Some(RunView::Stopping));
 
-    platform.servers().hold_appends = false;
+    release.send(()).unwrap();
     let logged = |s: &Servers| writer.read(s).pending(&home).count() == 3;
     servers_hold(&platform, "all logged", logged).await;
     let model = writer.read(&platform.servers());
-    let mine = model.pending(&home).last().unwrap().re;
-    assert_eq!(named, Some(mine));
+    let logged = model.pending(&home).map(|p| p.re).collect::<Vec<_>>();
+    assert_eq!(logged, [first, hers, mine]);
     lexebot_up(&platform, &client, home);
     let taken = async || stops_taken(&platform, home, chat) == [Some(mine)];
     poll_until("the stop", taken).await;

@@ -4020,6 +4020,8 @@ struct Clearing {
     keeps_failing: AtomicUsize,
     /// The key whose stores fail while it is set.
     stores_failing: Mutex<Option<&'static str>>,
+    /// Delays completion of the next store that adds an outbox record.
+    hold_outbox: Mutex<Option<oneshot::Receiver<()>>>,
     /// How many appends to the replica are still to fail.
     appends_failing: AtomicUsize,
     /// How many reads of a page of the replica are still to fail.
@@ -4359,10 +4361,10 @@ impl Platform for TestPlatform {
         &self,
         writes: Vec<(String, Option<Vec<u8>>)>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
-        let write = writes
+        let adds_record = writes
             .iter()
             .any(|(key, value)| key.starts_with("outbox/") && value.is_some());
-        if write && self.full.load(Ordering::SeqCst) {
+        if adds_record && self.full.load(Ordering::SeqCst) {
             let full = PlatformError::Storage("The disk is full".to_owned());
             return Box::pin(async { Err(full) });
         }
@@ -4374,7 +4376,16 @@ impl Platform for TestPlatform {
         let values = writes.iter().filter_map(|(_, value)| value.clone());
         self.written.lock().unwrap().extend(values);
         if writes.iter().all(|(key, _)| key != Ctx::LAST_CHECK) {
-            return self.native.store_all(writes);
+            let stored = self.native.store_all(writes);
+            let hold = &self.clearing.hold_outbox;
+            if adds_record && let Some(release) = hold.lock().unwrap().take() {
+                return Box::pin(async move {
+                    stored.await?;
+                    let _ = release.await;
+                    Ok(())
+                });
+            }
+            return stored;
         }
         let (native, servers) = (self.native.clone(), self.servers.clone());
         Box::pin(async move {
