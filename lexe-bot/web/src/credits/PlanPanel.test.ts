@@ -134,7 +134,8 @@ describe("the plan's panel", () => {
     const offer = target.querySelector(".offer");
     expect(offer?.textContent?.replace(/\s+/g, " ").trim()).toBe(
       "$25 a month Cancel any time. Your own cloud computer, storage " +
-        "included 5,000 credits to use each week",
+        "included 5,000 credits each week. We use these credits before your " +
+        "extra credits. Unused weekly credits don't roll over.",
     );
     click("Start the plan");
     expect(radios(target)).toEqual([

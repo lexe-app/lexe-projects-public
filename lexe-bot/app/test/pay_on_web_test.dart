@@ -464,7 +464,8 @@ void main() {
       expect(find.text(r"$25 a month", findRichText: true), findsOneWidget);
       says([
         "Your own cloud computer, storage included",
-        "5,000 credits to use each week",
+        "5,000 credits each week. We use these credits before your "
+            "extra credits. Unused weekly credits don't roll over.",
       ]);
       expect(find.textContaining("months"), findsNothing);
       expect(find.textContaining("Cancel"), findsNothing);

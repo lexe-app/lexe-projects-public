@@ -576,7 +576,8 @@ void main() {
       for (final line in [
         "Cancel any time.",
         "Your own cloud computer, storage included",
-        "5,000 credits to use each week",
+        "5,000 credits each week. We use these credits before your "
+            "extra credits. Unused weekly credits don't roll over.",
       ]) {
         expect(find.text(line), findsOneWidget);
       }

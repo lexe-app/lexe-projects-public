@@ -83,7 +83,8 @@ export function planOffer(offer: OfferView): PlanOffer {
     after: free === 0 ? cancel : `Then ${price} a month. ${cancel}`,
     includes: [
       "Your own cloud computer, storage included",
-      `${offer.allowance} to use each week`,
+      `${offer.allowance} each week. We use these credits before your ` +
+        "extra credits. Unused weekly credits don't roll over.",
     ],
   };
 }

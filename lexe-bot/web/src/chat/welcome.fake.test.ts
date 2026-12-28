@@ -133,7 +133,8 @@ describe("a new chat's page, on the fake", () => {
     ]);
     expect([...page().querySelectorAll("li")].map(words)).toEqual([
       "Your own cloud computer, storage included",
-      "5,000 credits to use each week",
+      "5,000 credits each week. We use these credits before your " +
+        "extra credits. Unused weekly credits don't roll over.",
     ]);
     expect(control("Start the plan")?.classList).toContain("wide");
     // Nothing takes a message that nothing could answer.
