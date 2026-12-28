@@ -185,7 +185,7 @@ impl Search {
                 && let Some(node) = path.get(*message)
             {
                 *message += 1;
-                if let Some(text) = searched(node) {
+                if let Some(text) = searched(model, node) {
                     folded.clear();
                     fold_into(text, folded);
                     if wanted.iter().all(|word| folded.contains(word.as_str()))
@@ -275,10 +275,13 @@ pub(crate) async fn run(client: Weak<Inner>, n: u64) {
     }
 }
 
-/// The text of `node` that a search reads: a user's message's, or an
-/// agent's answer's.
-fn searched(node: &Node) -> Option<&str> {
+/// The text of `node`, of `model`'s, that a search reads: a user's
+/// message's, unless a Continue sent it for them, or an agent's answer's.
+fn searched<'a>(model: &Model, node: &'a Node) -> Option<&'a str> {
     match &node.payload {
+        Payload::User {
+            from: Some(from), ..
+        } if model.continues(from) => None,
         Payload::User { text, .. } | Payload::Assistant { text, .. } =>
             Some(text),
         _ => None,
@@ -397,7 +400,7 @@ mod test {
     use lexe_bot_core::{
         ids::{HomeId, ModelId, NodeId, WriterId},
         log::{
-            Body, Home, HomeKind, Record, SignedRecord,
+            Body, Home, HomeKind, Record, RecordRef, Request, SignedRecord,
             model::Model as LogModel,
         },
     };
@@ -550,6 +553,39 @@ mod test {
             };
             self.write(home().into(), Body::Node(node));
             id
+        }
+
+        /// A message `text` that another device sent to chat `n`, by a
+        /// Continue if `continues`.
+        fn sent(&mut self, n: u16, text: &str, continues: bool) {
+            let writer = other_device();
+            let from = RecordRef {
+                writer,
+                n: self.counts[&writer],
+            };
+            let request = Request::Send {
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                tz: None,
+                after_stop: None,
+                continues,
+            };
+            let body = Body::Request {
+                home: home(),
+                chat: Some(chat(n)),
+                request,
+                run: None,
+                trial: None,
+            };
+            self.write(writer, body);
+            let message = Payload::User {
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                author: writer,
+                from: Some(from),
+                tz: None,
+            };
+            self.node(n, message);
         }
 
         /// Moves chat `n`'s head back to `head`, as an edit does.
@@ -803,6 +839,21 @@ mod test {
         );
     }
 
+    /// A Continue's text, which the user didn't write, is no hit. The same
+    /// text typed is one.
+    #[test]
+    fn reads_no_continuation() {
+        let mut log = Log::new();
+        log.chat(1, "Pressed", &["Go", "Half a"]);
+        log.sent(1, "Continue", true);
+        log.chat(2, "Typed", &["Go", "Half a"]);
+        log.sent(2, "Continue", false);
+        assert_eq!(
+            hits(&log.search("continue")),
+            [text_hit("Typed", "[Continue]")]
+        );
+    }
+
     #[test]
     fn stops_at_the_most_hits() {
         let mut log = Log::new();
@@ -1019,7 +1070,8 @@ mod test {
                 let id = summary.id.parse::<ChatId>().unwrap();
                 for node in model.path(&id) {
                     folded.clear();
-                    fold_into(searched(node).unwrap_or(""), &mut folded);
+                    let text = searched(model, node).unwrap_or("");
+                    fold_into(text, &mut folded);
                 }
             }
             let ms = js_sys::Date::now() - start;

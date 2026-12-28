@@ -733,12 +733,16 @@ fn awaits_answer(request: &Request) -> bool {
     request.is_turn() || matches!(request, Request::Approve { .. })
 }
 
-/// The text and files of a send in `body`, for the composer it came from.
+/// The text and files of a send in `body`, for the composer it came from: a
+/// Continue came from none.
 fn unsent(body: Body) -> Option<Update> {
     let Body::Request { chat, request, .. } = body else {
         return None;
     };
     let (chat, text, attachments) = match request {
+        Request::Send {
+            continues: true, ..
+        } => return None,
         Request::Send {
             text, attachments, ..
         } => (chat.map(|c| c.to_string()), text, attachments),
@@ -760,6 +764,9 @@ fn unsent(body: Body) -> Option<Update> {
 pub(crate) fn describe(body: &Body) -> String {
     let what = match body {
         Body::Request { request, .. } => match request {
+            Request::Send {
+                continues: true, ..
+            } => "the continuation",
             Request::NewChat {
                 text, attachments, ..
             }
@@ -2212,6 +2219,17 @@ impl AccountState {
         })
     }
 
+    /// Whether a Continue sent `node`, a message, for the user.
+    pub fn continues(&self, node: &Node) -> bool {
+        let Payload::User {
+            from: Some(from), ..
+        } = &node.payload
+        else {
+            return false;
+        };
+        self.model.continues(from)
+    }
+
     /// The home of a chat that exists or that a request asks for.
     pub fn chat_home(&self, chat: &ChatId) -> Option<HomeId> {
         if let Some(chat) = self.model.chat(chat) {
@@ -3624,6 +3642,15 @@ impl AccountState {
             .filter(|asked| !logged || asked.seq.is_some())
             .last()
             .map(|asked| asked.re)
+    }
+
+    /// Whether `chat` ends at a turn cut off, with no turn asked for since,
+    /// here or on another device.
+    pub fn ends_cut(&self, chat: ChatId) -> bool {
+        let head = self.model.chat(&chat).map(|chat| chat.head);
+        let end = head.and_then(|head| self.turn_end(chat, head));
+        end.is_some_and(|end| end.outcome == TurnOutcome::Cut)
+            && self.newest_turn(chat, false).is_none()
     }
 
     /// Lets go of the stop held for `chat`, if it names `turn`.
@@ -5891,6 +5918,7 @@ mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let send = Body::Request {
             home: cloud,

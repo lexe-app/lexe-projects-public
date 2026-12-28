@@ -133,6 +133,7 @@ void main() {
                 text: "Email it",
                 attachments: [],
                 mine: true,
+                continues: false,
               ),
             ),
             Block(

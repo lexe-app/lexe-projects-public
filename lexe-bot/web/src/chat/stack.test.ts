@@ -65,6 +65,7 @@ const message: Block = {
     attachments: [],
     mine: true,
     routine: null,
+    continues: false,
     branches: null,
     cost: null,
   },

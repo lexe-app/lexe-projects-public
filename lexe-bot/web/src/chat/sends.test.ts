@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushSync } from "svelte";
+import { type ComponentProps, flushSync } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import type { BlockContent, Intent } from "../../wasm/lexe_bot_wasm.js";
 import { render } from "../test/mount.svelte";
@@ -13,7 +13,7 @@ vi.mock("../lib/views.svelte", () => ({
 
 /** `content` as a chat's last block, which a message may be sent after. */
 function block(content: BlockContent, sends: boolean) {
-  return render(BlockView, {
+  const props: ComponentProps<typeof BlockView> = {
     block: { key: content.kind, at: null, content },
     chat: "c1",
     running: false,
@@ -24,7 +24,8 @@ function block(content: BlockContent, sends: boolean) {
     turnMessage: "n0",
     oncontinue: () => {},
     sends,
-  });
+  };
+  return render(BlockView, props);
 }
 
 /** Once the promises under way have run. */
@@ -43,6 +44,7 @@ const USER: BlockContent = {
   attachments: [],
   mine: true,
   routine: null,
+  continues: false,
   branches: null,
   cost: null,
 };
@@ -76,6 +78,57 @@ const QUESTION: BlockContent = {
   options: ["Small", "Large"],
   state: { kind: "waiting" },
 };
+
+describe("a message that a turn's Continue sent", () => {
+  const PENDING: BlockContent = {
+    kind: "pending_send",
+    text: "Continue",
+    attachments: [],
+    continues: false,
+  };
+
+  it("shows nothing, where one the user typed has its bubble", () => {
+    const typed = block({ ...USER, text: "Continue" }, true);
+    expect(typed.target.querySelector(".bubble")).not.toBeNull();
+
+    const { target, text } = block(
+      { ...USER, text: "Continue", continues: true },
+      true,
+    );
+    expect(target.querySelector(".bubble")).toBeNull();
+    expect(target.querySelector("button")).toBeNull();
+    expect(text()).toBe("");
+  });
+
+  it("shows its versions alone, where it has others", () => {
+    const branches = { index: 1, count: 2, previous: "n0", next: null };
+    const { target, text } = block(
+      { ...USER, text: "Continue", continues: true, branches },
+      true,
+    );
+    expect(target.querySelector(".bubble")).toBeNull();
+    expect(text()).toBe("Version 2 / 2");
+    const labels = [...target.querySelectorAll("button")].map((button) =>
+      button.getAttribute("aria-label"),
+    );
+    expect(labels).toEqual(["Previous version", "Next version"]);
+  });
+
+  it("shows only what holds it, and not that it is being sent", () => {
+    const typed = block(PENDING, true);
+    expect(typed.target.querySelector(".bubble")).not.toBeNull();
+    expect(typed.target.querySelector(".status")).not.toBeNull();
+
+    const shown = block({ ...PENDING, continues: true }, true);
+    expect(shown.text()).toBe("");
+    shown.set({ sending: { label: "Waiting for Cloud to wake", busy: true } });
+    expect(shown.text()).toBe("Waiting for Cloud to wake");
+    expect(shown.target.querySelector(".bubble")).toBeNull();
+    // Its halted home's notice says why it waits.
+    shown.set({ sending: null });
+    expect(shown.text()).toBe("");
+  });
+});
 
 describe("a chat's blocks, while no message may be sent", () => {
   it("offer no edit, rewind or regenerate, and keep the rest", () => {

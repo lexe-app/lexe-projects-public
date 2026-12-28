@@ -11,6 +11,7 @@ import Approval from "./Approval.svelte";
 import { byKind } from "./attached";
 import Branches from "./Branches.svelte";
 import Bubble from "./Bubble.svelte";
+import CostSplit from "./CostSplit.svelte";
 import Disclosure from "./Disclosure.svelte";
 import FolderRequestCard from "./FolderRequestCard.svelte";
 import { fileLinks } from "./fileLinks";
@@ -25,13 +26,24 @@ import ProductsCard from "./ProductsCard.svelte";
 import { confirmPastEffects } from "./past";
 import QuestionCard from "./QuestionCard.svelte";
 import Reply from "./Reply.svelte";
-import { CUT_OFF_NOTE, NO_ANSWER, SENDING, type SendWait } from "./run";
+import {
+  CUT_OFF_NOTE,
+  continueWait,
+  NO_ANSWER,
+  SENDING,
+  type SendWait,
+} from "./run";
 import Thought from "./Thought.svelte";
 import ToolCall from "./ToolCall.svelte";
 import ToolInput from "./ToolInput.svelte";
+import TurnCost, { splitShown } from "./TurnCost.svelte";
 import UserMessage from "./UserMessage.svelte";
 
-/** One block of a chat, by its kind. */
+/**
+ * One block of a chat, by its kind. A message that a turn's Continue sent for
+ * the user shows only what holds it, and once sent only its versions; one
+ * with neither (`showsNothing`) isn't for this to draw.
+ */
 let {
   block,
   chat,
@@ -55,9 +67,15 @@ let {
   sending?: SendWait | null;
   /** It is the last of its turn, which a reply's actions go under. */
   endsTurn: boolean;
-  /** It is the chat's last reply, whose actions always show. */
+  /**
+   * Its actions always show: it is the chat's last reply, or the last of a
+   * turn that ended cut off.
+   */
   lastReply?: boolean;
-  /** For a turn's last reply: what its request cost, if no steps show it. */
+  /**
+   * For a turn's last reply, or the end of one cut off with no reply: what
+   * its request cost, if no steps show it.
+   */
   cost?: CostView | null;
   /** What the agent did after this block, which a rewind can't undo. */
   effectsAfter: () => string[];
@@ -116,19 +134,28 @@ function goOn() {
 
 <div class="block {content.kind}">
   {#if content.kind === "user"}
-    <UserMessage key={block.key} {chat} {content} {effectsAfter} {sends} />
+    {#if !content.continues}
+      <UserMessage key={block.key} {chat} {content} {effectsAfter} {sends} />
+    {:else if content.branches}
+      <div class="versions">
+        <Branches {chat} branches={content.branches} />
+      </div>
+    {/if}
   {:else if content.kind === "pending_send"}
     {@const attached = byKind(content.attachments)}
-    <div class="pending">
+    {@const wait = content.continues ? continueWait(sending) : sending}
+    <div class={["pending", content.continues && "continues"]}>
       {#if attached.pictures.length}
         <MessagePictures key={block.key} files={attached.pictures} />
       {/if}
-      {#if content.text}<Bubble key={block.key} text={content.text} />{/if}
+      {#if content.text && !content.continues}
+        <Bubble key={block.key} text={content.text} />
+      {/if}
       {#if attached.others.length}<MessageFiles files={attached.others} />{/if}
-      {#if sending}
+      {#if wait}
         <span class="status">
-          {#if sending.busy}<Spinner size={10} />{/if}
-          {sending.label}
+          {#if wait.busy}<Spinner size={10} />{/if}
+          {wait.label}
         </span>
       {/if}
     </div>
@@ -214,20 +241,28 @@ function goOn() {
       <p class="stopped">Stopped</p>
     {:else if content.outcome.kind === "steps" || content.outcome.kind === "cut"}
       <div class="steps">
-        <p class="stopped">
-          {content.outcome.kind === "steps"
-            ? `Stopped after ${content.outcome.steps} steps.`
-            : CUT_OFF_NOTE}
-        </p>
+        <div class="note">
+          <p class="stopped">
+            {content.outcome.kind === "steps"
+              ? `Stopped after ${content.outcome.steps} steps.`
+              : CUT_OFF_NOTE}
+          </p>
+          {#if cost}
+            <TurnCost key={block.key} {cost} />
+            {#if splitShown(block.key)}<CostSplit {cost} />{/if}
+          {/if}
+        </div>
         {#if oncontinue}
-          <button
-            type="button"
-            class="secondary sm"
-            disabled={continued || !sends}
-            onclick={goOn}
-          >
-            Continue
-          </button>
+          <div class="go">
+            <button
+              type="button"
+              class="secondary sm"
+              disabled={continued || !sends}
+              onclick={goOn}
+            >
+              Continue
+            </button>
+          </div>
         {/if}
       </div>
     {:else if content.outcome.kind === "no_credit"}
@@ -278,11 +313,22 @@ function goOn() {
     padding-bottom: var(--space-3);
   }
 
+  /* Where a message's own actions have them. */
+  .versions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
   .pending {
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     gap: var(--space-1);
+  }
+
+  /* What holds it, on the side of the reply it goes on from. */
+  .pending.continues {
+    align-items: flex-start;
   }
 
   .pending :global(.bubble) {
@@ -326,11 +372,33 @@ function goOn() {
     font-size: var(--fs-sm);
   }
 
+  /* Continue, a small button 2rem tall, stands past its line by `--over`,
+   * above and below. The room above it stays once it goes, and the gap
+   * between rows leaves it clear of the note it wraps under. */
   .steps {
+    --over: calc((2rem - 1lh) / 2);
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-2) var(--space-3);
+    gap: calc(var(--space-4) + var(--over)) var(--space-3);
+    align-items: flex-start;
+    padding-top: var(--over);
+    font-size: var(--fs-sm);
+  }
+
+  /* As tall as a line of the words, which Continue is centered on, so that
+   * they stay where they are as it goes. */
+  .go {
+    display: flex;
     align-items: center;
+    height: 1lh;
+  }
+
+  /* The words, and under them what the turn cost. */
+  .note {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    align-items: flex-start;
   }
 
   .callout button {

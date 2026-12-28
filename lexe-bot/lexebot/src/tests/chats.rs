@@ -393,6 +393,7 @@ async fn a_message_moves_on_from_a_gate() {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     let after = world.requests(vec![(Some(c), approve), (Some(c), message)])[1];
     world.answered(send).await;
@@ -1164,6 +1165,7 @@ async fn a_stop_through_a_later_request_stops_both_turns() {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     let body = world.asks(Some(c), send);
     let (more, sealed) = world.device.seal(body);
@@ -1216,6 +1218,7 @@ async fn a_stop_named_before_its_request_stops_the_turn_before() {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     // Another device's message: a later record of the world's device would
     // show the home had read this one.
@@ -1702,6 +1705,7 @@ async fn a_message_keeps_a_zone_the_home_knows() {
                 attachments: Vec::new(),
                 tz: sent.map(str::to_owned),
                 after_stop: None,
+                continues: false,
             },
         };
         let chat = (index > 0).then_some(chat);
@@ -1919,6 +1923,7 @@ fn after_stop(text: &str, named: RecordRef) -> Request {
         attachments: Vec::new(),
         tz: None,
         after_stop: Some(named),
+        continues: false,
     }
 }
 

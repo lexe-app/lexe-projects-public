@@ -51,6 +51,7 @@ Block carrying(List<AttachmentView> files, {String text = ""}) => Block(
     text: text,
     attachments: files,
     mine: true,
+    continues: false,
   ),
 );
 
@@ -516,7 +517,11 @@ void main() {
       blocks: [
         Block(
           key: "send-1",
-          content: PendingSendBlockContent(text: "Look", attachments: files),
+          content: PendingSendBlockContent(
+            text: "Look",
+            attachments: files,
+            continues: false,
+          ),
         ),
       ],
     );
@@ -553,7 +558,11 @@ void main() {
       blocks: [
         Block(
           key: "request",
-          content: PendingSendBlockContent(text: "Look", attachments: files),
+          content: PendingSendBlockContent(
+            text: "Look",
+            attachments: files,
+            continues: false,
+          ),
         ),
       ],
     );
@@ -598,6 +607,7 @@ void main() {
               attachment("gone.png"),
               attachment("shared.png"),
             ],
+            continues: false,
           ),
         ),
       ],
@@ -1142,6 +1152,7 @@ void main() {
           content: PendingSendBlockContent(
             text: "And this",
             attachments: [attachment("tall.png")],
+            continues: false,
           ),
         ),
       ],

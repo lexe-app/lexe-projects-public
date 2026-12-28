@@ -188,17 +188,20 @@ impl Chat {
                         attachments,
                         tz,
                         after_stop: None,
+                        continues: false,
                     },
                     Request::Send {
                         text,
                         attachments,
                         tz,
                         after_stop,
+                        continues,
                     } => Request::Send {
                         text,
                         attachments,
                         tz,
                         after_stop: after_stop.map(mapped),
+                        continues,
                     },
                     other => other,
                 };

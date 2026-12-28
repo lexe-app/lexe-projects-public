@@ -85,6 +85,7 @@ fn sent(text: &str, tz: Option<&str>, new: Option<ChatId>) -> Request {
             attachments,
             tz,
             after_stop: None,
+            continues: false,
         },
     }
 }

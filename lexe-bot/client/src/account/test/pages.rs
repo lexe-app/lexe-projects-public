@@ -131,6 +131,7 @@ fn send(log: &mut Log) -> RecordRef {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     log.write(other_device(), asks(Some(chat()), request))
 }

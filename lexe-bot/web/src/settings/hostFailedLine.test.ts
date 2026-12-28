@@ -215,6 +215,7 @@ describe("the failed-check line on a chat's page", () => {
       attachments: [],
       mine: true,
       routine: null,
+      continues: false,
       branches: null,
       cost: null,
     },

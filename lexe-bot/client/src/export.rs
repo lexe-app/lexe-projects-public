@@ -11,6 +11,9 @@
 //! A summary of earlier messages comes with the tool calls: the model writes
 //! it from them too, so it can hold what a tool read.
 //!
+//! A message that a Continue sent for the user has nothing they wrote, so
+//! it counts as none, and only the details say where one was.
+//!
 //! Left out whatever the parts: other branches, a reply still streaming, a
 //! send not yet in the log, each node's harness entry, the memory and what
 //! the user set about themselves.
@@ -82,6 +85,12 @@ impl AccountState {
             // The node's id, and what its heading ends with.
             let (id, at) = (node.id, helpers::when(" · ", node.at, parts));
             match &node.payload {
+                Payload::User { .. } if self.continues(node) => {
+                    if parts.details {
+                        body.line(&format!("## Continued{at}"));
+                        body.line(&format!("Message `{id}`"));
+                    }
+                }
                 Payload::User {
                     text, attachments, ..
                 } => {
@@ -704,6 +713,7 @@ mod test {
                 attachments: files.clone(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             };
             let re = self.write(device(), asks(Some(chat()), request));
             let payload = Payload::User {
@@ -1800,6 +1810,82 @@ Turn ended: no credit.
                      gets its last thinking again when the chat goes on from \
                      here.\n";
         assert!(text.ends_with(ended), "{text}");
+    }
+
+    /// A message that a Continue sent is none of the user's: its reply
+    /// follows the cut turn, and only the details say where it was sent.
+    #[test]
+    fn a_continuation_is_no_message_of_the_users() {
+        let mut log = created("Launch plan");
+        let turn = log.sent(id(1), MONDAY, "Sum it up.", Vec::new());
+        let cut = reply("The shop opens on", None, None);
+        log.node_at(id(2), MONDAY + 5 * SEC, cut, None);
+        let ack = Body::Ack {
+            re: turn,
+            outcome: Outcome::Done,
+            cut: true,
+        };
+        log.write(home().into(), ack);
+        let request = Request::Send {
+            text: "Continue".to_owned(),
+            attachments: Vec::new(),
+            tz: None,
+            after_stop: None,
+            continues: true,
+        };
+        let next = log.write(device(), asks(Some(chat()), request));
+        let message = Payload::User {
+            text: "Continue".to_owned(),
+            attachments: Vec::new(),
+            author: device(),
+            from: Some(next),
+            tz: None,
+        };
+        log.node_at(id(3), MONDAY + 60 * SEC, message, None);
+        let rest = reply("Saturday, March 14.", None, None);
+        log.node_at(id(4), MONDAY + 65 * SEC, rest, None);
+        log.ended(next, Outcome::Done);
+
+        let expected = "\
+# Launch plan
+
+Exported from lexe.bot. 3 messages, 2026-11-30.
+
+## You
+
+Sum it up.
+
+## lexe.bot · GLM 5.3
+
+The shop opens on
+
+## lexe.bot · GLM 5.3
+
+Saturday, March 14.
+";
+        assert_eq!(log.export(ExportParts::default()).text, expected);
+
+        let parts = ExportParts {
+            details: true,
+            ..ExportParts::default()
+        };
+        let text = log.export(parts).text;
+        let expected = "
+The shop opens on
+
+Turn ended: cut off at the reply limit. The model gets its last thinking again when the chat goes on from here.
+
+## Continued · 2026-11-30 09:01:00
+
+Message `03030303030303030303030303030303`
+
+## lexe.bot · GLM 5.3 · 2026-11-30 09:01:05
+
+Message `04040404040404040404040404040404`, model `glm-5.3`
+
+Saturday, March 14.
+";
+        assert!(text.ends_with(expected), "{text}");
     }
 
     /// Thinking and tool use together hold each part's own, in the chat's

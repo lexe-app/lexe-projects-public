@@ -248,6 +248,7 @@ void main() {
         text: text,
         attachments: const [],
         mine: false,
+        continues: false,
         routine: RoutineRef(id: "r$key", name: name),
       ),
     );

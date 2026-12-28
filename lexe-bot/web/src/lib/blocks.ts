@@ -76,6 +76,26 @@ export function lastReplyAt(items: readonly Block[]): number {
 }
 
 /**
+ * Whether block `index` is the last reply of a turn that ended cut off. Its
+ * actions stay shown once the chat goes on, as they hold what the turn cost.
+ */
+export function endsCutTurn(items: readonly Block[], index: number): boolean {
+  if (items[index].content.kind !== "assistant") return false;
+  for (let i = index + 1; i < items.length; i++) {
+    const { content } = items[i];
+    if (content.kind === "turn_end") return content.outcome.kind === "cut";
+    if (
+      content.kind === "assistant" ||
+      content.kind === "user" ||
+      content.kind === "pending_send"
+    ) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
  * The key of the message to show at the top of the view once the version
  * that begins at node `node` shows: the message itself for an edit's
  * version, or the message above it for an answer's. Null until it shows.
@@ -262,8 +282,9 @@ export const FEWEST_RUNNING_STEPS = 4;
  * in the last's place, just above the reply or the turn's end that follows
  * them, and the other blocks among them, such as an effect or an earlier
  * reply, keep theirs. A call that waits for the user is not a step. A turn is
- * finished once a sent message follows it, or once nothing runs, and its
- * steps then hold its message's figure.
+ * finished once a sent message follows it, once a message waiting to be sent
+ * follows its end's block, or once nothing runs, and its steps then hold its
+ * message's figure.
  */
 export function foldSteps(
   rows: readonly (Line | Stack)[],
@@ -278,7 +299,7 @@ export function foldSteps(
       turn.push(row);
       continue;
     }
-    const finished = content.kind === "user" || !running;
+    const finished = content.kind === "user" || !running || turn.some(isEnd);
     folded.push(...(finished ? foldTurn(turn, cost) : foldRunning(turn)), row);
     cost = content.kind === "user" ? content.cost : null;
     turn = [];
@@ -331,7 +352,8 @@ function foldTurn(
 
 /**
  * The figure of each finished request whose turn has no steps, by the key of
- * its last reply, whose actions show it. A turn's steps show their own.
+ * the block that shows it: its last reply, in its actions, or, for a turn cut
+ * off before any reply, its end. A turn's steps show their own.
  */
 export function replyCosts(
   rows: readonly (Line | Stack | Steps)[],
@@ -339,8 +361,10 @@ export function replyCosts(
   const costs = new Map<string, CostView>();
   let cost: CostView | null = null;
   let reply: string | null = null;
+  let cut: string | null = null;
   const end = () => {
-    if (cost && reply) costs.set(reply, cost);
+    const shows = reply ?? cut;
+    if (cost && shows) costs.set(shows, cost);
   };
   for (const row of rows) {
     if ("rows" in row) cost = null;
@@ -350,12 +374,43 @@ export function replyCosts(
       end();
       cost = content.kind === "user" ? content.cost : null;
       reply = null;
+      cut = null;
     } else if (content.kind === "assistant") {
       reply = key;
+    } else if (content.kind === "turn_end" && content.outcome.kind === "cut") {
+      cut = key;
     }
   }
   end();
   return costs;
+}
+
+/**
+ * Whether `block` has nothing to show, and so no row: a message that a turn's
+ * Continue sent for the user, unless it has versions to move between, or, not
+ * yet in the chat, `waits` for something that it says (`continueWait`).
+ */
+export function showsNothing({ content }: Block, waits: boolean): boolean {
+  if (content.kind === "user") return content.continues && !content.branches;
+  return content.kind === "pending_send" && content.continues && !waits;
+}
+
+/**
+ * The key to find block `key`'s place among `rows` by: its own, or for one
+ * that `showsNothing`, that of the row after it, or before it at the end.
+ */
+export function placeOf(
+  rows: readonly (Line | Stack | Steps)[],
+  key: string,
+  waits: boolean,
+): string {
+  const shows = (row: Line | Stack | Steps) =>
+    !("block" in row && showsNothing(row.block, waits));
+  const at = rows.findIndex((row) => "block" in row && row.block.key === key);
+  if (at < 0 || shows(rows[at])) return key;
+  const near = rows.slice(at).find(shows) ?? rows.slice(0, at).findLast(shows);
+  if (!near) return key;
+  return "block" in near ? near.block.key : near.key;
 }
 
 /**
@@ -377,6 +432,11 @@ export function holders(
     if (own || inner.length) return [row, ...inner];
   }
   return [];
+}
+
+/** Whether `row` is a turn's end. */
+function isEnd(row: Line | Stack): boolean {
+  return "block" in row && row.block.content.kind === "turn_end";
 }
 
 /** Whether `row` folds into its turn's steps. */

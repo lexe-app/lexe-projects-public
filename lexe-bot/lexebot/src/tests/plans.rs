@@ -203,6 +203,7 @@ async fn only_a_joining_message_moves_a_gate() {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             },
             run: Some(RoutineRun {
                 routine: plants.id,

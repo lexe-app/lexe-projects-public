@@ -49,6 +49,7 @@ const user = (text: string, attachments: AttachmentView[]): BlockContent => ({
   attachments,
   mine: true,
   routine: null,
+  continues: false,
   branches: null,
   cost: null,
 });
@@ -105,6 +106,7 @@ describe("a message's files", () => {
       kind: "pending_send",
       text: "",
       attachments: [REPORT],
+      continues: false,
     };
     const { target, chips } = show(pending);
     expect(target.querySelector(".bubble")).toBeNull();

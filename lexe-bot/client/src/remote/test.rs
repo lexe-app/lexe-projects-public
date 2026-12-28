@@ -12896,6 +12896,7 @@ async fn syncs_a_chat_across_devices() {
             pending.eq([&BlockContent::PendingSend {
                 text: "Hi".to_owned(),
                 attachments: Vec::new(),
+                continues: false,
             }])
         })
         .await;

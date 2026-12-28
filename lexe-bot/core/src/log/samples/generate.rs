@@ -2184,6 +2184,7 @@ fn erasing() -> Log {
         attachments: vec![room.clone()],
         tz: None,
         after_stop: None,
+        continues: false,
     };
     let sent = log.write(
         d1(),
@@ -3907,6 +3908,7 @@ fn send(text: &str) -> Request {
         attachments: vec![],
         tz: None,
         after_stop: None,
+        continues: false,
     }
 }
 

@@ -918,6 +918,13 @@ pub enum Request {
         // it. An older home reads the message as one with no stop.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_stop: Option<RecordRef>,
+        /// Whether a client sent it for the user from a turn's end, as its
+        /// Continue does, with a text the user didn't write, so that no
+        /// client shows it as a message of theirs. A home treats it as any
+        /// send.
+        // compat: Requests from before the mark lack it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        continues: bool,
     },
     /// Rewinds: "rewind to this message" sets the head to the message's
     /// parent, and puts its text back in the composer.
@@ -1973,6 +1980,7 @@ mod test {
                 attachments: vec![],
                 tz: None,
                 after_stop: None,
+                continues: false,
             },
             run: None,
             trial: None,
@@ -2233,6 +2241,7 @@ mod test {
                         attachments: vec![],
                         tz: None,
                         after_stop: None,
+                        continues: false,
                     },
                     run: Some(RoutineRun {
                         routine: RoutineId::from_array([8; 16]),
@@ -2264,6 +2273,7 @@ mod test {
                         attachments: vec![],
                         tz: None,
                         after_stop: None,
+                        continues: false,
                     },
                     run: None,
                     trial: Some(RoutineId::from_array([8; 16])),
@@ -2290,6 +2300,7 @@ mod test {
                         attachments: vec![],
                         tz: None,
                         after_stop: Some(re()),
+                        continues: false,
                     },
                     run: None,
                     trial: None,
@@ -3278,6 +3289,7 @@ mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: Some(re()),
+            continues: false,
         };
         let json = serde_json::to_value(send).unwrap();
         let read = serde_json::from_value::<Older>(json).unwrap();
@@ -3287,6 +3299,70 @@ mod test {
             tz: None,
         };
         assert_eq!(read, plain);
+    }
+
+    /// A send without the mark is, byte for byte, the one a device from
+    /// before `continues` writes, and a marked one's is that with a field
+    /// more, which a reader from before it skips.
+    #[test]
+    fn an_older_reader_skips_a_sends_continues() {
+        /// [`Request`] before `continues`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Send {
+                text: String,
+                attachments: Vec<BlobRef>,
+                #[serde(default)]
+                tz: Option<String>,
+                #[serde(default)]
+                after_stop: Option<RecordRef>,
+            },
+        }
+        let older = r#"{"kind":"send","text":"Continue","attachments":[]}"#;
+        let marked = concat!(
+            r#"{"kind":"send","text":"Continue","attachments":[],"#,
+            r#""continues":true}"#,
+        );
+        for (continues, expected) in [(false, older), (true, marked)] {
+            let send = Request::Send {
+                text: "Continue".to_owned(),
+                attachments: Vec::new(),
+                tz: None,
+                after_stop: None,
+                continues,
+            };
+            let json = serde_json::to_string(&send).unwrap();
+            assert_eq!(json, expected);
+            let read = serde_json::from_str::<Older>(&json).unwrap();
+            let plain = Older::Send {
+                text: "Continue".to_owned(),
+                attachments: Vec::new(),
+                tz: None,
+                after_stop: None,
+            };
+            assert_eq!(read, plain);
+        }
+    }
+
+    /// A send from before `continues`, which says nothing of it, reads as
+    /// the user's own message.
+    #[test]
+    fn a_send_from_before_the_mark_does_not_continue() {
+        let older = json!({
+            "kind": "send",
+            "text": "Continue",
+            "attachments": [],
+        });
+        let read = serde_json::from_value::<Request>(older).unwrap();
+        let expected = Request::Send {
+            text: "Continue".to_owned(),
+            attachments: Vec::new(),
+            tz: None,
+            after_stop: None,
+            continues: false,
+        };
+        assert_eq!(read, expected);
     }
 
     /// A reader from before `about` counts the record as a kind it doesn't
@@ -3938,6 +4014,7 @@ mod test {
             attachments: vec![],
             tz,
             after_stop: None,
+            continues: false,
         };
         let older = Older::Send {
             text: text.clone(),
@@ -4092,6 +4169,7 @@ mod test {
             attachments: vec![],
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let newer = |trial| Body::Request {
             home: home(),
@@ -4145,6 +4223,7 @@ mod test {
                     attachments: vec![blob()],
                     tz: None,
                     after_stop: None,
+                    continues: false,
                 },
                 json!({
                     "kind": "send",
@@ -4158,6 +4237,7 @@ mod test {
                     attachments: vec![],
                     tz: Some("Europe/Berlin".to_owned()),
                     after_stop: None,
+                    continues: false,
                 },
                 json!({
                     "kind": "send",
@@ -4308,6 +4388,7 @@ mod test {
             attachments: vec![],
             tz: None,
             after_stop: None,
+            continues: false,
         };
         assert_eq!(chat_of(&send), (Some(true), None));
         let routine = Request::Routine(Routine {
@@ -4399,6 +4480,7 @@ mod test {
             attachments: vec![],
             tz: None,
             after_stop: None,
+            continues: false,
         };
         assert!(send.is_turn());
         let rename = Request::Rename {

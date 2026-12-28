@@ -87,6 +87,7 @@ Future<void> openHalted(WidgetTester tester, TestStore t) async {
       content: PendingSendBlockContent(
         text: "And the old ones?",
         attachments: [],
+        continues: false,
       ),
     ),
   ]);

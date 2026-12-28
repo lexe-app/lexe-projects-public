@@ -71,6 +71,7 @@ const ask = (cost: CostView | null = null): Block => ({
     attachments: [],
     mine: true,
     routine: null,
+    continues: false,
     branches: null,
     cost,
   },

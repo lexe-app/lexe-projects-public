@@ -417,6 +417,7 @@ pub(super) mod helpers {
                 attachments,
                 tz: None,
                 after_stop: None,
+                continues: false,
             },
         )
     }

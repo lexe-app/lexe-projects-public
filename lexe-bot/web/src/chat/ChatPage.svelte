@@ -1,6 +1,6 @@
 <script lang="ts">
 import { type Snippet, tick, untrack } from "svelte";
-import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
+import type { Block, HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { makeBot } from "../bots/makeBot";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
 import ConnectLine from "../connections/ConnectLine.svelte";
@@ -12,6 +12,7 @@ import { openDesktopView } from "../desktop/open";
 import { deleteChat } from "../lib/actions";
 import {
   effectsAfter,
+  endsCutTurn,
   endsTurn,
   foldApprovals,
   foldRepeats,
@@ -19,9 +20,11 @@ import {
   holders,
   type Line,
   lastReplyAt,
+  placeOf,
   replyCosts,
   type Stack,
   type Steps,
+  showsNothing,
   tryAgainFrom,
   turnMessageAt,
   versionPlace,
@@ -65,7 +68,13 @@ import { exportChat } from "./export";
 import { FEEDBACK, shareFeedback } from "./feedback";
 import { levelIcon, readers } from "./level";
 import RenameField from "./RenameField.svelte";
-import { canStop, routineRunWait, SENDING, sendWait } from "./run";
+import {
+  canStop,
+  continueWait,
+  routineRunWait,
+  SENDING,
+  sendWait,
+} from "./run";
 import StackView from "./StackView.svelte";
 import StepsView from "./StepsView.svelte";
 import StopButton from "./StopButton.svelte";
@@ -249,6 +258,8 @@ const sending = $derived.by(() => {
   if (wait !== SENDING || !routineRun) return wait;
   return routineRunWait(chat.run, chat.title) ?? SENDING;
 });
+/** Whether a Continue waiting to be sent shows what it waits for. */
+const continueWaits = $derived(continueWait(sending) !== null);
 
 /** What the agent is doing, unless the last block already shows it. */
 const status = $derived.by((): Status | null => {
@@ -314,11 +325,15 @@ const status = $derived.by((): Status | null => {
 
 /** The blocks as rows: each alone, in a stack, or in a turn's steps. */
 const blockRows = $derived(foldSteps(foldRepeats(blocks), running));
-/** What each finished request with no steps cost, by its last reply. */
+/**
+ * What each finished request with no steps cost, by the block that shows it.
+ */
 const costs = $derived(replyCosts(blockRows));
 
 const rows = $derived.by((): Row[] => {
-  const rows: Row[] = [...blockRows];
+  const rows: Row[] = blockRows.filter(
+    (row) => !("block" in row && showsNothing(row.block, continueWaits)),
+  );
   if (failed) rows.unshift({ key: "host-failed" });
   if (status) rows.push({ key: "status", status });
   return rows;
@@ -337,11 +352,16 @@ function onsend() {
 }
 
 /**
- * Sends "Continue", as if typed, after a turn stopped at its bound or cut off.
+ * Goes on from the turn that the block ends: from one cut off with no message
+ * of the user's, from one stopped at its bound with "Continue", as if typed.
  */
-function sendContinue() {
+function goOn({ content }: Block) {
   if (!chat) return;
-  dispatch({ kind: "send", chat: chat.id, text: "Continue", model: null });
+  if (content.kind === "turn_end" && content.outcome.kind === "cut") {
+    dispatch({ kind: "continue", chat: chat.id });
+  } else {
+    dispatch({ kind: "send", chat: chat.id, text: "Continue", model: null });
+  }
   onsend();
 }
 
@@ -452,12 +472,17 @@ $effect.pre(() => {
 });
 
 // A jump to a block inside a stack or a turn's steps goes to the row that
-// holds it, opened, and to the stack inside, opened too.
+// holds it, opened, and to the stack inside, opened too. One to a block with
+// no row goes to the row in its place.
 $effect.pre(() => {
   const to = jump;
   if (!to) return;
   const opened = holders(blockRows, to.key);
-  if (!opened.length) return;
+  if (!opened.length) {
+    const key = placeOf(blockRows, to.key, continueWaits);
+    if (key !== to.key) jump = { ...to, key };
+    return;
+  }
   for (const { key } of opened) expanded.set(key, true);
   jump = { ...to, key: opened[0].key };
 });
@@ -474,9 +499,10 @@ $effect.pre(() => {
     switched.to = null;
     return;
   }
-  const key = versionPlace(items, to.node);
-  if (key === null) return;
+  const message = versionPlace(items, to.node);
+  if (message === null) return;
   switched.to = null;
+  const key = placeOf(blockRows, message, continueWaits);
   jump = { chat: chat.id, key, mark: false };
 });
 </script>
@@ -697,7 +723,7 @@ $effect.pre(() => {
             {running}
             {sending}
             endsTurn={endsTurn(blocks, at)}
-            lastReply={at === lastReply}
+            lastReply={at === lastReply || endsCutTurn(blocks, at)}
             cost={costs.get(block.key) ?? null}
             effectsAfter={() => effectsAfter(blocks, at)}
             effectsAfterMessage={() =>
@@ -708,7 +734,7 @@ $effect.pre(() => {
             turnMessage={block.content.kind === "turn_end"
               ? tryAgainFrom(blocks, at)
               : null}
-            oncontinue={at === blocks.length - 1 ? sendContinue : null}
+            oncontinue={at === blocks.length - 1 ? () => goOn(block) : null}
             sends={!freeOut}
           />
         {/snippet}

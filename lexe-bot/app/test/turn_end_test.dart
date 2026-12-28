@@ -2,30 +2,42 @@
 // with a message of "Continue", as the composer sends a message. A failed
 // turn's notice, or one of no answer, runs the turn again from its message
 // while it ends the chat. A turn that ends on a thought alone has no answer.
-// One cut off at the model's limit is a quiet note with no button.
+// One cut off at the model's limit is a quiet note with no button, which
+// shows what the request cost where no reply or steps do. A message that a
+// client sent for the user to go on from it shows no bubble, and no gap.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         Block,
+        Branches,
         ChatUpdate,
         ChatView,
         CutTurnOutcome,
         FailedTurnOutcome,
+        HomesUpdate,
         NoAnswerTurnOutcome,
+        PendingSendBlockContent,
         RegenerateIntent,
         RunView,
         SendIntent,
+        ShowBranchIntent,
         StepsTurnOutcome,
-        TurnEndBlockContent;
+        TurnEndBlockContent,
+        UserBlockContent,
+        WakeStep,
+        WakingHomeState;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
-import 'package:lexe_bot/widget/blocks.dart' show ErrorCallout;
+import 'package:lexe_bot/widget/blocks.dart'
+    show CostSplit, ErrorCallout, cutOff;
 
 import 'fake.dart' show startFake, until, untilShown;
 import 'fixtures.dart';
+import 'phone_width_test.dart' show phone;
+import 'stack_test.dart' show call, thought;
 
 /// The end of a turn stopped at its bound.
 const Block stopped = Block(
@@ -154,6 +166,200 @@ void main() {
     expect(shown.didExceedMaxLines, isFalse);
     const twoLines = 2 * Fonts.size200;
     expect(tester.getSize(words).height, greaterThanOrEqualTo(twoLines));
+  });
+
+  testWidgets("a message that goes on from a turn cut off has no bubble, "
+      "and leaves no gap", (tester) async {
+    await phone(tester, size: const Size(390, 844));
+    List<Block> chat(List<Block> between) => [
+      userBlock("u", "Tidy up"),
+      thought("t"),
+      cut,
+      ...between,
+      replyBlock("r", "All tidy"),
+    ];
+    final reply = find.text("All tidy", findRichText: true);
+    double gap() {
+      final note = tester.getBottomLeft(find.text(cutOff)).dy;
+      return tester.getTopLeft(reply).dy - note;
+    }
+
+    final t = await pumpChat(
+      tester,
+      chat([userBlock("u2", "Continue", continues: true)]),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text(cutOff), findsOne);
+    expect(reply, findsOne);
+    expect(find.text("Continue"), findsNothing);
+    final hidden = gap();
+
+    // As far apart as with no message between them.
+    t.openChat(chat(const []));
+    await tester.pumpAndSettle();
+    expect(hidden, closeTo(gap(), 0.5));
+
+    // One that the user typed keeps its bubble.
+    t.openChat(chat([userBlock("u2", "Continue")]));
+    await tester.pumpAndSettle();
+    expect(find.text("Continue"), findsOne);
+    expect(gap(), greaterThan(hidden));
+  });
+
+  testWidgets("a message that goes on from a turn cut off shows its versions "
+      "alone, if it has any", (tester) async {
+    List<Block> chat(Branches? branches) => [
+      userBlock("u", "Tidy up"),
+      thought("t"),
+      cut,
+      Block(
+        key: "u2",
+        at: 4,
+        content: UserBlockContent(
+          node: "node-u2",
+          text: "Continue",
+          attachments: const [],
+          mine: true,
+          continues: true,
+          branches: branches,
+        ),
+      ),
+      replyBlock("r", "All tidy"),
+    ];
+    const versions = Branches(index: 1, count: 2, previous: "node-typed");
+    final t = await pumpChat(tester, chat(versions));
+    final count = find.text("2 / 2");
+    expect(count, findsOne);
+    expect(find.text("Continue"), findsNothing);
+    // On the user's side.
+    final middle = tester.getCenter(find.byType(ChatPane)).dx;
+    expect(tester.getCenter(count).dx, greaterThan(middle));
+    await tester.tap(find.byTooltip("Previous version"));
+    expect(t.dispatched.whereType<ShowBranchIntent>(), [
+      const ShowBranchIntent(chat: "a", node: "node-typed"),
+    ]);
+
+    t.openChat(chat(null));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip("Previous version"), findsNothing);
+    expect(find.text("Continue"), findsNothing);
+  });
+
+  testWidgets("a message on its way that goes on from a turn cut off shows "
+      "only a wait that says more than that it is being sent", (tester) async {
+    Block sending({required bool continues}) => Block(
+      key: "send",
+      content: PendingSendBlockContent(
+        text: "Continue",
+        attachments: const [],
+        continues: continues,
+      ),
+    );
+    final before = [userBlock("u", "Tidy up"), thought("t"), cut];
+    final t = await pumpChat(tester, before);
+    final place = tester.getRect(find.text(cutOff));
+
+    // Only being sent, it takes no space, so the note stays where it was.
+    t.openChat([...before, sending(continues: true)]);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.text(cutOff)), place);
+    expect(find.text("Continue"), findsNothing);
+    expect(find.text("Sending"), findsNothing);
+
+    // One that the user typed has its bubble, and says that it is being sent.
+    t.openChat([...before, sending(continues: false)]);
+    await tester.pumpAndSettle();
+    expect(find.text("Continue"), findsOne);
+    expect(find.text("Sending"), findsOne);
+
+    t.openChat([...before, sending(continues: true)]);
+    t.apply(
+      HomesUpdate(
+        homes: cloudIn(const WakingHomeState(step: WakeStep.starting)),
+      ),
+    );
+    await tester.pump();
+    expect(find.text("Waiting for Cloud to wake"), findsOne);
+    expect(find.text("Continue"), findsNothing);
+  });
+
+  testWidgets("a turn cut off in its first thought shows its cost with the "
+      "note, which opens to its split", (tester) async {
+    await phone(tester, size: const Size(390, 844));
+    await pumpChat(tester, [
+      userBlock("u", "Tidy up", cost: researchCost),
+      thought("t"),
+      cut,
+    ]);
+    final figure = find.text("about 167 credits");
+    expect(figure, findsOne);
+    expect(
+      tester.getTopLeft(figure).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(find.text(cutOff)).dy),
+    );
+    final shown = tester.renderObject<RenderParagraph>(
+      find.descendant(of: figure, matching: find.byType(RichText)),
+    );
+    expect(shown.didExceedMaxLines, isFalse);
+
+    await tester.tap(figure);
+    await tester.pumpAndSettle();
+    final split = find.text("150 for 2 web searches, 17 for the model");
+    expect(split, findsOne);
+    expect(tester.takeException(), isNull);
+
+    // Both start where the note's words do, on a phone and in a wide window.
+    for (final size in const [Size(390, 844), Size(1280, 800)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final words = tester.getTopLeft(find.text(cutOff)).dx;
+      expect(tester.getTopLeft(figure).dx, words, reason: "$size");
+      expect(tester.getTopLeft(split).dx, words, reason: "$size");
+    }
+
+    await tester.tap(figure);
+    await tester.pumpAndSettle();
+    expect(find.byType(CostSplit), findsNothing);
+  });
+
+  for (final (where, work, figure) in [
+    ("its steps", [call("a", "Standup"), thought("t")], "1 step · about"),
+    ("its reply", [thought("t"), replyBlock("r", "On it")], "about"),
+    ("its note", [thought("t")], "about"),
+  ]) {
+    testWidgets("a turn cut off keeps its cost with $where while the message "
+        "that goes on from it is on its way", (tester) async {
+      final before = [
+        userBlock("u", "Tidy up", cost: researchCost),
+        ...work,
+        cut,
+      ];
+      const send = Block(
+        key: "send",
+        content: PendingSendBlockContent(
+          text: "Continue",
+          attachments: [],
+          continues: true,
+        ),
+      );
+      // The chat runs as soon as the message is on its way.
+      await pumpChat(tester, [...before, send], run: RunView.queued);
+      expect(find.text("Sending"), findsNothing);
+      expect(find.text("$figure 167 credits"), findsOne);
+      expect(find.textContaining("167 credits"), findsOne);
+    });
+  }
+
+  testWidgets("a turn stopped in its first thought shows no cost", (
+    tester,
+  ) async {
+    await pumpChat(tester, [
+      userBlock("u", "Tidy up", cost: researchCost),
+      thought("t"),
+      stopped,
+    ]);
+    expect(find.text(note), findsOne);
+    expect(find.textContaining("167 credits"), findsNothing);
   });
 
   testWidgets("a failure says why, and tries its message again", (

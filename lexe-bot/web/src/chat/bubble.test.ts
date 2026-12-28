@@ -25,6 +25,7 @@ const user = (text: string): BlockContent => ({
   attachments: [],
   mine: true,
   routine: null,
+  continues: false,
   branches: null,
   cost: null,
 });
@@ -82,7 +83,12 @@ describe("a person's message", () => {
 
   it("shows cut as it sends", () => {
     const text = "a".repeat(1_000_000);
-    const shown = show({ kind: "pending_send", text, attachments: [] });
+    const shown = show({
+      kind: "pending_send",
+      text,
+      attachments: [],
+      continues: false,
+    });
     expect(shown.bubble()).toBe("a".repeat(4_000));
     shown.click("Show all (1 line)");
     expect(shown.bubble()).toBe(text);

@@ -70,6 +70,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             },
         ),
         request(
@@ -135,6 +136,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     let submit = LocalRequest::Submit {
         chat: Some(c),

@@ -95,6 +95,7 @@ export function generateBlocks(count: number, seed = 1): Block[] {
         attachments: [],
         mine: true,
         routine: null,
+        continues: false,
         branches: null,
         cost: null,
       },

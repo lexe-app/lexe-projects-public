@@ -402,6 +402,7 @@ async fn a_message_too_long_for_its_node_is_refused() {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let record = Record {
             v: Record::VERSION,

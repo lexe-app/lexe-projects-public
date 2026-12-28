@@ -581,6 +581,7 @@ async fn a_chat_page_follows_the_watched_copy() {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             },
             run: None,
             trial: None,

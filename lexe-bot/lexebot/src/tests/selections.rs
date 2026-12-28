@@ -76,6 +76,7 @@ fn send_from_another_device(world: &World, chat: ChatId) -> RecordRef {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         },
     );
     Device::new(&world.account).write(&world.backend, body)

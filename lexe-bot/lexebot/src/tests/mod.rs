@@ -428,6 +428,7 @@ impl World {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             },
         )
     }

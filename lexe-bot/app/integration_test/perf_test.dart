@@ -160,6 +160,7 @@ List<Block> longChat() {
           text: "Question $turn: ${words(random, 8 + random.nextInt(30))}",
           attachments: const [],
           mine: true,
+          continues: false,
         ),
       ),
       Block(

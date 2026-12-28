@@ -74,6 +74,10 @@ use crate::{
     },
 };
 
+/// The text of the message that [`Intent::Continue`] sends, which the model
+/// reads as the user's.
+pub(crate) const CONTINUE: &str = "Continue";
+
 /// The clients' core. Cloning it is cheap, and every clone is the same
 /// client.
 #[derive(Clone)]
@@ -1735,6 +1739,7 @@ impl Account {
             intent,
             Intent::Focus { .. }
                 | Intent::Send { .. }
+                | Intent::Continue { .. }
                 | Intent::SendFromOpening { .. }
         ) {
             state.arm_typing();
@@ -1830,6 +1835,24 @@ impl Account {
                     attachments,
                     tz,
                     after_stop,
+                    continues: false,
+                };
+                (home, Some(chat), request)
+            }
+            // A send but for its text, which is the core's, and its mark.
+            Intent::Continue { chat } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                // A press may come after the chat went on, before the UI
+                // shows it. What it sends wouldn't show, so it sends nothing.
+                if !state.ends_cut(chat) {
+                    return Ok(Vec::new());
+                }
+                let request = Request::Send {
+                    text: CONTINUE.to_owned(),
+                    attachments: Vec::new(),
+                    tz: tz.map(str::to_owned),
+                    after_stop: state.held_stop(&chat),
+                    continues: true,
                 };
                 (home, Some(chat), request)
             }
@@ -2994,6 +3017,8 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use std::slice;
+
     use lexe_bot_core::{
         api::ModelPrice,
         ids::NodeId,
@@ -3172,6 +3197,118 @@ mod test {
         assert_eq!(json.get("effort"), None);
     }
 
+    /// Writes the message of turn `re` as node `n` and its reply as the next,
+    /// then ends the turn with `outcome`, cut off if `cut`.
+    fn answer(
+        log: &mut Log,
+        re: RecordRef,
+        n: u8,
+        outcome: Outcome,
+        cut: bool,
+    ) {
+        let user = Payload::User {
+            text: "Go".to_owned(),
+            attachments: Vec::new(),
+            author: re.writer,
+            from: Some(re),
+            tz: None,
+        };
+        log.node_at(id(n), 0, user, None);
+        let reply = Payload::Assistant {
+            text: "Half a".to_owned(),
+            reasoning: None,
+            model: ModelId::from("glm-5.3"),
+            usage: None,
+        };
+        log.node_at(id(n + 1), 0, reply, None);
+        log.write(home().into(), Body::Ack { re, outcome, cut });
+    }
+
+    /// A send to the chat, marked if `continues`.
+    fn sends(text: &str, continues: bool) -> Body {
+        let request = Request::Send {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            tz: None,
+            after_stop: None,
+            continues,
+        };
+        asks(Some(chat()), request)
+    }
+
+    /// A chat whose last turn ended with `outcome`, cut off if `cut`.
+    fn ended(outcome: Outcome, cut: bool) -> Log {
+        let mut log = started();
+        let re = log.write(device(), sends("Go", false));
+        answer(&mut log, re, 3, outcome, cut);
+        log
+    }
+
+    /// What a Continue in the chat writes to this device's outbox, with no
+    /// error.
+    fn continued(log: &mut Log) -> Vec<Body> {
+        let model = Model::new(*keys().account.public_key(), 0);
+        let empty = AccountState::new(Device::with_writer(device()), model);
+        let mut account = account(std::mem::replace(&mut log.state, empty));
+        let intent = serde_json::from_value::<Intent>(serde_json::json!({
+            "kind": "continue",
+            "chat": chat().to_string(),
+        }));
+        let mut once = Vec::new();
+        let effects = account.dispatch(intent.unwrap(), 0, None, &mut once);
+        assert!(once.is_empty(), "{once:?}");
+        log.state = account.state;
+        let records =
+            effects
+                .unwrap()
+                .into_iter()
+                .flat_map(|effect| match effect {
+                    Effect::Append(records) => records,
+                    _ => Vec::new(),
+                });
+        records.map(|record| record.body).collect()
+    }
+
+    /// A Continue at a cut turn writes one request, a message to its chat
+    /// that says the user didn't write it. Another writes nothing while that
+    /// one is unanswered, in the outbox or the log, nor once its turn ended
+    /// done. Once that ended cut off too, another writes one again.
+    #[test]
+    fn continue_sends_a_marked_message() {
+        let marked = sends("Continue", true);
+        for cut_again in [false, true] {
+            let mut log = ended(Outcome::Done, true);
+            assert_eq!(continued(&mut log), slice::from_ref(&marked));
+            assert_eq!(continued(&mut log), []);
+
+            // The log takes it from the outbox.
+            let re = log.write(device(), marked.clone());
+            assert!(log.state.outbox.is_empty());
+            assert_eq!(continued(&mut log), []);
+
+            answer(&mut log, re, 5, Outcome::Done, cut_again);
+            let again = cut_again.then(|| marked.clone());
+            assert_eq!(continued(&mut log), Vec::from_iter(again));
+        }
+    }
+
+    /// A Continue writes nothing where the last turn wasn't cut off, or
+    /// where another device's message follows the one that was.
+    #[test]
+    fn continue_needs_a_cut_turn() {
+        let failed = Outcome::Failed {
+            message: "No answer".to_owned(),
+        };
+        for outcome in [Outcome::Done, Outcome::Stopped, failed] {
+            let mut log = ended(outcome.clone(), false);
+            assert_eq!(continued(&mut log), [], "{outcome:?}");
+        }
+
+        let mut log = ended(Outcome::Done, true);
+        log.write(other_device(), sends("And then?", false));
+        assert_eq!(continued(&mut log), []);
+    }
+
     /// An effort, or none for the model's default, is asked of the chat's
     /// home, which wakes for it as the user's use. It shows only once the
     /// home's record has it.
@@ -3302,6 +3439,7 @@ mod test {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             };
             let re = log.write(other_device(), asks(Some(chat()), request));
             let user = Payload::User {
@@ -3561,6 +3699,7 @@ mod test {
                     attachments: Vec::new(),
                     tz: None,
                     after_stop: None,
+                    continues: false,
                 };
                 let body = asks(Some(chat()), request);
                 let re = self.update(|log, _| log.write(other_device(), body));

@@ -545,8 +545,14 @@ const HaltView halt = HaltView(
   confirm: "The core's question?",
 );
 
-/// A message of the user's, whose request cost `cost`.
-Block userBlock(String key, String text, {CostView? cost}) => Block(
+/// A message of the user's, or one that a client sent for them to go on from
+/// a turn cut off if it `continues`, whose request cost `cost`.
+Block userBlock(
+  String key,
+  String text, {
+  bool continues = false,
+  CostView? cost,
+}) => Block(
   key: key,
   at: 1,
   content: UserBlockContent(
@@ -554,6 +560,7 @@ Block userBlock(String key, String text, {CostView? cost}) => Block(
     text: text,
     attachments: const [],
     mine: true,
+    continues: continues,
     cost: cost,
   ),
 );

@@ -269,6 +269,7 @@ void main() {
             text: "",
             attachments: [file("notes.txt"), file("plan.md")],
             mine: true,
+            continues: false,
           ),
         ),
         Block(
@@ -276,6 +277,7 @@ void main() {
           content: PendingSendBlockContent(
             text: "And this",
             attachments: [file("photo.png")],
+            continues: false,
           ),
         ),
       ],
@@ -382,6 +384,7 @@ void main() {
               content: PendingSendBlockContent(
                 text: "Over here",
                 attachments: [],
+                continues: false,
               ),
             ),
           ],
@@ -913,6 +916,7 @@ void main() {
             content: PendingSendBlockContent(
               text: lines(100),
               attachments: const [],
+              continues: false,
             ),
           ),
         ],

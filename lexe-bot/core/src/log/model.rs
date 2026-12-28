@@ -600,6 +600,8 @@ struct RequestState {
     chat: Option<ChatId>,
     /// The routine whose run or try by hand it is, if either.
     routine: Option<RoutineId>,
+    /// Whether it is a send marked `continues`.
+    continues: bool,
     original_selection: Option<OriginalSelection>,
     /// Cancelled by a `delete` or a retirement, so that a late answer is
     /// no stray.
@@ -1319,6 +1321,7 @@ impl Model {
             seq,
             chat: pending.chat,
             routine: pending.routine(),
+            continues: pending.continues(),
             original_selection,
             cancelled: false,
         };
@@ -2212,6 +2215,15 @@ impl Model {
         self.requests.get(request)?.routine
     }
 
+    /// Whether `request` is a routed send marked `continues`, which a client
+    /// sent for the user from a turn's end: what
+    /// [`PendingRequest::continues`] said of it while it waited.
+    pub fn continues(&self, request: &RecordRef) -> bool {
+        self.requests
+            .get(request)
+            .is_some_and(|state| state.continues)
+    }
+
     /// The chat of routine `routine`'s latest run or try by hand that the
     /// model routed: the chat it was in, or the one it was to create.
     pub fn last_run_chat(&self, routine: &RoutineId) -> Option<ChatId> {
@@ -2332,6 +2344,18 @@ impl PendingRequest {
     /// as that routine's runs do.
     pub fn routine(&self) -> Option<RoutineId> {
         self.run.map(|run| run.routine).or(self.trial)
+    }
+
+    /// Whether it is a send marked `continues`, which a client sent for the
+    /// user from a turn's end.
+    pub fn continues(&self) -> bool {
+        matches!(
+            self.request,
+            Request::Send {
+                continues: true,
+                ..
+            }
+        )
     }
 
     fn selection(&self) -> Option<(ChatId, &ModelSelection)> {
@@ -2635,6 +2659,7 @@ mod test {
             attachments: vec![],
             tz: None,
             after_stop: None,
+            continues: false,
         };
         request_to(home, Some(chat), send)
     }
@@ -4294,6 +4319,40 @@ mod test {
         assert_eq!(log.model.last_run_chat(&id), Some(chat(2)));
     }
 
+    /// The model says of a send whether a client marked it as going on from
+    /// a turn's end, while it waits and once it is answered, to a reader of
+    /// the whole log too; and says no of a request it doesn't hold.
+    #[test]
+    fn a_sends_mark_outlives_its_ack() {
+        let mut log = Log::new();
+        let c = chat(1);
+        log.ok(home(), chat_body(c, "Chat", None));
+        let on = Request::Send {
+            text: "Continue".to_owned(),
+            attachments: vec![],
+            tz: None,
+            after_stop: None,
+            continues: true,
+        };
+        let marked = log.request(request_to(home(), Some(c), on));
+        let plain = log.request(send(c));
+        let unknown = RecordRef {
+            writer: device(),
+            n: log.model.next_n(&device()),
+        };
+        let marks = |model: &Model| {
+            [marked, plain, unknown].map(|re| model.continues(&re))
+        };
+        assert_eq!(pending(&log.model, home()), [marked, plain]);
+        assert_eq!(marks(&log.model), [true, false, false]);
+
+        log.ok(home(), ack(marked));
+        log.ok(home(), ack(plain));
+        assert!(pending(&log.model, home()).is_empty());
+        assert_eq!(marks(&log.model), [true, false, false]);
+        assert_eq!(marks(&read(&log.records)), [true, false, false]);
+    }
+
     /// A home's try of a routine the log doesn't show as its own, as one
     /// unknown, deleted, or another home's, is still pending as a try, and
     /// asks.
@@ -4621,6 +4680,7 @@ mod test {
                         attachments: vec![],
                         tz: None,
                         after_stop: None,
+                        continues: false,
                     },
                 ),
                 WrongChat,
@@ -4991,6 +5051,7 @@ mod test {
                     attachments: vec![],
                     tz: None,
                     after_stop: None,
+                    continues: false,
                 },
             ));
             for payload in [
@@ -5508,6 +5569,7 @@ mod test {
                         attachments: vec![],
                         tz: None,
                         after_stop: None,
+                        continues: false,
                     },
                     2 => Request::SetHead { head: Some(node) },
                     3 => Request::Fork {
@@ -5840,6 +5902,7 @@ mod test {
                         attachments,
                         tz,
                         after_stop: None,
+                        continues: false,
                     };
                     about(c, send)
                 }
@@ -5924,6 +5987,7 @@ mod test {
                                 attachments,
                                 tz,
                                 after_stop: None,
+                                continues: false,
                             },
                         ),
                         false => {

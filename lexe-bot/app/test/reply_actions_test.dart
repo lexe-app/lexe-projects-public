@@ -1,5 +1,6 @@
 // A reply's actions are under its turn's last reply, a fork and a report in
-// a menu. They show under the chat's last reply, and under another on hover,
+// a menu. They show under the chat's last reply and that of a turn cut off,
+// whose cost they hold, and under another on hover,
 // on keyboard focus, on a tap of the reply, or while the menu or the cost's
 // split is open; hidden, they keep their semantics. A reply names its model
 // only where the chat is set to another, and a turn's last reply, after it,
@@ -7,7 +8,14 @@
 // raises in place: plain text, or with web searches, opening to its split.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show Block, BlocksUpdate, CostView, EffectBlockContent, RunView;
+    show
+        Block,
+        BlocksUpdate,
+        CostView,
+        CutTurnOutcome,
+        EffectBlockContent,
+        RunView,
+        TurnEndBlockContent;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -301,6 +309,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(CostSplit), findsNothing);
     expect(shown(tester, "That's all"), isFalse);
+  });
+
+  testWidgets("show under a cut turn's last reply once the chat goes on, "
+      "with its cost", (tester) async {
+    const cut = Block(
+      key: "end",
+      at: 3,
+      content: TurnEndBlockContent(outcome: CutTurnOutcome()),
+    );
+    final t = await pump(tester, cost: searched, after: [cut]);
+    final figure = find.descendant(
+      of: reply("That's all"),
+      matching: find.text("about 167 credits"),
+    );
+    expect(find.text("about 167 credits"), findsOne);
+    expect(figure, findsOne);
+    expect(shown(tester, "That's all"), isTrue);
+
+    t.openChat([
+      userBlock("u1", "Hi"),
+      replyBlock("r1", "Hello"),
+      userBlock("u2", "And?", cost: searched),
+      replyBlock("r2", "That's all"),
+      cut,
+      userBlock("u3", "Continue", continues: true),
+      replyBlock("r3", "and no more"),
+    ]);
+    await tester.pumpAndSettle();
+    expect(figure, findsOne);
+    expect(shown(tester, "That's all"), isTrue);
+    expect(shown(tester, "and no more"), isTrue);
+    expect(shown(tester, "Hello"), isFalse);
   });
 
   testWidgets("say nothing of a request with no figure", (tester) async {

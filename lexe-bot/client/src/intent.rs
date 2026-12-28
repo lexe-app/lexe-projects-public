@@ -199,6 +199,13 @@ pub enum Intent {
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         bot: Option<NewBotView>,
     },
+    /// Goes on from `chat`'s turn that ended cut off: sends a message for the
+    /// user, whose blocks have `continues`, as they wrote none. The chat
+    /// keeps its model and effort. Does nothing unless the chat ends at a
+    /// turn cut off, with nothing sent after it.
+    Continue {
+        chat: String,
+    },
     /// Sends from the opening on a new chat. A change of home refuses the
     /// message. A change of words sends it without quoting an opening.
     SendFromOpening {

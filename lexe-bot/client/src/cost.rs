@@ -266,6 +266,7 @@ mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let re = log.write(device(), asks(Some(chat()), request));
         let user = Payload::User {

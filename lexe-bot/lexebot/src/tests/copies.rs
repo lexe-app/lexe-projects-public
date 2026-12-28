@@ -31,6 +31,7 @@ async fn attachments_keep_what_a_later_device_wrote() {
         attachments: vec![helpers::blob(later)],
         tz: None,
         after_stop: None,
+        continues: false,
     };
     let new = world.new_chat(c, "hi");
     world.answered(new).await;

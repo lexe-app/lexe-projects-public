@@ -1093,6 +1093,7 @@ mod helpers {
                 attachments,
                 tz,
                 after_stop: None,
+                continues: false,
             },
             None => Request::NewChat {
                 chat: ChatId::from_rng(&mut SysRng::new()),

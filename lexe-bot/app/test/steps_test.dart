@@ -13,7 +13,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         BlockContent,
         BlocksUpdate,
         CostView,
+        CutTurnOutcome,
         EffectBlockContent,
+        PendingSendBlockContent,
         RunView,
         StepsTurnOutcome,
         StoppedTurnOutcome,
@@ -27,6 +29,7 @@ import 'package:lexe_bot/widget/blocks.dart'
     show
         BlockRow,
         CostSplit,
+        ListRow,
         StepsRow,
         StepsView,
         ToolCallCard,
@@ -53,6 +56,16 @@ Block end(
   key: key,
   at: 3,
   content: TurnEndBlockContent(outcome: outcome),
+);
+
+/// A message on its way, which a client sent to go on from a turn cut off.
+const goingOn = Block(
+  key: "send",
+  content: PendingSendBlockContent(
+    text: "Continue",
+    attachments: [],
+    continues: true,
+  ),
 );
 
 const effect = Block(
@@ -300,6 +313,71 @@ void main() {
     });
   });
 
+  group("before a message on its way, while the chat runs,", () {
+    const cut = CutTurnOutcome();
+
+    /// The rows of `blocks`, and what [replyCosts] makes of them.
+    (List<ListRow>, Map<int, int>) shownOf(List<Block> blocks) {
+      final contents = [for (final block in blocks) block.content];
+      final rows = foldSteps(contents, foldRepeats(contents), running: true);
+      return (rows, replyCosts(contents, rows));
+    }
+
+    for (final keys in [
+      ["a"],
+      ["a", "b", "c", "d"],
+    ]) {
+      test("a turn cut off with ${keys.length} calls stays folded, with its "
+          "cost", () {
+        final blocks = [
+          userBlock("u", "Go"),
+          for (final key in keys) step(key),
+          thought("t"),
+          end("e", cut),
+          goingOn,
+        ];
+        expect(rowsOf(blocks, running: true), ["u", "a-steps", "e", "send"]);
+        final (rows, costs) = shownOf(blocks);
+        final fold = rows.whereType<StepsRow>().single;
+        expect(fold.calls, keys.length);
+        expect(fold.message, 0);
+        expect(costs, isEmpty);
+      });
+    }
+
+    test("a turn cut off with no calls keeps its cost under its reply, or "
+        "with its note", () {
+      final (_, replied) = shownOf([
+        userBlock("u", "Go"),
+        thought("t"),
+        replyBlock("r", "On it"),
+        end("e", cut),
+        goingOn,
+      ]);
+      expect(replied, {2: 0});
+      final (_, thoughtOnly) = shownOf([
+        userBlock("u", "Go"),
+        thought("t"),
+        end("e", cut),
+        goingOn,
+      ]);
+      expect(thoughtOnly, {2: 0});
+    });
+
+    test("a turn with no end still runs", () {
+      final few = [userBlock("u", "Go"), step("a"), goingOn];
+      expect(rowsOf(few, running: true), ["u", "a", "send"]);
+      final many = [
+        userBlock("u", "Go"),
+        for (final key in ["a", "b", "c", "d"]) step(key),
+        goingOn,
+      ];
+      expect(rowsOf(many, running: true), ["u", "a-steps", "d", "send"]);
+      final (rows, _) = shownOf(many);
+      expect(rows.whereType<StepsRow>().single.message, isNull);
+    });
+  });
+
   test("replyCosts gives a request's message to its last reply, unless steps "
       "show what it cost", () {
     final blocks = [
@@ -316,6 +394,29 @@ void main() {
     final contents = [for (final block in blocks) block.content];
     final rows = foldSteps(contents, foldRepeats(contents), running: false);
     expect(replyCosts(contents, rows), {2: 0, 8: 6});
+  });
+
+  test("replyCosts gives the message of a turn cut off with no reply or "
+      "steps to its note", () {
+    const cut = CutTurnOutcome();
+    final blocks = [
+      userBlock("u1", "1"),
+      thought("t1"),
+      end("e1", cut),
+      userBlock("u2", "Continue", continues: true),
+      replyBlock("r2", "2"),
+      end("e2", cut),
+      userBlock("u3", "3"),
+      read("a", "a"),
+      thought("t3"),
+      end("e3", cut),
+      userBlock("u4", "4"),
+      thought("t4"),
+      end("e4"),
+    ];
+    final contents = [for (final block in blocks) block.content];
+    final rows = foldSteps(contents, foldRepeats(contents), running: false);
+    expect(replyCosts(contents, rows), {2: 0, 4: 3});
   });
 
   group("a turn's steps", () {
@@ -452,6 +553,22 @@ void main() {
         find.text("90,000 for 1,200 web searches, 17 for the model"),
         findsOne,
       );
+    });
+
+    testWidgets("say what a turn cut off cost, and its note doesn't", (
+      tester,
+    ) async {
+      await pumpList(
+        tester,
+        blocks: [
+          userBlock("u", "Go", cost: researchCost),
+          read("a", "a"),
+          thought("t"),
+          end("end", const CutTurnOutcome()),
+        ],
+      );
+      expect(find.text("1 step · about 167 credits"), findsOne);
+      expect(find.textContaining("167 credits"), findsOne);
     });
 
     testWidgets("say one step as such", (tester) async {

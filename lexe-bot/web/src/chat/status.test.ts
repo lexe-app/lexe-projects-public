@@ -232,6 +232,7 @@ describe("a message waiting to be sent", () => {
       kind: "pending_send",
       text: "And the old ones?",
       attachments: [],
+      continues: false,
     },
   };
   const status = () => document.querySelector(".pending .status");
@@ -269,6 +270,7 @@ describe("a message behind a routine's run, in a bot", () => {
       attachments: [],
       mine: false,
       routine: { id: "r", name: "Prices" },
+      continues: false,
       branches: null,
       cost: null,
     },
@@ -276,7 +278,12 @@ describe("a message behind a routine's run, in a bot", () => {
   const pending: Block = {
     key: "p",
     at: null,
-    content: { kind: "pending_send", text: "And in April?", attachments: [] },
+    content: {
+      kind: "pending_send",
+      text: "And in April?",
+      attachments: [],
+      continues: false,
+    },
   };
   const bot: BotView = {
     color: "lime",

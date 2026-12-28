@@ -538,7 +538,8 @@ class _Rows extends ChangeNotifier {
   List<String> keys = const [];
 
   /// The message of each request whose turn has no steps, by its turn's
-  /// last reply, which shows what the request cost, as [replyCosts] says.
+  /// last reply, or the note of a turn cut off with none, which shows what
+  /// the request cost, as [replyCosts] says.
   Map<String, String> requests = const {};
 
   /// The calls' blocks, each of which regroups the rows as it changes.
@@ -627,8 +628,8 @@ class _Rows extends ChangeNotifier {
     ]);
     final costs = replyCosts(contents, ranges);
     this.requests = {
-      for (final MapEntry(key: reply, value: message) in costs.entries)
-        blockKeys[reply]: blockKeys[message],
+      for (final MapEntry(key: shows, value: message) in costs.entries)
+        blockKeys[shows]: blockKeys[message],
     };
     this.notifyListeners();
   }

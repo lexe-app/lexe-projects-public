@@ -139,6 +139,7 @@ async fn unauthentic_records_fill_nothing() {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     forger.write(
         &world.backend,

@@ -80,6 +80,15 @@ export function sendWait(
 }
 
 /**
+ * What a message that a turn's Continue sent for the user shows, of what it
+ * waits for: anything that holds it, but not that it is on its way, as the
+ * user sent no message.
+ */
+export function continueWait(wait: SendWait | null): SendWait | null {
+  return wait === SENDING ? null : wait;
+}
+
+/**
  * What a message waits for in the bot `bot`, behind a routine's run whose
  * state is `run`: the run's end, or, while the run waits at a call for the
  * person's answer, the person. Null once the run is over.

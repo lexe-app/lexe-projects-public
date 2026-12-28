@@ -167,6 +167,14 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   cut_answer: "Signed in, with a chat whose turn was cut off in its reply",
   cut_after_calls:
     "Signed in, with a chat whose turn was cut off in a thought after a call",
+  continued_thinking:
+    "Signed in, with a chat that went on from a turn cut off in a thought",
+  continued_answer:
+    "Signed in, with a chat that went on from a turn cut off in its reply",
+  continued_after_calls:
+    "Signed in, with a chat that went on from a turn cut off after a call",
+  continued_cut_again:
+    "Signed in, with a chat whose turn was cut off again as it went on",
   desktop_shown: "Signed in, with Cloud's desktop showing a recorded screen",
   methods_no_plan: "Signed in, with no plan, an Alby Hub and a Visa",
   methods:

@@ -1521,12 +1521,18 @@ pub enum BlockContent {
         /// What the request that this message starts cost, once it is over.
         /// While it runs, the chat's `cost` has it.
         cost: Option<CostView>,
+        /// Sent for the user by a Continue, not written by them: a UI draws
+        /// nothing for it.
+        continues: bool,
     },
     /// A message sent and not yet in the chat. Its home's answer replaces
     /// it with a `user` block.
     PendingSend {
         text: String,
         attachments: Vec<AttachmentView>,
+        /// Sent for the user by a Continue, not written by them: a UI draws
+        /// nothing for it.
+        continues: bool,
     },
     /// The agent's reply.
     Assistant {
@@ -2291,7 +2297,7 @@ pub enum TurnOutcome {
     /// Its last response stopped at the model's limit on output tokens, in
     /// a thought or in the middle of its answer, so what the turn shows is
     /// cut off. The next message goes on from it, with that thinking given
-    /// back to the model. A UI says so, and offers to send "Continue".
+    /// back to the model. A UI says so, and offers the `continue` intent.
     Cut,
 }
 

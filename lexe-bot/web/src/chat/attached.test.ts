@@ -128,6 +128,7 @@ const sent = (text: string, attachments: AttachmentView[]): BlockContent => ({
   attachments,
   mine: true,
   routine: null,
+  continues: false,
   branches: null,
   cost: null,
 });
@@ -471,6 +472,7 @@ describe("a message's pictures", () => {
       kind: "pending_send",
       text: "",
       attachments: [photo],
+      continues: false,
     });
     expect(shown.thumbs()[0].style.width).toBe("120px");
     expect(shown.thumbs()[0].style.aspectRatio).toBe("120 / 240");
@@ -485,6 +487,7 @@ describe("a message's pictures", () => {
       kind: "pending_send",
       text: "",
       attachments: [beach],
+      continues: false,
     });
     making.resolve(new Blob(["made here"]));
     await until(() => {
@@ -532,7 +535,7 @@ describe("the viewer", () => {
       file(name, "image/png"),
     );
     const pending = show(
-      { kind: "pending_send", text: "", attachments: files },
+      { kind: "pending_send", text: "", attachments: files, continues: false },
       "send:1",
     );
     const region = messages(pending.target);
@@ -560,7 +563,7 @@ describe("the viewer", () => {
     client.attachedPicture.mockReturnValueOnce(held.promise);
     const files = [file("only.png", "image/png")];
     const shown = show(
-      { kind: "pending_send", text: "", attachments: files },
+      { kind: "pending_send", text: "", attachments: files, continues: false },
       "send:1",
     );
     const region = messages(shown.target);

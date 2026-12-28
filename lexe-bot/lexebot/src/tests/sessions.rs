@@ -596,6 +596,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     let submit = LocalRequest::Submit {
         chat: Some(theirs),
@@ -638,6 +639,7 @@ async fn the_cli_sends_to_a_chat_being_made() {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     for (chat, request) in [(None, new_chat), (Some(c), send)] {
         let submit = LocalRequest::Submit { chat, request };

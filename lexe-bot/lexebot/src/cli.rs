@@ -235,6 +235,7 @@ impl Connection {
             attachments,
             tz: None,
             after_stop: None,
+            continues: false,
         };
         (chat, request)
     }

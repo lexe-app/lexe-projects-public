@@ -316,6 +316,7 @@ async fn a_held_stop_keeps_its_name_past_another_devices_message() {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     };
     let hers = Body::Request {
         home,

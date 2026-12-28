@@ -32,6 +32,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CreditHistoryView,
         CreditsUpdate,
         CreditsView,
+        CutTurnOutcome,
         DismissConnectionIntent,
         EffectBlockContent,
         ErrorKind,
@@ -76,6 +77,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingConnectState,
         SummaryBlockContent,
         ToolCallBlockContent,
+        TurnEndBlockContent,
         UnsentUpdate,
         Update,
         UserBlockContent,
@@ -1431,6 +1433,23 @@ class BlockList extends ChangeNotifier {
       }
     }
     return true;
+  }
+
+  /// Whether reply `key` is the last of a turn that ended cut off at the
+  /// model's limit, whose actions always show too, as they hold its cost.
+  bool endsCutTurn(String key) {
+    for (final later in this._keys.skip(this._keys.indexOf(key) + 1)) {
+      switch (this._blocks[later]?.value.content) {
+        case TurnEndBlockContent(outcome: CutTurnOutcome()):
+          return true;
+        case AssistantBlockContent() ||
+            UserBlockContent() ||
+            PendingSendBlockContent():
+          return false;
+        default:
+      }
+    }
+    return false;
   }
 
   /// The nearest user message at or before block `key`, which starts its

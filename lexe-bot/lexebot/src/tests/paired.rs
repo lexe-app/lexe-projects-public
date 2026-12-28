@@ -929,6 +929,7 @@ fn send(text: &str) -> Request {
         attachments: Vec::new(),
         tz: None,
         after_stop: None,
+        continues: false,
     }
 }
 

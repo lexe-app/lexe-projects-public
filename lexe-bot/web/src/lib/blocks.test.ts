@@ -5,10 +5,12 @@ import type {
   ToolStatus,
   TurnOutcome,
 } from "../../wasm/lexe_bot_wasm.js";
+import { continueWait, SENDING, type SendWait } from "../chat/run";
 import {
   applyBlocks,
   type BlockList,
   effectsAfter,
+  endsCutTurn,
   endsTurn,
   foldApprovals,
   foldRepeats,
@@ -17,7 +19,9 @@ import {
   lastReplyAt,
   NO_BLOCKS,
   openChat,
+  placeOf,
   replyCosts,
+  showsNothing,
   tryAgainFrom,
   turnMessageAt,
 } from "./blocks";
@@ -33,6 +37,7 @@ function user(key: string, text = key, cost: CostView | null = null): Block {
       attachments: [],
       mine: true,
       routine: null,
+      continues: false,
       branches: null,
       cost,
     },
@@ -371,6 +376,12 @@ const reply = (key: string): Block => ({
     branches: null,
   },
 });
+/** The end of a turn cut off at the model's limit. */
+const cutEnd = (key: string): Block => ({
+  key,
+  at: 1,
+  content: { kind: "turn_end", outcome: { kind: "cut" }, branches: null },
+});
 const effect = (key: string): Block => ({
   key,
   at: 1,
@@ -669,5 +680,177 @@ describe("replyCosts", () => {
       ["r1", COST],
       ["r4", COST],
     ]);
+  });
+
+  const costsOf = (items: Block[]) => [
+    ...replyCosts(foldSteps(foldRepeats(items), false)),
+  ];
+
+  it("gives a cut turn's figure to its end only if it has no reply", () => {
+    const asked = user("u", "u", COST);
+    // What follows the turn takes nothing from it.
+    for (const after of [[], [user("u2"), thought("t2"), reply("r2")]]) {
+      expect(costsOf([asked, thought("t"), cutEnd("e"), ...after])).toEqual([
+        ["e", COST],
+      ]);
+      expect(
+        costsOf([asked, thought("t"), reply("r"), cutEnd("e"), ...after]),
+      ).toEqual([["r", COST]]);
+    }
+  });
+
+  it("leaves a cut turn's figure on its steps", () => {
+    const items = [
+      user("u", "u", COST),
+      call("a", {}, null),
+      thought("t"),
+      cutEnd("e"),
+    ];
+    expect(costsOf(items)).toEqual([]);
+    const rows = foldSteps(foldRepeats(items), false);
+    expect(rows.find((row) => "rows" in row)).toMatchObject({ cost: COST });
+  });
+
+  describe("while a Continue waits to be sent", () => {
+    const pending: Block = {
+      key: "p",
+      at: null,
+      content: {
+        kind: "pending_send",
+        text: "Continue",
+        attachments: [],
+        continues: true,
+      },
+    };
+    /** The rows of `turn` and what follows it, as the chat runs. */
+    const waiting = (...turn: Block[]) =>
+      foldSteps(foldRepeats([user("u", "u", COST), ...turn, pending]), true);
+    const calls = (keys: string[]) => keys.map((key) => call(key, {}, null));
+
+    it("leaves a cut turn's figure on its steps, still folded", () => {
+      for (const keys of [["a"], ["a", "b", "c", "d"]]) {
+        const rows = waiting(...calls(keys), thought("t"), cutEnd("e"));
+        expect(
+          rows.map((row) => ("block" in row ? row.block.key : row.key)),
+        ).toEqual(["u", "a-steps", "e", "p"]);
+        expect(rows[1]).toMatchObject({ calls: keys.length, cost: COST });
+        expect([...replyCosts(rows)]).toEqual([]);
+      }
+    });
+
+    it("leaves it on a cut turn's reply, or on its end without one", () => {
+      expect([
+        ...replyCosts(waiting(thought("t"), reply("r"), cutEnd("e"))),
+      ]).toEqual([["r", COST]]);
+      expect([...replyCosts(waiting(thought("t"), cutEnd("e")))]).toEqual([
+        ["e", COST],
+      ]);
+    });
+
+    it("counts a turn with no end as running", () => {
+      const few = waiting(...calls(["a"]));
+      expect(few.some((row) => "rows" in row)).toBe(false);
+      const many = waiting(...calls(["a", "b", "c", "d"]));
+      expect(many[1]).toMatchObject({ key: "a-steps", calls: 3, cost: null });
+    });
+  });
+
+  it("gives none to a thought alone in a turn that isn't cut off", () => {
+    const stopped: Block = {
+      key: "e",
+      at: 1,
+      content: {
+        kind: "turn_end",
+        outcome: { kind: "stopped" },
+        branches: null,
+      },
+    };
+    const asked = user("u", "u", COST);
+    expect(costsOf([asked, thought("t")])).toEqual([]);
+    expect(costsOf([asked, thought("t"), stopped])).toEqual([]);
+  });
+});
+
+describe("endsCutTurn", () => {
+  it("is true of a cut turn's last reply alone", () => {
+    const items = [
+      user("u1"),
+      reply("r1"),
+      user("u2"),
+      reply("r2"),
+      thought("t"),
+      reply("r3"),
+      cutEnd("e"),
+      user("u3"),
+      reply("r4"),
+    ];
+    const ends = items.filter((_, at) => endsCutTurn(items, at));
+    expect(ends.map((block) => block.key)).toEqual(["r3"]);
+  });
+});
+
+describe("a message that a turn's Continue sent", () => {
+  const sent = (key: string, versions = false): Block => ({
+    key,
+    at: 1,
+    content: {
+      kind: "user",
+      node: key,
+      text: "Continue",
+      attachments: [],
+      mine: true,
+      routine: null,
+      continues: true,
+      branches: versions
+        ? { index: 1, count: 2, previous: "n0", next: null }
+        : null,
+      cost: null,
+    },
+  });
+  const pending = (continues: boolean): Block => ({
+    key: "p",
+    at: null,
+    content: {
+      kind: "pending_send",
+      text: "Continue",
+      attachments: [],
+      continues,
+    },
+  });
+
+  it("shows nothing without versions or a wait", () => {
+    for (const waits of [true, false]) {
+      expect(showsNothing(sent("c"), waits)).toBe(true);
+      expect(showsNothing(sent("c", true), waits)).toBe(false);
+      expect(showsNothing(pending(true), waits)).toBe(!waits);
+      // One the user typed always shows.
+      expect(showsNothing(user("u", "Continue"), waits)).toBe(false);
+      expect(showsNothing(pending(false), waits)).toBe(false);
+    }
+  });
+
+  it("has a row while something holds it, not as it is being sent", () => {
+    const hidden = (wait: SendWait | null) =>
+      showsNothing(pending(true), continueWait(wait) !== null);
+    expect(hidden(SENDING)).toBe(true);
+    expect(hidden(null)).toBe(true);
+    expect(hidden({ label: "Waiting for Cloud to wake", busy: true })).toBe(
+      false,
+    );
+    expect(hidden({ label: "Not sent", busy: false })).toBe(false);
+  });
+
+  it("has its place at the row after it, or before it at the end", () => {
+    const place = (items: Block[], key: string) =>
+      placeOf(foldSteps(foldRepeats(items), false), key, false);
+    const cut = [user("u"), thought("t"), cutEnd("e")];
+    expect(place([...cut, sent("c"), reply("r")], "c")).toBe("r");
+    const steps = [call("a", {}, null), reply("r")];
+    expect(place([...cut, sent("c"), ...steps], "c")).toBe("a-steps");
+    expect(place([...cut, sent("c")], "c")).toBe("e");
+    // A block with a row, or none there, keeps its own key.
+    expect(place([...cut, sent("c", true), reply("r")], "c")).toBe("c");
+    expect(place([...cut, reply("r")], "u")).toBe("u");
+    expect(place(cut, "x")).toBe("x");
   });
 });

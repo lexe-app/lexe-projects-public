@@ -6,13 +6,13 @@ import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Branches from "./Branches.svelte";
 import CostSplit from "./CostSplit.svelte";
-import { expanded } from "./expanded.svelte";
 import Markdown from "./Markdown.svelte";
 import { type FileLinks, markdownText } from "./markdown";
 import { confirmPastEffects } from "./past";
 import ReportReply from "./ReportReply.svelte";
 import { REPORT } from "./report";
 import { tapsActions } from "./reveal";
+import TurnCost, { splitShown } from "./TurnCost.svelte";
 
 /**
  * A reply of the agent's. The last of a turn has its versions, Copy,
@@ -20,8 +20,8 @@ import { tapsActions } from "./reveal";
  * menu of Fork (a new chat from
  * here) and Report, and the model and what the request cost under it; while
  * it streams, only its versions. The actions show on hover, focus or a tap,
- * while the menu is open, and always under the chat's last reply or with
- * versions. The cost opens to its split if the request made web searches.
+ * while the menu is open, and always if `last` or with versions. The cost
+ * opens to its split if the request made web searches.
  */
 let {
   key,
@@ -40,7 +40,7 @@ let {
   chat: string;
   content: Extract<BlockContent, { kind: "assistant" }>;
   endsTurn: boolean;
-  /** It is the chat's last reply. */
+  /** Its actions always show: `BlockView`'s `lastReply`. */
   last?: boolean;
   /** What the request cost, which its steps don't show. */
   cost?: CostView | null;
@@ -64,10 +64,6 @@ const model = $derived(
     : (views.models.find((m) => m.id === content.model)?.name ??
         content.model),
 );
-
-/** The cost's split shows, as kept by the reply's key. */
-const costKey = $derived(`${key}-cost`);
-const costShown = $derived(expanded.get(costKey) ?? false);
 
 /** The dialog on reporting the reply is open. */
 let reporting = $state(false);
@@ -148,20 +144,9 @@ async function fork() {
         </button>
       </Menu>
       {#if model}<span class="model">{model}</span>{/if}
-      {#if cost?.searches}
-        <button
-          type="button"
-          class="cost"
-          aria-expanded={costShown}
-          onclick={() => expanded.set(costKey, !costShown)}
-        >
-          about {cost.credits}
-        </button>
-      {:else if cost}
-        <span class="cost">about {cost.credits}</span>
-      {/if}
+      {#if cost}<TurnCost {key} {cost} />{/if}
     </div>
-    {#if cost && costShown}<CostSplit {cost} />{/if}
+    {#if cost && splitShown(key)}<CostSplit {cost} />{/if}
   {/if}
   {#if reporting}
     <ReportReply node={content.node} onclose={() => (reporting = false)} />
@@ -223,27 +208,12 @@ async function fork() {
   }
 
   .model,
-  .cost {
+  .actions :global(.cost) {
     margin-left: var(--space-2);
+  }
+
+  .model {
     color: var(--text-muted);
     font-size: var(--fs-xs);
-  }
-
-  .cost {
-    line-height: 1;
-    white-space: nowrap;
-  }
-
-  button.cost {
-    height: auto;
-    padding: 0;
-    border: 0;
-    background: none;
-    font-weight: inherit;
-  }
-
-  button.cost:hover {
-    background: none;
-    color: var(--text-strong);
   }
 </style>

@@ -250,6 +250,42 @@ describe("what a request with no steps cost", () => {
     expect(target.querySelector(".cost-split")).toBeNull();
   });
 
+  it("shows with a cut turn's note, and opens there too", () => {
+    const { target, control } = render(BlockView, {
+      block: {
+        key: "end",
+        at: null,
+        content: { kind: "turn_end", outcome: { kind: "cut" }, branches: null },
+      },
+      chat: "c1",
+      running: false,
+      endsTurn: false,
+      cost: {
+        credits: "167 credits",
+        searches: 2,
+        search_credits: "150",
+        model_credits: "17",
+      },
+      effectsAfter: () => [],
+      effectsAfterMessage: () => [],
+      oncontinue: () => {},
+    });
+    const figure = target.querySelector<HTMLElement>("button.cost")!;
+    expect(textOf(figure)).toBe("about 167 credits");
+    // It goes with the note's words, and not with Continue.
+    const note = target.querySelector(".stopped")!.parentElement!;
+    expect(note.contains(figure)).toBe(true);
+    expect(note.contains(control("Continue"))).toBe(false);
+    expect(target.querySelector(".cost-split")).toBeNull();
+    figure.click();
+    flushSync();
+    expect(figure.getAttribute("aria-expanded")).toBe("true");
+    const split = target.querySelector(".cost-split");
+    expect(textOf(split)).toBe("150 for 2 web searches, 17 for the model");
+    // The split opens under its figure, before Continue where that wraps.
+    expect(note.contains(split)).toBe(true);
+  });
+
   it("is none without a figure", () => {
     expect(show("m", true).target.querySelector(".cost")).toBeNull();
   });

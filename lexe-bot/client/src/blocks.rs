@@ -402,6 +402,7 @@ impl Renderer<'_> {
                     .state
                     .request_cost(self.chat, node.id, rest)
                     .and_then(|cost| cost.view()),
+                continues: self.state.continues(node),
             },
             Payload::Assistant {
                 text,
@@ -918,6 +919,13 @@ impl Renderer<'_> {
                             .iter()
                             .map(AttachmentView::of)
                             .collect(),
+                        continues: matches!(
+                            asked.request,
+                            Request::Send {
+                                continues: true,
+                                ..
+                            }
+                        ),
                     },
                 }),
                 _ => None,
@@ -1634,6 +1642,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             };
             let body = asks(Some(chat()), request);
             let record = self.state.write(0, body, &keys()).unwrap();
@@ -1899,6 +1908,7 @@ pub(crate) mod test {
             attachments: vec![file; log::MAX_ATTACHMENTS + 1],
             tz: None,
             after_stop: None,
+            continues: false,
         }
     }
 
@@ -4667,6 +4677,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let sent = ask_turn(&mut log, send);
         assert_eq!(clocks(&mut log, 2_000), (Some(2_000), None));
@@ -4722,6 +4733,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         ask_turn(&mut log, send);
         assert_eq!(waiting_since(&mut log, 1_000), Some(1_000));
@@ -4760,6 +4772,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         ask_turn(&mut log, send);
         assert_eq!(waiting_since(&mut log, 1_000), Some(1_000));
@@ -4790,6 +4803,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         ask_turn(&mut log, send);
         log.state.note_waits(1_000);
@@ -4829,6 +4843,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let sent = ask_turn(&mut log, send);
         let call = Payload::ToolCall {
@@ -4890,6 +4905,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             };
             asks(Some(chat()), request)
         };
@@ -4961,7 +4977,8 @@ pub(crate) mod test {
     }
 
     /// A request of this device's that the log rejects says so, naming it.
-    /// A send's text, a new chat's included, goes back to its composer.
+    /// A send's text, a new chat's included, goes back to its composer, but
+    /// not a Continue's.
     #[test]
     fn a_rejected_request_says_so() {
         let chat = ChatId::from_array([0xee; 16]);
@@ -4972,6 +4989,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             },
         );
         let unsent = Update::Unsent {
@@ -4979,6 +4997,17 @@ pub(crate) mod test {
             text: "Nowhere".to_owned(),
             attachments: Vec::new(),
         };
+        // A Continue came from no composer, and has no words to quote.
+        let continuation = asks(
+            Some(chat),
+            Request::Send {
+                text: "Continue".to_owned(),
+                attachments: Vec::new(),
+                tz: None,
+                after_stop: None,
+                continues: true,
+            },
+        );
         let new_chat = Body::Request {
             home: HomeId::from_array([0xee; 16]),
             chat: None,
@@ -5007,6 +5036,7 @@ pub(crate) mod test {
         );
         let cases = [
             (send, "“Nowhere”", Some(unsent)),
+            (continuation, "refused the continuation.", None),
             (new_chat, "“No home”", Some(new_unsent)),
             (rename, "the new title", None),
         ];
@@ -5095,6 +5125,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             };
             asks(Some(chat()), send)
         };
@@ -5506,6 +5537,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let sent = ask_turn(&mut log, send);
         log.user(id(3), "Again", sent);
@@ -5549,6 +5581,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             },
         );
         log.user(id(6), "Hello?", next);
@@ -5576,6 +5609,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             };
             let sent = ask_turn(&mut log, send("Go"));
             log.user(id(3), "Go", sent);
@@ -5785,6 +5819,56 @@ pub(crate) mod test {
         }
     }
 
+    /// What a Continue sends says so, pending and once the home wrote it,
+    /// from this device or another, under the cut turn's notice. The same
+    /// text typed doesn't. A reload shows the same.
+    #[test]
+    fn a_continuation_is_no_message_of_the_users() {
+        // The chat's messages, and whether each `continues`.
+        let messages = |log: &mut Log| {
+            let blocks = log.blocks();
+            assert_eq!(log.reload().blocks(chat(), 0), blocks);
+            let messages =
+                blocks.iter().filter_map(|block| match block.content {
+                    BlockContent::User { continues, .. } =>
+                        Some(("sent", continues)),
+                    BlockContent::PendingSend { continues, .. } =>
+                        Some(("pending", continues)),
+                    _ => None,
+                });
+            messages.collect::<Vec<_>>()
+        };
+        for writer in [device(), other_device()] {
+            for continues in [true, false] {
+                let mut log = started();
+                let cut = ask_turn(&mut log, message("Go"));
+                log.user(id(3), "Go", cut);
+                log.assistant(id(4), "Half a", "Hmm");
+                ack_cut(&mut log, cut, Outcome::Done);
+                let shows = |log: &mut Log, last| {
+                    let shown = [("sent", false), ("sent", false), last];
+                    assert_eq!(messages(log), shown, "{writer}");
+                    assert_eq!(ends(log), [TurnOutcome::Cut], "{writer}");
+                };
+
+                let request = Request::Send {
+                    text: "Continue".to_owned(),
+                    attachments: Vec::new(),
+                    tz: None,
+                    after_stop: None,
+                    continues,
+                };
+                let next = log.write(writer, asks(Some(chat()), request));
+                shows(&mut log, ("pending", continues));
+                log.user(id(5), "Continue", next);
+                shows(&mut log, ("sent", continues));
+                log.assistant(id(6), "Done", "");
+                ack(&mut log, next, Outcome::Done);
+                shows(&mut log, ("sent", continues));
+            }
+        }
+    }
+
     /// A cut-off turn run again and cut off again shows its versions on its
     /// notice, and its other version, once shown, shows its own. A reload
     /// shows the same.
@@ -5853,6 +5937,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let re = log.write(other_device(), asks(Some(chat()), request));
         let pending = log.blocks();
@@ -5907,6 +5992,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         }
     }
 
@@ -6197,6 +6283,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 tz: None,
                 after_stop: None,
+                continues: false,
             };
             let re = log.write(other_device(), asks(Some(chat), request));
             let call = format!("call_{turn}");

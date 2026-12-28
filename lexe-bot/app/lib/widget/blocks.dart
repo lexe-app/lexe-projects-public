@@ -211,6 +211,11 @@ class BlockActions {
   /// What a message waiting to be sent shows under it, if anything.
   final SendWait? sending;
 
+  /// What shows for a message on its way that a client sent for the user to
+  /// go on from a turn cut off: [sending], but nothing while the message is
+  /// only being sent, as the user sent none.
+  SendWait? get goingOn => this.sending == onItsWay ? null : this.sending;
+
   /// Starts editing the user message whose block has the key, or stops on
   /// null.
   final ValueChanged<String?> onEdit;
@@ -315,8 +320,9 @@ class BlockView extends StatelessWidget {
   /// A line of a [StackView], or a row of a [StepsView], which sets it out.
   final bool stacked;
 
-  /// For a turn's last reply, if no steps show what its request cost: the
-  /// message that starts the request, whose figure the reply shows.
+  /// For a turn's last reply, or the note of a turn cut off with none, if no
+  /// steps show what its request cost: the message that starts the request,
+  /// whose figure the block shows.
   final ValueListenable<Block>? request;
 
   @override
@@ -341,9 +347,17 @@ class BlockView extends StatelessWidget {
   );
 
   /// The block's row: none for an answered approval, which folds into its
-  /// tool call, as the call shows the answer.
+  /// tool call, as the call shows the answer, nor for a message that a client
+  /// sent for the user to go on from a turn cut off, unless it has versions
+  /// or waits for more than being sent.
   Widget row(Block block) => switch (block.content) {
-    ApprovalBlockContent(state: AnsweredApprovalState()) =>
+    ApprovalBlockContent(state: AnsweredApprovalState()) ||
+    UserBlockContent(
+      continues: true,
+      branches: null,
+    ) => const SizedBox.shrink(),
+    PendingSendBlockContent(continues: true)
+        when this.actions.goingOn == null =>
       const SizedBox.shrink(),
     _ when this.stacked => this.content(block),
     _ => _BlockRow(
@@ -362,11 +376,20 @@ class BlockView extends StatelessWidget {
   }
 
   Widget content(Block block) => switch (block.content) {
+    // The user didn't write it: only its versions show, where a message's do.
+    UserBlockContent(continues: true, :final branches?) => Align(
+      alignment: Alignment.centerRight,
+      child: BranchSwitcher(branches: branches, actions: this.actions),
+    ),
     final UserBlockContent user => UserMessage(
       blockKey: block.key,
       user: user,
       actions: this.actions,
       editing: this.editing,
+    ),
+    // Its row shows only while there is a wait to say.
+    PendingSendBlockContent(continues: true) => Center(
+      child: _SendWaitLine(wait: this.actions.goingOn!),
     ),
     PendingSendBlockContent(:final text, :final attachments) => _PendingSend(
       text: text,
@@ -449,6 +472,7 @@ class BlockView extends StatelessWidget {
       children: [
         _TurnEnd(
           outcome: outcome,
+          request: this.request,
           onCredits: this.actions.onCredits,
           onContinue: this.last ? () => this.actions.send("Continue") : null,
           onTryAgain: this.last ? this.tryAgain(block.key) : null,
@@ -481,12 +505,12 @@ class BlockView extends StatelessWidget {
 }
 
 /// The space around a block: more before a user's message, which starts a
-/// turn.
+/// turn, unless it only goes on from the last.
 EdgeInsets _padding(BlockContent content) => switch (content) {
-  UserBlockContent() || PendingSendBlockContent() => const EdgeInsets.only(
-    top: Space.s500,
-    bottom: Space.s200,
-  ),
+  UserBlockContent(continues: false) ||
+  PendingSendBlockContent(
+    continues: false,
+  ) => const EdgeInsets.only(top: Space.s500, bottom: Space.s200),
   _ => const EdgeInsets.symmetric(vertical: Space.s200),
 };
 
@@ -620,7 +644,8 @@ const fewestRunningSteps = 4;
 /// reply or the turn's end that follows them, and the other blocks among
 /// them, such as an effect or an earlier reply, keep theirs. A call that
 /// waits for the user is not a step. A turn is finished once a sent message
-/// follows it, or once nothing runs, and its steps then hold its message.
+/// follows it, once a message on its way follows its end, or once nothing
+/// runs, and its steps then hold its message.
 List<ListRow> foldSteps(
   List<BlockContent> contents,
   List<BlockRow> rows, {
@@ -635,7 +660,10 @@ List<ListRow> foldSteps(
       turn.add(row);
       continue;
     }
-    final finished = content is UserBlockContent || !running;
+    final finished =
+        content is UserBlockContent ||
+        !running ||
+        turn.any((row) => contents[row.start] is TurnEndBlockContent);
     folded
       ..addAll(
         finished
@@ -697,15 +725,17 @@ List<ListRow> _foldTurn(
 }
 
 /// The message of each request whose turn has no steps, by its turn's last
-/// reply, as indexes into `contents`, which `rows` show: that reply's
-/// actions show what the request cost, as a turn's steps do otherwise.
+/// reply, or with none, by the note of a turn cut off, as indexes into
+/// `contents`, which `rows` show: that reply's actions, or that note, show
+/// what the request cost, as a turn's steps do otherwise.
 Map<int, int> replyCosts(List<BlockContent> contents, List<ListRow> rows) {
   final costs = <int, int>{};
   int? message;
   int? reply;
+  int? cut;
   void end() {
-    if ((message, reply) case (final int message, final int reply)) {
-      costs[reply] = message;
+    if ((message, reply ?? cut) case (final int message, final int shows)) {
+      costs[shows] = message;
     }
   }
 
@@ -720,8 +750,11 @@ Map<int, int> replyCosts(List<BlockContent> contents, List<ListRow> rows) {
       end();
       message = content is UserBlockContent ? row.start : null;
       reply = null;
+      cut = null;
     } else if (content is AssistantBlockContent) {
       reply = row.start;
+    } else if (content case TurnEndBlockContent(outcome: CutTurnOutcome())) {
+      cut = row.start;
     }
   }
   end();
@@ -1388,38 +1421,48 @@ class _PendingSend extends StatelessWidget {
   final SendWait? wait;
 
   @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.end,
+    children: [
+      Opacity(
+        opacity: 0.6,
+        child: _SentMessage(
+          files: this.files,
+          pictures: this.pictures,
+          bubble: this.text.isEmpty ? null : _FoldedBubble(text: this.text),
+        ),
+      ),
+      if (this.wait case final wait?) ...[
+        const SizedBox(height: Space.s100),
+        _SendWaitLine(wait: wait),
+      ],
+    ],
+  );
+}
+
+/// What a message on its way waits for.
+class _SendWaitLine extends StatelessWidget {
+  const _SendWaitLine({required this.wait});
+
+  final SendWait wait;
+
+  @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Opacity(
-          opacity: 0.6,
-          child: _SentMessage(
-            files: this.files,
-            pictures: this.pictures,
-            bubble: this.text.isEmpty ? null : _FoldedBubble(text: this.text),
+        if (this.wait.busy) ...[
+          Icon(LxIcons.pending, size: 14, color: p.fgTertiary),
+          const SizedBox(width: Space.s100),
+        ],
+        Text(
+          this.wait.label,
+          style: Fonts.fontUI.copyWith(
+            color: p.fgTertiary,
+            fontSize: Fonts.size100,
           ),
         ),
-        if (this.wait case final wait?) ...[
-          const SizedBox(height: Space.s100),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (wait.busy) ...[
-                Icon(LxIcons.pending, size: 14, color: p.fgTertiary),
-                const SizedBox(width: Space.s100),
-              ],
-              Text(
-                wait.label,
-                style: Fonts.fontUI.copyWith(
-                  color: p.fgTertiary,
-                  fontSize: Fonts.size100,
-                ),
-              ),
-            ],
-          ),
-        ],
       ],
     );
   }
@@ -1620,7 +1663,7 @@ class AssistantMessage extends StatelessWidget {
   ];
 
   @override
-  Widget build(BuildContext context) => _ReplyCost(
+  Widget build(BuildContext context) => _RequestCost(
     request: this.request,
     builder: (figure, split) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1653,6 +1696,7 @@ class AssistantMessage extends StatelessWidget {
           streaming ||
           opened ||
           this.actions.blocks.lastReply == this.blockKey ||
+          this.actions.blocks.endsCutTurn(this.blockKey) ||
           branches != null,
       leading: [
         if (streaming)
@@ -1705,21 +1749,22 @@ class AssistantMessage extends StatelessWidget {
   }
 }
 
-/// What a reply's request cost, once `request` has a figure: the figure, in
-/// grey as the model's name. If the request made web searches, it opens and
-/// closes the request's [CostSplit], built under the reply by `builder`, kept
-/// open as [_KeptOpen] says; if not, it is plain text.
-class _ReplyCost extends StatefulWidget {
-  const _ReplyCost({required this.request, required this.builder});
+/// What a request cost, once `request` has a figure, for the reply or the
+/// note that shows it: the figure, in grey as the model's name. If the
+/// request made web searches, it opens and closes the request's [CostSplit],
+/// built under the reply or the note by `builder`, kept open as [_KeptOpen]
+/// says; if not, it is plain text.
+class _RequestCost extends StatefulWidget {
+  const _RequestCost({required this.request, required this.builder});
 
   final ValueListenable<Block>? request;
   final Widget Function(Widget? figure, Widget? split) builder;
 
   @override
-  State<_ReplyCost> createState() => _ReplyCostState();
+  State<_RequestCost> createState() => _RequestCostState();
 }
 
-class _ReplyCostState extends State<_ReplyCost> with _KeptOpen {
+class _RequestCostState extends State<_RequestCost> with _KeptOpen {
   @override
   void initState() {
     super.initState();
@@ -1727,7 +1772,7 @@ class _ReplyCostState extends State<_ReplyCost> with _KeptOpen {
   }
 
   @override
-  void didUpdateWidget(_ReplyCost old) {
+  void didUpdateWidget(_RequestCost old) {
     super.didUpdateWidget(old);
     if (old.request == this.widget.request) return;
     old.request?.removeListener(this.changed);
@@ -2320,6 +2365,12 @@ class _IconLabel extends StatelessWidget {
     this.wraps = false,
   });
 
+  static const double _iconSize = 18;
+  static const double _gap = Space.s200;
+
+  /// How far the label starts from the left, past the icon.
+  static const double labelIndent = _iconSize + _gap;
+
   final IconData icon;
   final String label;
   final Color? color;
@@ -2336,14 +2387,14 @@ class _IconLabel extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox.square(
-          dimension: 18,
+          dimension: _iconSize,
           child: Center(
             child: this.busy
                 ? Spinner(size: 13, color: color)
-                : Icon(this.icon, size: 18, color: color),
+                : Icon(this.icon, size: _iconSize, color: color),
           ),
         ),
-        const SizedBox(width: Space.s200),
+        const SizedBox(width: _gap),
         Flexible(
           child: Text(
             this.label,
@@ -4439,16 +4490,21 @@ const String cutOff =
 /// A turn that ended early: stopped; failed, or done with nothing to show,
 /// with the way to run it again; out of credit, with the way to the credit
 /// page; stopped at its bound, with the way on; or cut off at the model's
-/// limit.
+/// limit, with what its request cost if nothing else shows it.
 class _TurnEnd extends StatelessWidget {
   const _TurnEnd({
     required this.outcome,
+    this.request,
     required this.onCredits,
     this.onContinue,
     this.onTryAgain,
   });
 
   final TurnOutcome outcome;
+
+  /// The message that starts the request, as [BlockView] says.
+  final ValueListenable<Block>? request;
+
   final VoidCallback onCredits;
 
   /// Goes on from a turn stopped at its bound, while the turn ends the chat.
@@ -4487,11 +4543,32 @@ class _TurnEnd extends StatelessWidget {
         ),
       ),
       CutTurnOutcome() => Center(
-        child: _IconLabel(
-          icon: LxIcons.stop,
-          label: cutOff,
-          color: p.fgTertiary,
-          wraps: true,
+        child: _RequestCost(
+          request: this.request,
+          builder: (figure, split) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _IconLabel(
+                icon: LxIcons.stop,
+                label: cutOff,
+                color: p.fgTertiary,
+                wraps: true,
+              ),
+              // Under the note's words, not its icon.
+              if (figure != null)
+                Padding(
+                  padding: const EdgeInsets.only(
+                    top: Space.s100,
+                    left: _IconLabel.labelIndent,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [figure, ?split],
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
       FailedTurnOutcome(:final message) => this.failure(context, message),

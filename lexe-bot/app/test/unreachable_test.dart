@@ -112,6 +112,7 @@ Future<void> openChat(
         content: PendingSendBlockContent(
           text: "And the old ones?",
           attachments: [],
+          continues: false,
         ),
       ),
   ]);

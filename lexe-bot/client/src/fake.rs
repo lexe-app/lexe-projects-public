@@ -42,6 +42,8 @@
 //!   waiting for an approval goes on once it is answered, or once a message
 //!   moves past the call, which then ends not approved. `stop` stops a turn,
 //!   waiting or not, and a response it stops keeps no usage, as a home's.
+//! - A message that a Continue sent gets a short thought and a reply that go on
+//!   from where the chat's cut turn stopped.
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
 //!   message as a new line of its home's memory, unless the settings turn
 //!   memory off. "Cloud"'s memory starts with a few lines.
@@ -207,7 +209,9 @@ use crate::{
         AccountState, Asking, CreditRead, Credits, Purchase, ReadyWake,
         RefusedWake,
     },
-    client::{Account, Backend, Client, Effect, File, Inner, Session, State},
+    client::{
+        Account, Backend, CONTINUE, Client, Effect, File, Inner, Session, State,
+    },
     config::{Environment, Pays},
     connections::{
         ConnectFlow, FlowTo,
@@ -613,6 +617,18 @@ pub enum Scenario {
     /// As [`Scenario::CutThinking`], but cut off in a thought after a
     /// command it ran.
     CutAfterCalls,
+    /// As [`Scenario::CutThinking`], then continued: a Continue's turn
+    /// thinks on and replies with the page's text.
+    ContinuedThinking,
+    /// As [`Scenario::CutAnswer`], then continued, with the rest of its
+    /// reply.
+    ContinuedAnswer,
+    /// As [`Scenario::CutAfterCalls`], then continued, with what it was to
+    /// write out.
+    ContinuedAfterCalls,
+    /// As [`Scenario::ContinuedAnswer`], but cut off again in the middle of
+    /// the rest.
+    ContinuedCutAgain,
     /// Signed in, where the cloud home's desktop shows a screen recorded
     /// from a real one, still once drawn.
     DesktopShown,
@@ -997,7 +1013,11 @@ impl Client {
             }
             Scenario::CutThinking
             | Scenario::CutAnswer
-            | Scenario::CutAfterCalls => {
+            | Scenario::CutAfterCalls
+            | Scenario::ContinuedThinking
+            | Scenario::ContinuedAnswer
+            | Scenario::ContinuedAfterCalls
+            | Scenario::ContinuedCutAgain => {
                 let cloud = world.wake_cloud();
                 world.turn_cut(cloud, now, scenario);
             }
@@ -2545,6 +2565,10 @@ impl Ctx {
             | Scenario::CutThinking
             | Scenario::CutAnswer
             | Scenario::CutAfterCalls
+            | Scenario::ContinuedThinking
+            | Scenario::ContinuedAnswer
+            | Scenario::ContinuedAfterCalls
+            | Scenario::ContinuedCutAgain
             | Scenario::DesktopShown
             | Scenario::MethodsNoPlan
             | Scenario::Methods
@@ -2745,6 +2769,10 @@ impl Ctx {
             | Scenario::CutThinking
             | Scenario::CutAnswer
             | Scenario::CutAfterCalls
+            | Scenario::ContinuedThinking
+            | Scenario::ContinuedAnswer
+            | Scenario::ContinuedAfterCalls
+            | Scenario::ContinuedCutAgain
             | Scenario::DesktopShown
             | Scenario::MethodsNoPlan
             | Scenario::Methods
@@ -4992,10 +5020,42 @@ impl Ctx {
         }
     }
 
+    /// The thought and the reply that go on from `chat`'s cut turn, if a
+    /// Continue sent the message that its turn answers.
+    fn continuation(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Option<(&'static str, &'static str)> {
+        self.with_model(home, |model| {
+            let path = model.path(&chat);
+            let (message, before) = path.split_last()?;
+            let Payload::User {
+                from: Some(from), ..
+            } = &message.payload
+            else {
+                return None;
+            };
+            if !model.continues(from) {
+                return None;
+            }
+            let cut =
+                before.iter().rev().find_map(|node| match &node.payload {
+                    Payload::Assistant {
+                        text, reasoning, ..
+                    } => Some((reasoning.as_deref(), text.as_str())),
+                    _ => None,
+                });
+            let (thought, text) = cut.unwrap_or_default();
+            Some(script::continuation(thought, text))
+        })
+    }
+
     /// The agent's reply to `text`, as it decides from the words in it, or
-    /// a short one if it `moved` past a call, or else `first_chat`'s, if
-    /// any, unless it asks to look at the notes: how the turn ended, or
-    /// `None` if it waits for an approval.
+    /// a short one if it `moved` past a call, or one that goes on from a cut
+    /// turn if a Continue sent it, or else `first_chat`'s, if any, unless it
+    /// asks to look at the notes: how the turn ended, or `None` if it waits
+    /// for an approval.
     async fn reply(
         &self,
         home: HomeId,
@@ -5025,6 +5085,11 @@ impl Ctx {
         let words = text.to_lowercase();
         let replied = if moved {
             self.say(home, chat, script::MOVED_ON_REPLY).await
+        } else if let Some((thought, reply)) = self.continuation(home, chat) {
+            let usage = script::CONTINUED_USAGE;
+            self.assistant_using(home, chat, Some(thought), reply, usage)
+                .await
+                .map(|()| Some(Outcome::Done))
         } else if words.contains("fail") {
             self.fail(home, chat).await
         } else if words.contains("loop") {
@@ -7741,16 +7806,19 @@ impl World {
 
     /// A chat on `home` from a few minutes before `now` whose turn was cut
     /// off at the model's limit on output tokens, as `scenario` has it:
-    /// [`Scenario::CutThinking`] or one of those like it.
+    /// [`Scenario::CutThinking`] or one of those like it. Those that go on
+    /// from there have its continuation too.
     fn turn_cut(&mut self, home: HomeId, now: u64, scenario: Scenario) {
         let (title, ask, thought, reply) = match scenario {
-            Scenario::CutAnswer => (
+            Scenario::CutAnswer
+            | Scenario::ContinuedAnswer
+            | Scenario::ContinuedCutAgain => (
                 "Launch plan summary",
                 script::CUT_ANSWER_ASK,
                 script::CUT_ANSWER_THOUGHT,
                 script::CUT_ANSWER_REPLY,
             ),
-            Scenario::CutAfterCalls => (
+            Scenario::CutAfterCalls | Scenario::ContinuedAfterCalls => (
                 "Launch notes",
                 script::CUT_NOTES_ASK,
                 script::CUT_NOTES_THOUGHT,
@@ -7766,7 +7834,10 @@ impl World {
         let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, ask, title);
-        if scenario == Scenario::CutAfterCalls {
+        if matches!(
+            scenario,
+            Scenario::CutAfterCalls | Scenario::ContinuedAfterCalls
+        ) {
             seed.assistant_using(None, "", script::CUT_CALL_USAGE);
             let input = script::shell(script::CUT_NOTES_COMMAND);
             let read = seed.tool_call("shell", &input, None, None);
@@ -7777,18 +7848,27 @@ impl World {
         // A home says that a turn whose first response is a thought alone
         // failed.
         let outcome = match scenario {
-            Scenario::CutThinking => Outcome::Failed {
-                message: script::CUT_UNANSWERED.to_owned(),
-            },
+            Scenario::CutThinking | Scenario::ContinuedThinking =>
+                Outcome::Failed {
+                    message: script::CUT_UNANSWERED.to_owned(),
+                },
             _ => Outcome::Done,
         };
-        let re = seed.turn.take().expect("A turn to end");
-        let ack = Body::Ack {
-            re,
-            outcome,
-            cut: true,
+        seed.end_turn(outcome, true);
+
+        let (thought, rest) = script::continuation(Some(thought), reply);
+        let (rest, usage, cut) = match scenario {
+            Scenario::ContinuedThinking
+            | Scenario::ContinuedAnswer
+            | Scenario::ContinuedAfterCalls =>
+                (rest, script::CONTINUED_USAGE, false),
+            Scenario::ContinuedCutAgain =>
+                (script::CONTINUED_CUT_REPLY, script::CUT_USAGE, true),
+            _ => return,
         };
-        seed.write(home.into(), ack);
+        seed.go_on(device);
+        seed.assistant_using(Some(thought), rest, usage);
+        seed.end_turn(Outcome::Done, cut);
     }
 
     /// A chat on the cloud home from an hour before `now` whose agent typed
@@ -7959,6 +8039,7 @@ impl World {
             attachments: Vec::new(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         seed.request(device, Some(seed.chat), send);
         self.home(home).halted = Some(Ctx::SHORTER_LOG.to_owned());
@@ -9106,9 +9187,23 @@ impl<'a> Seeder<'a> {
             attachments: attachments.clone(),
             tz: None,
             after_stop: None,
+            continues: false,
         };
         let re = self.request(writer, Some(self.chat), request);
         self.user_node(re, text, attachments);
+    }
+
+    /// Sends what a Continue does.
+    fn go_on(&mut self, writer: WriterId) {
+        let request = Request::Send {
+            text: CONTINUE.to_owned(),
+            attachments: Vec::new(),
+            tz: None,
+            after_stop: None,
+            continues: true,
+        };
+        let re = self.request(writer, Some(self.chat), request);
+        self.user_node(re, CONTINUE, Vec::new());
     }
 
     fn edit(&mut self, writer: WriterId, node: NodeId, text: &str) {
@@ -9219,15 +9314,14 @@ impl<'a> Seeder<'a> {
     }
 
     fn ack(&mut self, outcome: Outcome) {
+        self.end_turn(outcome, false);
+    }
+
+    /// Ends the turn open with `outcome`, cut off at the model's limit if
+    /// `cut`.
+    fn end_turn(&mut self, outcome: Outcome, cut: bool) {
         let re = self.turn.take().expect("A turn to end");
-        self.write(
-            self.home.into(),
-            Body::Ack {
-                re,
-                outcome,
-                cut: false,
-            },
-        );
+        self.write(self.home.into(), Body::Ack { re, outcome, cut });
     }
 
     fn node(&mut self, payload: Payload) -> NodeId {
@@ -10776,6 +10870,16 @@ In colour, \(\textcolor{red}{x + y}\) is drawn without it, and with a link, \(\h
         cached_tokens: 3_000,
     };
 
+    /// What a response that finished a cut one used. At [`MODEL`]'s price it
+    /// costs, in whole credits, what the fake charges for any turn
+    /// ([`World::TURN_MICRO`](super::World::TURN_MICRO)), so that the balance
+    /// falls by what the reply says it cost.
+    pub(super) const CONTINUED_USAGE: Usage = Usage {
+        input_tokens: 5_000,
+        output_tokens: 13_800,
+        cached_tokens: 4_000,
+    };
+
     /// Why a home's turn failed whose first response was cut off in its
     /// thought, as the home says it.
     pub(super) const CUT_UNANSWERED: &str = "\
@@ -10845,6 +10949,113 @@ March 7, open with four candles and not six.
 
 The pictures: four to go, at two each morning, so two mornings. Clear the \
 table by the window the evening before, set out the first two candles, and";
+
+    /// The thought and the reply that go on from a response cut off in its
+    /// `text`, or in its `thought` if it has no text: whichever broke off
+    /// goes on in the middle of its sentence.
+    pub(super) fn continuation(
+        thought: Option<&str>,
+        text: &str,
+    ) -> (&'static str, &'static str) {
+        match (thought, text) {
+            (_, CUT_ANSWER_REPLY) =>
+                (CONTINUED_ANSWER_THOUGHT, CONTINUED_ANSWER_REPLY),
+            (_, CONTINUED_CUT_REPLY) =>
+                (CONTINUED_AGAIN_THOUGHT, CONTINUED_AGAIN_REPLY),
+            (Some(CUT_PAGE_THOUGHT), _) =>
+                (CONTINUED_PAGE_THOUGHT, CONTINUED_PAGE_REPLY),
+            (Some(CUT_NOTES_THOUGHT), _) =>
+                (CONTINUED_NOTES_THOUGHT, CONTINUED_NOTES_REPLY),
+            _ => (CONTINUED_THOUGHT, CONTINUED_REPLY),
+        }
+    }
+
+    const CONTINUED_PAGE_THOUGHT: &str = "\
+what they are: \"Six candles, poured by hand in our kitchen.\"
+
+Week 4, the opening: one last test order on Friday, then the page goes live. \
+That is every week, so now the page.";
+
+    const CONTINUED_PAGE_REPLY: &str = "\
+# Six candles by March 14
+
+The launch plan for our candle shop, week by week.
+
+## Week 1: supplies
+
+Order the wax, the wicks and 200 jars, and book the photographer for the \
+week after.
+
+## Week 2: pictures
+
+Photograph the six candles by the window in the morning, and write two lines \
+for each.
+
+## Week 3: the shop's page
+
+It opens with the picture of all six, and under it the date and a line that \
+says what they are.
+
+## Week 4: the opening
+
+Place one last test order on Friday. The page goes live on Saturday at nine.";
+
+    const CONTINUED_ANSWER_THOUGHT: &str =
+        "What we do when a candle sells out, then the week after.";
+
+    const CONTINUED_ANSWER_REPLY: &str = "\
+say under the others when it is back.
+
+### The week after
+
+- **Ana** counts the jars and pours more of the two that sold best.
+- **Ben** asks everyone who ordered how their candle burns.
+
+That is the whole plan: the day, what comes before it, and who does what.";
+
+    /// The rest of [`CUT_ANSWER_REPLY`], cut off in its turn.
+    pub(super) const CONTINUED_CUT_REPLY: &str = "\
+say under the others when it is back.
+
+### The week after
+
+- **Ana** counts the jars and pours more of the two that sold best.
+- **Ben** asks everyone who ordered how their candle burns, and";
+
+    const CONTINUED_AGAIN_THOUGHT: &str =
+        "Only what Ben does with the answers is left.";
+
+    const CONTINUED_AGAIN_REPLY: &str = "\
+puts the kindest answers on the page.
+
+That is the whole plan: the day, what comes before it, and who does what.";
+
+    const CONTINUED_NOTES_THOUGHT: &str = "\
+photograph them before ten. The checkout: one test order from each phone. \
+Now the steps.";
+
+    const CONTINUED_NOTES_REPLY: &str = "\
+Three things are still to do.
+
+### The jars
+
+1. Ask the supplier when the missing 80 come.
+2. If that is after March 7, open with four candles and not six.
+
+### The pictures
+
+1. Clear the table by the window the evening before.
+2. Photograph two candles in the morning, and the last two the morning after.
+
+### The checkout
+
+1. Place a test order from each phone.
+2. Cancel it, and check that the money came back.";
+
+    /// What goes on from any other response.
+    const CONTINUED_THOUGHT: &str = "Only the end of it is left.";
+
+    const CONTINUED_REPLY: &str = "and that was the last of it.";
 
     pub(super) const RESEARCH_REPLY: &str = "Lisbon is mild in March, with \
                                              some rain, and Alfama is the \
@@ -13471,6 +13682,10 @@ mod test {
             ("cut_thinking", Scenario::CutThinking),
             ("cut_answer", Scenario::CutAnswer),
             ("cut_after_calls", Scenario::CutAfterCalls),
+            ("continued_thinking", Scenario::ContinuedThinking),
+            ("continued_answer", Scenario::ContinuedAnswer),
+            ("continued_after_calls", Scenario::ContinuedAfterCalls),
+            ("continued_cut_again", Scenario::ContinuedCutAgain),
             ("desktop_shown", Scenario::DesktopShown),
             ("methods_no_plan", Scenario::MethodsNoPlan),
             ("methods", Scenario::Methods),
@@ -15864,7 +16079,7 @@ mod test {
             has(m, |b| {
                 matches!(
                     b,
-                    BlockContent::PendingSend { text, attachments }
+                    BlockContent::PendingSend { text, attachments, .. }
                         if text.is_empty() && *attachments == [notes.clone()]
                 )
             })
