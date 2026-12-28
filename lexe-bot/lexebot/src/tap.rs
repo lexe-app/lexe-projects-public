@@ -156,6 +156,7 @@ enum Purpose {
 /// The provider's client, the key it calls with and the models still served.
 struct Client {
     key: String,
+    key_generation: u64,
     inner: Arc<dyn Provider>,
     listings: BTreeMap<ModelId, Listing>,
 }
@@ -276,6 +277,7 @@ impl Tap {
     ) -> Self {
         let client = Client {
             key: provider.key.clone(),
+            key_generation: 0,
             inner: connect(provider),
             listings: route.listings(provider),
         };
@@ -491,8 +493,14 @@ impl Tap {
 
     /// Keep the probe and publication together. Only a new key warrants
     /// an immediate retry.
-    async fn probe(&self) -> Result<bool, ProviderError> {
+    async fn probe(
+        &self,
+        key_generation: u64,
+        probed_key: &mut Option<u64>,
+    ) -> Result<bool, ProviderError> {
         let _probe = self.refills.read().await;
+        // Once Funding starts, even a timeout counts for the refused key.
+        *probed_key = Some(key_generation);
         match self.funding.probe().await {
             Probe::Funded(provider) => Ok(self.rekey(&provider)),
             Probe::NoCredit => Err(ProviderError::NoCredit),
@@ -523,6 +531,7 @@ impl Tap {
         }
         self.secrets.add(&provider.key);
         client.key.clone_from(&provider.key);
+        client.key_generation += 1;
         client.inner = (self.connect)(provider);
         tracing::info!("The backend gave the home a new key");
         true
@@ -586,7 +595,8 @@ impl Tap {
     /// Only turns probe the backend at the key's cap. The turn retries
     /// immediately with a new key or every [`Self::CAP_RETRY`]
     /// until [`Self::CAP_WAIT`] expires or the account runs out of credit.
-    /// Both end the wait with [`ProviderError::NoCredit`].
+    /// Expiry means [`ProviderError::NoCredit`] unless a local choice
+    /// blocked every probe for the refused key.
     async fn send(
         &self,
         request: Request,
@@ -611,8 +621,9 @@ impl Tap {
         let mut tries = 1;
         let mut attempt = 0;
         let mut cap_deadline = None;
+        let mut probed_key = None;
         let (inner, clock) = loop {
-            let inner = {
+            let (inner, key_generation) = {
                 let client = self.client.lock().unwrap();
                 match purpose {
                     Purpose::Turn => client.authorize_turn(self.route, &model),
@@ -620,7 +631,7 @@ impl Tap {
                         client.authorize_background(self.route, &model),
                 }
                 .map_err(|why| ProviderError::Failed(Some(why.to_owned())))?;
-                client.inner.clone()
+                (client.inner.clone(), client.key_generation)
             };
             attempt += 1;
             let slow = self.slow.clone();
@@ -634,9 +645,10 @@ impl Tap {
                 {
                     let deadline = *cap_deadline
                         .get_or_insert_with(|| Instant::now() + Self::CAP_WAIT);
-                    let probe =
-                        tokio::time::timeout(Self::PROBE_TIMEOUT, self.probe());
-                    if let Ok(changed) = probe.await
+                    let probe = self.probe(key_generation, &mut probed_key);
+                    let result =
+                        tokio::time::timeout(Self::PROBE_TIMEOUT, probe);
+                    if let Ok(changed) = result.await
                         && changed?
                     {
                         continue;
@@ -644,6 +656,9 @@ impl Tap {
                     let left =
                         deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
+                        if probed_key != Some(key_generation) {
+                            return Err(ProviderError::AtCap(message));
+                        }
                         return Err(ProviderError::NoCredit);
                     }
                     tracing::info!("At the key's cap, waiting: {message}");
@@ -1349,12 +1364,70 @@ mod test {
         assert!(turn.as_mut().now_or_never().is_none());
         assert_eq!(sent(), 1);
         let result = tokio::time::timeout(Tap::CAP_WAIT * 2, turn).await;
-        assert_eq!(result.unwrap().err(), Some(ProviderError::NoCredit));
+        let error = result.unwrap().err().unwrap();
+        assert!(matches!(error, ProviderError::AtCap(_)));
+        let words = "The provider refused the key at its cap";
+        assert_eq!(error.to_string(), words);
         assert!(started.elapsed() >= Tap::CAP_WAIT);
         assert!(sent() > 1);
         assert_eq!(*funds.asked.lock().unwrap(), 0);
+        assert!(tap.take_usage().is_empty());
         drop(held);
         assert!(tap.hold_refills().now_or_never().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_counts_only_for_the_key_that_was_refused() {
+        for key in ["key", NEW_KEY] {
+            let funds = Arc::new(Funds {
+                provider: provider(key),
+                delay: Tap::PROBE_TIMEOUT / 2,
+                ..Funds::new(true)
+            });
+            let (tap, sent) =
+                Tap::with_cap(&provider("key"), u32::MAX, funds.clone());
+            let turn = tap.test_turn("glm-5-3");
+            tokio::pin!(turn);
+            assert!(turn.as_mut().now_or_never().is_none());
+            assert_eq!(*funds.asked.lock().unwrap(), 1);
+
+            // Queue the choice behind the first probe and block all later
+            // probes, including the immediate retry with a replacement key.
+            let _held = tokio::select! {
+                held = tap.hold_refills() => held,
+                _ = &mut turn => panic!("Turn ended during the first probe"),
+            };
+            let result = tokio::time::timeout(Tap::CAP_WAIT * 2, turn).await;
+            let error = result.unwrap().err().unwrap();
+            assert!(tap.key() == key);
+            assert!(sent() > 1);
+            assert_eq!(*funds.asked.lock().unwrap(), 1);
+            if key == NEW_KEY {
+                assert!(matches!(error, ProviderError::AtCap(_)));
+            } else {
+                assert_eq!(error, ProviderError::NoCredit);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unknown_balance_still_counts_as_a_probe() {
+        struct Unknown;
+
+        #[async_trait]
+        impl Funding for Unknown {
+            async fn probe(&self) -> Probe {
+                Probe::Unknown
+            }
+        }
+
+        let (tap, sent) =
+            Tap::with_cap(&provider("key"), u32::MAX, Arc::new(Unknown));
+        let started = Instant::now();
+        let error = tap.test_turn("glm-5-3").await.err();
+        assert_eq!(error, Some(ProviderError::NoCredit));
+        assert!(started.elapsed() >= Tap::CAP_WAIT);
+        assert!(sent() > 1);
     }
 
     /// A key at its cap is sent again until a refill lifts it, while its
