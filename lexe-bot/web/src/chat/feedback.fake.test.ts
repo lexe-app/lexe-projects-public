@@ -16,11 +16,12 @@ sizeMessageList();
 const TITLE = "Tidy Downloads";
 const INCLUDE = `Include the chat "${TITLE}"`;
 const INCLUDED =
-  "Lexe's team will be able to read this whole chat: every message and " +
-  "reply, and what the agent read and did in it.";
+  "When you send, Lexe's team gets a copy of the current branch of this " +
+  "chat as saved on this device. It can include messages, replies, " +
+  "model reasoning, saved instructions, and what the agent read and did.";
 const FOOT =
-  "Lexe can't read your chats. This sends only what you put here, with " +
-  "your account number and app version.";
+  "Feedback includes your account number and app version. " +
+  "Leave sensitive details out of your text and screenshots.";
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
@@ -182,9 +183,11 @@ describe("sharing feedback, on the fake", () => {
     // On a new chat, no chat is offered.
     let shown = await fromBar();
     expect(words(shown.dialog.querySelector("h2"))).toBe("Share feedback");
-    expect(words(shown.dialog.querySelector("label"))).toBe("Your feedback");
+    const label = shown.dialog.querySelector("label");
+    expect(words(label)).toBe("Your feedback");
+    expect(label?.htmlFor).toBe(shown.box.id);
     expect(shown.box.placeholder).toBe(
-      "What happened, and what did you expect?",
+      "Even if it worked, tell us what felt off or took too many steps.",
     );
     expect(shown.checkbox()).toBeNull();
     expect(shown.lines()).toEqual([FOOT]);
@@ -211,6 +214,8 @@ describe("sharing feedback, on the fake", () => {
     expect(shown.lines()).toEqual([FOOT]);
     shown.tick();
     expect(shown.lines()).toEqual([INCLUDED, FOOT]);
+    shown.tick();
+    expect(shown.lines()).toEqual([FOOT]);
     // A click on the backdrop, which targets the dialog itself, closes it
     // only while it holds nothing.
     shown.type("Search misses older chats.");

@@ -41,6 +41,8 @@ import 'fixtures.dart';
 
 const String title = "Look at my notes";
 const String include = 'Include the chat "$title"';
+const invitation =
+    "Even if it worked, tell us what felt off or took too many steps.";
 
 /// A 1x1 white PNG.
 final png = base64Decode(
@@ -305,12 +307,12 @@ void main() {
   ) async {
     final t = await pumpForm(tester, [shots(1)]);
     expect(find.text("Your feedback"), findsOne);
-    expect(find.text("What happened, and what did you expect?"), findsOne);
+    expect(find.text(invitation), findsOne);
     expect(find.text("Add screenshots"), findsOne);
     expect(
       find.text(
-        "Lexe can't read your chats. This sends only what you put here, "
-        "with your account number and app version.",
+        "Feedback includes your account number and app version. "
+        "Leave sensitive details out of your text and screenshots.",
       ),
       findsOne,
     );
@@ -421,14 +423,14 @@ void main() {
     final t = await pumpForm(tester, [shots(3)]);
     await tester.enterText(field, "The tide table is a day off.");
     await tapAndSettle(tester, find.text("Add screenshots"));
-    await tapAndSettle(tester, find.text(include));
-    expect(
-      find.text(
-        "Lexe's team will be able to read this whole chat: every message and "
-        "reply, and what the agent read and did in it.",
-      ),
-      findsOne,
+    final warning = find.text(
+      "When you send, Lexe's team gets a copy of the current branch of this "
+      "chat as saved on this device. It can include messages, replies, "
+      "model reasoning, saved instructions, and what the agent read and did.",
     );
+    expect(warning, findsNothing);
+    await tapAndSettle(tester, find.text(include));
+    expect(warning, findsOne);
 
     final sent = Completer<ErrorView?>();
     t.answerFeedback = (text, pictures, chat) => sent.future;

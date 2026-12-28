@@ -1,5 +1,5 @@
-// A routine's row and a chat's header on a phone 402 wide, in the app's
-// font. Apart from the other tests, as the app's font, once loaded, stays.
+// Phone layouts in the app's font. These tests live apart from the others
+// because the font stays loaded.
 
 import 'dart:ui' show BoxHeightStyle;
 
@@ -20,15 +20,19 @@ import 'package:lexe_bot/route/chat.dart' show ChatHeader;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
 
+import 'feedback_test.dart' show field, invitation, pumpForm, tapAndSettle;
 import 'fixtures.dart';
 
-/// A phone 402 wide, as a 6.3-inch iPhone, in the app's font.
-Future<void> phone(WidgetTester tester) async {
+/// A phone in the app's font, sized like a 6.3-inch iPhone by default.
+Future<void> phone(
+  WidgetTester tester, {
+  Size size = const Size(402, 874),
+}) async {
   // The test font's letters are each a square, wider than the app's.
   final inter = FontLoader(Fonts.inter)
     ..addFont(rootBundle.load("fonts/InterVariable.ttf"));
   await inter.load();
-  tester.view.physicalSize = const Size(402, 874);
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 }
@@ -180,4 +184,40 @@ void main() {
     expect(find.bySemanticsLabel("See the agent's browser"), findsOne);
     expect(paragraph(tester, "Weekend in Porto").didExceedMaxLines, isFalse);
   });
+
+  testWidgets(
+    "the feedback invitation wraps on a narrow phone with the keyboard open",
+    (tester) async {
+      await phone(tester, size: const Size(320, 640));
+      final t = await pumpForm(tester, []);
+      await tester.showKeyboard(field);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      await tester.pumpAndSettle();
+
+      // The simulated keyboard supplies an inset only.
+      final keyboardTop =
+          (tester.view.physicalSize.height - tester.view.viewInsets.bottom) /
+          tester.view.devicePixelRatio;
+      final hint = find.text(invitation);
+      final scrollView = find.ancestor(
+        of: hint,
+        matching: find.byType(SingleChildScrollView),
+      );
+      final hintBounds = tester.getRect(hint);
+      expect(tester.getRect(scrollView).intersect(hintBounds), hintBounds);
+      expect(hintBounds.bottom, lessThanOrEqualTo(keyboardTop));
+      expect(paragraph(tester, invitation).didExceedMaxLines, isFalse);
+      expect(lines(tester, invitation), greaterThan(1));
+      expect(tester.takeException(), isNull);
+
+      await tester.enterText(field, "I had to open two menus.");
+      await tester.pumpAndSettle();
+      final send = find.widgetWithText(FilledButton, "Send feedback");
+      expect(tester.getBottomLeft(send).dy, lessThanOrEqualTo(keyboardTop));
+      expect(send.hitTestable(), findsOne);
+      await tapAndSettle(tester, send);
+      expect(t.sentFeedback.single.chat, isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 }

@@ -1,6 +1,5 @@
 // Sharing feedback: the form that sends Lexe what the person writes, the
-// screenshots they add and, if they include it, the chat they had open, as
-// Lexe can't read a chat. It says what the web's says.
+// screenshots they add and, if they tick it, the offered chat.
 
 import 'dart:async' show unawaited;
 import 'dart:typed_data' show Uint8List;
@@ -30,7 +29,8 @@ final feedback = (
   action: "Share feedback",
   title: "Share feedback",
   label: "Your feedback",
-  placeholder: "What happened, and what did you expect?",
+  placeholder:
+      "Even if it worked, tell us what felt off or took too many steps.",
   add: "Add screenshots",
   count: (int n) => "$n of $maxPictures",
   screenshot: (int place) => "Screenshot $place",
@@ -45,11 +45,12 @@ final feedback = (
   unread: (String name) => "Couldn't read ${_named(name, "a pasted picture")}.",
   include: (String title) => 'Include the chat "$title"',
   included:
-      "Lexe's team will be able to read this whole chat: every message and "
-      "reply, and what the agent read and did in it.",
+      "When you send, Lexe's team gets a copy of the current branch of this "
+      "chat as saved on this device. It can include messages, replies, "
+      "model reasoning, saved instructions, and what the agent read and did.",
   foot:
-      "Lexe can't read your chats. This sends only what you put here, with "
-      "your account number and app version.",
+      "Feedback includes your account number and app version. "
+      "Leave sensitive details out of your text and screenshots.",
   cancel: "Cancel",
   send: "Send feedback",
   sending: "Sending",

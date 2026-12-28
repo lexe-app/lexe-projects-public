@@ -1,7 +1,6 @@
 /**
  * Sharing feedback: the form that sends Lexe what the person writes, the
- * screenshots they add and, if they tick it, the chat in view, sealed so that
- * only Lexe's team can read it.
+ * screenshots they add and, if they tick it, the offered chat.
  */
 
 import { mount, unmount } from "svelte";
@@ -34,7 +33,8 @@ export const FEEDBACK = {
   action: "Share feedback",
   title: "Share feedback",
   label: "Your feedback",
-  placeholder: "What happened, and what did you expect?",
+  placeholder:
+    "Even if it worked, tell us what felt off or took too many steps.",
   add: "Add screenshots",
   count: (count: number) => `${count} of ${MAX_PICTURES}`,
   screenshot: (place: number) => `Screenshot ${place}`,
@@ -50,11 +50,12 @@ export const FEEDBACK = {
     `Couldn't read screenshot ${place}. Remove it and add it again.`,
   include: (title: string) => `Include the chat "${title}"`,
   included:
-    "Lexe's team will be able to read this whole chat: every message and " +
-    "reply, and what the agent read and did in it.",
+    "When you send, Lexe's team gets a copy of the current branch of this " +
+    "chat as saved on this device. It can include messages, replies, " +
+    "model reasoning, saved instructions, and what the agent read and did.",
   foot:
-    "Lexe can't read your chats. This sends only what you put here, with " +
-    "your account number and app version.",
+    "Feedback includes your account number and app version. " +
+    "Leave sensitive details out of your text and screenshots.",
   cancel: "Cancel",
   send: "Send feedback",
   sending: "Sending",
