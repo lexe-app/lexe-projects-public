@@ -46,6 +46,7 @@ mod routines;
 mod sandbox;
 mod secrets;
 mod seen;
+mod selections;
 mod sessions;
 mod skills;
 mod tabs;

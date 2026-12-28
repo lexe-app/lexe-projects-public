@@ -450,7 +450,7 @@ fn assistant(text: &str) -> Payload {
 }
 
 /// A call to list files, which waits at `gate`.
-fn call(gate: Option<Gate>) -> Payload {
+pub(super) fn call(gate: Option<Gate>) -> Payload {
     Payload::ToolCall {
         call: "c1".to_owned(),
         name: "exec".to_owned(),

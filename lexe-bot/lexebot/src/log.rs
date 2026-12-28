@@ -72,11 +72,15 @@ use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{LiveEpoch, LiveMessage, SealedRecord},
     enclave::PrivacyLevel,
-    ids::{BlobHash, ChatId, ConnectorId, HomeId, NodeId, RoutineId, WriterId},
+    ids::{
+        BlobHash, ChatId, ConnectorId, HomeId, ModelId, NodeId, RoutineId,
+        WriterId,
+    },
     keys::HomeKey,
     log::{
-        Body, Lossless, Memory, REPLICA_VERSION, Record, RecordRef, Schedule,
-        SignedRecord, ToolAllow, erase,
+        Body, HomeKind, Lossless, Memory, ModelTarget, Payload,
+        REPLICA_VERSION, Record, RecordRef, Schedule, SignedRecord, ToolAllow,
+        erase,
         model::{Chat, Model, NotApplied, Rejection},
     },
     mark::Mark,
@@ -315,6 +319,13 @@ impl Seen {
             chain,
             unauthentic: Unauthentic::default(),
         }
+    }
+
+    /// Whether a device's mark waits past what the home read.
+    fn is_behind(&self) -> bool {
+        self.chain
+            .as_ref()
+            .is_some_and(|chain| !chain.waiting.is_empty())
     }
 
     /// Whether the record at `seq`, whose entry's hash is `hash`, is the
@@ -804,12 +815,85 @@ impl HomeLog {
         }
     }
 
-    /// Whether a device's mark waits past what the home read.
     fn is_behind(&self) -> bool {
+        self.seen.read().unwrap().is_behind()
+    }
+
+    /// The position and requested model of a lone, current TEE request.
+    /// This grants no permission. Check the route, listing and history
+    /// separately and require the same log position at append.
+    // TODO(ai): Remove the allowance once appends can require a position.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn idle_tee_request(
+        &self,
+        chat: ChatId,
+        re: RecordRef,
+    ) -> Result<Option<(u64, ModelId)>, BackendError> {
+        let stopped = || *self.closed.borrow() || self.halted().is_some();
+        if !self.is_checked() || stopped() {
+            return Ok(None);
+        }
+        self.catch_up().await?;
+
         let seen = self.seen.read().unwrap();
-        seen.chain
-            .as_ref()
-            .is_some_and(|chain| !chain.waiting.is_empty())
+        if stopped() || seen.is_behind() || self.unavailable().is_some() {
+            return Ok(None);
+        }
+        let model = &seen.model;
+        let target = self.idle_tee_target(model, chat, re);
+        Ok(target.map(|id| (model.seq(), id)))
+    }
+
+    fn idle_tee_target(
+        &self,
+        model: &Model,
+        chat: ChatId,
+        re: RecordRef,
+    ) -> Option<ModelId> {
+        let ModelTarget::Tee(id) = &model.selection_candidate(&re)?.target
+        else {
+            return None;
+        };
+        if id.0.is_empty() || id.0.contains(char::is_whitespace) {
+            return None;
+        }
+
+        let home = self.home();
+        let owner = model.home(&home)?;
+        let kind = match self.pairing {
+            Some(_) => HomeKind::Machine,
+            None => HomeKind::Cloud,
+        };
+        if *owner.home_kind != kind || owner.pk != *self.signer.public_key() {
+            return None;
+        }
+
+        // An ack can clear a busy turn without changing any of the
+        // selection's references. Require the request itself to be last.
+        let mut requests = model
+            .pending(&home)
+            .chain(model.withheld(&home))
+            .filter(|p| p.chat == Some(chat));
+        let pending = requests.next()?;
+        if pending.re != re
+            || pending.seq != model.seq()
+            || pending.user_node.is_some()
+            || requests.next().is_some()
+        {
+            return None;
+        }
+
+        if let Some(head) = model.chat(&chat)?.head
+            && matches!(
+                model.node(&head)?.node.payload,
+                Payload::ToolCall { .. }
+                    | Payload::Approval { .. }
+                    | Payload::Unknown
+            )
+        {
+            return None;
+        }
+        Some(id.clone())
     }
 
     /// The furthest record that a device's mark waits for, or 0.

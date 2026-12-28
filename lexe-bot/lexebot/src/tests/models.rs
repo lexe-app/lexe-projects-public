@@ -104,7 +104,7 @@ pub(super) fn old_chat(
 }
 
 /// Writes `chat` as a chat of another cloud home of the account.
-fn write_their_chat(world: &mut World, chat: ChatId) {
+pub(super) fn write_their_chat(world: &mut World, chat: ChatId) {
     let other = HomeId::from_rng(&mut SysRng::new());
     let cloud = HomeKind::Cloud;
     world.device.add_home(&world.backend, other, cloud, "Cloud");
