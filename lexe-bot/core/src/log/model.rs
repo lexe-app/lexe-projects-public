@@ -134,6 +134,7 @@ use std::{
 
 use lexe_byte_array::ByteArray;
 use lexe_crypto::ed25519;
+use serde::de::DeserializeSeed;
 
 use crate::{
     api::PurgeRequest,
@@ -145,10 +146,10 @@ use crate::{
     },
     log::{
         About, Body, Connection, ConnectionState, Connector, ConnectorState,
-        Deposit, Home, MAX_MEMORY_LEN, Memory, ModelChoice, Node, Payload,
-        Privacy, PrivacyChange, PrivacyRevision, Prompt, Record, RecordRef,
-        Request, Routine, RoutineRun, Settings, SignedRecord, ToolAllow, Usage,
-        UserSecret, erase::Owed,
+        Deposit, Home, MAX_MEMORY_LEN, Memory, ModelChoice, ModelSelection,
+        Node, Payload, Privacy, PrivacyChange, PrivacyField, PrivacyRevision,
+        Prompt, Record, RecordRef, Request, Routine, RoutineRun, Settings,
+        SignedRecord, ToolAllow, Usage, UserSecret, erase::Owed,
     },
 };
 
@@ -538,10 +539,15 @@ struct RequestState {
     chat: Option<ChatId>,
     /// The routine whose run or try by hand it is, if either.
     routine: Option<RoutineId>,
+    original_selection: Option<OriginalSelection>,
     /// Cancelled by a `delete` or a retirement, so that a late answer is
     /// no stray.
     cancelled: bool,
 }
+
+/// The signed source matched a device selection for an existing chat.
+#[derive(Copy, Clone, Debug)]
+struct OriginalSelection;
 
 /// A record that names a request in `re`, by what kind of answer it is.
 #[derive(Copy, Clone, Debug)]
@@ -644,12 +650,13 @@ impl Model {
     ) -> Result<Accepted, NotApplied> {
         self.advance(seq)?;
         self.check_signature(seq, &record)?;
+        let original_selection = self.original_selection(&record);
         let erasable = record.blanked().is_some();
         let record = record.into_record();
         self.note_erasable(seq, &record, erasable);
-        let result = self
-            .count(seq, &record)
-            .and_then(|()| self.apply_body(seq, record.clone()));
+        let result = self.count(seq, &record).and_then(|()| {
+            self.apply_body(seq, record.clone(), original_selection)
+        });
         match result {
             Ok(answered) => Ok(Accepted { record, answered }),
             Err(rejection) => {
@@ -723,6 +730,34 @@ impl Model {
         Err(NotApplied::Dropped)
     }
 
+    /// Check before unpacking husks and discarding a device's `trial`.
+    /// A reservation suffices for routing, but a selection needs a chat.
+    fn original_selection(
+        &self,
+        signed: &SignedRecord,
+    ) -> Option<OriginalSelection> {
+        let Body::Request {
+            chat: Some(chat),
+            request: Request::SelectModel { intent: Some(_) },
+            run: None,
+            trial: None,
+            ..
+        } = &signed.record.body
+        else {
+            return None;
+        };
+        self.check_device(signed.record.writer).ok()?;
+        self.chat(chat)?;
+
+        // Buffered tags accept ordinals. Compare the whole signed object
+        // with the writer's shape, rejecting duplicates at every depth.
+        // A record has up to seven fields and adds two levels to the intent.
+        let mut json = serde_json::Deserializer::from_slice(&signed.json);
+        let source = PrivacyField::<7>(5).deserialize(&mut json).ok()?;
+        (source == serde_json::to_value(&signed.record).ok()?)
+            .then_some(OriginalSelection)
+    }
+
     /// Counts the record against its writer, noting a skip.
     fn count(&mut self, seq: u64, record: &Record) -> Result<(), Rejection> {
         let next_n = self.writers.entry(record.writer).or_default();
@@ -781,6 +816,7 @@ impl Model {
         &mut self,
         seq: u64,
         record: Record,
+        original_selection: Option<OriginalSelection>,
     ) -> Result<Option<PendingRequest>, Rejection> {
         if record.v != Record::VERSION {
             return Err(Rejection::Version);
@@ -824,7 +860,15 @@ impl Model {
                 trial,
             } => {
                 self.apply_request(
-                    seq, name, record.at, home, chat, request, run, trial,
+                    seq,
+                    name,
+                    record.at,
+                    home,
+                    chat,
+                    request,
+                    run,
+                    trial,
+                    original_selection,
                 )?;
                 None
             }
@@ -1118,6 +1162,7 @@ impl Model {
         request: Request,
         run: Option<RoutineRun>,
         trial: Option<RoutineId>,
+        original_selection: Option<OriginalSelection>,
     ) -> Result<(), Rejection> {
         // A home asks only of itself, and runs only its own routines.
         let writer = self.home_of(name.writer);
@@ -1195,6 +1240,7 @@ impl Model {
             seq,
             chat: pending.chat,
             routine: pending.routine(),
+            original_selection,
             cancelled: false,
         };
         self.requests.insert(name, state);
@@ -1903,6 +1949,24 @@ impl Model {
         home: &HomeId,
     ) -> impl Iterator<Item = &PendingRequest> {
         self.pending.values().filter(move |p| p.home == *home)
+    }
+
+    /// An original device selection while pending and unwithheld.
+    /// The source alone grants no permission. A machine home must first
+    /// [withhold](Self::withhold) requests from unpaired devices.
+    /// Every home must still check the choice and its references.
+    pub fn selection_candidate(
+        &self,
+        re: &RecordRef,
+    ) -> Option<&ModelSelection> {
+        let state = self.requests.get(re)?;
+        state.original_selection?;
+        let pending = self.pending.get(&state.seq)?;
+        match &pending.request {
+            Request::SelectModel { intent } if !pending.withheld =>
+                intent.as_ref(),
+            _ => None,
+        }
     }
 
     /// The routine whose run or try by hand `request` is, if it is a routed

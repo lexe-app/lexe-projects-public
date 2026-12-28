@@ -518,7 +518,7 @@ fn read_privacy_field<
     (serde_json::to_value(&parsed).ok()? == value).then_some(parsed)
 }
 
-/// At most three objects deep, down to a revision's record reference.
+/// Remaining object depth, down to a revision's record reference.
 struct PrivacyField<const WIDTH: usize>(u8);
 
 impl<'de, const WIDTH: usize> de::DeserializeSeed<'de> for PrivacyField<WIDTH> {

@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::log::{
-    ModelSelection, ModelTarget,
+    ModelTarget,
     PrivacyChange::{NonTeeMemory, TeeOnly, UnlockedModel, WarnOnSwitch},
+    erase::entry_hash,
 };
 
 fn edit(after: Option<PrivacyRevision>, change: PrivacyChange) -> Body {
@@ -197,6 +198,10 @@ fn parse(log: &Log, body: &str) -> Result<SignedRecord, serde_json::Error> {
         .unwrap()
         .replace(r#"{"kind":"unknown"}"#, body)
         .into_bytes();
+    signed_json(bytes)
+}
+
+fn signed_json(bytes: Vec<u8>) -> Result<SignedRecord, serde_json::Error> {
     let sig = SignedRecord::sign_json(&account_key(), &bytes);
     SignedRecord::parse(sig, bytes)
 }
@@ -250,12 +255,20 @@ fn model_selections_stay_pending_even_when_malformed() {
             parsed.record.body,
             request_to(home(), Some(c), request.clone())
         );
+        let Request::SelectModel { intent } = request else {
+            panic!()
+        };
+        let mut model = log.model.clone();
+        let re = parsed.record.as_ref();
+        model.apply(model.seq() + 1, parsed).unwrap();
+        assert_eq!(model.selection_candidate(&re), intent.as_ref());
     }
 
     let full = serde_json::to_string(&confirmed).unwrap();
     let empty = serde_json::to_string(&tee).unwrap();
     let target = r#"{"tee":"b"}"#;
     let mut bad = vec![
+        r#"{"kind":15,"target":{"tee":"b"}}"#.to_owned(),
         empty.replace(target, r#"{"other":"b"}"#),
         empty.replace(target, r#"{"tee":"b","tee":"b"}"#),
         empty.replace(target, r#"{"tee":"b","zdr_confirmed":"b"}"#),
@@ -283,6 +296,7 @@ fn model_selections_stay_pending_even_when_malformed() {
         let re = accepted.record.as_ref();
         let pending = model.pending(&home()).next().unwrap();
         assert_eq!(pending.re, re);
+        assert_eq!(model.selection_candidate(&re), None);
         assert_eq!(pending.chat, Some(c));
         assert_eq!(
             pending.request,
@@ -300,24 +314,204 @@ fn model_selections_stay_pending_even_when_malformed() {
     );
 }
 
-#[test]
-fn only_an_ack_answers_a_model_selection() {
-    let mut log = Log::new();
-    let c = chat(1);
-    let selection = log.ok(home(), chat_body(c, "Chat", None));
-    let request = Request::SelectModel {
+fn tee_selection(selection: RecordRef) -> Request {
+    Request::SelectModel {
         intent: Some(ModelSelection {
             target: ModelTarget::Tee(ModelId::from("a")),
             selection,
             history: None,
             privacy: None,
         }),
-    };
+    }
+}
+
+fn selection_request() -> (Log, Record) {
+    let mut log = Log::new();
+    let c = chat(1);
+    let selection = log.ok(home(), chat_body(c, "Chat", None));
+    let body = about(c, tee_selection(selection));
+    let record = record(device(), log.model.next_n(&device()), body);
+    (log, record)
+}
+
+#[test]
+fn only_an_original_pending_device_selection_is_a_candidate() {
+    let (mut log, record) = selection_request();
+    let re = record.as_ref();
+    let key = ed25519::KeyPair::from_seed(&[0xde; 32]);
+    let signed = SignedRecord::sign_from_device(&account_key(), &key, record);
+    let log_key = AgentSecret::new(Secret::new([7; 32])).derive_log_key();
+    let sealed = log_key
+        .seal_signed(&mut FastRng::from_u64(1), &signed)
+        .unwrap();
+    let opened = log_key.open_record(&sealed).unwrap();
+    assert_eq!(opened.device(), Some(*key.public_key()));
+    let seq = log.model.seq() + 1;
+    log.model.apply(seq, signed).unwrap();
+    log.records.push(Some(opened));
+    let mut replay = read(&log.records);
+    let intent = log.model.selection_candidate(&re).unwrap();
+    assert_eq!(intent.target, ModelTarget::Tee(ModelId::from("a")));
+    assert_eq!(replay.selection_candidate(&re), Some(intent));
+    replay.withhold(&re);
+    assert_eq!(replay.selection_candidate(&re), None);
+    assert_eq!(replay.withheld(&home()).next().unwrap().re, re);
+}
+
+#[test]
+fn a_selection_checks_the_writer_epoch_and_original_scope() {
+    let (mut log, mut record) = selection_request();
+    record.epoch = 1;
+    let body = record.body.clone();
+    let (_, result) = log.append(&account_key(), record);
+    assert_eq!(result, Err(NotApplied::Dropped));
+    log.forges(&home_key(home()), device(), body.clone());
+    let own = log.ok(home(), body.clone());
+    let routine = routine_of(home()).id;
+    let trial = log.request(with_trial(body.clone(), routine));
+    let run = RoutineRun { routine, at: 1 };
+    assert_eq!(
+        log.rejects(device(), with_run(body, run)),
+        Rejection::NotHome
+    );
+    let model = read(&log.records);
+    assert_eq!(pending(&model, home()), [own, trial]);
+    assert_eq!(model.pending(&home()).last().unwrap().trial, None);
+    for name in [own, trial] {
+        assert_eq!(model.selection_candidate(&name), None);
+    }
+}
+
+#[test]
+fn a_selection_needs_a_created_chat_at_its_position() {
+    let mut log = Log::new();
+    let c = chat(1);
+    let request = tee_selection(RecordRef {
+        writer: home().into(),
+        n: 0,
+    });
+    let body = about(c, request.clone());
+    assert_eq!(log.rejects(device(), body.clone()), Rejection::UnknownChat);
+    let chatless = log.request(request_to(home(), None, request.clone()));
+    log.request(new_chat(c));
+    let reserved = log.request(body.clone());
+    log.ok(home(), chat_body(c, "Chat", None));
+    log.ok(device(), home_body(other_home(), false));
+    let misrouted = request_to(other_home(), Some(c), request);
+    assert_eq!(log.rejects(device(), misrouted), Rejection::OtherHome);
+    assert_eq!(
+        log.rejects(other_home(), body.clone()),
+        Rejection::NotItsHome
+    );
+    let current = log.request(body);
+    let model = read(&log.records);
+    assert_eq!(model.selection_candidate(&chatless), None);
+    assert_eq!(model.selection_candidate(&reserved), None);
+    assert!(model.selection_candidate(&current).is_some());
+}
+
+#[test]
+fn a_decoded_selection_alone_cannot_prove_intent() {
+    let (log, record) = selection_request();
+    let re = record.as_ref();
+    let json = serde_json::to_string(&record).unwrap();
+    let kind = r#""kind":"select_model""#;
+    let run = r#","run":null"#;
+    let positional = json!([1, 0, device(), re.n, 0, record.body]);
+    for input in [
+        json.replace(kind, r#""kind":15"#),
+        json.replace(kind, r#""kind":15"#)
+            .replace(run, r#","run":null,"extra":{"kind":"select_model"}"#),
+        json.replace(run, ""),
+        json.replace(run, r#","run":null,"trial":null"#),
+        json.replace(run, r#","run":null,"extra":{"kind":15}"#),
+        json.replace(run, r#","run":null,"x":1,"x":2"#),
+        json.replace(r#""at":0"#, r#""at":0,"device":null"#),
+        positional.to_string(),
+    ] {
+        assert_ne!(input, json);
+        let signed = signed_json(input.into_bytes()).unwrap();
+        let mut model = log.model.clone();
+        let accepted = model.apply(model.seq() + 1, signed).unwrap();
+        assert_eq!(accepted.record, record);
+        assert_eq!(pending(&model, home()), [re]);
+        assert_eq!(model.selection_candidate(&re), None);
+    }
+    let unknown = json.replace(kind, r#""kind":"15""#);
+    let signed = signed_json(unknown.into_bytes()).unwrap();
+    let mut model = log.model.clone();
+    model.apply(model.seq() + 1, signed).unwrap();
+    assert_eq!(
+        model.pending(&home()).next().unwrap().request,
+        Request::Unknown
+    );
+    assert_eq!(model.selection_candidate(&re), None);
+
+    for input in [
+        json.replace(kind, r#""kind":15,"kind":"select_model""#),
+        json.replace(kind, r#""kind":{"kind":15}"#),
+        json.replace(r#""kind":"request""#, r#""kind":2"#),
+        json.replace(run, r#","run":null,"chat":null"#),
+    ] {
+        assert!(signed_json(input.into_bytes()).is_err());
+    }
+}
+
+#[test]
+fn selection_husks_keep_their_hash_rules_and_supply_no_candidate() {
+    let (log, record) = selection_request();
+    let seq = log.model.seq() + 1;
+    let was = json!(record.body);
+    let mut ordinal = was.clone();
+    ordinal["request"]["kind"] = json!(15);
+    let mut missing = was.clone();
+    missing["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("history");
+    let pk = *account_key().public_key();
+    for (list, body, holds) in [
+        (7, &was, false),
+        (8, &was, true),
+        (7, &ordinal, false),
+        (8, &ordinal, false),
+        (8, &missing, false),
+        (HUSK_VERSION + 1, &ordinal, true),
+    ] {
+        let husk = json!({
+            "kind": "purged", "v": list, "seq": seq,
+            "hash": "ab".repeat(32), "was": body,
+        });
+        let signed = parse(&log, &husk.to_string()).unwrap();
+        let re = signed.record.as_ref();
+        let bytes = signed.to_bytes();
+        let hash = entry_hash(&pk, seq, &bytes, Some(&signed));
+        let original = entry_hash(&pk, seq, &bytes, None);
+        assert_eq!(hash, if holds { [0xab; 32] } else { original });
+        let mut model = log.model.clone();
+        let result = model.apply(seq, signed);
+        if holds {
+            assert_eq!(json!(result.unwrap().record.body), was);
+            assert_eq!(pending(&model, home()), [re]);
+        } else {
+            assert_eq!(result, Err(NotApplied::Dropped));
+        }
+        assert_eq!(model.selection_candidate(&re), None);
+    }
+}
+
+#[test]
+fn only_an_ack_answers_a_model_selection() {
+    let mut log = Log::new();
+    let c = chat(1);
+    let selection = log.ok(home(), chat_body(c, "Chat", None));
+    let request = tee_selection(selection);
     let body = request_to(home(), Some(c), request.clone());
     let re = log.request(body.clone());
     log.ok(home(), chat_body(c, "Chat", Some(re)));
     assert_eq!(pending(&log.model, home()), [re]);
     log.ok(home(), ack(re));
+    assert_eq!(log.model.selection_candidate(&re), None);
     log.ok(home(), ack(re));
     let early = RecordRef {
         writer: device(),
@@ -325,6 +519,7 @@ fn only_an_ack_answers_a_model_selection() {
     };
     log.ok(home(), ack(early));
     assert_eq!(log.request(body.clone()), early);
+    assert_eq!(log.model.selection_candidate(&early), None);
     assert!(pending(&log.model, home()).is_empty());
     let stray = log.model.stray_answers().iter().map(|(_, why)| *why);
     assert_eq!(
