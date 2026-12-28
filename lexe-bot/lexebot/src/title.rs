@@ -99,7 +99,8 @@ enum Due<'a> {
     /// A change of its model or effort waits, whose answer may be on its way
     /// with the first title.
     Later(&'a Chat),
-    /// The chat is gone or renamed, or a rename of it waits.
+    /// The chat is gone, its title has changed, a rename is pending, or
+    /// the current revision confirms a model selection.
     Never,
 }
 
@@ -115,6 +116,15 @@ fn due<'a>(
     else {
         return Due::Never;
     };
+
+    // A title replaces the revision that confirms the choice, even
+    // when the person selected the same model.
+    if let Some(context) = model.selection_context(&chat)
+        && model.selection_result(&chat, &context.selection).is_some()
+    {
+        return Due::Never;
+    }
+
     let mut due = Due::Now(found);
     let changes = model
         .pending(&home)
@@ -122,8 +132,9 @@ fn due<'a>(
     for pending in changes {
         match pending.request {
             Request::Rename { .. } => return Due::Never,
-            Request::SetEffort { .. } | Request::SetModel { .. } =>
-                due = Due::Later(found),
+            Request::SetEffort { .. }
+            | Request::SetModel { .. }
+            | Request::SelectModel { .. } => due = Due::Later(found),
             _ => (),
         }
     }
@@ -191,12 +202,22 @@ fn request(
     }
 }
 
-/// Sends `request`, and writes the title it gets as `chat`'s while the
-/// chat keeps its first title, `first`, and no rename of it waits. Waits
-/// out a change of its model or effort. What the request used is logged naming
-/// `message`, the chat's first, whether or not the title is taken: in the batch
-/// that writes the title, so that no write waits ahead of it, or else handed
-/// alone, waiting for nothing.
+/// For tests that hold the reply across log changes. The test bounds
+/// each wait instead of racing the background task's deadline.
+#[cfg(test)]
+pub(super) async fn held_title(home: Arc<Home>, chat: ChatId, first: NodeId) {
+    let (title, request) = home.log.read(|model| {
+        let found = model.chat(&chat).unwrap();
+        let writer = writer(&Rules::of(&home), found).unwrap();
+        let request = request(model, writer, found, &found.title, &[]);
+        (found.title.clone(), request)
+    });
+    write_model_title(&home, chat, Some(first), &title, request).await;
+}
+
+/// Sends `request` and checks [`due`] again as the title enters the queue.
+/// Log usage against the first message in the title's batch, or hand it
+/// to the writer alone if the title must wait or is dropped.
 async fn write_model_title(
     home: &Home,
     chat: ChatId,

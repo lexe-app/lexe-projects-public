@@ -4,7 +4,12 @@ use std::{collections::BTreeMap, path::Path};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{test_utils::endpoint::Reply, tools::Tool};
-use lexe_bot_core::{enclave::PrivacyLevel, ids::Effort};
+use lexe_bot_core::{
+    enclave::PrivacyLevel,
+    ids::Effort,
+    log::{ModelSelection, ModelTarget},
+};
+use tokio::task::JoinHandle;
 
 use super::{
     attachments::helpers,
@@ -309,6 +314,123 @@ async fn a_title_that_waits_out_a_model_change_logs_its_use_once() {
     running.stop().await;
 }
 
+/// A pending selection separates usage from the title only in its own
+/// chat. After a refusal the title can still replace the first line.
+#[tokio::test]
+async fn a_title_waits_for_a_selection_in_its_chat() {
+    for same_chat in [true, false] {
+        let mut world = World::new(HomeKind::Cloud).await;
+        world.backend.set_provider(with_efforts());
+        let other = chat_id();
+        recorded_title(&world, other, "glm-5.3", "Peppers?");
+        let chat = chat_id();
+        let high = Some(Effort::from("high"));
+        let (running, endpoint, first, task) =
+            held_title(&mut world, chat, PrivacyLevel::Tee, high.clone()).await;
+        world.prompt_saved(&running).await;
+
+        // Hold the refusal until the title has made its queue decision.
+        // On one thread we can't observe append_if's temporary permit.
+        world.backend.hold_after(world.backend.appended());
+        let selected = if same_chat { chat } else { other };
+        let re = request_selection(&mut world, selected, "kimi-k3");
+        tokio::time::timeout(PATIENCE, world.backend.wait_held())
+            .await
+            .unwrap();
+        world.read_by(&running).await;
+        endpoint.release();
+        world
+            .until("the title's usage in the queue", |_| {
+                (running.home.log.waiting() == 1).then_some(())
+            })
+            .await;
+        world.backend.release();
+        tokio::time::timeout(PATIENCE, task).await.unwrap().unwrap();
+
+        world.assert_clean().await;
+        assert!(refusals::refused(&world, re));
+        let model = world.model();
+        let kept = model.chat(&chat).unwrap();
+        assert_eq!(kept.title, "Planting tomatoes");
+        assert_eq!(kept.model, Some(ModelId::from("glm-5.3")));
+        assert_eq!(kept.effort, high);
+        assert_eq!(world.chat_levels(chat), [Some(PrivacyLevel::Tee); 2]);
+        assert_eq!(world.chat_records(other).len(), 1);
+        let title = model.selection_context(&chat).unwrap().selection;
+        let usage = title_usage(&world, chat, first);
+        if same_chat {
+            assert!(usage < title.n);
+        } else {
+            assert_eq!(usage, title.n + 1);
+        }
+        running.stop().await;
+    }
+}
+
+/// A late title would invalidate the confirmed revision even if the
+/// person picked the model the chat already had.
+#[tokio::test]
+async fn a_late_title_preserves_a_confirmed_selection() {
+    let cases = [(true, "glm-5.3"), (true, "kimi-k3"), (false, "kimi-k3")];
+    for (same_chat, target) in cases {
+        let mut world = World::without_computer().await;
+        let chat = chat_id();
+        let selected = if same_chat { chat } else { chat_id() };
+        if !same_chat {
+            recorded_title(&world, selected, "glm-5.3", "Tomatoes?");
+        }
+
+        // Until a device vouches, the home can read the synthetic pair
+        // but cannot race it with a refusal.
+        let (running, endpoint, first, task) =
+            held_title(&mut world, chat, PrivacyLevel::Zdr, None).await;
+        assert!(!running.home.log.is_checked());
+        let re = request_selection(&mut world, selected, target);
+        recorded_title(&world, selected, target, "Tomatoes?");
+        world.write_as_home(vec![Body::Ack {
+            re,
+            outcome: Outcome::Done,
+            cut: false,
+        }]);
+        world.read_by(&running).await;
+        let revision = world
+            .model()
+            .selection_context(&selected)
+            .unwrap()
+            .selection;
+        let confirmed = |model: &Model| {
+            model
+                .selection_result(&selected, &revision)
+                .map(|(request, _)| request)
+        };
+        assert_eq!(running.home.log.read(confirmed), Some(re));
+        chat_only::vouch(&running, None);
+        endpoint.release();
+        tokio::time::timeout(PATIENCE, task).await.unwrap().unwrap();
+
+        world
+            .until("the late title's usage", |model| {
+                model.usage(&first).next().map(|_| ())
+            })
+            .await;
+        world.read_by(&running).await;
+        let model = world.model();
+        assert_eq!(confirmed(&model), Some(re));
+        let chosen = model.chat(&selected).unwrap();
+        assert_eq!(chosen.title, "Tomatoes?");
+        assert_eq!(chosen.model, Some(ModelId::from(target)));
+        if !same_chat {
+            let titled = model.chat(&chat).unwrap();
+            assert_eq!(titled.title, "Planting tomatoes");
+            assert_eq!(titled.model, Some(ModelId::from("glm-5.3")));
+        }
+        assert_eq!(world.chat_levels(chat), [Some(PrivacyLevel::Zdr); 2]);
+        title_usage(&world, chat, first);
+        world.assert_clean().await;
+        running.stop().await;
+    }
+}
+
 /// A title that comes while an effort change of the chat waits, the log slow
 /// to answer it, is written once the change is answered, and keeps the new
 /// effort. The title's own request names no effort, on a model that takes
@@ -577,6 +699,95 @@ async fn unchecked_cloud_keeps_the_first_line() {
     recorded_title(&world, chat, "glm-5.3", "Tomatoes?");
     let running = start_home(&world, vec![answer()]).await;
     assert_local_title(&mut world, running, endpoint, chat).await;
+}
+
+/// Replay a completed opener so the turn won't start its own title task.
+async fn held_title(
+    world: &mut World,
+    chat: ChatId,
+    level: PrivacyLevel,
+    effort: Option<Effort>,
+) -> (Running, ScriptedEndpoint, NodeId, JoinHandle<()>) {
+    let text = "Tomatoes?";
+    let new = world.new_chat(chat, text);
+    world.write_as_home(vec![Body::Chat {
+        chat,
+        home: world.home,
+        title: text.to_owned(),
+        model: Some(ModelId::from("glm-5.3")),
+        effort,
+        level: Some(level),
+        re: None,
+    }]);
+    world.write_node(
+        chat,
+        Payload::User {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            author: new.writer,
+            from: Some(new),
+            tz: None,
+        },
+    );
+    world.write_as_home(vec![Body::Ack {
+        re: new,
+        outcome: Outcome::Done,
+        cut: false,
+    }]);
+
+    let titles = [Reply::held("Planting", " tomatoes")];
+    let (running, endpoint) = start(world, Vec::new(), titles).await;
+    world.read_by(&running).await;
+    let first = running
+        .home
+        .log
+        .read(|model| model.user_node(&new).unwrap());
+    let task =
+        tokio::spawn(title::held_title(running.home.clone(), chat, first));
+    asked(world, &endpoint, 1).await;
+    (running, endpoint, first, task)
+}
+
+fn request_selection(
+    world: &mut World,
+    chat: ChatId,
+    target: &str,
+) -> RecordRef {
+    let context = world.model().selection_context(&chat).unwrap();
+    let intent = ModelSelection {
+        target: ModelTarget::Tee(ModelId::from(target)),
+        selection: context.selection,
+        history: context.history,
+        privacy: context.privacy,
+    };
+    world.request(
+        Some(chat),
+        Request::SelectModel {
+            intent: Some(intent),
+        },
+    )
+}
+
+/// The writer count of the title's sole usage record, on the opener.
+fn title_usage(world: &World, chat: ChatId, first: NodeId) -> u64 {
+    let records = test_utils::records(&world.backend, &world.account);
+    let mut uses = records.into_iter().filter_map(|record| match record.body {
+        Body::Usage {
+            chat: of,
+            node,
+            model,
+            usage,
+        } if of == chat => {
+            assert_eq!(node, first);
+            assert_eq!(model, ModelId::from("glm-5.3"));
+            assert_eq!((usage.input_tokens, usage.output_tokens), (100, 10));
+            Some(record.n)
+        }
+        _ => None,
+    });
+    let n = uses.next().unwrap();
+    assert_eq!(uses.next(), None);
+    n
 }
 
 fn recorded_title(world: &World, chat: ChatId, model: &str, first: &str) {
