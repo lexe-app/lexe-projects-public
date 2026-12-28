@@ -2,6 +2,7 @@
 //! take or one of a kind it doesn't know, are refused once, with a failed
 //! ack, and the home goes on.
 
+use futures_util::FutureExt;
 use lexe_bot_core::{
     ids::RoutineId,
     log::{
@@ -11,7 +12,7 @@ use lexe_bot_core::{
 use serde_json::{Map, json};
 
 use super::*;
-use crate::test_utils::Device;
+use crate::{lanes, pairing::Pairing, plan::Answers, test_utils::Device};
 
 /// How the home answered request `re`, if it did with an ack.
 pub(super) fn ack(world: &World, re: RecordRef) -> Option<Outcome> {
@@ -230,6 +231,116 @@ async fn select_model_is_refused_even_during_a_turn() {
     world.answered(send).await;
     assert_eq!(ack(&world, send), Some(Outcome::Done));
     world.assert_clean().await;
+    running.stop().await;
+}
+
+/// Reserve a lane while the test queues a competing refusal. The idle
+/// writer reads the opt-in flag for each batch, so drop the new writer
+/// before polling it. Neither test needs a restart guard.
+async fn hold_lane(world: &World, running: &Running, key: lanes::LaneKey) {
+    world.prompt_saved(running).await;
+    let home = &running.home;
+    drop(home.log.clone().write_choices());
+    let (held, _) = mpsc::unbounded_channel();
+    assert!(home.lanes.lock().unwrap().insert(key, held).is_none());
+}
+
+/// A refusal already in the queue answers one withheld choice. The same
+/// lane must still refuse the other request for its own reason.
+#[tokio::test]
+async fn a_stale_withheld_batch_replans_its_sibling() {
+    let world = World::new(HomeKind::Machine).await;
+    let (running, harness) = world.start(Vec::new()).await;
+    hold_lane(&world, &running, None).await;
+    let home = &running.home;
+
+    let mut other = Device::new(&world.account);
+    let select = world.asks(None, Request::SelectModel { intent: None });
+    let choice = other.write(&world.backend, select);
+    let run = Request::RunRoutine {
+        routine: RoutineId::from_rng(&mut SysRng::new()),
+    };
+    let sibling = other.write(&world.backend, world.asks(None, run));
+    world.read_by(&running).await;
+    let why = Pairing::UNPAIRED;
+    assert_eq!(home.log.withheld(), [(choice, why), (sibling, why)]);
+
+    let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+    let client = home.hub.connect(tx);
+    home.hub.submitted(client, choice);
+    home.hub.submitted(client, sibling);
+
+    // Queue both batches on this thread before the writer can run.
+    let first = Answers::refused([choice], "Earlier");
+    assert!(home.log.try_hand(first.bodies));
+    let mut lane = Box::pin(lanes::routine_lane(home));
+    assert!(lane.as_mut().now_or_never().is_none());
+    assert_eq!(home.log.waiting(), 2);
+    tokio::time::timeout(PATIENCE, lane).await.unwrap().unwrap();
+
+    assert_eq!(ack(&world, choice), paired::refused("Earlier"));
+    let refusal = ack(&world, sibling);
+    assert_eq!(refusal, paired::refused(why));
+    let mut told = Vec::new();
+    while let Ok((_, message)) = rx.try_recv() {
+        if let Outbound::Answered { re, outcome } = message {
+            told.push((re, outcome));
+        }
+    }
+    assert_eq!(told, [(sibling, refusal.unwrap())]);
+    assert!(harness.turns().is_empty());
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A queued answer wins after a lane panics. Cleanup still owns the
+/// failed turn, but a later message must run in a fresh lane.
+#[tokio::test]
+async fn a_stale_panic_cleanup_still_fails_the_turn() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let chat = chat_id();
+    world.write_as_home(vec![models::old_chat(&world, chat, "glm-5.3", None)]);
+    let (running, harness) = world.start(vec![vec![say("Hello")]]).await;
+    hold_lane(&world, &running, Some(chat)).await;
+    let home = &running.home;
+    let turn = world.send(chat, "first");
+    let choice =
+        world.request(Some(chat), Request::SelectModel { intent: None });
+    world.read_by(&running).await;
+
+    // Hold an ordinary write ahead of both answers.
+    world.backend.hold_after(0);
+    assert!(home.log.try_hand(vec![Body::Prompt(home.prompt.clone())]));
+    tokio::time::timeout(PATIENCE, world.backend.wait_held())
+        .await
+        .unwrap();
+    let first = Answers::refused([choice], "Earlier");
+    assert!(home.log.try_hand(first.bodies));
+
+    // Wake dispatch and panic while planning the turn.
+    poison(&home.stopped_turns);
+    home.lanes.lock().unwrap().remove(&Some(chat));
+    world.device.write(&world.backend, models::settings(None));
+    stops(&running).await;
+    world
+        .until("queued cleanup", |_| {
+            (home.log.waiting() == 2).then_some(())
+        })
+        .await;
+    home.stopped_turns.clear_poison();
+
+    let next = world.send(chat, "next");
+    world.read_by(&running).await;
+    world.backend.release();
+    world.assert_clean().await;
+    let why = "An error in lexe.bot itself stopped the agent. Try again.";
+    assert_eq!(ack(&world, choice), paired::refused("Earlier"));
+    assert_eq!(ack(&world, turn), paired::refused(why));
+    assert_eq!(ack(&world, next), Some(Outcome::Done));
+    world
+        .path_is(chat, &["user: next", "assistant: Hello"])
+        .await;
+    assert_eq!(harness.turns().len(), 1);
     running.stop().await;
 }
 

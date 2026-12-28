@@ -150,7 +150,7 @@ pub async fn dispatch(home: Arc<Home>) {
 /// these, once the log is checked. With bots on, it sweeps the home's
 /// routines into bots ([`bots::sweep`]) ahead of those requests, so that no
 /// answer races a move.
-async fn routine_lane(home: &Home) -> Result<(), AppendError> {
+pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
     if home.log.checked().await.is_err() {
         return Ok(());
     }
@@ -205,16 +205,15 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
     Ok(())
 }
 
-/// Settles a step that answers `requests`, by `result`: refuses the
-/// requests if the log will never take the step's records. An append retries
-/// the network and the server itself, so it fails for good.
+/// Refuses requests whose records the log rejected for good. The writer
+/// sent nothing for a stale batch, so the lane plans again from the log.
 async fn settle(
     home: &Home,
     requests: Vec<RecordRef>,
     result: Result<(), AppendError>,
 ) -> Result<(), AppendError> {
     match result {
-        Ok(()) => Ok(()),
+        Ok(()) | Err(AppendError::Stale(_)) => Ok(()),
         // A halted or stopping home answers nothing.
         Err(error @ (AppendError::Halted(_) | AppendError::Stopped)) =>
             Err(error),
@@ -448,11 +447,13 @@ impl ChatLane {
                     end = &mut run => break end,
                     (requests, result) = helpers::poll(&mut answering) => {
                         answering = None;
-                        if let Err(error) = result {
+                        if let Err(error) = result
+                            && !matches!(error, AppendError::Stale(_))
+                        {
                             tracing::warn!("Answering {requests:?}: {error}");
                             refused.extend(requests);
                         }
-                        // Another change may wait already.
+                        // Replan even if the last answer was stale.
                         self.applied.mark_changed();
                     }
                     passed = home.log.checked(), if !checked => {
@@ -550,7 +551,9 @@ impl ChatLane {
         // of the turn's ack.
         if let Some(answering) = answering {
             let (requests, result) = answering.await;
-            if let Err(error) = result {
+            if let Err(error) = result
+                && !matches!(error, AppendError::Stale(_))
+            {
                 tracing::warn!("Answering {requests:?}: {error}");
             }
         }
@@ -1008,37 +1011,53 @@ mod helpers {
         home: &Home,
         key: LaneKey,
     ) -> Result<(), AppendError> {
-        let held = home.log.read(|model| {
+        let mut held = home.log.read(|model| {
             model
                 .pending(&home.id())
                 .filter(|pending| pending.chat == key)
-                .map(|pending| (pending.re, pending.request.is_turn()))
+                .map(|pending| {
+                    let why = match pending.request.is_turn() {
+                        true => ChatLane::PANICKED,
+                        false => files::PANICKED,
+                    };
+                    (pending.re, why)
+                })
                 .collect::<Vec<_>>()
         });
         if let Some(chat) = key {
             let why = ChatLane::PANICKED.to_owned();
             home.hub.set_run(chat, RunState::Idle, Some(why));
         }
-        home.log.checked().await?;
-        let (bodies, answered) = held
-            .into_iter()
-            .map(|(re, turn)| {
-                let message = match turn {
-                    true => ChatLane::PANICKED,
-                    false => files::PANICKED,
-                };
-                let outcome = Outcome::Failed {
-                    message: message.to_owned(),
-                };
-                let body = Body::Ack {
-                    re,
-                    outcome: outcome.clone(),
-                    cut: false,
-                };
-                (body, (re, outcome))
-            })
-            .unzip();
-        home.answer(Answers { bodies, answered }).await
+        loop {
+            home.log.checked().await?;
+            let answers = Answers::refused_each(held.iter().copied());
+            let result = home.answer(answers).await;
+            if !matches!(result, Err(AppendError::Stale(_))) {
+                return result;
+            }
+            if home.stopping() {
+                return Err(AppendError::Stopped);
+            }
+
+            // An earlier answer or a deletion can invalidate the batch.
+            // Fail the remaining requests before dispatch can run the
+            // turn again. Leave new arrivals alone.
+            let before = held.len();
+            home.log.read(|model| {
+                let pending = model
+                    .pending(&home.id())
+                    .filter(|p| p.chat == key)
+                    .map(|p| p.re)
+                    .collect::<BTreeSet<_>>();
+                held.retain(|(re, _)| pending.contains(re));
+            });
+            if held.len() == before {
+                return result;
+            }
+            if held.is_empty() {
+                return Ok(());
+            }
+        }
     }
 
     /// Why the sink stores nothing: `error`, in the harness's terms.
