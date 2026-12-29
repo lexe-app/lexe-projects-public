@@ -580,8 +580,8 @@ class _SettingsPageState extends State<SettingsPage> {
           child: _AppearanceSetting(),
         ),
         Subsection(
-          id: "copies",
-          title: "Copies of files",
+          id: "kept-files",
+          title: "Files kept on this device",
           child: _FileCacheSetting(
             cache: account.fileCache,
             dispatch: store.dispatch,
@@ -1236,18 +1236,22 @@ class _FileCacheSetting extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => OptionList(
+    lead:
+        "Files you open on Cloud can be kept on this device, so that they "
+        "open while Cloud sleeps. Choose how much room they may take.",
     options: const [
-      (rs.FileCache.off, "Off"),
-      (rs.FileCache.mb100, "100 MB"),
-      (rs.FileCache.mb500, "500 MB"),
-      (rs.FileCache.gb1, "1 GB"),
+      (rs.FileCache.off, "None"),
+      (rs.FileCache.mb100, "Up to 100 MB"),
+      (rs.FileCache.mb500, "Up to 500 MB"),
+      (rs.FileCache.gb1, "Up to 1 GB"),
     ],
     value: this.cache,
     onPick: (size) => this.dispatch(rs.SetFileCacheIntent(size: size)),
-    hints: const [
-      "Files you open on Cloud stay on this device, so that they open "
-          "while Cloud sleeps. When the copies run out of room, the files "
-          "opened longest ago are removed first.",
+    hints: [
+      // Nothing is removed while nothing is kept.
+      if (this.cache != rs.FileCache.off)
+        "When they need more, the files opened longest ago are removed "
+            "first.",
     ],
   );
 }

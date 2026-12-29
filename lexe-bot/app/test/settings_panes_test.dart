@@ -79,7 +79,11 @@ const Map<String, List<String>> sections = {
   ],
   "Agent": ["Model for new chats", "Approvals", "While you're away", "Memory"],
   "Homes": ["Cloud", "Work laptop"],
-  "This device": ["Appearance", "Copies of files", "Lock and sign out"],
+  "This device": [
+    "Appearance",
+    "Files kept on this device",
+    "Lock and sign out",
+  ],
   "Verification": [
     "Cloud",
     "The key service",

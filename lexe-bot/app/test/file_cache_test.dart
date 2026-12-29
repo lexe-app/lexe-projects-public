@@ -34,28 +34,49 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text("Copies of files"), findsOneWidget);
+    expect(find.text("Files kept on this device"), findsOneWidget);
+    const why =
+        "Files you open on Cloud can be kept on this device, so that they "
+        "open while Cloud sleeps. Choose how much room they may take.";
+    const room =
+        "When they need more, the files opened longest ago are removed first.";
+    expect(find.text(why), findsOneWidget);
+    expect(find.text(room), findsOneWidget);
+    final list = find.byType(OptionList<FileCache>);
     expect(
-      find.text(
-        "Files you open on Cloud stay on this device, so that they open while "
-        "Cloud sleeps. When the copies run out of room, the files opened "
-        "longest ago are removed first.",
-      ),
-      findsOneWidget,
-    );
-    final list = tester.widget<OptionList<FileCache>>(
-      find.byType(OptionList<FileCache>),
-    );
-    expect(
-      [for (final (_, words) in list.options) words],
-      ["Off", "100 MB", "500 MB", "1 GB"],
+      [
+        for (final (_, words)
+            in tester.widget<OptionList<FileCache>>(list).options)
+          words,
+      ],
+      ["None", "Up to 100 MB", "Up to 500 MB", "Up to 1 GB"],
     );
     expect(cache(), FileCache.mb100);
 
-    final off = find.widgetWithText(RawRadio<FileCache>, "Off");
-    await tester.ensureVisible(off);
+    // What the setting is for is above the options, and what happens when
+    // the room runs out is under them.
+    final none = find.widgetWithText(RawRadio<FileCache>, "None");
+    final last = find.widgetWithText(RawRadio<FileCache>, "Up to 1 GB");
+    expect(
+      tester.getBottomLeft(find.text(why)).dy,
+      lessThan(tester.getTopLeft(none).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text(room)).dy,
+      greaterThan(tester.getBottomLeft(last).dy),
+    );
+
+    await tester.ensureVisible(none);
     await tester.pump();
-    await tester.tap(off);
-    await drawUntil(tester, () => cache() == FileCache.off, what: "Off kept");
+    await tester.tap(none);
+    await drawUntil(tester, () => cache() == FileCache.off, what: "None kept");
+
+    // With nothing kept, nothing is removed, so only the first is said.
+    await drawUntil(
+      tester,
+      () => find.text(room).evaluate().isEmpty,
+      what: "the room's sentence gone",
+    );
+    expect(find.text(why), findsOneWidget);
   });
 }

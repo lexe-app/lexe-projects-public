@@ -1806,16 +1806,20 @@ class _RenderBalanced extends RenderProxyBox {
 
 /// The options of a setting of which one is chosen, as radios without their
 /// circles: a box of rows, where the chosen one has a fill of its own and a
-/// check, and the others recede; and `hints` under it. With the space
-/// Settings has around it, under its [PartHeading].
+/// check, and the others recede; with `lead` above it and `hints` under it.
+/// With the space Settings has around it, under its [PartHeading].
 class OptionList<T extends Object> extends StatelessWidget {
   const OptionList({
     super.key,
     required this.options,
     required this.value,
     required this.onPick,
+    this.lead,
     this.hints = const [],
   });
+
+  /// What the setting is for, if said above its options.
+  final String? lead;
 
   /// Each option's value and its words.
   final List<(T, String)> options;
@@ -1849,6 +1853,7 @@ class OptionList<T extends Object> extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: InCard.of(context) ? Space.s300 : Space.s200,
         children: [
+          if (this.lead case final lead?) Description(lead),
           RadioGroup<T>(
             groupValue: this.value,
             onChanged: (option) {

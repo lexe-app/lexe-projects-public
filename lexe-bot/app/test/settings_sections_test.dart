@@ -301,7 +301,7 @@ void main() {
       "Before the agent changes things",
       "Memory",
       "Appearance",
-      "Copies of files",
+      "Files kept on this device",
     ]) {
       expect(find.text(name), findsOne, reason: name);
       expect(find.widgetWithText(PartTitle, name), findsOne, reason: name);
@@ -317,7 +317,10 @@ void main() {
     double between(Finder above, Finder below) =>
         tester.getTopLeft(below).dy - tester.getBottomLeft(above).dy;
     final choices = between(find.text("Light"), find.text("Dark"));
-    final settings = between(find.text("Dark"), find.text("Copies of files"));
+    final settings = between(
+      find.text("Dark"),
+      find.text("Files kept on this device"),
+    );
     // Tiles of one part touch.
     final routines = between(
       find.widgetWithText(SwitchListTile, "Remember across chats"),
@@ -356,7 +359,7 @@ void main() {
       "Ask me first",
       "Ask me first",
       "System",
-      "100 MB",
+      "Up to 100 MB",
     ]);
     semantics.dispose();
   });
@@ -366,12 +369,14 @@ void main() {
       "account, and no credit", (tester) async {
     await pumpSettings(tester);
     double top(Finder finder) => tester.getTopLeft(finder).dy;
+    // This device's kept files have a "None" too, further down.
+    final noEmail = find.text("None").first;
     final order = [
       find.text("Account"),
       find.text("Account number"),
       find.byType(AccountNumber),
       find.text("Email"),
-      find.text("None"),
+      noEmail,
       find.widgetWithText(OutlinedButton, "Add"),
       find.text("Password"),
       find.widgetWithText(OutlinedButton, "Change password"),
@@ -390,7 +395,7 @@ void main() {
     // The number and the email are drawn alike, and so are the buttons.
     TextStyle styleOf(Finder row) =>
         DefaultTextStyle.of(tester.element(row)).style;
-    expect(styleOf(find.byType(AccountNumber)), styleOf(find.text("None")));
+    expect(styleOf(find.byType(AccountNumber)), styleOf(noEmail));
     double height(String label) =>
         tester.getSize(find.widgetWithText(OutlinedButton, label)).height;
     expect(height("Replace recovery code"), height("Change password"));
