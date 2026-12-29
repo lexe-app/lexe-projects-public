@@ -12,36 +12,59 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-describe("the copies of files", () => {
-  it("are sized in Settings, among the device's, as the core keeps them", async () => {
-    const { target, text, shows, views, flushSync } = await startApp(
+const WHY =
+  "Files you open on Cloud can be kept on this device, so that they open " +
+  "while Cloud sleeps. Choose how much room they may take.";
+const ROOM =
+  "When they need more, the files opened longest ago are removed first.";
+
+describe("the files kept on this device", () => {
+  it("are given room in Settings, among the device's, as the core keeps it", {
+    timeout: 30_000,
+  }, async () => {
+    const { target, shows, views, flushSync } = await startApp(
       "signed_in",
       "/settings/device",
     );
-    await shows("Copies of files");
-    expect(text()).toContain(
-      "Files you open on Cloud stay on this device, so that they open while " +
-        "Cloud sleeps. When the copies run out of room, the files opened " +
-        "longest ago are removed first.",
-    );
-    const choices = () =>
-      [...target.querySelectorAll<HTMLInputElement>("[name=file-cache]")].map(
-        (input) => ({ input, label: input.parentElement?.textContent?.trim() }),
-      );
-    expect(choices().map((c) => c.label)).toEqual([
-      "Off",
-      "100 MB",
-      "500 MB",
-      "1 GB",
+    await shows("Files kept on this device");
+    const words = (e: Element | null | undefined) =>
+      e?.textContent?.replace(/\s+/g, " ").trim();
+    const inputs = [
+      ...target.querySelectorAll<HTMLInputElement>("[name=file-cache]"),
+    ];
+    const label = (input?: HTMLInputElement) => words(input?.parentElement);
+    expect(inputs.map(label)).toEqual([
+      "None",
+      "Up to 100 MB",
+      "Up to 500 MB",
+      "Up to 1 GB",
     ]);
-    const checked = () => choices().find((c) => c.input.checked)?.label;
-    expect(checked()).toBe("100 MB");
 
-    choices()[0].input.click();
+    const group = inputs[0].closest("fieldset");
+    const named = (attribute: string) =>
+      group
+        ?.getAttribute(attribute)
+        ?.split(" ")
+        .map((id) => words(document.getElementById(id)));
+    const hints = () =>
+      [...(group?.querySelectorAll(".hint") ?? [])].map(words);
+    const checked = () => label(inputs.find((input) => input.checked));
     const cache = () =>
       views.session?.kind === "ready" && views.session.account.file_cache;
-    await until(() => expect(cache()).toBe("off"));
-    flushSync();
-    expect(checked()).toBe("Off");
+
+    expect(named("aria-labelledby")).toEqual(["Files kept on this device"]);
+    expect(checked()).toBe("Up to 100 MB");
+    expect(hints()).toEqual([WHY, ROOM]);
+    expect(named("aria-describedby")).toEqual([WHY, ROOM]);
+
+    for (const [i, size] of ["off", "mb100", "mb500", "gb1"].entries()) {
+      inputs[i].click();
+      await until(() => expect(cache()).toBe(size));
+      flushSync();
+      expect(checked()).toBe(label(inputs[i]));
+      const said = size === "off" ? [WHY] : [WHY, ROOM];
+      expect(hints()).toEqual(said);
+      expect(named("aria-describedby")).toEqual(said);
+    }
   });
 });

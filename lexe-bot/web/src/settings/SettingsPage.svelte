@@ -106,10 +106,10 @@ const THEMES: [Theme, string][] = [
   ["dark", "Dark"],
 ];
 const FILE_CACHES: [FileCache, string][] = [
-  ["off", "Off"],
-  ["mb100", "100 MB"],
-  ["mb500", "500 MB"],
-  ["gb1", "1 GB"],
+  ["off", "None"],
+  ["mb100", "Up to 100 MB"],
+  ["mb500", "Up to 500 MB"],
+  ["gb1", "Up to 1 GB"],
 ];
 
 let current = $state("");
@@ -858,24 +858,32 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
             </section>
           {/if}
 
-          <section class="card" aria-labelledby="copies-title">
-            <h3 id="copies-title">Copies of files</h3>
+          <section class="card" aria-labelledby="kept-files-title">
+            <h3 id="kept-files-title">Files kept on this device</h3>
             <fieldset
               class="choice"
-              aria-labelledby="copies-title"
-              aria-describedby="file-cache-hint"
+              aria-labelledby="kept-files-title"
+              aria-describedby={account.file_cache === "off"
+                ? "kept-files-why"
+                : "kept-files-why kept-files-room"}
             >
+              <p class="hint" id="kept-files-why">
+                Files you open on Cloud can be kept on this device, so that
+                they open while Cloud sleeps. Choose how much room they may
+                take.
+              </p>
               <OptionList
                 name="file-cache"
                 options={FILE_CACHES}
                 value={account.file_cache}
                 onpick={(size) => dispatch({ kind: "set_file_cache", size })}
               />
-              <p class="hint" id="file-cache-hint">
-                Files you open on Cloud stay on this device, so that they open
-                while Cloud sleeps. When the copies run out of room, the files
-                opened longest ago are removed first.
-              </p>
+              {#if account.file_cache !== "off"}
+                <p class="hint" id="kept-files-room">
+                  When they need more, the files opened longest ago are
+                  removed first.
+                </p>
+              {/if}
             </fieldset>
           </section>
 

@@ -280,7 +280,7 @@ describe("Settings' navbar", () => {
     expect(listed("device")).toEqual([
       "Appearance",
       "Notifications",
-      "Copies of files",
+      "Files kept on this device",
       "Lock and sign out",
     ]);
     expect(listed("verification")).toEqual([
@@ -865,7 +865,7 @@ describe("Settings' page", () => {
     ]);
     expect(page("device").cards()).toEqual([
       "Appearance",
-      "Copies of files",
+      "Files kept on this device",
       "Lock and sign out",
     ]);
   });
@@ -892,7 +892,7 @@ describe("Settings' page", () => {
       ["Before the agent changes things", ["mode"], 2, ["Ask me first"]],
       [settings.send.label, ["send"], 2, ["Ask me first"]],
       ["Appearance", ["theme"], 3, ["System"]],
-      ["Copies of files", ["file-cache"], 4, ["100 MB"]],
+      ["Files kept on this device", ["file-cache"], 4, ["Up to 100 MB"]],
     ]);
   });
 
