@@ -480,6 +480,8 @@ pub enum Intent {
     /// as `settings.send.confirm` words it. While `model_fixed` is `false`,
     /// a UI writes a model picked for a new chat as `model` too. The effort
     /// for new chats stays as it is: `set_new_chat_effort` changes it.
+    /// Refused during the device's first sync, which may not have read the
+    /// account's settings yet.
     SetSettings {
         model: Option<String>,
         model_fixed: bool,
@@ -489,7 +491,8 @@ pub enum Intent {
     },
     /// Sets the reasoning effort that new chats start with, whichever model
     /// they run on, or with none clears it, for each model's default. The
-    /// other settings stay as they are.
+    /// other settings stay as they are. Refused during the device's first
+    /// sync, as `set_settings` is.
     SetNewChatEffort {
         effort: Option<String>,
     },

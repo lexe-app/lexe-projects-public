@@ -1,6 +1,7 @@
 //! A device's first sync, which reads the account's whole log: its chat
 //! list shows only the chats it made until the sync ends, so that it never
-//! lists one that the log deletes further on. It goes on across restarts
+//! lists one that the log deletes further on, and it writes no settings, as
+//! it may not have read the account's latest. It goes on across restarts
 //! until it reaches the log's end.
 
 use std::{cell::Cell, time::Instant};
@@ -372,6 +373,160 @@ async fn a_chat_made_during_a_first_sync_is_listed_at_once() {
     assert_eq!(titles(&watch)[0], "Plan a trip");
     let deleted = filled.deleted.to_string();
     assert!(!watch.chats.iter().any(|chat| chat.id == deleted));
+}
+
+/// The settings another device wrote last: approvals asked for, a model,
+/// memory off, and a field this version doesn't know.
+fn their_settings() -> Value {
+    json!({
+        "model": "glm-5.3",
+        "mode": "ask",
+        "unattended": true,
+        "wallet_budget": null,
+        "memory": false,
+        "theme": "dark",
+    })
+}
+
+/// Has another device write `settings` at the log's end.
+fn write_settings(filled: &Filled, settings: Value) {
+    let settings = serde_json::from_value::<Settings>(settings).unwrap();
+    let mut servers = filled.platform.servers();
+    let body = Body::Settings(settings);
+    filled.writer.write(&mut servers, Writer::device(), body);
+}
+
+/// The account's settings, as the server's log has them.
+fn written(filled: &Filled) -> Value {
+    let servers = filled.platform.servers();
+    let settings = filled.writer.read(&servers).settings().cloned();
+    serde_json::to_value(settings).unwrap()
+}
+
+/// A device signed in to the account once another has written
+/// [`their_settings`] at the log's end: its first sync has read all of the
+/// log but that record, and the next read is held.
+async fn their_settings_unread(filled: &Filled) -> (Client, Watch) {
+    write_settings(filled, their_settings());
+    filled.first_page_but(1);
+    let read = filled.platform.servers().logs[&filled.writer.account].len() - 1;
+    let (client, mut watch, _) = filled.sign_in().await;
+    watch.until("the settings", |w| w.settings.is_some()).await;
+    poll_until("the first page", async || {
+        client.inner().read(|state| {
+            let account = state.session.account();
+            account.is_some_and(|a| a.state.model.seq() == read as u64)
+        })
+    })
+    .await;
+    (client, watch)
+}
+
+/// Lets the first sync read on to the log's end, and waits until the log
+/// has all that the device wrote meanwhile.
+async fn sync_ends(filled: &Filled, client: &Client, watch: &mut Watch) {
+    read_on(&filled.platform, 1000);
+    watch.until("live", live).await;
+    poll_until("the outbox, sent", async || {
+        client.inner().read(|state| {
+            let account = state.session.account();
+            account.is_some_and(|a| a.state.outbox.is_empty())
+        })
+    })
+    .await;
+}
+
+/// What a device is told that changes a setting during its first sync.
+const STILL_LOADING: &str =
+    "Your account is still loading on this device. Try again in a moment.";
+
+/// Sets the effort for new chats on a device whose first sync has read
+/// `older` as the account's settings, or none, and not the latest: nothing
+/// is written and the user is told, and the same change made once the sync
+/// has ended keeps the rest of the latest.
+async fn sets_no_effort(older: Option<Value>) {
+    let filled = Filled::new(2).await;
+    if let Some(older) = older {
+        write_settings(&filled, older);
+    }
+    let (client, mut watch) = their_settings_unread(&filled).await;
+    let high = || Intent::SetNewChatEffort {
+        effort: Some("high".to_owned()),
+    };
+
+    client.dispatch(high());
+    sync_ends(&filled, &client, &mut watch).await;
+    assert_eq!(written(&filled), their_settings());
+    let errors = watch.errors.iter().map(|e| e.message.as_str());
+    assert_eq!(errors.collect::<Vec<_>>(), [STILL_LOADING]);
+
+    client.dispatch(high());
+    let set = async || written(&filled)["effort"] == "high";
+    poll_until("the effort", set).await;
+    let mut with_effort = their_settings();
+    with_effort["effort"] = json!("high");
+    assert_eq!(written(&filled), with_effort);
+}
+
+/// A device whose first sync has read no settings yet sets no effort for
+/// new chats: the record would hold the rest as an account starts, and
+/// replace the settings another device wrote last.
+#[tokio::test(start_paused = true)]
+async fn a_first_sync_sets_no_effort_for_new_chats() {
+    sets_no_effort(None).await;
+}
+
+/// Nor does one that has read only older settings, which the record would
+/// put back in place of the latest.
+#[tokio::test(start_paused = true)]
+async fn a_first_sync_sets_no_effort_on_older_settings() {
+    let older = json!({
+        "model": "kimi-k2.5",
+        "mode": "auto",
+        "unattended": true,
+        "wallet_budget": null,
+    });
+    sets_no_effort(Some(older)).await;
+}
+
+/// A device in its first sync writes no settings: a model picked on its
+/// Settings page, which sends the rest as the page shows them, would turn
+/// the settings another device wrote last back to an account's first. The
+/// user is told, and the same pick made once the sync has ended keeps the
+/// rest.
+#[tokio::test(start_paused = true)]
+async fn a_first_sync_writes_no_settings() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch) = their_settings_unread(&filled).await;
+    // The page's pick of a model, the rest as it shows them.
+    let pick = |w: &Watch| {
+        let shown = w.settings.as_ref().expect("Shown once ready");
+        Intent::SetSettings {
+            model: Some("kimi-k2.5".to_owned()),
+            model_fixed: shown.model_fixed,
+            mode: shown.mode,
+            send: shown.send.mode,
+            memory: shown.memory,
+        }
+    };
+
+    client.dispatch(pick(&watch));
+    sync_ends(&filled, &client, &mut watch).await;
+    assert_eq!(written(&filled), their_settings());
+    let errors = watch.errors.iter().map(|e| e.message.as_str());
+    assert_eq!(errors.collect::<Vec<_>>(), [STILL_LOADING]);
+
+    let theirs = |w: &Watch| {
+        let settings = w.settings.as_ref();
+        settings.is_some_and(|s| s.model.as_deref() == Some("glm-5.3"))
+    };
+    watch.until("their settings", theirs).await;
+    client.dispatch(pick(&watch));
+    let picked = async || written(&filled)["model"] == "kimi-k2.5";
+    poll_until("the model", picked).await;
+    let mut with_model = their_settings();
+    with_model["model"] = json!("kimi-k2.5");
+    assert_eq!(written(&filled), with_model);
 }
 
 /// Measures a device's first sync of logs of 51 and 5,000 chats, with one

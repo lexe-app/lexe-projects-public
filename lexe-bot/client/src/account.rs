@@ -2012,13 +2012,21 @@ impl AccountState {
 
     /// A record of this device's, signed by it and sealed with `keys`, for
     /// the outbox and the log, unless it is too long to seal, or the device
-    /// can't yet name its epoch or number it.
+    /// can't yet name its epoch or number it. Nor does a first sync write
+    /// `settings`: the record is the latest with a change, and until the
+    /// sync ends, the latest this device holds may be older than the
+    /// account's, or none, and would replace it.
     pub fn write(
         &mut self,
         at: u64,
         body: Body,
         keys: &Keys,
     ) -> Result<Record, ErrorView> {
+        if self.first_sync && matches!(body, Body::Settings(_)) {
+            let message = "Your account is still loading on this device. Try \
+                           again in a moment.";
+            return Err(ErrorView::new(ErrorKind::Other, message));
+        }
         let Some(epoch) = self.model.epoch() else {
             let message =
                 "Not sent, because this device hasn't loaded your chats yet";
