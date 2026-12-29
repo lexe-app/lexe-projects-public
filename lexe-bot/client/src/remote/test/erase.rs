@@ -127,11 +127,6 @@ fn live_sockets(servers: &Servers) -> usize {
     clients.filter(|(url, _)| url == "/v1/log/live").count()
 }
 
-/// Whether an append is held.
-fn appending(servers: &Servers) -> bool {
-    servers.held.iter().any(|url| url.ends_with("/log/append"))
-}
-
 /// Lands the purge kept on its way, then the appends held meanwhile.
 fn land_late(platform: &TestPlatform) {
     let now = platform.now_ms() / 1000;

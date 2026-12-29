@@ -7678,6 +7678,31 @@ async fn line_id(
     EntryId::of_line(name, line)
 }
 
+/// The id of line `n` of the text that `line` is a line of.
+fn line_of(line: EntryId, n: u32) -> EntryId {
+    EntryId {
+        line: Some(n),
+        ..line
+    }
+}
+
+/// The sequence number of the last record in `writer`'s log.
+fn last_seq(platform: &TestPlatform, writer: &Writer) -> u64 {
+    platform.servers().logs[&writer.account].len() as u64
+}
+
+/// The sequence numbers of the records in `writer`'s log that are owed to
+/// erasing, ascending.
+fn owed(platform: &TestPlatform, writer: &Writer) -> Vec<u64> {
+    let model = writer.read(&platform.servers());
+    model.owed().seqs().iter().copied().collect()
+}
+
+/// Whether an append is held.
+fn appending(servers: &Servers) -> bool {
+    servers.held.iter().any(|url| url.ends_with("/log/append"))
+}
+
 /// Waits until `client` has read all that the log holds now.
 async fn log_read(client: &Client, platform: &TestPlatform, writer: &Writer) {
     let len = platform.servers().logs[&writer.account].len() as u64;
@@ -7817,39 +7842,207 @@ async fn changes_a_line_that_waits() {
     assert_eq!(platform.servers().wakes, 0);
 }
 
-/// Removing a line that waits enters it with its own text and then removes
-/// it, in one append, so that it is gone and doesn't wait again. The other
-/// line waits on.
+/// Removing a line that waits enters it with its own text, then the text's
+/// other lines, and then removes it, in one append. So the note is gone,
+/// the others show as they did, and the text, which held the note's words,
+/// is owed with the note's `add`, though the home is asleep.
 #[tokio::test(start_paused = true)]
 async fn removes_a_line_that_waits() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats\nHas a cat"));
     let lines = memory_now(&mut watch, home);
-    let [tea, boats] = &lines.entries[..] else {
-        panic!("Not two notes: {lines:?}");
+    let [tea, boats, cat] = &lines.entries[..] else {
+        panic!("Not three notes: {lines:?}");
     };
     let line = line_id(&platform, &writer, home, 1).await;
+    let text = last_seq(&platform, &writer);
 
     tokio::time::sleep(Duration::from_secs(1)).await;
+    platform.servers().hold_appends = true;
     let at = platform.now_ms();
     client.dispatch(remove_note(home, &boats.id));
     let removed = memory_now(&mut watch, home);
-    assert_eq!(removed.entries, slice::from_ref(tea));
+    assert_eq!(removed.entries, [tea.clone(), cat.clone()]);
     let by = ChangeAuthor::User;
     assert_eq!(removed.changed, Some(ChangeView { by, at }));
+    servers_hold(&platform, "an append held", appending).await;
+    assert_eq!(entry_ops(&writer, &platform.servers()), []);
+    assert_eq!(memory_now(&mut watch, home), removed);
+
+    platform.servers().hold_appends = false;
+    let of = |n| Some(line_of(line, n));
     let ops = [
         add_op("Works on boats", Some(line)),
+        add_op("Likes tea", of(0)),
+        add_op("Has a cat", of(2)),
         EntryOp::Remove { entry: line },
     ];
     entry_ops_are(&platform, &writer, &ops).await;
-    assert_eq!(last_append(&platform.servers()), 2);
+    assert_eq!(last_append(&platform.servers()), 4);
+    assert_eq!(owed(&platform, &writer), [text, text + 1]);
 
     log_read(&client, &platform, &writer).await;
     assert_eq!(memory_now(&mut watch, home), removed);
     assert_eq!(watch.errors, []);
     assert_eq!(platform.servers().wakes, 0);
+}
+
+/// Removing an entry that was a line enters the text's lines that still
+/// wait too, as the text holds that note's first words. The next removal
+/// finds none waiting, though the log may not have those `add`s yet.
+#[tokio::test(start_paused = true)]
+async fn removes_an_entry_that_was_a_line() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats\nHas a cat"));
+    let lines = memory_now(&mut watch, home).entries;
+    let boats = line_id(&platform, &writer, home, 1).await;
+    let text = last_seq(&platform, &writer);
+    client.dispatch(change_note(home, &lines[1].id, "Works on ships"));
+    let mut ops = vec![
+        add_op("Works on boats", Some(boats)),
+        change_op(boats, "Works on ships"),
+    ];
+    entry_ops_are(&platform, &writer, &ops).await;
+    assert!(owed(&platform, &writer).is_empty());
+    log_read(&client, &platform, &writer).await;
+
+    client.dispatch(remove_note(home, &lines[1].id));
+    client.dispatch(remove_note(home, &lines[0].id));
+    let [tea, cat] = [0, 2].map(|n| line_of(boats, n));
+    ops.extend([
+        add_op("Likes tea", Some(tea)),
+        add_op("Has a cat", Some(cat)),
+        EntryOp::Remove { entry: boats },
+        EntryOp::Remove { entry: tea },
+    ]);
+    entry_ops_are(&platform, &writer, &ops).await;
+    let seqs = [text, text + 1, text + 2, text + 3];
+    assert_eq!(owed(&platform, &writer), seqs);
+    assert_eq!(writer.read(&platform.servers()).rejected(), []);
+    log_read(&client, &platform, &writer).await;
+    let shown = memory_now(&mut watch, home);
+    assert_eq!(shown.entries, slice::from_ref(&lines[2]));
+    assert_eq!(watch.errors, []);
+}
+
+/// Removing a note that was never a line writes its `remove` alone. The
+/// text never held its words, so the lines wait on and the text isn't owed.
+#[tokio::test(start_paused = true)]
+async fn removes_a_note_that_was_never_a_line() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    client.dispatch(add_note(home, "Has a cat"));
+    let add = add_op("Has a cat", None);
+    entry_ops_are(&platform, &writer, slice::from_ref(&add)).await;
+    let added = last_seq(&platform, &writer);
+    let entry = entry_id(&writer, &platform.servers(), home, "Has a cat");
+
+    let id = memory_now(&mut watch, home).entries[0].id.clone();
+    client.dispatch(remove_note(home, &id));
+    let ops = [add, EntryOp::Remove { entry }];
+    entry_ops_are(&platform, &writer, &ops).await;
+    assert_eq!(owed(&platform, &writer), [added]);
+    let model = writer.read(&platform.servers());
+    assert_eq!(model.rejected(), []);
+    let listed = model.memory(&home).unwrap().listed();
+    let listed = listed.iter().map(|note| (note.text, note.waits));
+    let waiting = [("Likes tea", true), ("Works on boats", true)];
+    assert_eq!(listed.collect::<Vec<_>>(), waiting);
+
+    log_read(&client, &platform, &writer).await;
+    let shown = memory_now(&mut watch, home);
+    assert_eq!(note_texts(&shown), ["Likes tea", "Works on boats"]);
+    assert_eq!(watch.errors, []);
+}
+
+/// A removal enters every line that waits, though they are more than one
+/// append takes: the removed line's `add` first, then the others by line
+/// number, then the `remove`, over as many appends as they need. The text
+/// is owed at once.
+#[tokio::test(start_paused = true)]
+async fn a_removal_enters_more_lines_than_an_append_takes() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let texts = (0..70).map(|n| format!("Note {n}")).collect::<Vec<_>>();
+    client.dispatch(set_memory(home, &texts.join("\n")));
+    let mut notes = memory_now(&mut watch, home).entries;
+    let line = line_id(&platform, &writer, home, 65).await;
+    let text = last_seq(&platform, &writer);
+
+    client.dispatch(remove_note(home, &notes[65].id));
+    let enter = |n: u32| {
+        let of = line_of(line, n);
+        add_op(&texts[n as usize], Some(of))
+    };
+    let mut ops = vec![enter(65)];
+    ops.extend((0..70).filter(|n| *n != 65).map(enter));
+    ops.push(EntryOp::Remove { entry: line });
+    entry_ops_are(&platform, &writer, &ops).await;
+    // The first append took all that it could, and the second the rest.
+    assert_eq!(ops.len(), AppendRequest::MAX_RECORDS + 7);
+    assert_eq!(last_append(&platform.servers()), 7);
+    assert_eq!(owed(&platform, &writer), [text, text + 1]);
+
+    log_read(&client, &platform, &writer).await;
+    notes.remove(65);
+    assert_eq!(memory_now(&mut watch, home).entries, notes);
+    let model = writer.read(&platform.servers());
+    assert_eq!(model.rejected(), []);
+    let listed = model.memory(&home).unwrap().listed();
+    assert!(listed.iter().all(|note| !note.waits));
+    assert_eq!(watch.errors, []);
+}
+
+/// A removal holds, and shows no error, though the home entered another of
+/// the text's lines before this device's records came: the log rejects the
+/// device's `add` of that line alone, and the text is owed. The server
+/// holds the device's append until the home's `add` is in the log.
+#[tokio::test(start_paused = true)]
+async fn removes_a_line_after_its_home_entered_another() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats\nHas a cat"));
+    let boats = line_id(&platform, &writer, home, 1).await;
+    let text = last_seq(&platform, &writer);
+    log_read(&client, &platform, &writer).await;
+    let id = memory_now(&mut watch, home).entries[1].id.clone();
+
+    platform.servers().hold_appends = true;
+    client.dispatch(remove_note(home, &id));
+    let removed = memory_now(&mut watch, home);
+    assert_eq!(note_texts(&removed), ["Likes tea", "Has a cat"]);
+    let [tea, cat] = [0, 2].map(|n| line_of(boats, n));
+    let enter_tea = add_op("Likes tea", Some(tea));
+    servers_hold(&platform, "an append held", appending).await;
+    {
+        let mut servers = platform.servers();
+        let op = enter_tea.clone();
+        let body = Body::MemoryEntry { home, op };
+        writer.write(&mut servers, home.into(), body);
+        servers.hold_appends = false;
+    }
+    let ops = [
+        enter_tea,
+        add_op("Works on boats", Some(boats)),
+        add_op("Has a cat", Some(cat)),
+        EntryOp::Remove { entry: boats },
+    ];
+    entry_ops_are(&platform, &writer, &ops).await;
+    let model = writer.read(&platform.servers());
+    assert_eq!(model.rejected(), [(text + 3, Rejection::NoLine)]);
+    assert_eq!(owed(&platform, &writer), [text, text + 2]);
+
+    log_read(&client, &platform, &writer).await;
+    assert_eq!(memory_now(&mut watch, home), removed);
+    assert_eq!(watch.errors, []);
 }
 
 /// A note that was removed can be neither changed nor removed again, and nor

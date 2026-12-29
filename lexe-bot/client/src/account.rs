@@ -1300,10 +1300,10 @@ impl AccountState {
             {
                 self.effects.push(Effect::Stop { home: *home, chat });
             }
-            // The `add` that enters a line for a note's change says nothing
-            // of its own. The home may have entered the line first, and
-            // then the change after it holds; where it doesn't, its own
-            // rejection tells the user.
+            // An `add` that enters a line, for a note's change or removal,
+            // says nothing of its own. The home may have entered the line
+            // first, and then the record that the `add` was for holds;
+            // where it doesn't, its own rejection tells the user.
             let entering = matches!(
                 &mine.record.body,
                 Body::MemoryEntry {
@@ -3459,6 +3459,11 @@ impl AccountState {
     /// memory, unless it has no such note. A line that waits is entered
     /// first, as only an entry can be removed, and so that it doesn't wait
     /// again.
+    ///
+    /// The home's `memory` record still holds the words of a note that is
+    /// or was a line of it, and is owed ([`Model::owed`]) only once none of
+    /// its lines waits. So the removal of such a note enters every other
+    /// line of the text that waits too, by line number, before the `remove`.
     pub fn removed_note(
         &self,
         home: &HomeId,
@@ -3466,15 +3471,25 @@ impl AccountState {
     ) -> Result<Vec<EntryOp>, ErrorView> {
         let memory = self.memory(home);
         let note = helpers::note(memory.as_deref(), id)?;
+        let own = helpers::entering(&note);
+
+        // An entry never outlives the text that it was a line of, so a
+        // note with a line is of the latest text. The text never held
+        // the words of any other note.
+        let text_notes = match (note.id.line, &memory) {
+            (Some(_), Some(memory)) => memory.listed(),
+            _ => Vec::new(),
+        };
+        let others = text_notes.iter().filter(|other| other.id != note.id);
+        let others = others.filter_map(helpers::entering);
+
         let remove = EntryOp::Remove { entry: note.id };
-        Ok(helpers::entering(&note)
-            .into_iter()
-            .chain([remove])
-            .collect())
+        Ok(own.into_iter().chain(others).chain([remove]).collect())
     }
 
     /// Writes each of `ops` as a `memory_entry` record of `home`, for one
-    /// append, so that the log takes them together and in order.
+    /// append, so that the log takes them together and in order. More
+    /// records than an append takes go as several, in the same order.
     pub fn write_notes(
         &mut self,
         at: u64,
