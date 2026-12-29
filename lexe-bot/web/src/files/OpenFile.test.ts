@@ -1062,6 +1062,34 @@ describe("an edit whose text replaced the file", () => {
 });
 
 describe("an edit", () => {
+  /** An edit of two lines, each in a text node, the caret after the first. */
+  async function parted() {
+    const page = open(file("one\ntwo"));
+    await page.editTo("one\ntwo");
+    const one = page.box().firstChild as Text;
+    const two = one.splitText(4);
+    getSelection()!.collapse(one, 4);
+    const caret = () => [
+      getSelection()!.focusNode,
+      getSelection()!.focusOffset,
+    ];
+    return { page, one, two, caret };
+  }
+
+  it("at an input, puts a caret after a line end at the next node's start", async () => {
+    const { page, two, caret } = await parted();
+    page.box().dispatchEvent(new InputEvent("input", { bubbles: true }));
+    expect(caret()).toEqual([two, 0]);
+    expect(page.box().childNodes).toHaveLength(2);
+  });
+
+  it("leaves the caret of an input method's text alone", async () => {
+    const { page, one, caret } = await parted();
+    const composing = { bubbles: true, isComposing: true };
+    page.box().dispatchEvent(new InputEvent("input", composing));
+    expect(caret()).toEqual([one, 4]);
+  });
+
   it("outlives whatever comes of its file and home", async () => {
     const page = open(file("one"));
     const box = page.box();

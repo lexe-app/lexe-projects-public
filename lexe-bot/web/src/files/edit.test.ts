@@ -1,7 +1,14 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 import shapes from "./edit.shapes.json";
-import { isWindows, mended, readText, toBox, toFile } from "./edit.svelte";
+import {
+  isWindows,
+  mended,
+  readText,
+  settleCaret,
+  toBox,
+  toFile,
+} from "./edit.svelte";
 
 describe("the text in a box, as browsers part its lines", () => {
   /** Each: what the box holds, as HTML or as nodes, and its lines' text. */
@@ -111,6 +118,48 @@ describe("the last line end", () => {
     expect(readText(box)).toBe("");
     expect(mended(readText(box), "a\n")).toBe("\n");
     expect(mended(readText(box), "a")).toBe("");
+  });
+});
+
+describe("a caret at the end of a text node", () => {
+  /** The nodes of a box in the page: each a text, or a `<br>` for null. */
+  function nodesOf(...nodes: (string | null)[]) {
+    const box = document.body.appendChild(document.createElement("pre"));
+    box.append(...nodes.map((text) => text ?? document.createElement("br")));
+    return box.childNodes;
+  }
+  const caret = () => {
+    const selection = getSelection()!;
+    return [selection.focusNode, selection.focusOffset];
+  };
+
+  it("goes to the start of the text node after it, if it is after a line end", () => {
+    const [one, two] = nodesOf("one\n", "two\n");
+    getSelection()!.collapse(one, 4);
+    settleCaret();
+    expect(caret()).toEqual([two, 0]);
+    expect(getSelection()!.isCollapsed).toBe(true);
+  });
+
+  it.each<[string, (string | null)[], number, number]>([
+    ["it is after no line end", ["one", "two"], 0, 3],
+    ["it is before the node's end", ["one\n", "two"], 0, 3],
+    ["no node follows", ["one\n"], 0, 4],
+    ["what follows is no text", ["one\n", null, "two"], 0, 4],
+    ["it is at the next node's start already", ["one\n", "two"], 1, 0],
+  ])("stays where %s", (_, nodes, index, offset) => {
+    const node = nodesOf(...nodes)[index];
+    getSelection()!.collapse(node, offset);
+    settleCaret();
+    expect(caret()).toEqual([node, offset]);
+  });
+
+  it("stays as the end of what is selected", () => {
+    const [one] = nodesOf("one\n", "two");
+    getSelection()!.setBaseAndExtent(one, 1, one, 4);
+    settleCaret();
+    expect(caret()).toEqual([one, 4]);
+    expect(getSelection()!.anchorOffset).toBe(1);
   });
 });
 

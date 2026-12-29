@@ -38,6 +38,30 @@ export function notePlace(box: HTMLElement) {
 }
 
 /**
+ * Puts a caret that is at the end of a text node, after a line end, at the
+ * start of the text node that follows: the same place in the text. Firefox
+ * leaves a caret there after some deletions, such as a Backspace that takes
+ * away the line end of an Enter, which Firefox keeps as a text node of its
+ * own. It then scrolls to the caret as if the caret's offset were in the node
+ * that follows, as far into that node as this node is long, and its forward
+ * Delete takes nothing away from there.
+ */
+export function settleCaret() {
+  const selection = getSelection();
+  const node = selection?.focusNode;
+  const next = node?.nextSibling;
+  if (
+    selection?.isCollapsed &&
+    node instanceof Text &&
+    next instanceof Text &&
+    selection.focusOffset === node.length &&
+    node.data.endsWith("\n")
+  ) {
+    selection.collapse(next, 0);
+  }
+}
+
+/**
  * Gives the text at `at` the focus, and what was selected in it, with the
  * page scrolled to `top`.
  */

@@ -24,6 +24,7 @@ import {
   notePlace,
   readText,
   refocus,
+  settleCaret,
   toBox,
   toFile,
 } from "./edit.svelte";
@@ -493,7 +494,12 @@ const editingBox = $derived({
   "aria-label": `Text of ${named}`,
   autocapitalize: "off" as const,
   spellcheck: false,
-  oninput: () => (edits.unsaved = draft() !== original),
+  oninput: (e: Event) => {
+    // The browser scrolls to the caret after this, so the caret is settled
+    // first. An input method's text keeps its caret as it is.
+    if (!(e as InputEvent).isComposing) settleCaret();
+    edits.unsaved = draft() !== original;
+  },
   // While it saves, the text stays as it was sent, but for an input
   // method's, which no page can refuse.
   "aria-readonly": busy,
