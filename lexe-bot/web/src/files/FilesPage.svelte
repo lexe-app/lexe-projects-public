@@ -1045,17 +1045,37 @@ it. -->
 </div>
 
 <style>
+  /* A length, so that a script reads it in pixels. */
+  @property --foot {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+  }
+
   .files {
-    /* Keeps the caret of a text being edited out from under the path and the
-       file's head, as it moves. The head is 3rem tall in one row, and taller
-       where its buttons wrap under its name. */
+    /* Keeps the caret of a text being edited, as it moves, and what gets the
+       focus out from under the path and the file's head. The head is 3rem tall
+       in one row, and taller where its buttons wrap under its name. */
     scroll-padding-top: calc(var(--bar) + var(--file-head, 3rem));
     /* And above the bars under the text, which are a space off the bottom. */
-    scroll-padding-bottom: calc(var(--note) + var(--space-4));
+    --foot: calc(var(--note) + var(--space-4));
+
+    scroll-padding-bottom: var(--foot);
     display: flex;
     flex-direction: column;
     height: 100%;
     overflow-y: auto;
+  }
+
+  /* These bars stick within that padding, which would have a browser scroll
+     the page each time a button in one gets the focus, to no end. Word wrap's
+     button sticks below it, and needs none of this. */
+  .files:has(
+      .path-bar:focus-within,
+      .under-text:focus-within,
+      :global(.file-head.stays:focus-within)
+    ) {
+    scroll-padding-block: 0;
   }
 
   /* Its controls wrap under the title where they don't fit beside it, as on

@@ -180,8 +180,9 @@ function shown({ head, scroller }: Layout): Span {
  */
 function clear(layout: Layout): Span {
   const { top, bottom } = shown(layout);
+  // Not the scroll padding, which is none while a bar has the focus.
   const foot = Number.parseFloat(
-    getComputedStyle(layout.scroller).scrollPaddingBottom,
+    getComputedStyle(layout.scroller).getPropertyValue("--foot"),
   );
   return { top, bottom: bottom - (foot || 0) };
 }
