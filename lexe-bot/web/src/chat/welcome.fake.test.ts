@@ -86,11 +86,20 @@ async function start(scenario: FakeScenario) {
     target
       .querySelector(`[aria-label^="${label}: "]`)
       ?.getAttribute("aria-label");
-  /** Picks `name` in the composer's picker labelled `label`. */
+  /** Whether the picker labelled `label` waits, and so can't be opened. */
+  const waits = (label: string) =>
+    target
+      .querySelector(`[aria-label^="${label}"]`)
+      ?.getAttribute("aria-busy") === "true";
+  /**
+   * Picks `name` in the composer's picker labelled `label`, once it names
+   * its pick and waits on nothing.
+   */
   const choose = async (name: string, label = "Model") => {
-    page()
-      .querySelector<HTMLElement>(`.composer [aria-label^="${label}: "]`)!
-      .click();
+    const trigger = () =>
+      page().querySelector<HTMLElement>(`.composer [aria-label^="${label}: "]`);
+    await until(() => expect(trigger()?.getAttribute("aria-busy")).toBeNull());
+    trigger()!.click();
     flushSync();
     const row = () =>
       [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find(
@@ -108,6 +117,7 @@ async function start(scenario: FakeScenario) {
     said,
     pick,
     picker,
+    waits,
     choose,
     page,
     control,
@@ -543,13 +553,23 @@ describe("a model picked on a new chat's page, on the fake", () => {
 
 describe("an effort picked in the composer, on the fake", () => {
   const EFFORT = "Reasoning effort";
+  const menu = () => document.querySelector("[role=menu]");
+
+  /** Sends "Hi" from the composer of `page`. */
+  function sendHi(page: Element) {
+    const box = page.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    box.value = "Hi";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+  }
 
   it("is then the settings', and the next new chat's", {
     timeout: 30_000,
   }, async () => {
     const { views, show, picker, choose } = await start("signed_in");
-    await until(() => expect(views.settings).not.toBeNull());
-    expect(picker(EFFORT)).toBe(`${EFFORT}: Default`);
+    await until(() => expect(picker(EFFORT)).toBe(`${EFFORT}: Default`));
     await choose("High", EFFORT);
     await until(() => expect(views.settings?.effort).toBe("high"));
     show({ page: "settings", section: "agent" });
@@ -573,6 +593,77 @@ describe("an effort picked in the composer, on the fake", () => {
     expect(picker(EFFORT)).toBe(`${EFFORT}: High`);
     expect(sent("set_new_chat_effort")).toEqual([]);
     expect(views.settings?.effort ?? null).toBeNull();
+  });
+
+  it("names none, its menu shut, until the settings are read", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, picker, waits, page, flushSync } =
+      await start("sync_connecting");
+    flushSync();
+    // The settings as this device last knew them aren't shown for the log's.
+    if (views.settings?.loading) {
+      expect(picker(EFFORT)).toBeUndefined();
+      expect(waits(EFFORT)).toBe(true);
+      page().querySelector<HTMLElement>(`[aria-label="${EFFORT}"]`)!.click();
+      flushSync();
+      expect(menu()).toBeNull();
+    }
+    await until(() => expect(picker(EFFORT)).toBe(`${EFFORT}: High`));
+    expect(waits(EFFORT)).toBe(false);
+  });
+
+  it("waits, named, its menu shut, while the settings take it", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, picker, waits, choose, page, flushSync } =
+      await start("sync_slow");
+    await until(() => expect(picker(EFFORT)).toBe(`${EFFORT}: Default`));
+    await choose("High", EFFORT);
+    await until(() => expect(waits(EFFORT)).toBe(true));
+    expect(picker(EFFORT)).toBe(`${EFFORT}: High`);
+    page().querySelector<HTMLElement>(`[aria-label^="${EFFORT}"]`)!.click();
+    flushSync();
+    expect(menu()).toBeNull();
+
+    await until(() => expect(waits(EFFORT)).toBe(false));
+    expect(views.settings?.effort).toBe("high");
+    expect(picker(EFFORT)).toBe(`${EFFORT}: High`);
+  });
+
+  it("waits in an open chat, and is the chat's own again once refused", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, dispatch, picker, waits, choose, flushSync } =
+      await start("effort_refused");
+    dispatch({ kind: "send", chat: null, text: "Hi", model: null });
+    await until(() => expect(views.chat?.held).toBe(true));
+    flushSync();
+    await choose("High", EFFORT);
+    // It names the effort asked for until the home answers.
+    await until(() => expect(waits(EFFORT)).toBe(true));
+    expect(picker(EFFORT)).toBe(`${EFFORT}: High`);
+
+    await until(() => expect(waits(EFFORT)).toBe(false));
+    expect(picker(EFFORT)).toBe(`${EFFORT}: Default`);
+    expect(views.chat?.effort ?? null).toBeNull();
+  });
+
+  it("starts a chat on no effort by Default, though the settings fix one", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, sent, picker, choose, page } = await start("effort_fixed");
+    await until(() => expect(picker(EFFORT)).toBe(`${EFFORT}: High`));
+    await choose("Default", EFFORT);
+    expect(picker(EFFORT)).toBe(`${EFFORT}: Default`);
+    sendHi(page());
+    const [send] = sent("send") as { effort?: string | null }[];
+    expect(send.effort).toBeUndefined();
+    // Its home takes the send at its word, the settings' effort aside.
+    await until(() => expect(views.chat?.held).toBe(true));
+    expect(views.chat?.effort ?? null).toBeNull();
+    expect(views.settings?.effort).toBe("high");
+    expect(views.settings?.effort_fixed).toBe(true);
   });
 });
 

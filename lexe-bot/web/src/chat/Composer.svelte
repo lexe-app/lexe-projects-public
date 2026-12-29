@@ -72,16 +72,14 @@ const bot = $derived.by(() => {
 let picked = $state<string | null>(null);
 /** A new chat's reasoning effort, once picked: null for the default. */
 let pickedEffort = $state<string | null>();
-/** `pickedEffort` is still to be written to the settings, once read. */
-let effortUnsaved = $state(false);
 
 /**
- * What is picked for a new chat. A task and the connect line start the same
- * chat as the composer. A picked default is no effort, as the settings then
- * name none either.
+ * What a new chat starts with: the model picked, and the effort that the
+ * effort's menu shows, which is none for "Default" and while it names none.
+ * A task and the connect line start the same chat as the composer.
  */
 export function picks() {
-  return { model: picked, effort: pickedEffort ?? undefined };
+  return { model: picked, effort: shownEffort ?? undefined };
 }
 
 /**
@@ -96,31 +94,40 @@ const listed = $derived(views.models.find((m) => m.id === model));
 const seesImages = $derived(listed?.sees_images ?? false);
 /** The efforts to pick from: `model`'s, on a home that sets them. */
 const efforts = $derived(home?.lacks_effort ? [] : (listed?.efforts ?? []));
-/** The chat's effort, or a new chat's: the one picked, else the settings'. */
+/**
+ * What the effort's menu waits on, when it can't be opened: the account's
+ * settings, until they are read, when it names no effort; then a pick on its
+ * way, which it names: a new chat's to the settings, as any change of them
+ * is, and an open chat's to its home.
+ */
+const effortWaits = $derived.by(() => {
+  const settings = views.settings;
+  if (!settings || settings.loading) return "unnamed";
+  return (chat ? chat.asked_effort : settings.pending) ? "named" : null;
+});
+/**
+ * The chat's effort, or the one it asked its home for; or a new chat's: the
+ * one picked, else the settings'.
+ */
 const effort = $derived.by(() => {
+  if (chat?.asked_effort) return chat.asked_effort.effort;
   if (chat) return chat.effort ?? null;
   if (pickedEffort !== undefined) return pickedEffort;
   return views.settings?.effort ?? null;
 });
+/** The effort the menu shows: `effort`, if it is named and `model` takes it. */
+const shownEffort = $derived(
+  effortWaits !== "unnamed" && effort !== null && efforts.includes(effort)
+    ? effort
+    : null,
+);
 
 // The picks and refusals are the chat's they were made for.
 $effect(() => {
   void id;
   picked = null;
   pickedEffort = undefined;
-  effortUnsaved = false;
   refused = [];
-});
-
-// A picked effort is the settings' for new chats too. It waits for them to be
-// read: a send can't name the default, so they must not keep another effort.
-$effect(() => {
-  const settings = views.settings;
-  if (!effortUnsaved || !settings) return;
-  effortUnsaved = false;
-  const effort = pickedEffort ?? null;
-  if ((settings.effort ?? null) === effort) return;
-  dispatch({ kind: "set_new_chat_effort", effort });
 });
 
 /**
@@ -138,14 +145,15 @@ function pick(next: string) {
 
 /**
  * Sets the open chat's reasoning effort, null for the model's default. With
- * none open, sets the new chat's and the settings' for new chats.
+ * none open, sets the new chat's, which the core writes as the settings' for
+ * new chats too unless they fix theirs.
  */
 function pickEffort(next: string | null) {
   if (chat) {
     return dispatch({ kind: "set_effort", chat: chat.id, effort: next });
   }
   pickedEffort = next;
-  effortUnsaved = true;
+  dispatch({ kind: "set_new_chat_effort", effort: next });
 }
 
 /** Attaches `files`, saying why for each one refused. */
@@ -354,7 +362,12 @@ $effect(() => {
         chatLevel={chat?.level ?? null}
         onpick={pick}
       />
-      <EffortPicker {efforts} value={effort} onpick={pickEffort} />
+      <EffortPicker
+        {efforts}
+        value={effort}
+        waits={effortWaits}
+        onpick={pickEffort}
+      />
     </div>
     {#if stoppable && draft.empty && chat}
       <StopButton {chat} />

@@ -39,9 +39,8 @@ const SHOWS_CONNECTORS: bool = true;
 
 /// Whether the web's composer shows a new chat's reasoning effort, and
 /// sends the one it shows: a new chat then names its effort outright.
-// TODO(ai): Set it once the web's composer sends the effort it shows.
 #[cfg(target_arch = "wasm32")]
-const SHOWS_EFFORT: bool = false;
+const SHOWS_EFFORT: bool = true;
 
 /// Runs as the module loads.
 #[cfg(target_arch = "wasm32")]

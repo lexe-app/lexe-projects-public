@@ -7,6 +7,7 @@ import type {
   HomeView,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
+import EffortPicker from "../chat/EffortPicker.svelte";
 import ModelPicker from "../chat/ModelPicker.svelte";
 import { showsConnections } from "../connections/connections";
 import HomeConnections from "../connections/HomeConnections.svelte";
@@ -186,6 +187,22 @@ function pickSend(settings: SettingsView, send: "ask" | "auto") {
   }
   void sendUnasked(settings);
   return false;
+}
+
+/** The efforts that the model new chats start on takes. */
+const newChatEfforts = $derived(
+  views.models.find((m) => m.id === views.settings?.new_chat_model)?.efforts ??
+    [],
+);
+
+/**
+ * What the effort for new chats waits on, when it can't be picked: the
+ * account's settings, until they are read, and then a change of them on its
+ * way.
+ */
+function effortWaits({ loading, pending }: SettingsView) {
+  if (loading) return "unnamed";
+  return pending ? "named" : null;
 }
 
 /** The user asked to add or change the email. */
@@ -586,6 +603,26 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
                   setSettings(settings, { model, model_fixed: true })}
               />
             </section>
+
+            <!-- Absent where the model that new chats start on takes none. -->
+            {#if newChatEfforts.length}
+              <section class="card" aria-labelledby="effort-title">
+                <h3 id="effort-title">Effort for new chats</h3>
+                <EffortPicker
+                  field
+                  efforts={newChatEfforts}
+                  value={settings.effort ?? null}
+                  label="Effort for new chats"
+                  waits={effortWaits(settings)}
+                  lastUsed={{
+                    chosen: !settings.effort_fixed,
+                    onpick: () => dispatch({ kind: "unfix_new_chat_effort" }),
+                  }}
+                  onpick={(effort) =>
+                    dispatch({ kind: "fix_new_chat_effort", effort })}
+                />
+              </section>
+            {/if}
 
             <section class="card" aria-labelledby="approvals-title">
               <h3 id="approvals-title">Approvals</h3>

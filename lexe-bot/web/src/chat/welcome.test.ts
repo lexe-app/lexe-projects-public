@@ -908,16 +908,22 @@ describe("a model or an effort picked in the composer", () => {
     name: "Qwen 3.5 Coder",
     efforts: [],
   };
-  /** The settings, naming `model` for new chats, with the rest they need. */
+  /**
+   * The settings, read, naming `model` for new chats, with the rest they
+   * need.
+   */
   const settings = (model: string | null) =>
     ({
       model,
       model_fixed: false,
       new_chat_model: model ?? FLASH.id,
+      effort_fixed: false,
       mode: "auto",
       send: { mode: "ask" },
       memory: false,
       verification: verificationView(),
+      loading: false,
+      pending: false,
     }) as SettingsView;
   const chat: ChatView = {
     id: "c",
@@ -958,10 +964,23 @@ describe("a model or an effort picked in the composer", () => {
   /** The composer's effort picker, its label naming the effort shown. */
   const effortPicker = (target: HTMLElement) =>
     target.querySelector<HTMLElement>(
-      ".composer [aria-label^='Reasoning effort:']",
+      ".composer [aria-label^='Reasoning effort']",
     );
   const shownEffort = (target: HTMLElement) =>
     effortPicker(target)?.getAttribute("aria-label");
+  /** Whether the effort picker waits, and so can't be opened. */
+  const effortWaits = (target: HTMLElement) =>
+    effortPicker(target)?.getAttribute("aria-busy") === "true";
+  /** Clicks the effort picker, and tells whether its menu is then open. */
+  function pressEffort(target: HTMLElement) {
+    effortPicker(target)!.click();
+    flushSync();
+    const open = document.querySelector("[role=menu]") !== null;
+    // Closed again, for the next step.
+    if (open) effortPicker(target)!.click();
+    flushSync();
+    return open;
+  }
 
   /** Picks the row named `name` in the model's picker, or in `trigger`'s. */
   async function pick(
@@ -1163,39 +1182,113 @@ describe("a model or an effort picked in the composer", () => {
     expect((send as { effort?: string | null }).effort).toBeUndefined();
   });
 
-  it("writes no effort that the settings name already", async () => {
+  it("leaves it to the core whether a pick changes the settings", async () => {
     views.settings = { ...settings(null), effort: "high" };
     const { target } = render(ChatPage, {});
     await pickEffort(target, "High");
-    expect(sent("set_new_chat_effort")).toEqual([]);
+    expect(sent("set_new_chat_effort")).toEqual([
+      { kind: "set_new_chat_effort", effort: "high" },
+    ]);
   });
 
-  for (const [name, effort] of [
-    ["Default", null],
-    ["High", "high"],
-  ] as const) {
-    it(`writes ${name}, picked before the settings are read, once they are`, async () => {
-      const page = render(ChatPage, {});
-      // Until then only a picked model shows its efforts.
-      await pick(page.target, "GLM 5.3");
-      await pickEffort(page.target, name);
-      expect(sent("set_new_chat_effort")).toEqual([]);
+  it("is a new chat's alone while the settings fix their effort", async () => {
+    views.settings = { ...settings(null), effort: "high", effort_fixed: true };
+    const page = render(ChatPage, {});
+    expect(shownEffort(page.target)).toBe("Reasoning effort: High");
+    await pickEffort(page.target, "Low");
+    // The core keeps the settings as they are.
+    expect(sent("set_new_chat_effort")).toEqual([
+      { kind: "set_new_chat_effort", effort: "low" },
+    ]);
+    expect(shownEffort(page.target)).toBe("Reasoning effort: Low");
+    sendHi(page);
+    expect(sent("send")).toMatchObject([{ text: "Hi", effort: "low" }]);
+  });
 
-      const written = [{ kind: "set_new_chat_effort", effort }];
-      views.settings = { ...settings(null), effort: "low" };
-      flushSync();
-      expect(sent("set_new_chat_effort")).toEqual(written);
-      // A later change of the settings, as on another device, stands.
-      views.settings = { ...settings(null), effort: "xhigh" };
-      flushSync();
-      expect(sent("set_new_chat_effort")).toEqual(written);
-      expect(shownEffort(page.target)).toBe(`Reasoning effort: ${name}`);
+  it("starts a new chat on the settings' effort, with none picked", () => {
+    views.settings = { ...settings(null), effort: "high" };
+    const page = render(ChatPage, {});
+    expect(shownEffort(page.target)).toBe("Reasoning effort: High");
+    sendHi(page);
+    expect(sent("send")).toMatchObject([{ text: "Hi", effort: "high" }]);
+  });
 
-      sendHi(page);
-      const [send] = sent("send") as { effort?: string | null }[];
-      expect(send.effort ?? null).toBe(effort);
-    });
-  }
+  it("starts a new chat on no effort where the model lacks the settings'", () => {
+    views.settings = { ...settings(KIMI.id), effort: "high" };
+    const page = render(ChatPage, {});
+    expect(shownEffort(page.target)).toBe("Reasoning effort: Default");
+    sendHi(page);
+    const [send] = sent("send") as { effort?: string | null }[];
+    expect(send.effort).toBeUndefined();
+  });
+
+  it("names no effort, and can't be opened, until the settings are read", () => {
+    views.settings = { ...settings(null), effort: "high", loading: true };
+    const page = render(ChatPage, {});
+    expect(shownEffort(page.target)).toBe("Reasoning effort");
+    expect(effortWaits(page.target)).toBe(true);
+    expect(pressEffort(page.target)).toBe(false);
+    // A message sent meanwhile names none: its home goes by the settings.
+    sendHi(page);
+    const [send] = sent("send") as { effort?: string | null }[];
+    expect(send.effort).toBeUndefined();
+
+    views.settings = { ...settings(null), effort: "low" };
+    flushSync();
+    expect(shownEffort(page.target)).toBe("Reasoning effort: Low");
+    expect(effortWaits(page.target)).toBe(false);
+    expect(pressEffort(page.target)).toBe(true);
+  });
+
+  it("waits, naming the pick, while a change of the settings is on its way", async () => {
+    views.settings = settings(null);
+    const page = render(ChatPage, {});
+    await pickEffort(page.target, "High");
+    // The core's answer: the change is kept, and on its way.
+    views.settings = { ...settings(null), effort: "high", pending: true };
+    flushSync();
+    expect(shownEffort(page.target)).toBe("Reasoning effort: High");
+    expect(effortWaits(page.target)).toBe(true);
+    expect(pressEffort(page.target)).toBe(false);
+    // It starts a chat meanwhile as it will once written.
+    sendHi(page);
+    expect(sent("send")).toMatchObject([{ text: "Hi", effort: "high" }]);
+
+    views.settings = { ...settings(null), effort: "high" };
+    flushSync();
+    expect(shownEffort(page.target)).toBe("Reasoning effort: High");
+    expect(effortWaits(page.target)).toBe(false);
+    expect(pressEffort(page.target)).toBe(true);
+  });
+
+  it("waits in an open chat, naming the effort asked for, until its home answers", () => {
+    views.settings = { ...settings(null), pending: true };
+    const open = { ...chat, model: FLASH.id, effort: "low" };
+    views.chat = open;
+    const { target } = render(ChatPage, { routed: chat.id });
+    // A change of the settings on its way is a new chat's wait alone.
+    expect(shownEffort(target)).toBe("Reasoning effort: Low");
+    expect(effortWaits(target)).toBe(false);
+
+    views.chat = { ...open, asked_effort: { effort: "high" } };
+    flushSync();
+    expect(shownEffort(target)).toBe("Reasoning effort: High");
+    expect(effortWaits(target)).toBe(true);
+    expect(pressEffort(target)).toBe(false);
+
+    // Refused: the chat's own again.
+    views.chat = { ...open, asked_effort: null };
+    flushSync();
+    expect(shownEffort(target)).toBe("Reasoning effort: Low");
+    expect(effortWaits(target)).toBe(false);
+    expect(pressEffort(target)).toBe(true);
+
+    // Default asked for is named too.
+    views.chat = { ...open, asked_effort: { effort: null } };
+    flushSync();
+    expect(shownEffort(target)).toBe("Reasoning effort: Default");
+    expect(effortWaits(target)).toBe(true);
+  });
 
   it("shows Default on a model that lacks the effort, until one takes it", async () => {
     views.settings = settings(null);

@@ -2,10 +2,12 @@
 import type { Snippet } from "svelte";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
+import Spinner from "../ui/Spinner.svelte";
 
 /**
  * A button naming what is picked, which opens the menu of its choices, each
- * a `PickRow`, under `caption`, if any.
+ * a `PickRow`, under `caption`, if any. While it `waits` the menu can't be
+ * opened, and a loading circle takes the chevron's place.
  */
 let {
   label,
@@ -13,6 +15,7 @@ let {
   caption = null,
   field = false,
   disabled = false,
+  waits = null,
   children,
 }: {
   label: string;
@@ -22,21 +25,39 @@ let {
   /** Drawn as a form's field, in place of the composer's quiet pill. */
   field?: boolean;
   disabled?: boolean;
+  /**
+   * What the pick waits on, if anything: "named" while it is on its way,
+   * and "unnamed" while it isn't known yet, when `picked` keeps its room
+   * unseen and unsaid, so that the button is as wide as it is likely to be.
+   */
+  waits?: "named" | "unnamed" | null;
   children: Snippet;
 } = $props();
+
+const unnamed = $derived(waits === "unnamed");
 </script>
 
 <div class={["picker", field && "boxed"]}>
   <Menu
     {label}
-    triggerLabel="{label}: {picked}"
+    triggerLabel={unnamed ? label : `${label}: ${picked}`}
     triggerClass="ghost pick"
     align="start"
     {disabled}
+    busy={waits !== null}
   >
     {#snippet trigger()}
-      <span class="picked">{picked}</span>
-      <Icon name="chevron-down" size={14} />
+      <span
+        class={["picked", unnamed && "unseen"]}
+        aria-hidden={unnamed || undefined}
+      >
+        {picked}
+      </span>
+      {#if waits}
+        <span class="circle"><Spinner size={12} /></span>
+      {:else}
+        <Icon name="chevron-down" size={14} />
+      {/if}
     {/snippet}
     {#if caption}
       <p class="caption">{caption}</p>
@@ -78,10 +99,35 @@ let {
     font-weight: inherit;
   }
 
+  /* The padding keeps a "g" whole under the cut, and the margin its place. */
   .picked {
     min-width: 0;
+    margin-block: -0.2em;
+    padding-block: 0.2em;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .unseen {
+    visibility: hidden;
+  }
+
+  /* The loading circle, in a box of the chevron's size. */
+  .circle {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+  }
+
+  /* It keeps the focus while it waits, and looks as it does at rest. */
+  .picker :global(.pick[aria-busy="true"]) {
+    cursor: default;
+  }
+
+  .picker:not(.boxed) :global(.pick[aria-busy="true"]:hover) {
+    background: transparent;
   }
 
   .picker :global(.pick > svg) {

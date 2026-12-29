@@ -12,7 +12,7 @@ import { shiftInside } from "./place";
  * `role="menuitemradio"` and `aria-checked` instead, and the menu opens on
  * the checked one. The keys pass over a disabled item. Choosing an item
  * closes the menu. It opens downward, or upward where only that fits, and
- * moves sideways to stay inside the page.
+ * moves sideways to stay inside the page. While `busy` it can't be opened.
  */
 let {
   label,
@@ -21,6 +21,7 @@ let {
   triggerLabel = label,
   align = "end",
   disabled = false,
+  busy = false,
   children,
 }: {
   label: string;
@@ -32,6 +33,11 @@ let {
   /** The trigger's edge the menu lines up with. */
   align?: "start" | "end";
   disabled?: boolean;
+  /**
+   * Its choices wait on something. The trigger says so to a screen reader
+   * and does nothing, but isn't disabled, so that the focus stays on it.
+   */
+  busy?: boolean;
   children: Snippet;
 } = $props();
 
@@ -136,6 +142,12 @@ $effect(() => {
   if (!open) return;
   return dismissOnOutsidePointer(root, () => hide({ refocus: false }));
 });
+
+// It is never open while it waits: a press then opens nothing, and an open
+// menu closes.
+$effect(() => {
+  if (busy && open) hide();
+});
 </script>
 
 <div class="menu-root" bind:this={root}>
@@ -146,6 +158,8 @@ $effect(() => {
     aria-label={triggerLabel}
     aria-haspopup="menu"
     aria-expanded={open}
+    aria-disabled={busy || undefined}
+    aria-busy={busy || undefined}
     {disabled}
     onclick={() => (open ? hide() : show())}
   >
