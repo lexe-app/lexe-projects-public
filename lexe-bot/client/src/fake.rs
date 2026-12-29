@@ -174,7 +174,7 @@ use lexe_bot_core::{
         Mode, Node, Outcome, Part, Payload, Record, RecordRef, Request,
         Routine, RoutineRun, Schedule, SecretUse, SendMode, Settings,
         SignedRecord, Usage, UserSecret,
-        model::{Model, PendingRequest},
+        model::{Model, PendingRequest, memory::HomeMemory},
     },
     order::Order,
     pictures::Pictures,
@@ -5637,7 +5637,7 @@ impl Ctx {
         let call = self.tool_call(home, chat, "remember", &input, None).await?;
         let memory = self.with_model(home, |model| {
             let on = model.settings().is_none_or(|s| s.memory);
-            let text = model.memory(&home).map(|e| e.memory.text.as_str());
+            let text = model.memory(&home).map(HomeMemory::joined);
             on.then(|| text.unwrap_or_default().trim_end().to_owned())
         });
         let Some(mut text) = memory else {

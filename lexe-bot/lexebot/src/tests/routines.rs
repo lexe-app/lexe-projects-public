@@ -1724,7 +1724,8 @@ async fn answer_attended(world: &mut World, chat: ChatId, answer: &str) {
     let model = world.model();
     let path = path(&model, &chat);
     assert_eq!(path.last().map(String::as_str), Some("assistant: Noted"));
-    assert_eq!(model.memory(&world.home).unwrap().memory.text, NOTE);
+    let text = model.memory(&world.home).unwrap().text().unwrap();
+    assert_eq!(text.memory.text, NOTE);
 }
 
 /// Waits until no turn of `chat` runs.

@@ -56,8 +56,8 @@ use lexe_bot_core::{
     },
     log::{
         About, Body, Connection, ConnectionProvider as WireProvider,
-        ConnectionState as WireConnectionState, Deposit, Gate,
-        Grant as WireGrant, HeldDeposit, Home, HomeKind, MAX_MEMORY_LEN,
+        ConnectionState as WireConnectionState, Deposit, EntryId, EntryOp,
+        Gate, Grant as WireGrant, HeldDeposit, Home, HomeKind, MAX_MEMORY_LEN,
         Memory, ModelSelection, ModelTarget, Node, Outcome, Payload, Prompt,
         REPLICA_VERSION, Record, RecordRef, Request, Routine, RoutineRun,
         Schedule, Settings,
@@ -7395,7 +7395,8 @@ async fn sets_a_homes_memory_without_waking_it() {
     let by = |w: &Watch| memory(w).changed.map(|change| change.by);
     let logged = |s: &Servers| {
         let model = writer.read(s);
-        model.memory(&home).map(|entry| entry.memory.text.clone())
+        let text = model.memory(&home)?.text()?;
+        Some(text.memory.text.clone())
     };
     let shown = memory(&watch);
     assert_eq!(shown.text, "");
@@ -7436,6 +7437,72 @@ async fn sets_a_homes_memory_without_waking_it() {
     assert_eq!(platform.servers().wakes, 0);
 }
 
+/// While a home's memory shows as one text, it is the text the user set, as
+/// they typed it, until a record enters a line of it or makes an entry.
+/// Then it is the lines that wait and the entries, each on a line, those
+/// that came up last at the end, changed by whoever wrote the last. A text
+/// the user sets then replaces them all.
+// TODO(ai): Remove once the web and the app show a home's memory as cards.
+#[tokio::test(start_paused = true)]
+async fn shows_a_homes_entries_as_one_text() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let memory = |w: &Watch| {
+        let view = w.homes.iter().find(|h| h.id == home.to_string());
+        view.map(|h| h.memory.clone()).unwrap()
+    };
+    let by = |w: &Watch| memory(w).changed.map(|change| change.by);
+    let set = |text: &str| Intent::SetMemory {
+        home: home.to_string(),
+        text: text.to_owned(),
+    };
+    // The name of the home's latest `memory` record, and how many lines
+    // and entries its memory lists.
+    let logged = |s: &Servers| {
+        let model = writer.read(s);
+        let memory = model.memory(&home)?;
+        Some((memory.text()?.name, memory.listed().len()))
+    };
+
+    let typed = "Likes tea\n\n  Works on boats";
+    client.dispatch(set(typed));
+    watch
+        .until("the user's", |w| by(w) == Some(ChangeAuthor::User))
+        .await;
+    assert_eq!(memory(&watch).text, typed);
+    servers_hold(&platform, "the user's text", |s| logged(s).is_some()).await;
+    let (text, lines) = logged(&platform.servers()).unwrap();
+    assert_eq!(lines, 2);
+
+    // The home enters the second line, and adds a note of its own.
+    let entry = |op| Body::MemoryEntry { home, op };
+    let enter = EntryOp::Add {
+        text: "Works on boats".to_owned(),
+        of: Some(EntryId::of_line(text, 1)),
+    };
+    let add = EntryOp::Add {
+        text: "Has a cat".to_owned(),
+        of: None,
+    };
+    let bodies = [entry(enter), entry(add)];
+    writer.write_all(&mut platform.servers(), home.into(), bodies);
+    let joined = "Likes tea\nWorks on boats\nHas a cat";
+    watch
+        .until("the home's entries", |w| memory(w).text == joined)
+        .await;
+    assert_eq!(by(&watch), Some(ChangeAuthor::Agent));
+
+    client.dispatch(set("Likes coffee"));
+    watch
+        .until("the user's again", |w| memory(w).text == "Likes coffee")
+        .await;
+    assert_eq!(by(&watch), Some(ChangeAuthor::User));
+    let replaced = |s: &Servers| logged(s).is_some_and(|(_, len)| len == 1);
+    servers_hold(&platform, "the text that replaces them", replaced).await;
+    assert_eq!(platform.servers().wakes, 0);
+}
+
 /// A memory as long as a memory may be is written, and a longer one is
 /// refused.
 #[tokio::test(start_paused = true)]
@@ -7445,7 +7512,8 @@ async fn refuses_a_memory_over_the_limit() {
     let writer = Writer::of(&client);
     let logged = |s: &Servers| {
         let model = writer.read(s);
-        model.memory(&home).map(|entry| entry.memory.text.len())
+        let text = model.memory(&home)?.text()?;
+        Some(text.memory.text.len())
     };
     let set = |len| Intent::SetMemory {
         home: home.to_string(),

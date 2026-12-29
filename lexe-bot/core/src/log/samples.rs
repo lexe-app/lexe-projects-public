@@ -25,7 +25,10 @@ use crate::{
     keys::BotSeed,
     log::{
         Body, RecordRef, RoutineRun,
-        model::{Change, Chat, DropCause, Model, Rejection, StrayAnswer},
+        model::{
+            Change, Chat, DropCause, Model, Rejection, StrayAnswer,
+            memory::HomeMemory,
+        },
     },
     seal::LogKey,
 };
@@ -65,6 +68,11 @@ struct Summary {
     /// while there are none, as in the samples from before it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     memories: Vec<MemorySummary>,
+    /// The memory of each home that is more than its latest `memory`
+    /// record. Absent while there are none, as in the samples from before
+    /// them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    memory_entries: Vec<HomeEntries>,
     /// The latest `about` record, and the record that last changed each of
     /// its fields. Absent while there is none, as in the samples from
     /// before it.
@@ -125,6 +133,31 @@ struct MemorySummary {
     memory: Value,
     writer: WriterId,
     at: u64,
+}
+
+#[derive(Serialize)]
+struct HomeEntries {
+    home: HomeId,
+    /// The record that last changed what the memory says.
+    changed: Option<ChangeSummary>,
+    /// The lines that wait and the entries, in the order the memory lists
+    /// them.
+    entries: Vec<EntrySummary>,
+}
+
+#[derive(Serialize)]
+struct EntrySummary {
+    id: Value,
+    text: String,
+    /// The sequence number of the `add` that made it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_came_up: Option<u64>,
+    /// Whether it is a line of the `memory` record that no `add` entered.
+    waits: bool,
 }
 
 #[derive(Serialize)]
@@ -382,11 +415,17 @@ impl Sample {
             prompts: prompts.collect(),
             memories: model
                 .memories()
-                .map(|entry| MemorySummary {
-                    memory: helpers::json(&entry.memory),
-                    writer: entry.writer,
-                    at: entry.at,
+                .filter_map(|(_, memory)| memory.text())
+                .map(|text| MemorySummary {
+                    memory: helpers::json(&text.memory),
+                    writer: text.name.writer,
+                    at: text.at,
                 })
+                .collect(),
+            memory_entries: model
+                .memories()
+                .filter(|(_, memory)| !memory.is_text_alone())
+                .map(|(home, memory)| helpers::entries(home, memory))
                 .collect(),
             about: model.about().map(|entry| AboutSummary {
                 about: helpers::json(&entry.about),
@@ -545,7 +584,7 @@ mod names {
     /// Every [`Rejection`]. A variant added to it breaks the match in
     /// [`rejection`], beside this list, which must then take it too.
     #[cfg(test)]
-    pub(super) const REJECTIONS: [Rejection; 29] = [
+    pub(super) const REJECTIONS: [Rejection; 31] = [
         Rejection::Unreadable,
         Rejection::Replayed,
         Rejection::Overflow,
@@ -575,6 +614,8 @@ mod names {
         Rejection::Removed,
         Rejection::BadPurge,
         Rejection::BadRead,
+        Rejection::NoEntry,
+        Rejection::NoLine,
     ];
 
     /// Every [`StrayAnswer`], as [`REJECTIONS`] is every rejection.
@@ -622,6 +663,8 @@ mod names {
             Rejection::Removed => "removed",
             Rejection::BadPurge => "bad_purge",
             Rejection::BadRead => "bad_read",
+            Rejection::NoEntry => "no_entry",
+            Rejection::NoLine => "no_line",
         }
     }
 
@@ -648,6 +691,22 @@ mod helpers {
     /// `value` as the log's JSON.
     pub(super) fn json(value: &impl Serialize) -> Value {
         serde_json::to_value(value).expect("Records serialize")
+    }
+
+    pub(super) fn entries(home: HomeId, memory: &HomeMemory) -> HomeEntries {
+        let entries = memory.listed().into_iter().map(|entry| EntrySummary {
+            id: json(&entry.id),
+            text: entry.text.to_owned(),
+            seq: entry.seq,
+            recorded: entry.recorded,
+            last_came_up: entry.last_came_up,
+            waits: entry.waits,
+        });
+        HomeEntries {
+            home,
+            changed: memory.changed().map(ChangeSummary::of),
+            entries: entries.collect(),
+        }
     }
 
     pub(super) fn chat(model: &Model, chat: &Chat) -> ChatSummary {
@@ -744,6 +803,7 @@ mod test {
             ("secrets", 10),
             ("connectors", 19),
             ("levels", 14),
+            ("memory-entries", 15),
         ];
         let later =
             BTreeSet::from(later.map(|(name, seq)| (name.to_owned(), seq)));
@@ -868,7 +928,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 23] = [
+        pub(super) const RECORDS: [&str; 24] = [
             "home",
             "settings",
             "privacy",
@@ -884,6 +944,7 @@ mod test {
             "routine",
             "prompt",
             "memory",
+            "memory_entry",
             "about",
             "connection",
             "connector",
@@ -939,6 +1000,7 @@ mod test {
                 Body::Routine { .. } => "routine",
                 Body::Prompt(_) => "prompt",
                 Body::Memory(_) => "memory",
+                Body::MemoryEntry { .. } => "memory_entry",
                 Body::About(_) => "about",
                 Body::Connection { .. } => "connection",
                 Body::Connector { .. } => "connector",

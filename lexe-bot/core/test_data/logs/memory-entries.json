@@ -1,0 +1,196 @@
+{
+  "epoch": 0,
+  "seq": 25,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "8d9fd658def9efc98565dc428380a89d9c4c7043907b39776fcf30b9cd51052a",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "Laptop",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    },
+    {
+      "home": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "home_kind": "machine",
+      "name": "Old laptop",
+      "pk": "5526f742941711b3bc530ba44ff6f6dab0f0ab71af832f41a7fe3b9fdaed9c60",
+      "retired": true
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "memories": [
+    {
+      "memory": {
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "text": "Likes tea\n\n  Works on a novel\nAllergic to nuts"
+      },
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "at": 1800000240000
+    },
+    {
+      "memory": {
+        "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+        "text": "Likes coffee\nHas a dog"
+      },
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "at": 1800001380000
+    }
+  ],
+  "memory_entries": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "changed": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "at": 1800000960000
+      },
+      "entries": [
+        {
+          "id": {
+            "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "n": 3,
+            "line": 2
+          },
+          "text": "Allergic to nuts",
+          "waits": true
+        },
+        {
+          "id": {
+            "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+            "n": 0
+          },
+          "text": "Trip to Lisbon in May",
+          "seq": 11,
+          "recorded": 1800000660000,
+          "last_came_up": 1800000660000,
+          "waits": false
+        },
+        {
+          "id": {
+            "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "n": 3
+          },
+          "text": "Has two cats",
+          "seq": 10,
+          "recorded": 1800000600000,
+          "last_came_up": 1800000720000,
+          "waits": false
+        },
+        {
+          "id": {
+            "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "n": 3,
+            "line": 1
+          },
+          "text": "Works on a novel",
+          "seq": 5,
+          "last_came_up": 1800000780000,
+          "waits": false
+        }
+      ]
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "changed": {
+        "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+        "at": 1800001500000
+      },
+      "entries": [
+        {
+          "id": {
+            "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+            "n": 1,
+            "line": 0
+          },
+          "text": "Likes coffee",
+          "waits": true
+        },
+        {
+          "id": {
+            "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+            "n": 1,
+            "line": 1
+          },
+          "text": "Has a dog",
+          "seq": 25,
+          "waits": false
+        }
+      ]
+    }
+  ],
+  "chats": [],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 7
+    },
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 3
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 12
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 3
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 7,
+      "why": "no_line"
+    },
+    {
+      "seq": 8,
+      "why": "no_line"
+    },
+    {
+      "seq": 9,
+      "why": "no_entry"
+    },
+    {
+      "seq": 17,
+      "why": "no_entry"
+    },
+    {
+      "seq": 18,
+      "why": "no_line"
+    },
+    {
+      "seq": 19,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 20,
+      "why": "unknown_home"
+    },
+    {
+      "seq": 21,
+      "why": "home_retired"
+    },
+    {
+      "seq": 24,
+      "why": "no_entry"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

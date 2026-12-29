@@ -130,6 +130,14 @@ The keys are test keys, for these logs alone.
   does not. An older device sets the locked model.
 - `select-model`: a home refuses each model selection with an ack,
   including a request with no chat. The chat keeps its original model.
+- `memory-entries`: a home's memory as entries. A text's lines, which
+  wait, entered by the home and by a device, each once and only of the
+  home's latest text. Entries added, changed and bumped, with when each
+  was recorded and when it last came up, which a record written earlier
+  moves back by nothing; one removed, for good; and a change of a kind no
+  release knows, which changes nothing. One from another home, or for a
+  home unknown or retired, rejected; one over the cap, cut at a
+  character's edge; and a text that replaces a home's entries.
 
 ## Adding samples
 

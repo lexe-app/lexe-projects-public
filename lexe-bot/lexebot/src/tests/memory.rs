@@ -203,9 +203,9 @@ async fn tools_change_the_memory(kind: HomeKind) {
     }
 
     let model = world.model();
-    let entry = model.memory(&world.home).unwrap();
-    assert_eq!(entry.memory.text, "Works on ships");
-    assert_eq!(entry.writer, WriterId::from(world.home));
+    let text = model.memory(&world.home).unwrap().text().unwrap();
+    assert_eq!(text.memory.text, "Works on ships");
+    assert_eq!(text.name.writer, WriterId::from(world.home));
     running.stop().await;
     world.assert_clean().await;
 }
@@ -252,6 +252,7 @@ async fn the_tools_refuse_in_a_routines_run() {
     assert_eq!(last(&requests[1]), refused);
     assert_eq!(last(&requests[2]), refused);
     let model = world.model();
-    assert_eq!(model.memory(&world.home).unwrap().memory.text, "Likes tea");
+    let text = model.memory(&world.home).unwrap().text().unwrap();
+    assert_eq!(text.memory.text, "Likes tea");
     running.stop().await;
 }

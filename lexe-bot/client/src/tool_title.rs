@@ -132,6 +132,11 @@ impl ToolTitle {
                 ("Forgot:", arg("old")),
             "edit_memory" =>
                 (words("Changing its memory", "Changed its memory"), None),
+            "change_memory" =>
+                (words("Changing a note:", "Changed a note:"), arg("note")),
+            "bump_memory" => (words("Bumping a note", "Bumped a note"), None),
+            "forget_memory" =>
+                (words("Forgetting a note", "Forgot a note"), None),
             "set_about_user" if has("name") && has("time_zone") =>
                 (words("Changing your details", "Changed your details"), None),
             // An empty zone goes back to the device's.
@@ -535,6 +540,9 @@ mod test {
     browser_upload path: Uploading | Uploaded
     remember note: Remembering: | Remembered:
     edit_memory -: Changing its memory | Changed its memory
+    change_memory note: Changing a note: | Changed a note:
+    bump_memory -: Bumping a note | Bumped a note
+    forget_memory -: Forgetting a note | Forgot a note
     set_about_user name: Setting your name: | Set your name:
     set_about_user time_zone: Setting your time zone: | Set your time zone:
     list_connections -: Checking your connections | Checked your connections

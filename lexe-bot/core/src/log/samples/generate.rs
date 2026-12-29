@@ -26,11 +26,12 @@ use crate::{
     log::{
         About, AllowedTool, BlobRef, Connection, ConnectionProvider,
         ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
-        DeviceSig, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind,
-        KeyHost, MAX_MEMORY_LEN, Memory, Mode, ModelChoice, ModelSelection,
-        ModelTarget, Node, Outcome, Part, Payload, Privacy, PrivacyChange,
-        PrivacyRevision, Prompt, Record, Request, Routine, Schedule, SecretUse,
-        Settings, ToolAllow, Usage, UserSecret, WalletBudget,
+        DeviceSig, EntryId, EntryOp, Gate, GateReason, Grant, HeldDeposit,
+        Home, HomeKind, KeyHost, MAX_MEMORY_LEN, Memory, Mode, ModelChoice,
+        ModelSelection, ModelTarget, Node, Outcome, Part, Payload, Privacy,
+        PrivacyChange, PrivacyRevision, Prompt, Record, Request, Routine,
+        Schedule, SecretUse, Settings, ToolAllow, Usage, UserSecret,
+        WalletBudget,
         erase::{self, Owed},
         model::NotApplied,
     },
@@ -72,6 +73,7 @@ pub(super) fn logs() -> Vec<Log> {
         efforts(),
         privacy(),
         select_model(),
+        memory_entries(),
     ]
 }
 
@@ -3719,6 +3721,192 @@ fn select_model() -> Log {
     let body = select(None, target, history, privacy);
     let re = log.write(d1(), body, "No outer chat. The home still answers.");
     log.write(h, ack(re, failed("Update lexebot")), "Refused too.");
+    log
+}
+
+fn memory_entries() -> Log {
+    let mut log = Log::new(
+        "memory-entries",
+        "A home's memory as entries: a text's lines entered, each once, and \
+         entries added, changed, bumped and removed, by a device and by \
+         the home; a text that replaces them; and a change no release \
+         knows.",
+        0x18,
+    );
+    let (h, m) = (cloud_home(), machine_home());
+    let cloud = log.cloud(h);
+    let mac = log.machine(m, 0x2c);
+    let old = log.machine(old_home(), 0x3c);
+    let entry = |home, op| Body::MemoryEntry { home, op };
+    let add = |home, text: &str, of| {
+        let text = text.to_owned();
+        entry(home, EntryOp::Add { text, of })
+    };
+    let change = |id, text: &str| {
+        let text = text.to_owned();
+        entry(h, EntryOp::Change { entry: id, text })
+    };
+    let bump = |id| entry(h, EntryOp::Bump { entry: id });
+    let remove = |id| entry(h, EntryOp::Remove { entry: id });
+
+    let body = home(h, HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let body = home(m, HomeKind::Machine, "Laptop", mac, false);
+    log.write(d1(), body, "And a machine home.");
+    let body = home(old_home(), HomeKind::Machine, "Old laptop", old, true);
+    log.write(d1(), body, "And a retired one.");
+
+    // A text's lines, entered.
+    let text = "Likes tea\n\n  Works on a novel\nAllergic to nuts";
+    let text = log.write(
+        d1(),
+        memory_body(h, text),
+        "A device writes the cloud home's memory: three lines, which wait.",
+    );
+    let line = |line| EntryId::of_line(text, line);
+    log.write(
+        h,
+        add(h, "Works on a novel", Some(line(1))),
+        "The home enters the second line: an entry with neither time.",
+    );
+    log.write(
+        d1(),
+        add(h, "Likes green tea", Some(line(0))),
+        "A device enters the first, with the text its record carries.",
+    );
+    log.reject(
+        h,
+        add(h, "Likes tea", Some(line(0))),
+        Rejection::NoLine,
+        "A line is entered once.",
+    );
+    let nobodys = RecordRef {
+        writer: d2(),
+        n: 40,
+    };
+    log.reject(
+        d1(),
+        add(h, "Likes tea", Some(EntryId::of_line(nobodys, 0))),
+        Rejection::NoLine,
+        "And only a line of the home's latest memory record.",
+    );
+    log.reject(
+        h,
+        bump(line(2)),
+        Rejection::NoEntry,
+        "The third line waits still, and is no entry yet.",
+    );
+
+    // Entries with their times.
+    let cat = log.write(
+        h,
+        add(h, "Has a cat", None),
+        "The home adds an entry, recorded now.",
+    );
+    let cat = EntryId::of_add(cat);
+    let lisbon = log.write(
+        d2(),
+        add(h, "Trip to Lisbon in May", None),
+        "And a device another.",
+    );
+    let lisbon = EntryId::of_add(lisbon);
+    log.write(
+        h,
+        change(cat, "Has two cats"),
+        "The home changes its entry's text: it last came up now, and was \
+         recorded when it was.",
+    );
+    log.write(
+        h,
+        bump(line(1)),
+        "An entered line comes up, which dates that alone.",
+    );
+    log.edited(
+        d1(),
+        bump(lisbon),
+        |json| json["at"] = json!(Log::START_AT),
+        Expect::Applied,
+        "A bump written before the entry, as a device with a wrong clock \
+         writes it, moves nothing back.",
+    );
+    log.edited(
+        d1(),
+        bump(cat),
+        |json| {
+            let entry = json["body"]["op"]["entry"].take();
+            json["body"]["op"] = json!({
+                "kind": "unknown_pin",
+                "entry": entry,
+                "unknown_field": true,
+            });
+        },
+        Expect::Applied,
+        "A change of a kind no release knows, which changes nothing.",
+    );
+
+    // A removal, which is final.
+    log.write(d1(), remove(line(0)), "A device removes an entry.");
+    log.reject(
+        h,
+        change(line(0), "Likes black tea"),
+        Rejection::NoEntry,
+        "A change of it is rejected,",
+    );
+    log.reject(
+        d1(),
+        add(h, "Likes tea", Some(line(0))),
+        Rejection::NoLine,
+        "and its line can't be entered again.",
+    );
+
+    // Whose record it is.
+    log.reject(
+        m,
+        add(h, "Likes coffee", None),
+        Rejection::NotItsHome,
+        "Another home's is rejected,",
+    );
+    log.reject(
+        d1(),
+        add(nobodys_home(), "Likes coffee", None),
+        Rejection::UnknownHome,
+        "as is one for a home no home record names,",
+    );
+    log.reject(
+        d1(),
+        add(old_home(), "Likes coffee", None),
+        Rejection::HomeRetired,
+        "or for a retired home.",
+    );
+
+    // A text replaces the entries.
+    let long = "a".repeat(MAX_MEMORY_LEN - 1) + "é, and more";
+    let long = log.write(
+        d2(),
+        add(m, &long, None),
+        "An entry of the machine home, which has no text, over the cap: \
+         readers cut it at the last character that fits whole.",
+    );
+    let second = log.write(
+        m,
+        memory_body(m, "Likes coffee\nHas a dog"),
+        "The machine home writes its memory as a text, which replaces its \
+         entry.",
+    );
+    let gone = EntryOp::Bump {
+        entry: EntryId::of_add(long),
+    };
+    log.reject(
+        d2(),
+        entry(m, gone),
+        Rejection::NoEntry,
+        "A bump of the entry it replaced is rejected.",
+    );
+    log.write(
+        m,
+        add(m, "Has a dog", Some(EntryId::of_line(second, 1))),
+        "The home enters a line of the new text.",
+    );
     log
 }
 

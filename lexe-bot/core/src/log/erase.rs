@@ -246,6 +246,7 @@ impl Body {
             | Self::ToolAllow(_)
             | Self::Deposit(_)
             | Self::Secret(_)
+            | Self::MemoryEntry { .. }
             | Self::Purged { .. }
             | Self::Purge { .. }
             | Self::Unknown => false,

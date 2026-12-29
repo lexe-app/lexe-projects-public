@@ -84,7 +84,7 @@ use lexe_bot_core::{
         Body, Gate as ToolGate, GateReason, HomeKind, Lossless, Memory,
         ModelSelection, ModelTarget, Outcome, Part, Payload, REPLICA_VERSION,
         Record, RecordRef, Request, Schedule, SignedRecord, ToolAllow, erase,
-        model::{Chat, Model, NotApplied, Rejection},
+        model::{Chat, Model, NotApplied, Rejection, memory::HomeMemory},
     },
     mark::Mark,
     seal::{LogKey, OpenError, SealedBlob, TooLong},
@@ -777,8 +777,8 @@ impl HomeLog {
         match &self.memory {
             Some(trusted) => trusted.lock().unwrap().memory.clone(),
             None => {
-                let entry = model.memory(&self.home());
-                entry.map(|entry| entry.memory.clone())
+                let text = model.memory(&self.home())?.text()?;
+                Some(text.memory.clone())
             }
         }
     }
@@ -2569,8 +2569,9 @@ impl HomeLog {
         let mut trusted = trusted.lock().unwrap();
         trusted.untrusted = untrusted;
         if !untrusted {
-            let entry = seen.model.memory(&self.home());
-            trusted.memory = entry.map(|entry| entry.memory.clone());
+            let memory = seen.model.memory(&self.home());
+            let text = memory.and_then(HomeMemory::text);
+            trusted.memory = text.map(|text| text.memory.clone());
         }
     }
 
@@ -3082,6 +3083,7 @@ mod helpers {
             Body::Routine { .. } => "routine",
             Body::Prompt(_) => "prompt",
             Body::Memory(_) => "memory",
+            Body::MemoryEntry { .. } => "memory_entry",
             Body::About(_) => "about",
             Body::Connection { .. } => "connection",
             Body::Connector { .. } => "connector",

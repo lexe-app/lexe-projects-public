@@ -27,9 +27,12 @@
 //!   and a routine's, a connection's, a connector's and a secret's are its
 //!   home's: another writer's are rejected. A home is a writer some `home`
 //!   record named.
-//! - A home's `memory` is a device's or that home's: another home's is
-//!   rejected, as is one for a home unknown or retired. A text longer than
-//!   [`MAX_MEMORY_LEN`] is cut to it, at a character's edge.
+//! - A home's `memory` and `memory_entry` records are a device's or that
+//!   home's: another home's is rejected, as is one for a home unknown or
+//!   retired. What they leave of a home's memory, [`HomeMemory`] says: a
+//!   `memory` record replaces everything, and a `memory_entry` that names an
+//!   entry the home doesn't have then, or enters a line that isn't the latest
+//!   text's or was entered before, is rejected.
 //! - The `about` record is any device's or home's, and the latest wins. The
 //!   model notes, for each of its fields, the record that last changed its
 //!   value ([`AboutEntry`]): one that repeats a value changes neither.
@@ -146,14 +149,16 @@ use crate::{
     },
     log::{
         About, Body, Connection, ConnectionState, Connector, ConnectorState,
-        Deposit, Home, MAX_MEMORY_LEN, Memory, ModelChoice, ModelSelection,
-        ModelTarget, Node, Outcome, Payload, Privacy, PrivacyChange,
-        PrivacyField, PrivacyRevision, Prompt, Record, RecordRef, Request,
-        Routine, RoutineRun, Settings, SignedRecord, ToolAllow, Usage,
-        UserSecret,
+        Deposit, Home, ModelChoice, ModelSelection, ModelTarget, Node, Outcome,
+        Payload, Privacy, PrivacyChange, PrivacyField, PrivacyRevision, Prompt,
+        Record, RecordRef, Request, Routine, RoutineRun, Settings,
+        SignedRecord, ToolAllow, Usage, UserSecret,
         erase::{HUSK_VERSION, Owed},
+        model::memory::HomeMemory,
     },
 };
+
+pub mod memory;
 
 /// The log's model. See the [module docs](self).
 #[derive(Clone, Debug)]
@@ -199,7 +204,8 @@ pub struct Model {
     /// The occurrence of each routine last run.
     last_runs: BTreeMap<RoutineId, u64>,
     prompts: BTreeMap<HomeId, Prompt>,
-    memories: BTreeMap<HomeId, MemoryEntry>,
+    /// Each home's memory that a record wrote.
+    memories: BTreeMap<HomeId, HomeMemory>,
     about: Option<AboutEntry>,
     connections: BTreeMap<ConnectionId, Connection>,
     /// The sequence number of the record that last wrote each connection
@@ -402,17 +408,6 @@ pub struct Entry {
     pub children: Vec<NodeId>,
 }
 
-/// A home's memory, as its latest `memory` record leaves it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MemoryEntry {
-    /// The record's, its text cut to [`MAX_MEMORY_LEN`].
-    pub memory: Memory,
-    /// A device, or the home.
-    pub writer: WriterId,
-    /// When it was written, in unix milliseconds by its writer's clock.
-    pub at: u64,
-}
-
 /// What the user set about themselves, as the latest `about` record leaves
 /// it, with who last changed the value of each of its fields.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -577,6 +572,10 @@ pub enum Rejection {
     BadPurge,
     #[error("A read names a number not below its own")]
     BadRead,
+    #[error("No such entry of the home's memory")]
+    NoEntry,
+    #[error("Not a line of the home's latest memory text, or entered before")]
+    NoLine,
 }
 
 /// Why a record's `re` answered nothing.
@@ -1090,25 +1089,28 @@ impl Model {
                 self.prompts.insert(home, prompt);
                 None
             }
-            Body::Memory(mut memory) => {
+            Body::Memory(memory) => {
                 let home = memory.home;
-                if self.home_of(writer).is_some_and(|its| its != home) {
-                    return Err(Rejection::NotItsHome);
-                }
-                match self.homes.get(&home) {
-                    None => return Err(Rejection::UnknownHome),
-                    Some(home) if home.retired =>
-                        return Err(Rejection::HomeRetired),
-                    Some(_) => (),
-                }
+                self.check_memory_writer(writer, &home)?;
                 if memory.text.is_empty() {
                     self.erasable.cleared.insert(home, seq);
                 }
-                let len = memory.text.floor_char_boundary(MAX_MEMORY_LEN);
-                memory.text.truncate(len);
+                let of_home = self.memories.entry(home).or_default();
+                of_home.write(name, record.at, memory);
+                None
+            }
+            Body::MemoryEntry { home, op } => {
+                self.check_memory_writer(writer, &home)?;
                 let at = record.at;
-                let entry = MemoryEntry { memory, writer, at };
-                self.memories.insert(home, entry);
+                match self.memories.get_mut(&home) {
+                    Some(of_home) => of_home.apply(name, Some(seq), at, op)?,
+                    // A rejected record leaves the home without a memory.
+                    None => {
+                        let mut of_home = HomeMemory::default();
+                        of_home.apply(name, Some(seq), at, op)?;
+                        self.memories.insert(home, of_home);
+                    }
+                }
                 None
             }
             Body::About(about) => {
@@ -1794,6 +1796,23 @@ impl Model {
         Ok(home)
     }
 
+    /// Checks that `writer` may write `home`'s memory: a device or that
+    /// home, of a home known and not retired.
+    fn check_memory_writer(
+        &self,
+        writer: WriterId,
+        home: &HomeId,
+    ) -> Result<(), Rejection> {
+        if self.home_of(writer).is_some_and(|its| its != *home) {
+            return Err(Rejection::NotItsHome);
+        }
+        match self.homes.get(home) {
+            None => Err(Rejection::UnknownHome),
+            Some(home) if home.retired => Err(Rejection::HomeRetired),
+            Some(_) => Ok(()),
+        }
+    }
+
     /// The home `writer` is, if it is one.
     fn home_of(&self, writer: WriterId) -> Option<HomeId> {
         let home = HomeId::from_array(writer.to_array());
@@ -2023,14 +2042,14 @@ impl Model {
         self.prompts.get(home)
     }
 
-    /// `home`'s memory, unless nobody wrote one.
-    pub fn memory(&self, home: &HomeId) -> Option<&MemoryEntry> {
+    /// `home`'s memory, unless no record wrote one.
+    pub fn memory(&self, home: &HomeId) -> Option<&HomeMemory> {
         self.memories.get(home)
     }
 
-    /// Every home's memory.
-    pub fn memories(&self) -> impl Iterator<Item = &MemoryEntry> {
-        self.memories.values()
+    /// Each home's memory that a record wrote.
+    pub fn memories(&self) -> impl Iterator<Item = (HomeId, &HomeMemory)> {
+        self.memories.iter().map(|(home, memory)| (*home, memory))
     }
 
     /// What the user set about themselves, unless nobody wrote it.
@@ -2424,8 +2443,9 @@ mod test {
         keys::AgentSecret,
         log::{
             AllowedTool, BlobRef, ConnectionProvider, ConnectionState,
-            ConnectorState, DeviceSig, Gate, GateReason, Grant, HeldDeposit,
-            HomeKind, KeyHost, Mode, Part, Schedule, Usage, erase::husk,
+            ConnectorState, DeviceSig, EntryId, EntryOp, Gate, GateReason,
+            Grant, HeldDeposit, HomeKind, KeyHost, MAX_MEMORY_LEN, Memory,
+            Mode, Part, Schedule, Usage, erase::husk,
         },
     };
 
@@ -2889,8 +2909,8 @@ mod test {
     }
 
     /// Everything a model shows: the account, its chats and their trees,
-    /// the work pending, the chats' reads, the first read and writers'
-    /// counts.
+    /// the work pending, the chats' reads, the first read, the homes'
+    /// memories and writers' counts.
     fn view(model: &Model) -> String {
         let chats = model
             .chats()
@@ -2910,7 +2930,7 @@ mod test {
         let writers = model.writers().collect::<Vec<_>>();
         format!(
             "{:?}\n{:?}\n{:?}\n{chats:#?}\n{bots:?}\n{nodes:?}\n{pending:#?}\n\
-             {:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{writers:?}",
+             {:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{writers:?}",
             model.homes().collect::<Vec<_>>(),
             (model.settings(), model.privacy()),
             model.about(),
@@ -2920,6 +2940,7 @@ mod test {
             model.connections,
             model.reads,
             model.reads_from,
+            model.memories,
         )
     }
 
@@ -3413,17 +3434,18 @@ mod test {
         let mut log = Log::new();
         log.ok(device(), home_body(other_home(), false));
         let text = |model: &Model, home| {
-            model.memory(&home).map(|entry| entry.memory.text.clone())
+            let text = model.memory(&home)?.text()?;
+            Some(text.memory.text.clone())
         };
         assert_eq!(text(&log.model, home()), None);
 
-        log.ok(device(), memory_body(home(), "Likes tea"));
-        let entry = log.model.memory(&home()).unwrap();
-        assert_eq!(entry.writer, device());
+        let name = log.ok(device(), memory_body(home(), "Likes tea"));
+        let written = log.model.memory(&home()).unwrap().text().unwrap();
+        assert_eq!(written.name, name);
         log.ok(home(), memory_body(home(), "Likes tea\nWorks on a novel"));
-        let entry = log.model.memory(&home()).unwrap();
-        assert_eq!(entry.writer, WriterId::from(home()));
-        assert_eq!(entry.memory.text, "Likes tea\nWorks on a novel");
+        let written = log.model.memory(&home()).unwrap().text().unwrap();
+        assert_eq!(written.name.writer, WriterId::from(home()));
+        assert_eq!(written.memory.text, "Likes tea\nWorks on a novel");
 
         // Another home's, and one for a home unknown or retired, are
         // rejected.
@@ -5635,6 +5657,30 @@ mod test {
             (homes.clone(), any::<bool>()).prop_map(|(home, cleared)| {
                 memory_body(home, if cleared { "" } else { "<m>" })
             });
+        // The ids of entries and lines that any writer's first records
+        // make.
+        let entry_writers = prop_oneof![
+            Just(device()),
+            Just(home().into()),
+            Just(other_home().into()),
+            Just(stranger()),
+        ];
+        let entries = (entry_writers, 0u64..12, prop::option::of(0u32..3))
+            .prop_map(|(writer, n, line)| EntryId { writer, n, line });
+        let text = || "<m>".to_owned();
+        let entry_ops = prop_oneof![
+            prop::option::of(entries.clone())
+                .prop_map(move |of| EntryOp::Add { text: text(), of }),
+            entries.clone().prop_map(move |entry| EntryOp::Change {
+                entry,
+                text: text()
+            }),
+            entries.clone().prop_map(|entry| EntryOp::Bump { entry }),
+            entries.prop_map(|entry| EntryOp::Remove { entry }),
+            Just(EntryOp::Unknown),
+        ];
+        let memory_entries = (homes.clone(), entry_ops)
+            .prop_map(|(home, op)| Body::MemoryEntry { home, op });
         let connection_states = prop_oneof![
             Just(ConnectionState::Connected),
             Just(ConnectionState::Disconnected { revoked: false }),
@@ -5742,6 +5788,7 @@ mod test {
             connectors,
             tool_allows,
             memories,
+            memory_entries,
             husks,
             purges,
             usages,
@@ -6457,5 +6504,6 @@ mod test {
     }
 
     mod erase;
+    mod memory;
     mod privacy;
 }

@@ -587,7 +587,9 @@ async fn only_trusted_memory_is_the_homes() {
     world.answered(re).await;
     let first = system(&endpoint.requests()[3]).to_owned();
     assert!(!first.contains("Likes tea"), "{first}");
-    assert_eq!(world.model().memory(&home).unwrap().memory.text, "");
+    let model = world.model();
+    let text = model.memory(&home).unwrap().text().unwrap();
+    assert_eq!(text.memory.text, "");
 
     // A paired device's edit, then the agent's own.
     set_memory(&mut world, "Likes coffee");
@@ -825,9 +827,9 @@ async fn ignores(
     let home = world.home;
     world
         .until("the memory written back", |model| {
-            let entry = model.memory(&home)?;
-            let back = entry.writer == WriterId::from(home)
-                && entry.memory.text == "Likes tea";
+            let text = model.memory(&home)?.text()?;
+            let back = text.name.writer == WriterId::from(home)
+                && text.memory.text == "Likes tea";
             back.then_some(())
         })
         .await;

@@ -38,7 +38,7 @@ use lexe_bot_core::{
         erase::Owed,
         model::{
             AboutEntry, Accepted, Change, Chat, Model, NotApplied,
-            PendingRequest, Rejection, Skip,
+            PendingRequest, Rejection, Skip, memory::HomeMemory,
         },
     },
     mark,
@@ -3306,22 +3306,23 @@ impl AccountState {
         Ok(vec![Effect::Append(records)])
     }
 
-    /// `home`'s memory, with this device's change that the log doesn't
-    /// have yet, and who wrote it when; `None` until someone writes one.
-    pub fn memory(&self, home: &HomeId) -> Option<(&Memory, WriterId, u64)> {
-        let mine = self.outbox.iter().rev().find_map(|mine| {
+    /// `home`'s memory, with this device's changes that the log doesn't
+    /// have yet, read as the model will read them; `None` until someone
+    /// writes one.
+    pub fn memory(&self, home: &HomeId) -> Option<Cow<'_, HomeMemory>> {
+        let mut memory = self.model.memory(home).map(Cow::Borrowed);
+        for mine in &self.outbox {
             let record = &mine.record;
             match &record.body {
-                Body::Memory(memory) if memory.home == *home =>
-                    Some((memory, record.writer, record.at)),
-                _ => None,
+                Body::Memory(text) if text.home == *home => {
+                    let (name, text) = (record.as_ref(), text.clone());
+                    let memory = memory.get_or_insert_default().to_mut();
+                    memory.write(name, record.at, text);
+                }
+                _ => (),
             }
-        });
-        let logged = || {
-            let entry = self.model.memory(home)?;
-            Some((&entry.memory, entry.writer, entry.at))
-        };
-        mine.or_else(logged)
+        }
+        memory
     }
 
     /// The `memory` record that sets `home`'s to `text`, unless it is
@@ -3340,7 +3341,9 @@ impl AccountState {
             );
             return Err(ErrorView::new(ErrorKind::Other, message));
         }
-        let rest = self.memory(&home).map(|(memory, ..)| memory.rest.clone());
+        let memory = self.memory(&home);
+        let latest = memory.as_ref().and_then(|memory| memory.text());
+        let rest = latest.map(|text| text.memory.rest.clone());
         Ok(Memory {
             home,
             text,
@@ -4663,17 +4666,16 @@ impl AccountState {
     /// `home`'s memory, as this device has it.
     fn memory_view(&self, home: &HomeId) -> MemoryView {
         let memory = self.memory(home);
-        let changed = memory.map(|(_, writer, at)| ChangeView {
-            by: match writer == WriterId::from(*home) {
+        let changed = memory.as_ref().and_then(|memory| memory.changed());
+        let changed = changed.map(|change| ChangeView {
+            by: match change.writer == WriterId::from(*home) {
                 true => ChangeAuthor::Agent,
                 false => ChangeAuthor::User,
             },
-            at,
+            at: change.at,
         });
         MemoryView {
-            text: memory
-                .map(|(memory, ..)| memory.text.clone())
-                .unwrap_or_default(),
+            text: memory.map(|memory| memory.joined()).unwrap_or_default(),
             max_len: MAX_MEMORY_LEN as u32,
             changed,
         }

@@ -89,9 +89,11 @@ pub mod samples;
 /// first teach the older build's reader the new layout.
 pub const REPLICA_VERSION: u32 = 1;
 
-/// The most bytes of a home's [`Memory`] that its readers keep: a longer
-/// text is cut to this, at a character's edge, and a writer that checks
-/// writes none longer.
+/// The most bytes of a home's memory: of its entries' texts and of the
+/// lines that wait, together. A writer that checks writes nothing that
+/// would pass it. A reader checks no sum, as its rules read no text, and
+/// cuts each text, a [`Memory`]'s or an entry's, to this, at a character's
+/// edge.
 pub const MAX_MEMORY_LEN: usize = 8_000;
 
 /// The most bytes of a time zone that a home takes, from a request or the
@@ -289,8 +291,11 @@ pub enum Body {
     /// it starts from, written whenever they change. The latest wins.
     Prompt(Prompt),
     /// From a device, or from the memory's home: what the agent keeps on
-    /// that home about the user, which a new chat there starts with. The
-    /// latest for a home wins.
+    /// that home about the user, which a new chat there starts with, as one
+    /// text. The latest for a home wins, and replaces the home's entries
+    /// ([`Self::MemoryEntry`]): each until then is gone. Each line of the
+    /// text that isn't blank is a *line* of the memory, which *waits* until
+    /// an `add` enters it.
     Memory(Memory),
     /// From a device or any home: what the user set about themselves,
     /// which every home's agent goes by. The latest wins.
@@ -348,6 +353,11 @@ pub enum Body {
     // to an older kind by its index.
     #[serde(deserialize_with = "Privacy::read")]
     Privacy(Privacy),
+    /// From a device, or from the memory's home: one change of an entry of
+    /// that home's memory ([`EntryOp`]). An entry is a text with an id,
+    /// when it was recorded and when it last came up, and the two times
+    /// are its records' `at`: no record holds a date.
+    MemoryEntry { home: HomeId, op: EntryOp },
     /// A kind this version doesn't know, such as a later version's.
     /// `checkpoint`, for a home's digest of the log so far, is reserved.
     /// Readers count it and otherwise skip it.
@@ -1344,6 +1354,68 @@ pub struct Memory {
     /// Fields this version doesn't know, kept as they came.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+/// One change of an entry of a home's memory, tagged by its `kind`. What
+/// a reader makes of it never depends on a text, so that a husk, whose text
+/// is emptied, is read as its record was.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EntryOp {
+    /// Makes an entry of `text`. Without `of`, the entry's id is this
+    /// record's name, and this record's `at` is when it was recorded and
+    /// when it last came up. With `of`, it *enters* a line of the home's
+    /// latest [`Memory`] text: the entry's id is `of`, and it has neither
+    /// time. Rejected unless `of` names a line of that record that no
+    /// `add` named before.
+    Add {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<EntryId>,
+    },
+    /// Replaces the entry's text. Rejected unless `entry` is an entry of
+    /// the home then, as a `bump` and a `remove` are.
+    Change { entry: EntryId, text: String },
+    /// Says that the entry came up in a chat.
+    Bump { entry: EntryId },
+    /// Removes the entry, for good.
+    Remove { entry: EntryId },
+    /// A change this version doesn't know, which changes nothing.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Names an entry of a home's memory, by the record that first held it:
+/// the `add` that made it, or the [`Memory`] record whose line `line` it
+/// was.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct EntryId {
+    pub writer: WriterId,
+    pub n: u64,
+    /// The line's number among the text's lines that aren't blank, from 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+impl EntryId {
+    /// The id of the entry that the `add` record `name` makes.
+    pub fn of_add(name: RecordRef) -> Self {
+        Self {
+            writer: name.writer,
+            n: name.n,
+            line: None,
+        }
+    }
+
+    /// The id of line `line` of the `memory` record `name`.
+    pub fn of_line(name: RecordRef, line: u32) -> Self {
+        Self {
+            writer: name.writer,
+            n: name.n,
+            line: Some(line),
+        }
+    }
 }
 
 /// What the user set about themselves in Settings, or had their agent set:
@@ -2750,6 +2822,55 @@ mod test {
             assert_round_trips(&body, json);
         }
 
+        // A `memory_entry` of each kind. An `add` that enters no line has
+        // no `of`, and an id that names no line has no `line`.
+        let entry = EntryId::of_add(re());
+        let line = EntryId::of_line(re(), 2);
+        let entry_json = json!({ "writer": "01".repeat(16), "n": 5 });
+        let line_json = json!({ "writer": "01".repeat(16), "n": 5, "line": 2 });
+        let text = "Likes tea".to_owned();
+        let ops = [
+            (
+                EntryOp::Add {
+                    text: text.clone(),
+                    of: None,
+                },
+                json!({ "kind": "add", "text": "Likes tea" }),
+            ),
+            (
+                EntryOp::Add {
+                    text: text.clone(),
+                    of: Some(line),
+                },
+                json!({ "kind": "add", "text": "Likes tea", "of": line_json }),
+            ),
+            (
+                EntryOp::Change { entry, text },
+                json!({
+                    "kind": "change",
+                    "entry": entry_json,
+                    "text": "Likes tea",
+                }),
+            ),
+            (
+                EntryOp::Bump { entry: line },
+                json!({ "kind": "bump", "entry": line_json }),
+            ),
+            (
+                EntryOp::Remove { entry },
+                json!({ "kind": "remove", "entry": entry_json }),
+            ),
+        ];
+        for (op, op_json) in ops {
+            let body = Body::MemoryEntry { home: home(), op };
+            let json = json!({
+                "kind": "memory_entry",
+                "home": "03".repeat(16),
+                "op": op_json,
+            });
+            assert_round_trips(&body, json);
+        }
+
         // A request from before runs were in the log is no run.
         let json = json!({
             "kind": "request",
@@ -3240,6 +3361,10 @@ mod test {
         assert_eq!(
             future::<ConnectionState>(json!({ "kind": "paused", "until": 9 })),
             ConnectionState::Unknown,
+        );
+        assert_eq!(
+            future::<EntryOp>(json!({ "kind": "pin", "entry": "k3f" })),
+            EntryOp::Unknown,
         );
         let later = json!({
             "id": "0d".repeat(16),
@@ -3798,6 +3923,36 @@ mod test {
         let json = serde_json::to_value(body).unwrap();
         let read = serde_json::from_value::<Older>(json).unwrap();
         assert_eq!(read, Older::Unknown);
+    }
+
+    /// A reader from before `memory_entry` counts the record as a kind it
+    /// doesn't know, and skips it: it goes on showing the home's latest
+    /// `memory` record as the whole memory.
+    #[test]
+    fn an_older_reader_skips_memory_entries() {
+        /// [`Body`] before `memory_entry`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Memory(Memory),
+            #[serde(other)]
+            Unknown,
+        }
+        let ops = [
+            EntryOp::Add {
+                text: "Likes tea".to_owned(),
+                of: Some(EntryId::of_line(re(), 0)),
+            },
+            EntryOp::Remove {
+                entry: EntryId::of_add(re()),
+            },
+        ];
+        for op in ops {
+            let body = Body::MemoryEntry { home: home(), op };
+            let json = serde_json::to_value(body).unwrap();
+            let read = serde_json::from_value::<Older>(json).unwrap();
+            assert_eq!(read, Older::Unknown);
+        }
     }
 
     /// A reader from before `usage` takes the record as a kind it doesn't
