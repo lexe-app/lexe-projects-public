@@ -86,6 +86,11 @@ let began = $state.raw<{
   size: number;
   version: string;
   path: string;
+  /**
+   * Its text at Edit, which the box was filled with. The box's text is read
+   * by whether this had a last line end, whatever the edit goes on from since.
+   */
+  first: string;
 }>();
 const named = $derived(began ? edits.name : (file?.name ?? name));
 /** What it holds: while it is edited, the text that the edit began from. */
@@ -181,7 +186,7 @@ function showWhole(): (() => void) | undefined {
 // --- Editing --- //
 
 const editing = $derived(began !== undefined);
-/** The text at Edit, as the box had it. */
+/** The text that the edit goes on from, as a box has it. */
 const original = $derived(began && toBox(began.text));
 
 /** A `save_file` went, and how it ended hasn't shown. */
@@ -287,7 +292,7 @@ function landed(read = true) {
   const state = file?.state;
   if (read && state?.kind === "text" && typeof file?.version === "string") {
     const { text, size } = state;
-    began = { text, size, version: file.version, path: began.path };
+    began = { ...began, text, size, version: file.version };
   }
   taking = undefined;
   held = rereading = false;
@@ -302,7 +307,8 @@ async function edit() {
   const { path, version } = file;
   edits.name = named;
   edits.home = home;
-  began = { text: contents.text, size: contents.size, version, path };
+  const { text, size } = contents;
+  began = { text, size, version, path, first: text };
   await tick();
   if (!box) return;
   placeCaret(box);
@@ -332,8 +338,8 @@ function placeCaret(box: HTMLElement) {
 
 /** The text as edited, as the box holds it. Fails where no text is edited. */
 function draft(): string {
-  if (!box || original === undefined) throw new Error("No text is edited.");
-  return mended(readText(box), original);
+  if (!box || !began) throw new Error("No text is edited.");
+  return mended(readText(box), began.first);
 }
 
 /** Puts the text back as it was, once any edits may go. */

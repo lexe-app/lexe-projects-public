@@ -556,6 +556,21 @@ describe("a save of a file that changed", () => {
     expect(page.box().textContent).toBe("one\ntwo");
   });
 
+  it("ends the edit so too, where it gave the text a last line end", async () => {
+    takeWrites();
+    // What a box of "one" holds after Enter at its end: the line end, and one
+    // that gives the empty last line its height.
+    const page = await changed("one", "one\n\n");
+    await answer("Replace file");
+    await until(() => expect(page.onretry).toHaveBeenCalledOnce());
+    flushSync();
+    expect(written()).toBe("one\n");
+
+    page.set({ file: loading() });
+    page.set({ file: file("one\n", { version: "v3" }) });
+    await until(() => expect(page.buttons()).toEqual(["Edit", "Download"]));
+  });
+
   it("goes on with the edit if the write fails", async () => {
     const message = "The connection to this computer broke. Try again.";
     client.writeFile.mockRejectedValue({ kind: "network", message });
@@ -727,6 +742,28 @@ describe("text that comes into the box while it saves", () => {
     expect(page.box()).toBe(box);
     expect(page.text()).toContain("3 bytes");
     await goesOn(page, node, "v2");
+  });
+
+  it("is read as before, once the save gave the file a last line end", async () => {
+    const page = open(file("one"));
+    // What a box holds after Enter at its text's end: the line end, and one
+    // that gives the empty last line its height.
+    await page.editTo("two\n\n");
+    dispatch.mockImplementation(() => page.saving(WAITING));
+    await page.save();
+    page.compose("two\nthree");
+    page.set({ file: file("two\n", { version: "v2" }) });
+    expect(edits.unsaved).toBe(true);
+
+    page.type("two\n\n");
+    expect(edits.unsaved).toBe(false);
+    page.type("two\nthree");
+    dispatch.mockReset();
+    await page.save();
+    expect(dispatch.mock.lastCall![0]).toMatchObject({
+      text: "two\nthree",
+      base: "v2",
+    });
   });
 
   /**
