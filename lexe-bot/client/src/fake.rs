@@ -3008,6 +3008,7 @@ impl Ctx {
                 attachments: Vec::new(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 tz: None,
                 opening: None,
             };
@@ -4705,6 +4706,7 @@ impl Ctx {
                     attachments: Vec::new(),
                     model: None,
                     effort: None,
+                    names_effort: false,
                     tz: None,
                     opening: None,
                 };
@@ -6815,6 +6817,7 @@ impl World {
                 model: None,
                 model_fixed: false,
                 effort: None,
+                effort_fixed: false,
                 mode: Mode::default().into(),
                 send: Default::default(),
                 unattended: true,
@@ -8016,6 +8019,7 @@ impl World {
             model: None,
             model_fixed: false,
             effort: None,
+            effort_fixed: false,
             mode: mode.into(),
             send: send.into(),
             unattended: true,
@@ -9118,6 +9122,7 @@ impl<'a> Seeder<'a> {
             attachments: Vec::new(),
             model: None,
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         };
@@ -9135,6 +9140,7 @@ impl<'a> Seeder<'a> {
             attachments: Vec::new(),
             model: None,
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         };

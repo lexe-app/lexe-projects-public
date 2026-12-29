@@ -397,6 +397,7 @@ fn husks_keep_efforts() {
         attachments: vec![],
         model: None,
         effort: effort.clone(),
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -750,6 +751,7 @@ fn a_replay_is_erased_with_its_chat() {
         attachments: vec![file.clone()],
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -843,6 +845,7 @@ fn what_a_log_owes() {
             attachments,
             model: None,
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         };

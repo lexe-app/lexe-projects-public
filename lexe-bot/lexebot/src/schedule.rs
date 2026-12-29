@@ -1101,6 +1101,7 @@ mod helpers {
                 attachments,
                 model: None,
                 effort: None,
+                names_effort: false,
                 tz,
                 opening: None,
             },

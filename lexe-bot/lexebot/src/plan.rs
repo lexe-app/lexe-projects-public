@@ -297,9 +297,18 @@ impl TurnPlan {
     }
 }
 
-/// The effort a new chat's record names: the one its request `asked` for,
-/// else the account's setting, whether or not the chat's model takes it.
-pub fn first_effort(model: &Model, asked: Option<&Effort>) -> Option<Effort> {
+/// The effort a new chat's record names, whether or not the chat's model
+/// takes it. If its request `named` its effort outright, that is what it
+/// `asked` for, where `None` is the model's default; otherwise it is what it
+/// `asked` for, else the account's setting.
+pub fn first_effort(
+    model: &Model,
+    asked: Option<&Effort>,
+    named: bool,
+) -> Option<Effort> {
+    if named {
+        return asked.cloned();
+    }
     let setting = || model.settings()?.effort.as_ref();
     asked.or_else(setting).cloned()
 }
@@ -694,6 +703,7 @@ fn turn(
             attachments,
             model: wanted,
             effort,
+            names_effort,
             ..
         } = &opener.request
         else {
@@ -707,7 +717,7 @@ fn turn(
             Ok(level) => level,
             Err(why) => return Step::Now(helpers::refuse(opener, why)),
         };
-        let effort = first_effort(model, effort.as_ref());
+        let effort = first_effort(model, effort.as_ref(), *names_effort);
         let record = Body::Chat {
             chat,
             home: rules.home,

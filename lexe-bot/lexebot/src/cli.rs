@@ -225,6 +225,7 @@ impl Connection {
                 attachments,
                 model,
                 effort: None,
+                names_effort: false,
                 tz: None,
                 opening: None,
             };

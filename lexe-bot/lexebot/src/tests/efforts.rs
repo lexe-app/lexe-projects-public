@@ -74,12 +74,31 @@ impl World {
         model: Option<&str>,
         effort: Option<&str>,
     ) {
+        self.first_turn(chat, model, effort, false).await;
+    }
+
+    /// Creates `chat` with a request that names `effort` outright, `None`
+    /// for the model's default, and waits for its first turn to end.
+    async fn chat_named(&mut self, chat: ChatId, effort: Option<&str>) {
+        self.first_turn(chat, None, effort, true).await;
+    }
+
+    /// Creates `chat` on `model` at `effort`, which its request names
+    /// outright if `names_effort`, and waits for its first turn to end.
+    async fn first_turn(
+        &mut self,
+        chat: ChatId,
+        model: Option<&str>,
+        effort: Option<&str>,
+        names_effort: bool,
+    ) {
         let request = Request::NewChat {
             chat,
             text: "hi".to_owned(),
             attachments: Vec::new(),
             model: model.map(ModelId::from),
             effort: effort.map(Effort::from),
+            names_effort,
             tz: None,
             opening: None,
         };
@@ -161,6 +180,26 @@ async fn a_new_chat_keeps_the_effort_it_started_on() {
     assert_eq!(world.chat_efforts(none), [None]);
     assert_eq!(world.chat_efforts(named), [some("max")]);
     assert_eq!(world.chat_efforts(set), [some("high")]);
+
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A new chat whose request names its effort outright records that one and
+/// runs at it, whatever the account's setting: none is the model's default.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_chat_that_names_its_effort_skips_the_setting() {
+    let mut world = World::of_efforts().await;
+    world.device.write(&world.backend, effort_setting("high"));
+    let (running, harness) = world.start(answers(2)).await;
+
+    for effort in [None, Some("max")] {
+        let chat = chat_id();
+        world.chat_named(chat, effort).await;
+        let effort = effort.map(Effort::from);
+        assert_eq!(last_effort(&harness), effort);
+        assert_eq!(world.chat_efforts(chat), [effort]);
+    }
 
     world.assert_clean().await;
     running.stop().await;

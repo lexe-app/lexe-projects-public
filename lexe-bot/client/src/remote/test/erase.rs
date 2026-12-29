@@ -212,6 +212,7 @@ fn new_chat(home: HomeId) -> Body {
         attachments: Vec::new(),
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -822,6 +823,7 @@ async fn a_record_that_cant_be_husked_is_set_aside() {
             attachments: vec![file.clone()],
             model: Some(ModelId("m".repeat(PurgeRequest::MAX_HUSK_LEN))),
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         };

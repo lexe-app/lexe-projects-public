@@ -57,6 +57,7 @@ fn each_mode_keeps_its_own_choice() {
         mode: Mode::Auto.into(),
         send: Default::default(),
         effort: None,
+        effort_fixed: false,
         unattended: true,
         wallet_budget: None,
         memory: true,

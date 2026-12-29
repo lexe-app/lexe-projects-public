@@ -2379,6 +2379,7 @@ pub(super) fn settings(mode: Mode, send: SendMode) -> Body {
         model: None,
         model_fixed: false,
         effort: None,
+        effort_fixed: false,
         mode: mode.into(),
         send: send.into(),
         unattended: false,

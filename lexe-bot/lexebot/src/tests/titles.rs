@@ -109,6 +109,7 @@ async fn a_first_turn_cut_short_gets_no_title() {
             attachments: vec![file],
             model: None,
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         },
@@ -935,6 +936,7 @@ fn new_chat_on(
         attachments: Vec::new(),
         model,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };

@@ -554,6 +554,7 @@ fn switching_chats_discards_a_pending_page_read() {
         attachments: Vec::new(),
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };

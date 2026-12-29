@@ -918,6 +918,7 @@ fn new_chat(chat: ChatId, text: &str) -> Request {
         attachments: Vec::new(),
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     }

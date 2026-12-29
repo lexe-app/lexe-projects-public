@@ -125,6 +125,7 @@ async fn the_device_that_saw_more_halts_the_home() {
             attachments: Vec::new(),
             model: None,
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         },

@@ -2718,6 +2718,7 @@ mod test {
             attachments: vec![],
             model: None,
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         };
@@ -3978,6 +3979,7 @@ mod test {
                 model: None,
                 model_fixed: false,
                 effort: None,
+                effort_fixed: false,
                 mode: Mode::Auto.into(),
                 send: Default::default(),
                 unattended: true,
@@ -4590,6 +4592,7 @@ mod test {
             model: None,
             model_fixed: false,
             effort: None,
+            effort_fixed: false,
             mode: Mode::Ask.into(),
             send: Default::default(),
             unattended: false,
@@ -5561,6 +5564,7 @@ mod test {
                         attachments: vec![],
                         model: None,
                         effort: None,
+                        names_effort: false,
                         tz: None,
                         opening: None,
                     },
@@ -5890,6 +5894,7 @@ mod test {
                         attachments,
                         model: None,
                         effort: None,
+                        names_effort: false,
                         tz,
                         opening: None,
                     };
@@ -5997,6 +6002,7 @@ mod test {
                                 attachments,
                                 model: None,
                                 effort: None,
+                                names_effort: false,
                                 tz,
                                 opening: None,
                             };

@@ -120,7 +120,7 @@ pub fn make(
             model: found.and_then(|found| found.model.clone()),
             effort: match found {
                 Some(found) => found.effort.clone(),
-                None => plan::first_effort(model, None),
+                None => plan::first_effort(model, None, false),
             },
             level: found.and_then(|found| log.level(found)),
             re: None,

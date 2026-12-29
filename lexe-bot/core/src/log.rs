@@ -450,12 +450,19 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_fixed: bool,
     /// The effort a chat starts with unless its request names one; `None`
-    /// for the model's default. A client writes the effort last picked for a
-    /// new chat as it.
+    /// for the model's default.
     // compat: An older device's settings lack it, and are `None`, which
     // serializes as before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
+    /// Whether `effort` stays as it is when the user picks another effort
+    /// for a new chat. While `false`, a client writes that pick as `effort`,
+    /// so that a new chat starts with the effort last picked for one. A home
+    /// doesn't read it.
+    // compat: An older device's settings lack it, and are `false`, which
+    // serializes as before it existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effort_fixed: bool,
     pub mode: Lossless<Mode>,
     // compat: An older device's settings lack it, and are `ask`, which
     // serializes as before it existed.
@@ -884,11 +891,18 @@ pub enum Request {
         attachments: Vec<BlobRef>,
         /// `None` for the account's default.
         model: Option<ModelId>,
-        /// The effort the chat's turns ask the model for; `None` for the
-        /// account's setting.
+        /// The effort the chat's turns ask the model for. `None` is the
+        /// model's default if `names_effort` is set, and the account's
+        /// setting otherwise.
         // compat: Requests from before efforts lack it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,
+        /// Whether `effort` is the chat's effort as given, so that `None`
+        /// asks for the model's default whatever the account's setting is.
+        // compat: Requests from before the mark lack it. An older home
+        // reads a marked `None` as the account's setting.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        names_effort: bool,
         /// The device's IANA time zone as the message was sent, if it
         /// knew it.
         // compat: Requests from before zones lack it.
@@ -2173,6 +2187,7 @@ mod test {
                     model: Some(ModelId::from("glm-5.3")),
                     model_fixed: true,
                     effort: None,
+                    effort_fixed: false,
                     mode: Mode::Ask.into(),
                     send: SendMode::Auto.into(),
                     unattended: true,
@@ -3089,6 +3104,40 @@ mod test {
         assert_eq!(serde_json::from_value::<Settings>(copy).unwrap(), expected);
     }
 
+    /// Settings whose effort isn't fixed are written byte for byte as before
+    /// `effort_fixed`, and those whose effort is keep that through an older
+    /// device's copy.
+    #[test]
+    fn an_older_device_keeps_the_settings_effort_fixed() {
+        /// [`Settings`] before `effort_fixed`, in part.
+        #[derive(Serialize, Deserialize)]
+        struct Older {
+            effort: Option<Effort>,
+            #[serde(flatten)]
+            rest: Map<String, Value>,
+        }
+        let older = r#"{"model":"glm-5.3","model_fixed":true,"effort":"high","mode":"ask","send":"auto","unattended":true,"wallet_budget":null}"#;
+        let settings = serde_json::from_str::<Settings>(older).unwrap();
+        assert!(!settings.effort_fixed);
+        assert_eq!(serde_json::to_string(&settings).unwrap(), older);
+
+        let fixed = Settings {
+            effort_fixed: true,
+            ..settings
+        };
+        let json = serde_json::to_value(&fixed).unwrap();
+        assert_eq!(json["effort_fixed"], true);
+        let mut copy = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(copy.rest["effort_fixed"], true);
+        copy.effort = Some(Effort::from("max"));
+        let copy = serde_json::to_value(&copy).unwrap();
+        let expected = Settings {
+            effort: Some(Effort::from("max")),
+            ..fixed
+        };
+        assert_eq!(serde_json::from_value::<Settings>(copy).unwrap(), expected);
+    }
+
     /// A copy of a record that a later writer extended, with fields and
     /// kinds this version doesn't know, writes back what it read, while
     /// this version reads those kinds as unknown.
@@ -3998,6 +4047,7 @@ mod test {
             attachments: vec![blob()],
             model: None,
             effort: None,
+            names_effort: false,
             tz,
             opening: None,
         };
@@ -4076,6 +4126,7 @@ mod test {
             attachments: vec![blob()],
             model: None,
             effort: None,
+            names_effort: false,
             tz: tz.clone(),
             opening: opening.map(str::to_owned),
         };
@@ -4124,6 +4175,7 @@ mod test {
             attachments: vec![],
             model: None,
             effort: effort.map(Effort::from),
+            names_effort: false,
             tz: None,
             opening: None,
         };
@@ -4145,6 +4197,86 @@ mod test {
         let json = serde_json::to_value(new_chat(None)).unwrap();
         assert!(json.get("effort").is_none());
         assert_eq!(json, serde_json::to_value(&older).unwrap());
+    }
+
+    /// A new chat's request without the mark is, byte for byte, the one a
+    /// device from before `names_effort` writes, and a marked one's is that
+    /// with a field more, which a reader from before it skips.
+    #[test]
+    fn an_older_reader_skips_a_new_chats_names_effort() {
+        /// [`Request`] before `names_effort`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            NewChat {
+                chat: ChatId,
+                text: String,
+                attachments: Vec<BlobRef>,
+                model: Option<ModelId>,
+                #[serde(default)]
+                effort: Option<Effort>,
+            },
+        }
+        let id = "02".repeat(16);
+        let start = format!(
+            r#"{{"kind":"new_chat","chat":"{id}","text":"Hi","attachments":[],"model":null"#
+        );
+        let high = r#","effort":"high""#;
+        let mark = r#","names_effort":true"#;
+        for (effort, names_effort, expected) in [
+            (None, false, format!("{start}}}")),
+            (None, true, format!("{start}{mark}}}")),
+            (Some("high"), false, format!("{start}{high}}}")),
+            (Some("high"), true, format!("{start}{high}{mark}}}")),
+        ] {
+            let effort = effort.map(Effort::from);
+            let new_chat = Request::NewChat {
+                chat: chat(),
+                text: "Hi".to_owned(),
+                attachments: vec![],
+                model: None,
+                effort: effort.clone(),
+                names_effort,
+                tz: None,
+                opening: None,
+            };
+            let json = serde_json::to_string(&new_chat).unwrap();
+            assert_eq!(json, expected);
+            let read = serde_json::from_str::<Older>(&json).unwrap();
+            let plain = Older::NewChat {
+                chat: chat(),
+                text: "Hi".to_owned(),
+                attachments: vec![],
+                model: None,
+                effort,
+            };
+            assert_eq!(read, plain);
+        }
+    }
+
+    /// A new chat's request from before `names_effort`, which says nothing
+    /// of it, reads as unmarked, so that no effort is the account's setting.
+    #[test]
+    fn a_new_chat_from_before_the_mark_does_not_name_its_effort() {
+        let older = json!({
+            "kind": "new_chat",
+            "chat": "02".repeat(16),
+            "text": "Hi",
+            "attachments": [],
+            "model": null,
+        });
+        let read = serde_json::from_value::<Request>(older).unwrap();
+        let expected = Request::NewChat {
+            chat: chat(),
+            text: "Hi".to_owned(),
+            attachments: vec![],
+            model: None,
+            effort: None,
+            names_effort: false,
+            tz: None,
+            opening: None,
+        };
+        assert_eq!(read, expected);
     }
 
     /// A try's routine passes both ways between readers from before it and
@@ -4206,6 +4338,7 @@ mod test {
                     attachments: vec![],
                     model: Some(ModelId::from("glm-5.3")),
                     effort: None,
+                    names_effort: false,
                     tz: None,
                     opening: None,
                 },

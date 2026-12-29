@@ -1813,6 +1813,7 @@ impl Account {
                     attachments,
                     model: model.map(ModelId),
                     effort: effort.map(Effort),
+                    names_effort: false,
                     tz: tz.map(str::to_owned),
                     opening,
                 };
@@ -3456,6 +3457,7 @@ mod test {
                 attachments: Vec::new(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 tz: None,
                 opening: None,
             };

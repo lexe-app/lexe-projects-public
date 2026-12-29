@@ -3173,6 +3173,7 @@ impl AccountState {
                 model,
                 model_fixed,
                 effort: None,
+                effort_fixed: false,
                 mode: mode.into(),
                 send: send.into(),
                 unattended: true,
@@ -6343,6 +6344,7 @@ mod test {
                 attachments: Vec::new(),
                 model: Some(ModelId::from(model)),
                 effort: asked.map(Effort::from),
+                names_effort: false,
                 tz: None,
                 opening: None,
             };
@@ -6372,6 +6374,7 @@ mod test {
             attachments: Vec::new(),
             model: None,
             effort: effort(),
+            names_effort: false,
             tz: None,
             opening: None,
         };
@@ -6536,6 +6539,7 @@ mod test {
             attachments: Vec::new(),
             model: kimi(),
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         };

@@ -3742,6 +3742,7 @@ impl Writer {
             attachments: Vec::new(),
             model: None,
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         };
@@ -8359,6 +8360,7 @@ async fn an_answered_chat(
         attachments: Vec::new(),
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -13040,6 +13042,7 @@ async fn reads_on_from_what_the_model_read() {
         attachments: Vec::new(),
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };

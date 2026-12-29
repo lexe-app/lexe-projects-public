@@ -417,6 +417,7 @@ fn chats() -> Log {
         attachments: vec![invoice.clone()],
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -627,6 +628,7 @@ fn chats() -> Log {
         attachments: vec![],
         model: Some(ModelId::from("kimi-k3")),
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -2122,6 +2124,7 @@ fn erasing() -> Log {
         attachments: vec![itinerary.clone()],
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -3557,6 +3560,7 @@ fn efforts() -> Log {
         attachments: vec![],
         model: None,
         effort: effort("low"),
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -3814,6 +3818,7 @@ fn settings(
         model: model.map(ModelId::from),
         model_fixed: false,
         effort: None,
+        effort_fixed: false,
         mode: mode.into(),
         send: Default::default(),
         unattended,
@@ -3897,6 +3902,7 @@ fn new_chat(chat: ChatId, text: &str) -> Request {
         attachments: vec![],
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     }

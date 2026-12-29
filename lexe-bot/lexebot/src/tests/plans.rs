@@ -71,6 +71,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
             attachments: Vec::new(),
             model: Some(ModelId::from("kimi-k3")),
             effort: Some(Effort::from("high")),
+            names_effort: false,
             tz: None,
             opening: None,
         },

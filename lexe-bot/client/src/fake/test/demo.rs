@@ -90,6 +90,7 @@ fn story(slug: &str, files: &mut BTreeMap<String, Vec<u8>>) -> Story {
         attachments: vec![],
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };

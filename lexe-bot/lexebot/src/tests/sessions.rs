@@ -497,6 +497,7 @@ async fn the_local_socket() {
         attachments: Vec::new(),
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };
@@ -578,6 +579,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
             attachments: Vec::new(),
             model: None,
             effort: None,
+            names_effort: false,
             tz: None,
             opening: None,
         },
@@ -631,6 +633,7 @@ async fn the_cli_sends_to_a_chat_being_made() {
         attachments: Vec::new(),
         model: None,
         effort: None,
+        names_effort: false,
         tz: None,
         opening: None,
     };
