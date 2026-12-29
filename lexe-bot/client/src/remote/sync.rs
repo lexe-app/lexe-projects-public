@@ -564,7 +564,7 @@ impl Ctx {
         if self.reset(read.epoch).await? {
             return Ok(Ended::Stopped);
         }
-        self.note_erases(read.erases);
+        self.note_erases(read.erases, read.erases_entries);
         if let Some(anchor) = anchor {
             if read.latest < anchor.seq {
                 return Ok(Ended::Refused(helpers::refused(Self::SHORTER)));
@@ -597,7 +597,7 @@ impl Ctx {
             if self.reset(page.epoch).await? {
                 return Ok(Ended::Stopped);
             }
-            self.note_erases(page.erases);
+            self.note_erases(page.erases, page.erases_entries);
             if page.records.is_empty() {
                 break;
             }
@@ -704,11 +704,12 @@ impl Ctx {
                             LiveMessage::Epoch(LiveEpoch {
                                 epoch: said,
                                 erases,
+                                erases_entries,
                             }) => {
                                 if self.reset(said).await? {
                                     return Ok(Ended::Stopped);
                                 }
-                                self.note_erases(erases);
+                                self.note_erases(erases, erases_entries);
                                 if !epoch_said {
                                     self.go_live(rejoin).await;
                                     self.arm_purge(&mut erasing);
@@ -1069,12 +1070,17 @@ impl Ctx {
         }
     }
 
-    /// Keeps whether lexe.bot erases deletes, as the server `erases` said,
-    /// for the account's view.
-    fn note_erases(&self, erases: bool) {
-        let was = self.read_account(|account| account.state.erases);
-        if was.is_ok_and(|was| was != erases) {
-            self.update_account(|account| account.state.erases = erases);
+    /// Keeps whether lexe.bot erases deletes, for the account's view, and
+    /// whether it also erases a memory's entries, as the server said.
+    fn note_erases(&self, erases: bool, erases_entries: bool) {
+        let was = self.read_account(|account| {
+            (account.state.erases, account.state.erases_entries)
+        });
+        if was.is_ok_and(|was| was != (erases, erases_entries)) {
+            self.update_account(|account| {
+                account.state.erases = erases;
+                account.state.erases_entries = erases_entries;
+            });
         }
     }
 
@@ -1272,6 +1278,7 @@ mod test {
             LiveMessage::Epoch(LiveEpoch {
                 epoch: 0,
                 erases: false,
+                erases_entries: false,
             }),
             LiveMessage::Unknown,
             LiveMessage::Keepalive,

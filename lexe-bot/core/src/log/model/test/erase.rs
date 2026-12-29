@@ -4,7 +4,10 @@ use lexe_sha256::sha256;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::*;
+use super::{
+    memory::{add, bump, change, enter, remove},
+    *,
+};
 use crate::log::erase::{HUSK_VERSION, entry_hash, husk, replaces};
 
 /// `value` as the log's JSON.
@@ -50,6 +53,14 @@ fn fields_emptied(body: &Value) -> Vec<(Option<&'static str>, &'static str)> {
         ),
         "ack" => (&[], Some("outcome"), &["message"]),
         "memory" => (&["text"], None, &[]),
+        "memory_entry" => (
+            &[],
+            Some("op"),
+            match kind("op") {
+                "add" | "change" => &["text"],
+                _ => &[],
+            },
+        ),
         _ => (&[], None, &[]),
     };
     let own = own.iter().map(|field| (None, *field));
@@ -110,7 +121,7 @@ fn markers(body: &Value) -> Vec<String> {
 }
 
 /// What `model` shows of the chats not deleted, their nodes' content
-/// included, the work pending and the memories.
+/// included, the work pending, and what each home's memory lists.
 fn shown(model: &Model) -> String {
     let chats = model.chats().map(|chat| {
         let ids = chat.nodes.iter().chain(&chat.head);
@@ -119,7 +130,10 @@ fn shown(model: &Model) -> String {
     });
     let chats = chats.collect::<Vec<_>>();
     let pending = model.pending.values().collect::<Vec<_>>();
-    let memories = model.memories().collect::<Vec<_>>();
+    let memories = model
+        .memories()
+        .map(|(home, memory)| (home, memory.listed(), memory.changed()))
+        .collect::<Vec<_>>();
     format!("{chats:?}\n{pending:?}\n{memories:?}")
 }
 
@@ -175,23 +189,69 @@ fn owed_by_the_rules(log: &Log) -> Owed {
     }
 
     // The chats deleted, each routed request's chat, each home's last
-    // clear, and what the purges named.
+    // clear, and what the purges named. Of each home's memory: its latest
+    // text, by its number, with the lines of it that wait; its entries;
+    // and the latest text of which no line waited.
     let mut deleted = BTreeSet::new();
     let mut routed = BTreeMap::new();
     let mut cleared = BTreeMap::new();
     let mut purged = BTreeSet::new();
-    for (seq, _, accepted) in &counted {
+    let mut texts = BTreeMap::<HomeId, (u64, BTreeSet<u32>)>::new();
+    let mut entries = BTreeMap::<HomeId, BTreeSet<EntryId>>::new();
+    let mut entered = BTreeMap::new();
+    for (seq, signed, accepted) in &counted {
         let Some(record) = accepted else { continue };
+        let name = record.as_ref();
         match &record.body {
             Body::Delete { chat } => drop(deleted.insert(*chat)),
             Body::Request { chat, request, .. } =>
-                drop(routed.insert(record.as_ref(), chat.or(request.creates()))),
-            Body::Memory(memory) if memory.text.is_empty() =>
-                drop(cleared.insert(memory.home, *seq)),
-            Body::Purge { seqs, .. } => purged.extend(
-                seqs.iter().flat_map(|&(first, count)| first..first + count),
-            ),
+                drop(routed.insert(name, chat.or(request.creates()))),
+            Body::Memory(memory) => {
+                // A husk's text is empty because it was erased.
+                let husk = matches!(signed.record.body, Body::Purged { .. });
+                if memory.text.is_empty() && !husk {
+                    cleared.insert(memory.home, *seq);
+                }
+                let lines = memory.text.lines();
+                let lines = lines.filter(|line| !line.trim().is_empty());
+                let waiting = (0..).zip(lines).map(|(line, _)| line).collect();
+                texts.insert(memory.home, (*seq, waiting));
+                entries.remove(&memory.home);
+            }
+            Body::MemoryEntry { home, op } => {
+                let of_home = entries.entry(*home).or_default();
+                match op {
+                    EntryOp::Add { of: None, .. } =>
+                        drop(of_home.insert(EntryId::of_add(name))),
+                    EntryOp::Add { of: Some(of), .. } => {
+                        of_home.insert(*of);
+                        let line = of.line.expect("A line");
+                        let (_, waiting) = texts.get_mut(home).expect("A text");
+                        waiting.remove(&line);
+                    }
+                    EntryOp::Remove { entry } => drop(of_home.remove(entry)),
+                    _ => (),
+                }
+            }
+            Body::Purge { seqs, .. } => {
+                let named = seqs
+                    .iter()
+                    .flat_map(|&(first, count)| first..first + count)
+                    .collect::<BTreeSet<_>>();
+                // A text erased has no lines.
+                for (text, waiting) in texts.values_mut() {
+                    if named.contains(text) {
+                        waiting.clear();
+                    }
+                }
+                purged.extend(named);
+            }
             _ => (),
+        }
+        for (home, (text, waiting)) in &texts {
+            if waiting.is_empty() {
+                entered.insert(*home, *text);
+            }
         }
     }
 
@@ -228,8 +288,22 @@ fn owed_by_the_rules(log: &Log) -> Owed {
                 is_deleted(chat.or(request.creates())),
             Body::Ack { re, .. } =>
                 is_deleted(routed.get(re).copied().flatten()),
-            Body::Memory(memory) =>
-                cleared.get(&memory.home).is_some_and(|at| seq < at),
+            Body::Memory(memory) => {
+                let home = &memory.home;
+                cleared.get(home).is_some_and(|at| seq < at)
+                    || entered.get(home).is_some_and(|at| seq <= at)
+            }
+            Body::MemoryEntry { home, op } => {
+                let name = signed.record.as_ref();
+                let entry = match op {
+                    EntryOp::Add { of, .. } =>
+                        of.unwrap_or(EntryId::of_add(name)),
+                    EntryOp::Change { entry, .. } => *entry,
+                    _ => panic!("No content: {op:?}"),
+                };
+                let of_home = entries.get(home);
+                !of_home.is_some_and(|of_home| of_home.contains(&entry))
+            }
             _ => false,
         };
         if owed {
@@ -896,10 +970,206 @@ fn what_a_log_owes() {
     let blobs = owed.blobs().copied().collect::<Vec<_>>();
     assert_eq!(blobs, [file(1).hash]);
 
-    let owed = log.model.owed_except(&BTreeSet::from([asked, sent]));
+    let owed = log.model.owed_except(&BTreeSet::from([asked, sent]), true);
     let seqs = [m1, m2.0, titled, first, early, late];
     assert_eq!(owed.seqs(), &BTreeSet::from(seqs));
     assert_eq!(owed.blobs().count(), 0);
+}
+
+/// Writes `body` as `writer`, which the model accepts; returns its
+/// sequence number and its name.
+fn wrote(
+    log: &mut Log,
+    writer: impl Into<WriterId>,
+    body: Body,
+) -> (u64, RecordRef) {
+    let (seq, name, result) = log.write(writer, body);
+    result.unwrap_or_else(|e| panic!("seq {seq}: {e}"));
+    (seq, name)
+}
+
+/// What `log` owes where a program may not read the husk of a
+/// `memory_entry` record.
+fn owed_without_entries(log: &Log) -> BTreeSet<u64> {
+    let owed = log.model.owed_except(&BTreeSet::new(), false);
+    owed.seqs().clone()
+}
+
+/// An entry's records that hold content are owed once the entry is gone:
+/// removed, or replaced by a `memory` record. Until then its `add` and each
+/// `change` stay, one whose text a later change replaced too. A `bump` and
+/// a `remove` hold nothing to erase.
+#[test]
+fn an_entrys_records_are_owed_once_it_is_gone() {
+    let mut log = Log::new();
+    let (added, tea) = wrote(&mut log, home(), add("Likes tea"));
+    let tea = EntryId::of_add(tea);
+    let (changed, _) =
+        wrote(&mut log, device(), change(tea, "Likes green tea"));
+    log.ok(home(), bump(tea));
+    let (cat, _) = wrote(&mut log, device(), add("Has a cat"));
+    assert!(log.model.owed().is_empty());
+
+    log.ok(device(), remove(tea));
+    assert_eq!(log.model.owed().seqs(), &BTreeSet::from([added, changed]));
+
+    // A text replaces the entry left.
+    log.ok(device(), memory_body(home(), "Works on a novel"));
+    let all = BTreeSet::from([added, changed, cat]);
+    assert_eq!(log.model.owed().seqs(), &all);
+    assert_eq!(owed_without_entries(&log), BTreeSet::new());
+}
+
+/// A `memory_entry` record is of its entry by its fields alone, as a chat's
+/// record is of its chat. So one that was rejected is owed while the entry
+/// it names is none: a change of no entry and another home's `add` at
+/// once, and an `add` that names a line entered already once that line's
+/// entry is gone.
+#[test]
+fn a_rejected_entrys_record_is_owed_by_what_it_names() {
+    let mut log = Log::new();
+    log.ok(device(), home_body(other_home(), false));
+    let nobodys = RecordRef {
+        writer: device(),
+        n: 90,
+    };
+    let stray = change(EntryId::of_add(nobodys), "Likes tea");
+    let (stray, name, result) = log.write(device(), stray);
+    assert_eq!(rejection(result, name), Rejection::NoEntry);
+    let (theirs, name, result) = log.write(other_home(), add("Likes coffee"));
+    assert_eq!(rejection(result, name), Rejection::NotItsHome);
+    let rejected = BTreeSet::from([stray, theirs]);
+    assert_eq!(log.model.owed().seqs(), &rejected);
+
+    let text = log.ok(device(), memory_body(home(), "Likes tea\nHas a cat"));
+    let line = EntryId::of_line(text, 0);
+    let (first, _) = wrote(&mut log, home(), enter(line, "Likes tea"));
+    let again = enter(line, "Likes black tea");
+    let (second, name, result) = log.write(device(), again);
+    assert_eq!(rejection(result, name), Rejection::NoLine);
+    assert_eq!(log.model.owed().seqs(), &rejected);
+
+    log.ok(device(), remove(line));
+    let all = BTreeSet::from([stray, theirs, first, second]);
+    assert_eq!(log.model.owed().seqs(), &all);
+    assert_eq!(owed_without_entries(&log), BTreeSet::new());
+}
+
+/// Once no line of a home's latest `memory` record waits, entries hold all
+/// it said: it is owed, with the home's `memory` records before it, and
+/// stays owed once a later text takes its place. While a line waits it
+/// isn't. A text of blank lines has none that waits.
+#[test]
+fn a_text_whose_lines_were_all_entered_is_owed() {
+    let mut log = Log::new();
+    let (old, _) = wrote(&mut log, device(), memory_body(home(), "Likes tea"));
+    let both = memory_body(home(), "Likes tea\n\nHas a cat");
+    let (seq, text) = wrote(&mut log, home(), both);
+    let line = |line| EntryId::of_line(text, line);
+    let (cat, _) = wrote(&mut log, home(), enter(line(1), "Has a cat"));
+    assert!(log.model.owed().is_empty());
+
+    let (tea, _) = wrote(&mut log, home(), enter(line(0), "Likes tea"));
+    let texts = BTreeSet::from([old, seq]);
+    assert_eq!(log.model.owed().seqs(), &texts);
+    assert_eq!(owed_without_entries(&log), BTreeSet::new());
+
+    // A later text, whose line waits, replaces the entries.
+    let novel = memory_body(home(), "Works on a novel");
+    let (later, _) = wrote(&mut log, device(), novel);
+    let replaced = BTreeSet::from([old, seq, cat, tea]);
+    assert_eq!(log.model.owed().seqs(), &replaced);
+
+    let (blank, _) = wrote(&mut log, device(), memory_body(home(), " \n"));
+    let all = BTreeSet::from([old, seq, cat, tea, later, blank]);
+    assert_eq!(log.model.owed().seqs(), &all);
+    assert_eq!(owed_without_entries(&log), BTreeSet::new());
+}
+
+/// Where a program may not read the husk of a `memory_entry` record, a log
+/// owes what it owed before entries were: a home's `memory` records from
+/// before a clear, and nothing for what entries did since.
+#[test]
+fn what_a_log_owes_without_entry_husks() {
+    let mut log = Log::new();
+    let (first, text) = wrote(&mut log, device(), memory_body(home(), "Tea"));
+    let line = EntryId::of_line(text, 0);
+    let (entered, _) = wrote(&mut log, home(), enter(line, "Likes tea"));
+    log.ok(device(), memory_body(home(), ""));
+    let (second, text) = wrote(&mut log, device(), memory_body(home(), "Cat"));
+    let line = EntryId::of_line(text, 0);
+    let (again, _) = wrote(&mut log, home(), enter(line, "Has a cat"));
+    log.ok(device(), remove(line));
+
+    assert_eq!(owed_without_entries(&log), BTreeSet::from([first]));
+    let all = BTreeSet::from([first, entered, second, again]);
+    assert_eq!(log.model.owed().seqs(), &all);
+}
+
+/// A removed entry's records and a text whose lines were all entered,
+/// erased: a reader of the log with their husks reads it as the reader who
+/// read the records and then the purge, which emptied the text it held.
+/// The memory lists what it listed, and neither reader holds what was
+/// erased.
+#[test]
+fn erased_entries_read_as_their_records() {
+    let mut log = Log::new();
+    let both = memory_body(home(), "Likes tea\nHas a cat");
+    let (text_seq, text) = wrote(&mut log, device(), both);
+    let line = |line| EntryId::of_line(text, line);
+    log.ok(home(), enter(line(0), "Likes tea"));
+    let (cat, _) = wrote(&mut log, home(), enter(line(1), "Has a cat"));
+    let (added, trip) = wrote(&mut log, home(), add("Trip to Lisbon"));
+    let trip = EntryId::of_add(trip);
+    let (changed, _) = wrote(&mut log, device(), change(trip, "Lisbon in May"));
+    log.ok(device(), remove(trip));
+    log.ok(device(), remove(line(1)));
+    let owed = log.model.owed();
+    let all = BTreeSet::from([text_seq, cat, added, changed]);
+    assert_eq!(owed.seqs(), &all);
+
+    let (mut records, _) = husked(&log, &owed);
+    let shown_before = shown(&log.model);
+    log.ok(device(), owed.purge());
+    records.push(log.records.last().unwrap().clone());
+    assert_eq!(shown(&log.model), shown_before);
+
+    let read = read(&records);
+    assert_eq!(format!("{read:?}"), format!("{:?}", log.model));
+    assert_eq!(read.dropped().count, 0);
+    assert!(read.rejected().is_empty());
+    assert!(read.owed().is_empty());
+    let memory = read.memory(&home()).unwrap();
+    assert_eq!(memory.text().unwrap().memory.text, "");
+    let listed = memory.listed();
+    let texts = listed.iter().map(|entry| entry.text).collect::<Vec<_>>();
+    assert_eq!(texts, ["Likes tea"]);
+    let held = format!("{read:?}");
+    assert!(!held.contains("Has a cat") && !held.contains("Lisbon"));
+}
+
+/// A purge that names a home's latest `memory` record empties the text the
+/// model holds, owed or not, so that its reader lists and owes what a
+/// reader of the husk does: no line of it, and the texts before it.
+#[test]
+fn a_purge_of_a_homes_latest_text_empties_it() {
+    let mut log = Log::new();
+    let (old, _) = wrote(&mut log, device(), memory_body(home(), "Likes tea"));
+    let (seq, _) = wrote(&mut log, device(), memory_body(home(), "Has a cat"));
+    assert!(log.model.owed().is_empty());
+
+    let named = Owed {
+        seqs: BTreeSet::from([seq]),
+        blobs: BTreeMap::new(),
+    };
+    let (mut records, _) = husked(&log, &named);
+    log.ok(device(), named.purge());
+    records.push(log.records.last().unwrap().clone());
+    let read = read(&records);
+    assert_eq!(format!("{read:?}"), format!("{:?}", log.model));
+    assert!(log.model.memory(&home()).unwrap().is_empty());
+    assert_eq!(log.model.owed().seqs(), &BTreeSet::from([old]));
+    assert_eq!(owed_without_entries(&log), BTreeSet::new());
 }
 
 /// A purge is a device's, and names numbers below its own, ascending and

@@ -1,0 +1,100 @@
+{
+  "epoch": 0,
+  "seq": 18,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "9689c6aa295ee94dc63da282ab63a6fec7203086e2da1b74d04e169c34ce4013",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "memories": [
+    {
+      "memory": {
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "text": ""
+      },
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "at": 1800000180000
+    }
+  ],
+  "memory_entries": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "changed": {
+        "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "at": 1800001020000
+      },
+      "entries": [
+        {
+          "id": {
+            "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+            "n": 0,
+            "line": 0
+          },
+          "text": "Likes green tea",
+          "seq": 4,
+          "last_came_up": 1800001020000,
+          "waits": false
+        }
+      ]
+    }
+  ],
+  "chats": [],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 5
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 8
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 2
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 6,
+      "why": "no_line"
+    },
+    {
+      "seq": 11,
+      "why": "no_entry"
+    },
+    {
+      "seq": 18,
+      "why": "no_line"
+    }
+  ],
+  "dropped": {
+    "count": 3,
+    "last": [
+      {
+        "seq": 13,
+        "why": "signature"
+      },
+      {
+        "seq": 14,
+        "why": "signature"
+      },
+      {
+        "seq": 15,
+        "why": "signature"
+      }
+    ]
+  },
+  "stray_answers": [],
+  "unread": []
+}

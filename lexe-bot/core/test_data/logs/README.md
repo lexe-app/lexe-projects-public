@@ -138,6 +138,15 @@ The keys are test keys, for these logs alone.
   release knows, which changes nothing. One from another home, or for a
   home unknown or retired, rejected; one over the cap, cut at a
   character's edge; and a text that replaces a home's entries.
+- `erased-entries`: a home's memory erased with husks of list 11, which
+  began with the `memory_entry` record: a text whose lines were all
+  entered, with the text before it, and the records of entries that the
+  memory holds no more, removed or never made, while a rejected `add`
+  that names a living entry's line stays. Husks of a memory's entries
+  that don't hold, dropped: one of list 10, one that holds a text, and
+  one of list 11 of a change no release knows. A husk of the last list
+  there can be, 255, of such a change, read as its record; and the memory
+  going on from its husks.
 
 ## Adding samples
 

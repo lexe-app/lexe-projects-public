@@ -128,7 +128,9 @@
 //! what is owed now. A record is of a chat by its fields alone: a `chat`
 //! or a `node` by its `chat`, a `request` by its record's chat or the chat
 //! it creates, and an `ack` by the chat of the request it names, once that
-//! is routed. A husk notes nothing, and a `purge` takes what it names off.
+//! is routed. A `memory_entry` record is of an entry by its fields alone
+//! too: the one its `add` makes if it is taken, or the one its `change`
+//! names. A husk notes nothing, and a `purge` takes what it names off.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -149,10 +151,11 @@ use crate::{
     },
     log::{
         About, Body, Connection, ConnectionState, Connector, ConnectorState,
-        Deposit, Home, ModelChoice, ModelSelection, ModelTarget, Node, Outcome,
-        Payload, Privacy, PrivacyChange, PrivacyField, PrivacyRevision, Prompt,
-        Record, RecordRef, Request, Routine, RoutineRun, Settings,
-        SignedRecord, ToolAllow, Usage, UserSecret,
+        Deposit, EntryId, EntryOp, Home, ModelChoice, ModelSelection,
+        ModelTarget, Node, Outcome, Payload, Privacy, PrivacyChange,
+        PrivacyField, PrivacyRevision, Prompt, Record, RecordRef, Request,
+        Routine, RoutineRun, Settings, SignedRecord, ToolAllow, Usage,
+        UserSecret,
         erase::{HUSK_VERSION, Owed},
         model::memory::HomeMemory,
     },
@@ -301,14 +304,24 @@ struct Erasable {
     chats: BTreeMap<ChatId, BTreeSet<u64>>,
     /// Each home's `memory` records that hold content.
     memories: BTreeMap<HomeId, BTreeSet<u64>>,
+    /// Each home's `memory_entry` records that hold content, by the entry
+    /// each is of.
+    entries: BTreeMap<HomeId, BTreeMap<EntryId, BTreeSet<u64>>>,
     /// The `ack` records that hold content and answer requests not routed
     /// yet, by the request. They move to its chat once it is routed.
     acks: BTreeMap<RecordRef, BTreeSet<u64>>,
     /// Each file, with the records that refer to it, whether or not they
     /// hold content this release knows. Forgotten once none do.
     blobs: BTreeMap<BlobHash, BTreeSet<u64>>,
-    /// The latest `memory` record of each home that cleared it.
+    /// The latest `memory` record of each home that cleared it: one whose
+    /// writer left its text empty, and no husk.
     cleared: BTreeMap<HomeId, u64>,
+    /// Each home's latest `memory` record.
+    texts: BTreeMap<HomeId, u64>,
+    /// The latest `memory` record of each home of which no line waited,
+    /// while it was the home's latest: each was entered, or it had none,
+    /// as a husk has none.
+    entered: BTreeMap<HomeId, u64>,
 }
 
 /// The records a model selection must name in a live chat.
@@ -728,6 +741,7 @@ impl Model {
         match result {
             Ok(answered) => {
                 self.note_chat_record(seq, &record, husk, answered.as_ref());
+                self.note_memory_record(seq, &record, husk);
                 Ok(Accepted { record, answered })
             }
             Err(rejection) => {
@@ -884,10 +898,57 @@ impl Model {
                 index.memories.entry(memory.home).or_default().insert(seq);
                 None
             }
+            Body::MemoryEntry { home, op } => {
+                let entry = match op {
+                    EntryOp::Add { of, .. } =>
+                        of.unwrap_or(EntryId::of_add(record.as_ref())),
+                    EntryOp::Change { entry, .. } => *entry,
+                    // The others hold no content.
+                    _ => return,
+                };
+                let entries = index.entries.entry(*home).or_default();
+                entries.entry(entry).or_default().insert(seq);
+                None
+            }
             _ => None,
         };
         if let Some(chat) = chat {
             index.chats.entry(chat).or_default().insert(seq);
+        }
+    }
+
+    /// Notes, of an accepted `memory` or `memory_entry` record, what
+    /// [`Self::owed`] goes by for its home's `memory` records: which is the
+    /// latest, whether it cleared the memory, and whether a line of it
+    /// still waits.
+    fn note_memory_record(&mut self, seq: u64, record: &Record, husk: bool) {
+        let index = &mut self.erasable;
+        let home = match &record.body {
+            Body::Memory(memory) => {
+                index.texts.insert(memory.home, seq);
+                // A husk's text was emptied by whoever erased it.
+                if memory.text.is_empty() && !husk {
+                    index.cleared.insert(memory.home, seq);
+                }
+                memory.home
+            }
+            // Only an `add` that enters a line leaves fewer waiting.
+            Body::MemoryEntry {
+                home,
+                op: EntryOp::Add { of: Some(_), .. },
+            } => *home,
+            _ => return,
+        };
+        self.note_entered(home);
+    }
+
+    /// Notes `home`'s latest `memory` record as one of which no line
+    /// waits, if none does.
+    fn note_entered(&mut self, home: HomeId) {
+        let index = &mut self.erasable;
+        let waits = self.memories.get(&home).is_none_or(HomeMemory::waits);
+        if let (false, Some(text)) = (waits, index.texts.get(&home)) {
+            index.entered.insert(home, *text);
         }
     }
 
@@ -1092,9 +1153,6 @@ impl Model {
             Body::Memory(memory) => {
                 let home = memory.home;
                 self.check_memory_writer(writer, &home)?;
-                if memory.text.is_empty() {
-                    self.erasable.cleared.insert(home, seq);
-                }
                 let of_home = self.memories.entry(home).or_default();
                 of_home.write(name, record.at, memory);
                 None
@@ -1737,6 +1795,19 @@ impl Model {
             }
         }
 
+        // A reader starting from the husk of a home's latest `memory`
+        // record reads no line of it.
+        let texts = self.erasable.texts.iter();
+        let erased = texts
+            .filter(|(_, text)| named.contains(text))
+            .map(|(home, _)| *home)
+            .collect::<Vec<_>>();
+        for home in erased {
+            let memory = self.memories.get_mut(&home).expect("Its memory");
+            memory.erase_text();
+            self.note_entered(home);
+        }
+
         let index = &mut self.erasable;
         let forget = |seqs: &mut BTreeSet<u64>| {
             seqs.retain(|seq| !named.contains(seq));
@@ -1744,6 +1815,10 @@ impl Model {
         };
         index.chats.retain(|_, seqs| forget(seqs));
         index.memories.retain(|_, seqs| forget(seqs));
+        index.entries.retain(|_, entries| {
+            entries.retain(|_, seqs| forget(seqs));
+            !entries.is_empty()
+        });
         index.acks.retain(|_, seqs| forget(seqs));
         index
             .blobs
@@ -2306,18 +2381,33 @@ impl Model {
         &self.stray_answers
     }
 
-    /// What a device owes to erase now: each record of a deleted chat that
-    /// holds content, but for a node that a chat not deleted still reaches;
-    /// each `memory` record that holds content, of a home cleared since;
+    /// What a device owes to erase now, where every program reads a husk
+    /// of a `memory_entry` record. Of the records that hold content:
+    ///
+    /// - each record of a deleted chat, but for a node that a chat not deleted
+    ///   still reaches;
+    /// - each `memory` record of a home cleared since;
+    /// - each `memory_entry` record of an entry that its home's memory doesn't
+    ///   hold: removed, replaced by a `memory` record, or never made;
+    /// - each `memory` record of a home up to the latest of which no line
+    ///   waited, as entries held all it said;
+    ///
     /// and each file that only those refer to.
     pub fn owed(&self) -> Owed {
-        self.owed_except(&BTreeSet::new())
+        self.owed_except(&BTreeSet::new(), true)
     }
 
     /// What [`Self::owed`] says, but for the records at `aside` and each
     /// file that one of them refers to: what a device can still erase, once
-    /// it sets aside the records it can't.
-    pub fn owed_except(&self, aside: &BTreeSet<u64>) -> Owed {
+    /// it sets aside the records it can't. Unless `erases_entries`, it
+    /// leaves out the last two of the list too, which a program from before
+    /// husks of `memory_entry` records can't read erased: one drops such a
+    /// husk, and goes by a `memory` record's text alone.
+    pub fn owed_except(
+        &self,
+        aside: &BTreeSet<u64>,
+        erases_entries: bool,
+    ) -> Owed {
         // The nodes a chat not deleted reaches: its own, its head, and their
         // ancestors, whatever chat they are of.
         let mut reached = BTreeSet::new();
@@ -2342,11 +2432,24 @@ impl Model {
             .filter(|(chat, _)| self.deleted.contains(chat))
             .flat_map(|(_, seqs)| seqs)
             .filter(|seq| !reached.contains(seq));
-        let cleared = index.memories.iter().flat_map(|(home, seqs)| {
-            let cleared = index.cleared.get(home).copied().unwrap_or(0);
-            seqs.range(..cleared)
+        let texts = index.memories.iter().flat_map(|(home, seqs)| {
+            let cleared = index.cleared.get(home).copied();
+            // The text whose lines were all entered is owed itself.
+            let entered = index.entered.get(home).filter(|_| erases_entries);
+            let before = cleared.max(entered.map(|seq| seq + 1));
+            seqs.range(..before.unwrap_or(0))
         });
-        let seqs = deleted.chain(cleared).filter(|seq| !aside.contains(*seq));
+        let of_entries = index.entries.iter().filter(|_| erases_entries);
+        let gone = of_entries.flat_map(|(home, entries)| {
+            let memory = self.memories.get(home);
+            let gone = move |id: &EntryId| {
+                !memory.is_some_and(|memory| memory.is_entry(id))
+            };
+            let gone = entries.iter().filter(move |(id, _)| gone(id));
+            gone.flat_map(|(_, seqs)| seqs)
+        });
+        let seqs = deleted.chain(texts).chain(gone);
+        let seqs = seqs.filter(|seq| !aside.contains(*seq));
         let seqs = seqs.copied().collect::<BTreeSet<_>>();
         let blobs = index
             .blobs
@@ -5728,6 +5831,7 @@ mod test {
                 requests.clone(),
                 res.clone().prop_map(ack),
                 memories.clone(),
+                memory_entries.clone(),
                 Just(home_body(other_home(), false)),
             ],
         )
@@ -5824,7 +5928,7 @@ mod test {
             Just(stranger()),
         ];
         prop_oneof![
-            4 => (0u8..13, 0u8..4, 0u8..4)
+            4 => (0u8..16, 0u8..4, 0u8..4)
                 .prop_map(|(kind, a, b)| Action::Device { kind, a, b }),
             6 => any::<u8>().prop_map(|choice| Action::Home { choice }),
             3 => (writers, arb_body(), 0u8..10).prop_map(
@@ -6025,6 +6129,39 @@ mod test {
                 }
                 10 => {
                     log.ok(device(), memory_body(home(), ""));
+                    return;
+                }
+                // An entry of it, and a change or the removal of what it
+                // lists, by `b`: a line that waits is entered.
+                13 => {
+                    let text = self.mark();
+                    let op = EntryOp::Add { text, of: None };
+                    log.ok(device(), Body::MemoryEntry { home: home(), op });
+                    return;
+                }
+                14 | 15 => {
+                    let picked = {
+                        let memory = log.model.memory(&home());
+                        let listed =
+                            memory.map(HomeMemory::listed).unwrap_or_default();
+                        let at = usize::from(b) % listed.len().max(1);
+                        listed.get(at).map(|entry| (entry.id, entry.waits))
+                    };
+                    let Some((id, waits)) = picked else {
+                        return;
+                    };
+                    let op = match (waits, kind) {
+                        (true, _) => EntryOp::Add {
+                            text: self.mark(),
+                            of: Some(id),
+                        },
+                        (false, 14) => EntryOp::Change {
+                            entry: id,
+                            text: self.mark(),
+                        },
+                        (false, _) => EntryOp::Remove { entry: id },
+                    };
+                    log.ok(device(), Body::MemoryEntry { home: home(), op });
                     return;
                 }
                 // The home runs its routine, or tries it by hand, in the

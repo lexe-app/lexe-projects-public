@@ -1801,6 +1801,11 @@ pub struct ReadResponse {
     /// purge the log ([`PurgeRequest`]). Absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub erases: bool,
+    /// Whether the deployment also erases a memory's entries, as every
+    /// program it takes reads a husk of a `memory_entry` record. Absent
+    /// otherwise, and never true without `erases`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub erases_entries: bool,
 }
 
 /// A record as the server keeps it.
@@ -1872,6 +1877,9 @@ pub struct LiveEpoch {
     /// As [`ReadResponse::erases`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub erases: bool,
+    /// As [`ReadResponse::erases_entries`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub erases_entries: bool,
 }
 
 /// `POST /v1/log/purge`, from a device alone: erases records in place. In
@@ -5818,6 +5826,7 @@ mod test {
                 }],
                 latest: 9,
                 erases: false,
+                erases_entries: false,
             },
             json!({
                 "epoch": 1,
@@ -5831,15 +5840,41 @@ mod test {
                 records: vec![],
                 latest: 9,
                 erases: true,
+                erases_entries: false,
             },
             json!({ "epoch": 1, "records": [], "latest": 9, "erases": true }),
+        );
+        assert_round_trips(
+            &ReadResponse {
+                epoch: 1,
+                records: vec![],
+                latest: 9,
+                erases: true,
+                erases_entries: true,
+            },
+            json!({
+                "epoch": 1,
+                "records": [],
+                "latest": 9,
+                "erases": true,
+                "erases_entries": true,
+            }),
         );
         assert_round_trips(
             &LiveEpoch {
                 epoch: 1,
                 erases: true,
+                erases_entries: false,
             },
             json!({ "epoch": 1, "erases": true }),
+        );
+        assert_round_trips(
+            &LiveEpoch {
+                epoch: 1,
+                erases: true,
+                erases_entries: true,
+            },
+            json!({ "epoch": 1, "erases": true, "erases_entries": true }),
         );
         assert_round_trips(
             &PurgeRequest {
@@ -5901,13 +5936,24 @@ mod test {
         assert_eq!(spaced, LiveMessage::Keepalive);
         let keepalive = json!({ "keepalive": true, "every": 30 });
         assert_eq!(read(keepalive).unwrap(), LiveMessage::Keepalive);
-        let epoch =
-            |epoch, erases| LiveMessage::Epoch(LiveEpoch { epoch, erases });
-        assert_eq!(read(json!({ "epoch": 1 })).unwrap(), epoch(1, false));
+        let epoch = |epoch, erases, erases_entries| {
+            LiveMessage::Epoch(LiveEpoch {
+                epoch,
+                erases,
+                erases_entries,
+            })
+        };
+        assert_eq!(
+            read(json!({ "epoch": 1 })).unwrap(),
+            epoch(1, false, false)
+        );
         let since = json!({ "epoch": 0, "since": NOW });
-        assert_eq!(read(since).unwrap(), epoch(0, false));
+        assert_eq!(read(since).unwrap(), epoch(0, false, false));
         let erases = json!({ "epoch": 2, "erases": true });
-        assert_eq!(read(erases).unwrap(), epoch(2, true));
+        assert_eq!(read(erases).unwrap(), epoch(2, true, false));
+        let entries =
+            json!({ "epoch": 2, "erases": true, "erases_entries": true });
+        assert_eq!(read(entries).unwrap(), epoch(2, true, true));
         let controls = [
             json!({ "notice": { "kind": "purge", "before": 9 } }),
             json!({ "keepalive": false }),

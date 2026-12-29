@@ -31,6 +31,24 @@ pub(super) async fn start_erasing(platform: &TestPlatform, watch: &mut Watch) {
     watch.until("erasing", |w| erases(w) == Some(true)).await;
 }
 
+/// Has lexe.bot erase a memory's entries too from each device's next
+/// connection, and waits until `client`, `watch`'s device, knows it.
+pub(super) async fn start_erasing_entries(
+    client: &Client,
+    platform: &TestPlatform,
+    watch: &mut Watch,
+) {
+    platform.servers().erases_entries = true;
+    start_erasing(platform, watch).await;
+    poll_until("erasing entries", async || {
+        client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            account.state.erases_entries
+        })
+    })
+    .await;
+}
+
 /// Each purge in `writer`'s log that a reader takes, in log order: its
 /// `n`, and the numbers it names.
 fn purge_records(writer: &Writer, servers: &Servers) -> Vec<(u64, Vec<u64>)> {
@@ -58,6 +76,27 @@ fn purges(writer: &Writer, servers: &Servers) -> Vec<Vec<u64>> {
     let purges = purge_records(writer, servers).into_iter();
     let named = purges.map(|(_, named)| named);
     named.filter(|named| !named.is_empty()).collect()
+}
+
+/// The number of the record `name` in `writer`'s log.
+fn seq_of(writer: &Writer, servers: &Servers, name: RecordRef) -> u64 {
+    let pk = *writer.account_key.public_key();
+    let mut model = Model::new(pk, servers.epochs.read);
+    let mut log = servers.logs[&writer.account].iter();
+    let found = log.find(|entry| {
+        let signed = writer.log_key.open_record(&entry.data.0).unwrap();
+        let applied = model.apply(entry.seq, signed);
+        applied.is_ok_and(|applied| applied.record.as_ref() == name)
+    });
+    found.expect("In the log").seq
+}
+
+/// Whether lexe.bot holds a husk at `seq` of `writer`'s log.
+fn is_husk(writer: &Writer, servers: &Servers, seq: u64) -> bool {
+    let entry = &servers.logs[&writer.account][seq as usize - 1];
+    let signed = writer.log_key.open_record(&entry.data.0).unwrap();
+    let pk = writer.account_key.public_key();
+    signed.husk_hash(pk, seq).is_some()
 }
 
 /// How many purges the devices sent.
@@ -491,6 +530,66 @@ async fn a_chat_deleted_while_lexe_bot_does_not_erase_is_erased_later() {
     servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
         .await;
     assert!(writer.read(&platform.servers()).owed().is_empty());
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+    assert_eq!(watch.errors, []);
+}
+
+/// While lexe.bot erases deleted chats but not a memory's entries, a removed
+/// entry's text stays as a deleted chat goes. The first connection that says
+/// lexe.bot erases entries too erases it.
+#[tokio::test(start_paused = true)]
+async fn a_removed_entry_is_erased_only_once_lexe_bot_erases_entries() {
+    let (a, platform, mut watch) = signed_up().await;
+    start_erasing(&platform, &mut watch).await;
+    let writer = Writer::of(&a);
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let add = {
+        let mut servers = platform.servers();
+        let op = EntryOp::Add {
+            text: "Has a cat".to_owned(),
+            of: None,
+        };
+        let body = Body::MemoryEntry { home, op };
+        let name = writer.write(&mut servers, Writer::device(), body);
+        let entry = EntryId::of_add(name);
+        let op = EntryOp::Remove { entry };
+        let body = Body::MemoryEntry { home, op };
+        writer.write(&mut servers, Writer::device(), body);
+        seq_of(&writer, &servers, name)
+    };
+
+    // The chat's purge goes `after` both records, so the device has read
+    // them, and leaves the entry.
+    let (chat, _, _) = an_answered_chat(&a, &platform, &mut watch, home).await;
+    a.dispatch(Intent::Delete {
+        chat: chat.to_string(),
+    });
+    servers_hold(&platform, "the chat's purge", |s| {
+        purges(&writer, s).len() == 1
+    })
+    .await;
+    let sent = purges_sent(&platform.servers());
+    tokio::time::sleep(QUIET).await;
+    {
+        let servers = platform.servers();
+        assert_eq!(purges_sent(&servers), sent);
+        let purges = purges(&writer, &servers);
+        assert!(!purges.iter().flatten().any(|&seq| seq == add));
+        assert!(!is_husk(&writer, &servers, add));
+    }
+
+    start_erasing_entries(&a, &platform, &mut watch).await;
+    servers_hold(&platform, "the entry's purge", |s| {
+        purges(&writer, s).iter().flatten().any(|&seq| seq == add)
+    })
+    .await;
+    {
+        let servers = platform.servers();
+        assert!(is_husk(&writer, &servers, add));
+        assert!(writer.read(&servers).owed().is_empty());
+    }
     watch
         .until("live", |w| w.sync() == Some(&SyncState::Live))
         .await;

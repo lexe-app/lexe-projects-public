@@ -386,6 +386,8 @@ struct Servers {
     /// Whether the deployment erases deleted chats, as reads and the live
     /// socket say, and as it takes purges.
     erases: bool,
+    /// Whether it also erases a memory's entries, as they say.
+    erases_entries: bool,
     /// The entries that purges replaced, by account, which none may replace
     /// again.
     purged: BTreeMap<AccountNumber, BTreeSet<u64>>,
@@ -2558,6 +2560,7 @@ impl Servers {
             records: records.cloned().collect(),
             latest: log.len() as u64,
             erases: self.erases,
+            erases_entries: self.erases_entries,
         }))
     }
 
@@ -3558,6 +3561,9 @@ async fn live_log(
     let mut epoch = json!({ "epoch": servers.epochs.live });
     if servers.erases {
         epoch["erases"] = json!(true);
+    }
+    if servers.erases_entries {
+        epoch["erases_entries"] = json!(true);
     }
     let epoch = epoch.to_string();
     let _ = to_client.try_send(SocketMessage::Text(epoch));

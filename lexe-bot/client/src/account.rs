@@ -451,6 +451,9 @@ pub(crate) struct AccountState {
     /// Whether lexe.bot erases deletes, as the log's last read or live
     /// socket said.
     pub erases: bool,
+    /// Whether lexe.bot also erases a memory's entries, as the same read or
+    /// socket said.
+    pub erases_entries: bool,
     /// No sync of this device has yet reached the log's end, as when the
     /// replica was empty at unlock or a first sync cut short kept it. So the
     /// model may not yet have a home's retirement or a chat's deletion.
@@ -1013,6 +1016,7 @@ impl AccountState {
             free_model: None,
             sync: SyncState::Connecting,
             erases: false,
+            erases_entries: false,
             first_sync: false,
             caught_up: false,
             made_here: BTreeSet::new(),
@@ -2158,10 +2162,11 @@ impl AccountState {
         self.outbox.first().filter(|mine| mine.purges())
     }
 
-    /// What this device owes to erase, but the records it set aside
-    /// ([`Self::aside`]) and the files they refer to.
+    /// What this device owes to erase, a memory's entries only while
+    /// lexe.bot erases them ([`Self::erases_entries`]), but the records it
+    /// set aside ([`Self::aside`]) and the files they refer to.
     pub fn owed(&self) -> Owed {
-        self.model.owed_except(&self.aside)
+        self.model.owed_except(&self.aside, self.erases_entries)
     }
 
     /// Puts a purge of `body` in place of the outbox's purge, with its `n`,

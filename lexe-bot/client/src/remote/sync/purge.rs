@@ -9,7 +9,9 @@
 //! and kept in the outbox like any record of this device's, and those
 //! written after it wait behind it. It goes by itself, with its husks, in
 //! one `POST /v1/log/purge`, and once lexe.bot takes it the device puts the
-//! husks in place of the entries it holds whole.
+//! husks in place of the entries it holds whole. A memory's entries are owed
+//! only while lexe.bot says that it erases them too
+//! ([`AccountState::erases_entries`]).
 //!
 //! A record owed that this release can't husk, such as one whose husk would
 //! be too long, is set aside until the account is next unlocked, with a
@@ -45,6 +47,7 @@
 //! each start: a number a purge names whose entry is no husk.
 //!
 //! [`AccountState::aside`]: crate::account::AccountState::aside
+//! [`AccountState::erases_entries`]: crate::account::AccountState::erases_entries
 //! [`AccountState::let_go`]: crate::account::AccountState::let_go
 //! [`Model::owed`]: lexe_bot_core::log::model::Model::owed
 

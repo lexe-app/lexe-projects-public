@@ -74,6 +74,7 @@ pub(super) fn logs() -> Vec<Log> {
         privacy(),
         select_model(),
         memory_entries(),
+        erased_entries(),
     ]
 }
 
@@ -3906,6 +3907,163 @@ fn memory_entries() -> Log {
         m,
         add(m, "Has a dog", Some(EntryId::of_line(second, 1))),
         "The home enters a line of the new text.",
+    );
+    log
+}
+
+fn erased_entries() -> Log {
+    let mut log = Log::new(
+        "erased-entries",
+        "A home's memory erased with husks of list 11: a text whose lines \
+         were all entered, with the text before it, and the records of \
+         entries removed or never made. Husks of a memory's entries that \
+         don't hold, and one of a later list.",
+        0x19,
+    );
+    let h = cloud_home();
+    let cloud = log.cloud(h);
+    let entry = |op| Body::MemoryEntry { home: h, op };
+    let add = |text: &str, of| {
+        let text = text.to_owned();
+        entry(EntryOp::Add { text, of })
+    };
+    let change = |id, text: &str| {
+        let text = text.to_owned();
+        entry(EntryOp::Change { entry: id, text })
+    };
+    let remove = |id| entry(EntryOp::Remove { entry: id });
+
+    let body = home(h, HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    log.write(
+        d1(),
+        memory_body(h, "Likes coffee"),
+        "A device writes the home's memory,",
+    );
+    let text = log.write(
+        h,
+        memory_body(h, "Likes tea\nHas a cat"),
+        "and the home writes it again: two lines, which wait.",
+    );
+    let line = |line| EntryId::of_line(text, line);
+    log.write(
+        h,
+        add("Likes tea", Some(line(0))),
+        "The home enters the first line,",
+    );
+    log.write(
+        h,
+        add("Has a cat", Some(line(1))),
+        "and the second: entries hold all that the text said.",
+    );
+    log.reject(
+        d1(),
+        add("Likes black tea", Some(line(0))),
+        Rejection::NoLine,
+        "A device's `add` of a line entered already is rejected.",
+    );
+    let trip = log.write(
+        d2(),
+        add("Trip to Lisbon in May", None),
+        "A device adds an entry,",
+    );
+    let trip = EntryId::of_add(trip);
+    log.write(
+        h,
+        change(trip, "Trip to Lisbon in June"),
+        "the home changes it,",
+    );
+    log.write(d2(), remove(trip), "and the device removes it.");
+    log.write(
+        d1(),
+        remove(line(1)),
+        "A device removes the second line's entry.",
+    );
+    let nobodys = RecordRef {
+        writer: d2(),
+        n: 40,
+    };
+    let nobodys = EntryId::of_add(nobodys);
+    log.reject(
+        d1(),
+        change(nobodys, "Likes green tea"),
+        Rejection::NoEntry,
+        "A change of no entry is rejected.",
+    );
+
+    let owed = log.model.owed();
+    assert_eq!(owed.seqs().len(), 6);
+    log.erase(
+        &owed,
+        11,
+        "A device erases what these left: both texts, as entries hold all \
+         that the later said; the second line's `add`, and the `add` and \
+         the change of the entry removed; and the change of no entry. The \
+         first line's entry stays, and with it the rejected `add` that \
+         named its line.",
+    );
+
+    // Husks that don't hold, and one of a later list that does.
+    let husk = |v, seq, was: Body| Body::Purged {
+        v,
+        seq,
+        hash: [0x5a; 32],
+        was: Box::new(was),
+    };
+    let body = husk(10, log.next_seq(), add("", None));
+    log.append(
+        d1(),
+        d1(),
+        body,
+        |_| (),
+        Expect::Dropped(DropCause::Signature),
+        "A husk of list 10 that stands for a memory's entry is dropped, as \
+         the readers of that list drop it,",
+    );
+    let body = husk(11, log.next_seq(), add("Likes tea", None));
+    log.append(
+        d1(),
+        d1(),
+        body,
+        |_| (),
+        Expect::Dropped(DropCause::Signature),
+        "as is one of list 11 that holds a text,",
+    );
+    let unknown = |json: &mut Value| {
+        json["body"]["was"]["op"] = json!({ "kind": "unknown_pin" });
+    };
+    let body = husk(11, log.next_seq(), remove(line(0)));
+    log.edited(
+        d1(),
+        body,
+        unknown,
+        Expect::Dropped(DropCause::Signature),
+        "and one of list 11 of a change no release knows.",
+    );
+    // Of the last list there can be, so that it stays a later one to every
+    // release.
+    let body = husk(u8::MAX, log.next_seq(), remove(line(0)));
+    log.edited(
+        d1(),
+        body,
+        unknown,
+        Expect::Applied,
+        "One of a later list may: it reads as the change it stands for, \
+         which changes nothing.",
+    );
+
+    // The memory goes on from its husks.
+    log.write(
+        h,
+        change(line(0), "Likes green tea"),
+        "The home changes the entry left, a line of the erased text.",
+    );
+    log.reject(
+        d1(),
+        add("Likes tea", Some(line(0))),
+        Rejection::NoLine,
+        "The text's husk keeps its lines' numbers: one entered is not \
+         entered again.",
     );
     log
 }

@@ -15,27 +15,27 @@ fn entry_body(op: EntryOp) -> Body {
     Body::MemoryEntry { home: home(), op }
 }
 
-fn add(text: &str) -> Body {
+pub(super) fn add(text: &str) -> Body {
     let text = text.to_owned();
     entry_body(EntryOp::Add { text, of: None })
 }
 
 /// An `add` of `text` that enters the line `of`.
-fn enter(of: EntryId, text: &str) -> Body {
+pub(super) fn enter(of: EntryId, text: &str) -> Body {
     let (text, of) = (text.to_owned(), Some(of));
     entry_body(EntryOp::Add { text, of })
 }
 
-fn change(entry: EntryId, text: &str) -> Body {
+pub(super) fn change(entry: EntryId, text: &str) -> Body {
     let text = text.to_owned();
     entry_body(EntryOp::Change { entry, text })
 }
 
-fn bump(entry: EntryId) -> Body {
+pub(super) fn bump(entry: EntryId) -> Body {
     entry_body(EntryOp::Bump { entry })
 }
 
-fn remove(entry: EntryId) -> Body {
+pub(super) fn remove(entry: EntryId) -> Body {
     entry_body(EntryOp::Remove { entry })
 }
 

@@ -804,6 +804,8 @@ mod test {
             ("connectors", 19),
             ("levels", 14),
             ("memory-entries", 15),
+            ("erased-entries", 15),
+            ("erased-entries", 16),
         ];
         let later =
             BTreeSet::from(later.map(|(name, seq)| (name.to_owned(), seq)));

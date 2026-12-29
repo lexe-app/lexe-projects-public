@@ -2,8 +2,9 @@
 //! where it stood, and the hash a reader keeps of each entry.
 //!
 //! A device erases what the model finds owed ([`Model::owed`]): a deleted
-//! chat's records, and a home's memories from before it was cleared. It
-//! replaces each record in the server's log with a husk ([`husk`]), a
+//! chat's records, a home's memories from before it was cleared, and the
+//! records of an entry that its home's memory holds no more. It replaces
+//! each record in the server's log with a husk ([`husk`]), a
 //! [`Body::Purged`] that keeps the record's writer, count and time and its
 //! body with the content emptied ([`Body::blanked`]), signed with the
 //! account key. It keeps no [`DeviceSig`] of the record, and has none: over
@@ -13,9 +14,10 @@
 //!
 //! - H1. The account key signed it.
 //! - H2. It names the sequence number it stands at.
-//! - H3. It stands for a `chat`, `node`, `request`, `ack` or `memory`.
+//! - H3. It stands for a `chat`, `node`, `request`, `ack`, `memory` or
+//!   `memory_entry`.
 //! - H4. Emptying what it stands for changes nothing. This release checks a
-//!   husk of any list against the one it writes, list 10 ([`HUSK_VERSION`]). A
+//!   husk of any list against the one it writes, list 11 ([`HUSK_VERSION`]). A
 //!   husk of that list or an earlier one must also hold nothing it doesn't
 //!   know, as a record it erases must, and no `device` field, which no release
 //!   writes in a husk and the first releases of lists 1 to 4 don't know; one of
@@ -29,12 +31,14 @@
 //! A reader that holds the record at a number a purge names checks the
 //! husk it fetches for that number against it before keeping the husk in
 //! its place ([`replaces`]). A release that adds a field or a variant to
-//! any of the five kinds a husk stands for raises [`HUSK_VERSION`], so that
+//! any of the six kinds a husk stands for raises [`HUSK_VERSION`], so that
 //! a husk of a list never holds what a reader of that list doesn't know;
 //! such a reader checks a husk of a later list by its kind alone. A husk of
 //! an earlier list is checked against this release's list: its writer
 //! couldn't husk a record that holds what was added since, so on every
-//! record it can stand for, the two lists empty the same.
+//! record it can stand for, the two lists empty the same. A husk that
+//! stands for what a later list than its own began with, as one of list 10
+//! for a `memory_entry`, doesn't hold: the readers of its list drop it.
 //!
 //! [`DeviceSig`]: crate::log::DeviceSig
 //! [`Model::owed`]: crate::log::model::Model::owed
@@ -54,13 +58,13 @@ use crate::{
     ghost::Ghost,
     ids::BlobHash,
     log::{
-        BlobRef, Body, Node, Outcome, Part, Payload, Record, Request,
+        BlobRef, Body, EntryOp, Node, Outcome, Part, Payload, Record, Request,
         SignedRecord,
     },
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`: list 10. List 2 empties what list 1 does and a tool
+/// names as its `v`: list 11. List 2 empties what list 1 does and a tool
 /// call's `preview`, and list 3 the same: it began with a request's `trial`,
 /// which a husk keeps, as the reducer reads it. List 4 began with the
 /// `set_bot` request, and empties its `name` too, but not its ghost, which
@@ -72,8 +76,10 @@ use crate::{
 /// List 8 adds `select_model`, which holds no content. List 9 empties the
 /// same: it began with a send's `continues`, which a husk keeps. List 10
 /// empties the same: it began with a new chat's `names_effort`, which a husk
-/// keeps.
-pub const HUSK_VERSION: u8 = 10;
+/// keeps. List 11 began with the `memory_entry` record, the sixth kind a
+/// husk stands for, and empties what list 10 does and an `add`'s and a
+/// `change`'s `text`.
+pub const HUSK_VERSION: u8 = 11;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -228,6 +234,7 @@ impl Body {
                 ..
             } => empty(message),
             Self::Memory(memory) => empty(&mut memory.text),
+            Self::MemoryEntry { op, .. } => op.blank(),
             Self::Home(_)
             | Self::Settings(_)
             | Self::Privacy(_)
@@ -246,7 +253,6 @@ impl Body {
             | Self::ToolAllow(_)
             | Self::Deposit(_)
             | Self::Secret(_)
-            | Self::MemoryEntry { .. }
             | Self::Purged { .. }
             | Self::Purge { .. }
             | Self::Unknown => false,
@@ -309,6 +315,7 @@ impl Body {
             },
             Self::Ack { outcome, .. } => *outcome == Outcome::Unknown,
             Self::Memory(memory) => !memory.rest.is_empty(),
+            Self::MemoryEntry { op, .. } => *op == EntryOp::Unknown,
             Self::Purged { was, .. } => was.holds_unknown(),
             Self::Unknown => true,
             _ => false,
@@ -400,6 +407,17 @@ impl Request {
     }
 }
 
+impl EntryOp {
+    /// Empties the content as [`Body::blanked`] does, returning whether
+    /// that changed anything.
+    fn blank(&mut self) -> bool {
+        match self {
+            Self::Add { text, .. } | Self::Change { text, .. } => empty(text),
+            Self::Bump { .. } | Self::Remove { .. } | Self::Unknown => false,
+        }
+    }
+}
+
 impl SignedRecord {
     /// If it is a husk that holds at `seq` (H1 to H4): the hash of the
     /// ciphertext it replaced. A reader with a replica tells by it which of
@@ -425,23 +443,25 @@ impl SignedRecord {
                 | Body::Request { .. }
                 | Body::Ack { .. }
                 | Body::Memory(_)
+                | Body::MemoryEntry { .. }
         );
-        // A reader of list 7 drops a husk of its list carrying this
-        // unknown request. Keep that verdict on replay.
-        if *v < 8
-            && matches!(
-                **was,
-                Body::Request {
-                    request: Request::SelectModel { .. },
-                    ..
-                }
-            )
-        {
+        // The list that began with what it stands for: a reader of an
+        // earlier list drops a husk of its own list that carries it, as
+        // unknown. Keep that verdict on replay.
+        let since = match **was {
+            Body::Request {
+                request: Request::SelectModel { .. },
+                ..
+            } => 8,
+            Body::MemoryEntry { .. } => 11,
+            _ => 1,
+        };
+        if *v < since {
             return None;
         }
         // The first releases of lists 1 to 4 don't know `device`, and every
         // reader must take the same husks of these lists. No release writes
-        // `device` in a husk, so one of list 5 to 10 holds none either.
+        // `device` in a husk, so one of list 5 to 11 holds none either.
         let known = self.record.device.is_none() && self.is_known();
         let holds = *at == seq
             && content_kind
@@ -508,8 +528,8 @@ mod test {
         ghost::{GhostColor, GhostShape},
         ids::{ChatId, Effort, HomeId, ModelId, NodeId, RoutineId, WriterId},
         log::{
-            Gate, GateReason, Memory, ModelSelection, ModelTarget, RecordRef,
-            Usage,
+            EntryId, Gate, GateReason, Memory, ModelSelection, ModelTarget,
+            RecordRef, Usage,
         },
     };
 
@@ -566,6 +586,8 @@ mod test {
             n: 5,
         };
         let tz = || Some("Europe/Paris".to_owned());
+        let line = EntryId::of_line(re, 1);
+        let entry = |op| Body::MemoryEntry { home, op };
         let cases = [
             (
                 node(
@@ -840,6 +862,26 @@ mod test {
                     rest: Map::new(),
                 }),
             ),
+            (
+                entry(EntryOp::Add {
+                    text: "Likes tea".to_owned(),
+                    of: Some(line),
+                }),
+                entry(EntryOp::Add {
+                    text: String::new(),
+                    of: Some(line),
+                }),
+            ),
+            (
+                entry(EntryOp::Change {
+                    entry: line,
+                    text: "Likes green tea".to_owned(),
+                }),
+                entry(EntryOp::Change {
+                    entry: line,
+                    text: String::new(),
+                }),
+            ),
         ];
         for (body, blank) in cases {
             assert_eq!(body.blanked().as_ref(), Some(&blank), "{body:?}");
@@ -864,6 +906,9 @@ mod test {
             request(Request::SetEffort {
                 effort: Some(Effort::from("high")),
             }),
+            entry(EntryOp::Bump { entry: line }),
+            entry(EntryOp::Remove { entry: line }),
+            entry(EntryOp::Unknown),
             Body::Usage {
                 chat,
                 node: call,
@@ -943,6 +988,93 @@ mod test {
         }
     }
 
+    /// A husk of an `add` or of a `change` empties its text and keeps the
+    /// ids it names, and is of list 11, which began with the `memory_entry`
+    /// record. One of an earlier list that stands for a `memory_entry`
+    /// doesn't hold, as the readers of that list drop it, nor does one of
+    /// list 11 whose change this release doesn't know. One of a later list
+    /// is checked by its kind alone.
+    #[test]
+    fn memory_entries_start_at_list_eleven() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let pk = account.public_key();
+        let writer = WriterId::from_array([1; 16]);
+        let sign = |body| {
+            SignedRecord::sign(
+                &account,
+                Record {
+                    v: Record::VERSION,
+                    epoch: 0,
+                    writer,
+                    n: 4,
+                    at: 5,
+                    body,
+                    device: None,
+                },
+            )
+        };
+        let home = HomeId::from_array([3; 16]);
+        let line = EntryId::of_line(RecordRef { writer, n: 2 }, 1);
+        let entry = |op| Body::MemoryEntry { home, op };
+        let add = |text: &str| {
+            let text = text.to_owned();
+            entry(EntryOp::Add {
+                text,
+                of: Some(line),
+            })
+        };
+        let change = |text: &str| {
+            let text = text.to_owned();
+            entry(EntryOp::Change { entry: line, text })
+        };
+        let hash = [0xab; 32];
+        let purged = |v, was| {
+            let husk = sign(Body::Purged {
+                v,
+                seq: 7,
+                hash,
+                was: Box::new(was),
+            });
+            SignedRecord::parse(husk.sig, husk.json).unwrap()
+        };
+
+        let cases = [
+            (add("Likes tea"), add("")),
+            (change("Likes green tea"), change("")),
+        ];
+        for (body, emptied) in cases {
+            let held = sign(body);
+            let husk = husk(&held, 7, hash).unwrap();
+            let Body::Purged { v, was, .. } = &husk.body else {
+                panic!("Not a husk");
+            };
+            assert_eq!((*v, &**was), (11, &emptied));
+            for list in 1..=HUSK_VERSION + 1 {
+                let husk = purged(list, emptied.clone());
+                let holds = list >= 11;
+                assert_eq!(husk.husk_hash(pk, 7), holds.then_some(hash));
+                assert_eq!(replaces(pk, 7, &husk, &held, hash), holds);
+            }
+            // One that keeps the text.
+            let kept = purged(HUSK_VERSION, held.record.body.clone());
+            assert_eq!(kept.husk_hash(pk, 7), None);
+        }
+
+        // A change with nothing to empty has no husk, and a husk may stand
+        // for one all the same, as for any record of the six kinds.
+        let bump = entry(EntryOp::Bump { entry: line });
+        assert_eq!(husk(&sign(bump.clone()), 7, hash), None);
+        let stands = purged(HUSK_VERSION, bump);
+        assert_eq!(stands.husk_hash(pk, 7), Some(hash));
+
+        // A change of a kind this release doesn't know.
+        let unknown = entry(EntryOp::Unknown);
+        let known_list = purged(HUSK_VERSION, unknown.clone());
+        assert_eq!(known_list.husk_hash(pk, 7), None);
+        let later = purged(HUSK_VERSION + 1, unknown);
+        assert_eq!(later.husk_hash(pk, 7), Some(hash));
+    }
+
     /// A husk keeps all of the record but its content; and only a record
     /// that holds content, all of which this release knows, has one.
     #[test]
@@ -968,7 +1100,7 @@ mod test {
                 },
             })
         };
-        // A husk of list 10, as this release writes.
+        // A husk of this release's list.
         let record = memory("Likes tea");
         let mut emptied = memory("");
         let was = emptied["body"].take();
@@ -1035,7 +1167,7 @@ mod test {
 
     /// A husk fetched for a number takes the place of the record held there
     /// only if it is that record's: emptied as this release's list empties
-    /// it, as an older device's of list 1 to 9 is too, or, of a later
+    /// it, as an older device's of an earlier list is too, or, of a later
     /// list, of its kind.
     #[test]
     fn a_husk_replaces_only_its_record() {
@@ -1074,7 +1206,7 @@ mod test {
         };
         let later = HUSK_VERSION + 1;
 
-        // One of list 1 to 9, as an older device wrote it.
+        // One of an earlier list, as an older device wrote it.
         for v in 1..HUSK_VERSION {
             let older = sign(of_list(v, chat(2, "", Some("glm-5.3"))));
             assert!(replaces(&pk, 7, &older, &held, held_hash), "{v}");
@@ -1426,8 +1558,8 @@ mod test {
     }
 
     /// A husk of a call's node empties its preview, which list 1 doesn't
-    /// name: one of list 1 to 9, or of this release's list, that keeps
-    /// it doesn't hold, nor take the node's place.
+    /// name: one of an earlier list, or of this release's, that keeps it
+    /// doesn't hold, nor take the node's place.
     #[test]
     fn a_husk_of_a_call_empties_its_preview() {
         let account = ed25519::KeyPair::from_seed(&[1; 32]);

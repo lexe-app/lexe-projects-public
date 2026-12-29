@@ -173,6 +173,25 @@ impl HomeMemory {
         self.text.as_ref()
     }
 
+    /// Empties the text of the home's latest `memory` record, which a
+    /// device erased: a reader of its husk reads no line of it either.
+    pub(super) fn erase_text(&mut self) {
+        if let Some(text) = &mut self.text {
+            text.memory.text.clear();
+        }
+    }
+
+    /// Whether a line of the home's latest `memory` record waits.
+    pub fn waits(&self) -> bool {
+        let text = self.text.as_ref().map_or("", |text| &*text.memory.text);
+        lines(text).any(|(line, _)| !self.entered.contains(&line))
+    }
+
+    /// Whether `id` is an entry. A line that waits is none.
+    pub fn is_entry(&self, id: &EntryId) -> bool {
+        self.entries.contains_key(id)
+    }
+
     /// The record that last changed what the memory says: a `memory`, an
     /// `add`, a `change` or a `remove`.
     pub fn changed(&self) -> Option<Change> {
