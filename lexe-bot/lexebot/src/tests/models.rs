@@ -23,7 +23,7 @@ use super::{
 const DEEPSEEK: &str = "deepseek-v4";
 const GLM: &str = "glm-5.3";
 const KIMI: &str = "kimi-k3";
-const UNAVAILABLE: &str = "That model isn't available";
+pub(super) const UNAVAILABLE: &str = "That model isn't available";
 const LOCKED: &str = "Choose a model that runs in an enclave.";
 
 /// The account's settings, with `model` its choice for new chats.

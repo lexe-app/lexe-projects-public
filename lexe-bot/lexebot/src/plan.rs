@@ -1031,10 +1031,13 @@ mod helpers {
             }
             Request::SetEffort { effort } => {
                 let next = rules.turn_model(model, chat.model.as_ref());
+                // A model that the chat may not use is refused as a send is.
                 if effort.is_some()
-                    && (rules.authorize(chat, &next).is_err()
-                        || rules.turn_effort(&next, effort.as_ref()) != *effort)
+                    && let Err(why) = rules.authorize(chat, &next)
                 {
+                    return Some(Answers::refused([pending.re], why));
+                }
+                if rules.turn_effort(&next, effort.as_ref()) != *effort {
                     return Some(Answers::refused(
                         [pending.re],
                         "This model doesn't take that effort.",

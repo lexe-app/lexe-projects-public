@@ -11,7 +11,8 @@ use lexe_bot_core::{
 };
 
 use super::{
-    models::{last_model, provider, settings},
+    models::{UNAVAILABLE, last_model, provider, settings},
+    paired::refused,
     routines::{chat_starting, daily_far_off, ended, routine},
     *,
 };
@@ -19,6 +20,8 @@ use super::{
 const DEEPSEEK: &str = "deepseek-v4";
 const GLM: &str = "glm-5.3";
 const KIMI: &str = "kimi-k3";
+/// Why an effort that a chat's model doesn't take is refused.
+const NOT_TAKEN: &str = "This model doesn't take that effort.";
 
 /// A provider of three models: GLM, the default, takes `high` and `max`,
 /// KIMI `low` and `high`, and DeepSeek no effort.
@@ -116,13 +119,6 @@ impl World {
             _ => unreachable!(),
         };
         self.chat_records(chat).into_iter().map(effort).collect()
-    }
-}
-
-/// The refusal of an effort that a chat's model doesn't take.
-fn not_taken() -> Outcome {
-    Outcome::Failed {
-        message: "This model doesn't take that effort.".to_owned(),
     }
 }
 
@@ -268,7 +264,8 @@ async fn an_approved_turn_takes_its_chats_model_and_effort() {
 }
 
 /// An effort is refused, and the chat's record left as it was, where the
-/// chat's model is gone or doesn't take that effort. None is taken on any.
+/// chat's model doesn't take that effort, or is gone, which the refusal then
+/// says, as a send's does. None is taken on any.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_effort_the_model_lacks_is_refused() {
     let mut world = World::of_efforts().await;
@@ -278,16 +275,22 @@ async fn an_effort_the_model_lacks_is_refused() {
     world.chat_at(glm, None, Some("max")).await;
     world.chat_at(deepseek, Some(DEEPSEEK), None).await;
 
-    for (chat, effort) in [(glm, "low"), (deepseek, "high"), (gone, "low")] {
-        let refused = world.set_effort(chat, Some(effort)).await;
-        assert_eq!(refused, not_taken(), "{effort}");
+    for (chat, effort, why) in [
+        (glm, "low", NOT_TAKEN),
+        (deepseek, "high", NOT_TAKEN),
+        (gone, "low", UNAVAILABLE),
+    ] {
+        let outcome = world.set_effort(chat, Some(effort)).await;
+        assert_eq!(Some(outcome), refused(why), "{effort}");
     }
+    let send = world.send(gone, "again");
+    world.answered(send).await;
+    assert_eq!(world.outcome(send), refused(UNAVAILABLE));
     assert_eq!(world.chat_efforts(glm), [some("max")]);
     assert_eq!(world.chat_efforts(deepseek), [None]);
     assert_eq!(world.chat_efforts(gone), [None]);
 
     assert_eq!(world.set_effort(deepseek, None).await, Outcome::Done);
-    assert_eq!(world.set_effort(gone, Some("max")).await, not_taken());
     assert_eq!(world.set_effort(gone, None).await, Outcome::Done);
 
     world.assert_clean().await;
