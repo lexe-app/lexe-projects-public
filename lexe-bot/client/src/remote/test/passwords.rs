@@ -147,6 +147,7 @@ async fn a_change_keeps_the_token_it_spared() {
         text: "Written after the change".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -402,6 +403,7 @@ async fn a_device_unlocked_with_the_old_password_sends_nothing() {
         text: "Written offline".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });

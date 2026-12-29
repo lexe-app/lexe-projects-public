@@ -206,6 +206,7 @@ impl Unseen {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -230,6 +231,7 @@ impl Unseen {
             text: "Again".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });

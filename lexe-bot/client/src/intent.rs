@@ -181,16 +181,17 @@ pub enum Intent {
         /// A new chat's model, from `models`; none for the default. An
         /// existing chat keeps its own: `set_model` changes it.
         model: Option<String>,
-        /// A new chat's reasoning effort, from its model's `efforts`. On a
-        /// client that shows the effort
-        /// ([`Config::shows_effort`](crate::config::Config::shows_effort)),
-        /// it is the one its composer shows, and none is the model's
-        /// default, once `settings.loading` is over; elsewhere, and until
-        /// then, none is the settings'. An existing chat keeps its own:
-        /// `set_effort` changes it.
+        /// A new chat's reasoning effort, from its model's `efforts`. An
+        /// existing chat keeps its own: `set_effort` changes it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         effort: Option<String>,
+        /// Whether the composer named the effort it sends. Then none is
+        /// the model's own default; unset, the chat's home gives a request
+        /// with no effort the settings'.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        names_effort: bool,
         /// The files it carries, each as `attach` answered, or as a block
         /// or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
         /// message with files may have no text.
@@ -219,6 +220,10 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         effort: Option<String>,
+        /// As `send`'s `names_effort`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        names_effort: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         attachments: Vec<AttachmentView>,
@@ -607,6 +612,11 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         first_chat_effort: Option<String>,
+        /// Whether the composer named that effort, as `send`'s
+        /// `names_effort`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        first_chat_names_effort: bool,
     },
     /// Forgets the flow that `home`'s `connect` shows, which stops it.
     DismissConnection {

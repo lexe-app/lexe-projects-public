@@ -5199,6 +5199,7 @@ async fn signs_out_once_the_device_is_clear() {
         text: "Too late".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -5881,6 +5882,7 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
                 text,
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             }]
@@ -6057,6 +6059,7 @@ async fn stops_on_a_log_of_another_epoch() {
                 text: "Unsent".to_owned(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             });
@@ -6121,6 +6124,7 @@ async fn an_empty_replica_takes_the_epoch_it_reads() {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         })
@@ -6425,6 +6429,7 @@ async fn wakes_again_for_a_send_once_lexe_bot_is_back() {
                 text: "Hi".to_owned(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             },
@@ -6592,6 +6597,7 @@ async fn a_home_that_slept_while_lexe_bot_was_away_wakes_for_a_send() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -6730,6 +6736,7 @@ async fn a_send_after_sleep_replaces_a_silent_log_socket() {
             text: "Hi".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -8480,43 +8487,6 @@ async fn sets_and_clears_the_effort_for_new_chats() {
     assert_eq!(platform.servers().wakes, 0);
 }
 
-/// A new chat names its effort outright on a client whose config says its
-/// composer shows the effort, and on no other.
-#[tokio::test(start_paused = true)]
-async fn names_a_new_chats_effort_outright_where_shown() {
-    for shows_effort in [false, true] {
-        let config = Config {
-            shows_effort,
-            ..config()
-        };
-        let (client, platform) = client_with(config);
-        let (client, platform, mut watch) =
-            sign_up_shown(client, platform).await;
-        let home = cloud_home(&platform).await;
-        let read = |w: &Watch| w.settings.as_ref().is_some_and(|s| !s.loading);
-        watch.until("the settings, read", read).await;
-
-        client.dispatch(Intent::Send {
-            chat: None,
-            text: "Hi".to_owned(),
-            model: None,
-            effort: None,
-            attachments: Vec::new(),
-            bot: None,
-        });
-        let writer = Writer::of(&client);
-        let named = |s: &Servers| {
-            let model = writer.read(s);
-            model.pending(&home).find_map(|asked| match asked.request {
-                Request::NewChat { names_effort, .. } => Some(names_effort),
-                _ => None,
-            })
-        };
-        servers_hold(&platform, "the request", |s| named(s).is_some()).await;
-        assert_eq!(named(&platform.servers()), Some(shows_effort));
-    }
-}
-
 // --- About you --- //
 
 /// What the user set about themselves holds at once, while the log holds
@@ -9337,6 +9307,7 @@ async fn a_turn_wakes_its_home() {
                 text: "New".to_owned(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             },
@@ -9345,6 +9316,7 @@ async fn a_turn_wakes_its_home() {
                 text: "More".to_owned(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             },
@@ -9398,6 +9370,7 @@ async fn a_send_wakes_its_home_once_the_account_may_spend() {
         text: text.to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     };
@@ -9439,6 +9412,7 @@ async fn a_send_that_finds_credit_wakes_once() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -9471,6 +9445,7 @@ async fn a_send_joins_the_wake_under_way() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -10528,6 +10503,7 @@ async fn runs_out_of_credit() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -10843,6 +10819,7 @@ async fn a_kept_credit_that_may_spend_wakes_before_the_read() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -13801,6 +13778,7 @@ async fn syncs_a_chat_across_devices() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -13840,6 +13818,7 @@ async fn syncs_a_chat_across_devices() {
         text: "From elsewhere".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -13900,6 +13879,7 @@ async fn stays_refused_across_a_restart() {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -14197,6 +14177,7 @@ async fn keeps_the_outbox_across_a_restart() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -14238,6 +14219,7 @@ async fn rebuilds_a_replica_a_newer_build_stamped() {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         })
@@ -14299,6 +14281,7 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -14621,6 +14604,7 @@ async fn a_restored_phone_is_another_device() {
         text: "Unsent".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -14670,6 +14654,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -14721,6 +14706,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
         text: "Fresh".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -14753,6 +14739,7 @@ async fn chats_before_its_home_syncs() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -14812,6 +14799,7 @@ async fn lists_no_chat_deleted_before_its_answer() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -14864,6 +14852,7 @@ async fn an_accounts_tasks_end_with_it() {
         text: "For the first".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -14901,6 +14890,7 @@ async fn an_accounts_tasks_end_with_it() {
         text: "For the second".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -15054,6 +15044,7 @@ async fn sends_a_write_once_stored() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -15091,6 +15082,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -15142,6 +15134,7 @@ async fn refuses_a_log_past_the_limit() {
         text: "Long ".repeat(1000),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -16133,6 +16126,7 @@ async fn a_send_during_a_read_makes_a_computer() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -17066,6 +17060,7 @@ async fn a_sleep_while_the_host_boots_fails_the_wake() {
             text: "Hi".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -17123,6 +17118,7 @@ async fn a_wake_lexe_cloud_gave_up_fails_for_its_reason() {
                 text: "Hi".to_owned(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             });
@@ -17190,6 +17186,7 @@ async fn a_wake_with_no_host_free_fails_at_once() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -17503,6 +17500,7 @@ async fn a_wake_that_fails_for_a_while_is_tried_again() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -17594,6 +17592,7 @@ async fn a_wake_a_busy_host_refuses_is_tried_again() {
         text: "Hi".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -17734,6 +17733,7 @@ async fn sends_typing_once_per_focus_or_send() {
         text: "Sent".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -17954,6 +17954,7 @@ async fn connects_a_home_by_its_own_flow() {
         opening: None,
         first_chat_model: None,
         first_chat_effort: None,
+        first_chat_names_effort: false,
     };
     let flow = |w: &Watch| {
         let flow = home_connect(w, cloud)?.flow.as_ref()?;
@@ -18255,6 +18256,7 @@ async fn shows_and_sends_nothing_a_failed_clear_left() {
         text: text.to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     };
@@ -18355,6 +18357,7 @@ async fn fail_a_clear(
         text: "The other's".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });

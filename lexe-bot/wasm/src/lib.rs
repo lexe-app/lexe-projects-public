@@ -37,11 +37,6 @@ const TYPES: &str = include_str!("types.ts");
 #[cfg(target_arch = "wasm32")]
 const SHOWS_CONNECTORS: bool = true;
 
-/// Whether the web's composer shows a new chat's reasoning effort, and
-/// sends the one it shows: a new chat then names its effort outright.
-#[cfg(target_arch = "wasm32")]
-const SHOWS_EFFORT: bool = true;
-
 /// Runs as the module loads.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(start)]
@@ -179,7 +174,6 @@ impl Client {
             scenario,
             Pays::Here,
             SHOWS_CONNECTORS,
-            SHOWS_EFFORT,
         );
         Ok(Self(fake))
     }
@@ -200,7 +194,6 @@ impl Client {
         use lexe_bot_client::{config::Config, platform::web::WebPlatform};
         let config = Config {
             shows_connectors: SHOWS_CONNECTORS,
-            shows_effort: SHOWS_EFFORT,
             ..config
         };
         // `Client` takes an `Arc` on every target.

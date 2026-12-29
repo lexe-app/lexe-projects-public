@@ -19,6 +19,7 @@ export type FirstChat = {
   opening: DrawnOpening;
   model?: string | null;
   effort?: string;
+  names_effort?: boolean;
 };
 
 // A second card can submit before Starting renders. An identical restart
@@ -50,6 +51,7 @@ export function connect(
     ...(firstChat && { opening: firstChat.opening }),
     ...(firstChat?.model && { first_chat_model: firstChat.model }),
     ...(firstChat?.effort && { first_chat_effort: firstChat.effort }),
+    ...(firstChat?.names_effort && { first_chat_names_effort: true }),
   } as const;
   const target = { provider, grants, connector: null };
   const reject = reserveSignIn(home, mode, target, refused, taken);

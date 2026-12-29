@@ -1778,6 +1778,7 @@ impl Account {
                 text,
                 model,
                 effort,
+                names_effort,
                 attachments,
                 ..
             }
@@ -1785,6 +1786,7 @@ impl Account {
                 text,
                 model,
                 effort,
+                names_effort,
                 attachments,
                 ..
             } => {
@@ -1816,7 +1818,7 @@ impl Account {
                     attachments,
                     model: model.map(ModelId),
                     effort: effort.map(Effort),
-                    names_effort: state.names_effort(),
+                    names_effort,
                     tz: tz.map(str::to_owned),
                     opening,
                 };
@@ -2402,6 +2404,7 @@ impl Account {
                 opening,
                 first_chat_model,
                 first_chat_effort,
+                first_chat_names_effort,
             } => {
                 let home = state.known_home(&home)?;
                 state.refuse_halted(&home)?;
@@ -2414,6 +2417,7 @@ impl Account {
                         opening,
                         model: first_chat_model,
                         effort: first_chat_effort,
+                        names_effort: first_chat_names_effort,
                     });
                 return state.connect_home(home, provider, grants, first);
             }
@@ -3053,9 +3057,9 @@ mod test {
 
     use lexe_bot_core::{
         api::ModelPrice,
-        ids::NodeId,
+        ids::{ConnectionId, NodeId},
         log::{Outcome, Part, RecordRef, Usage, model::Model},
-        session::{DeltaField, Run, RunState, ToClient},
+        session::{ConnectOutcome, DeltaField, Run, RunState, ToClient},
     };
     use lexe_byte_array::ByteArray;
     use lexe_crypto::rng::{FastRng, RngExt};
@@ -3070,8 +3074,9 @@ mod test {
         keys::Device,
         markdown::{self, MarkdownStream, MdBlock},
         view::{
-            BlockContent, GhostColor, GhostShape, GhostView, HomeState,
-            NewBotView, PairingState, RunView, ToolStatus,
+            BlockContent, ConnectionProvider, GhostColor, GhostShape,
+            GhostView, Grant, HomeState, NewBotView, PairingState, RunView,
+            ToolStatus,
         },
     };
 
@@ -3148,6 +3153,7 @@ mod test {
                 text: text.to_owned(),
                 model: Some("B".to_owned()),
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
             };
             let effects = account.dispatch(intent, 0, None, &mut Vec::new());
@@ -3210,6 +3216,7 @@ mod test {
             text: "Hi".to_owned(),
             model: None,
             effort: Some("high".to_owned()),
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         };
@@ -3219,6 +3226,7 @@ mod test {
             text: "Hi".to_owned(),
             model: None,
             effort: Some("high".to_owned()),
+            names_effort: false,
             attachments: Vec::new(),
         };
         for intent in [send(None), opening] {
@@ -3235,32 +3243,84 @@ mod test {
     }
 
     /// A new chat names its effort outright, so that none is its model's
-    /// default, only on a client whose composer shows the effort, and only
-    /// once this device has read the account's settings: before that the
-    /// composer shows none, and the home gives the chat the settings'.
+    /// default, if its intent says the composer named it, from the opening
+    /// too, and whatever this device has read of the settings since: what
+    /// the user saw holds. An intent that says nothing of it names none.
     #[test]
-    fn a_new_chat_names_its_effort_outright_once_the_settings_are_read() {
-        let named = |shows_effort: bool, caught_up: bool| {
+    fn a_new_chat_names_its_effort_outright_as_its_intent_says() {
+        let named = |intent: Intent, caught_up: bool| {
             let mut state = started().state;
-            state.shows_effort = shows_effort;
             state.caught_up = caught_up;
-            let send = Intent::Send {
-                chat: None,
-                text: "Hi".to_owned(),
-                model: None,
-                effort: None,
-                attachments: Vec::new(),
-                bot: None,
-            };
-            let (request, _) = asked_on(state, send);
+            let (request, _) = asked_on(state, intent);
             let Request::NewChat { names_effort, .. } = request else {
                 panic!("A new chat: {request:?}");
             };
             names_effort
         };
-        assert!(named(true, true));
-        assert!(!named(true, false));
-        assert!(!named(false, true));
+        let send = |names_effort: bool| Intent::Send {
+            chat: None,
+            text: "Hi".to_owned(),
+            model: None,
+            effort: None,
+            names_effort,
+            attachments: Vec::new(),
+            bot: None,
+        };
+        let view = Log::new().state.new_chat_view(home());
+        let opening = |names_effort: bool| Intent::SendFromOpening {
+            opening: view.drawn(home().to_string()),
+            text: "Hi".to_owned(),
+            model: None,
+            effort: None,
+            names_effort,
+            attachments: Vec::new(),
+        };
+        for caught_up in [false, true] {
+            for names in [false, true] {
+                assert_eq!(named(send(names), caught_up), names);
+                assert_eq!(named(opening(names), caught_up), names);
+            }
+        }
+
+        let silent = serde_json::json!({
+            "kind": "send",
+            "chat": null,
+            "text": "Hi",
+            "model": null,
+        });
+        let silent = serde_json::from_value::<Intent>(silent).unwrap();
+        assert!(!named(silent, true));
+    }
+
+    /// The first chat that the opening's connect line starts names its
+    /// effort outright if the `connect` says its composer named it.
+    #[test]
+    fn a_connect_says_whether_its_first_chat_names_its_effort() {
+        for names in [false, true] {
+            let mut account = account(Log::new().state);
+            let view = account.state.new_chat_view(home());
+            let connect = Intent::Connect {
+                home: home().to_string(),
+                provider: ConnectionProvider::Google,
+                grants: vec![Grant::Mail],
+                opening: Some(view.drawn(home().to_string())),
+                first_chat_model: None,
+                first_chat_effort: None,
+                first_chat_names_effort: names,
+            };
+            account.dispatch(connect, 0, None, &mut Vec::new()).unwrap();
+            let flow = account.state.connect_flows[&home()].id;
+            let connection = ConnectionId::from_array([1; 16]);
+            let outcome = ConnectOutcome::Connected { connection };
+            account.state.home_flow_ended(home(), flow, outcome);
+
+            let first = account.state.take_mail_chat();
+            let Some(Intent::SendFromOpening { names_effort, .. }) = first
+            else {
+                panic!("The first chat: {first:?}");
+            };
+            assert_eq!(names_effort, names);
+        }
     }
 
     /// Writes the message of turn `re` as node `n` and its reply as the next,
@@ -3479,6 +3539,7 @@ mod test {
             text: "Keep this".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
         };
         assert!(state.dispatch(intent, 0).is_empty());
@@ -4721,6 +4782,7 @@ mod test {
                     text: "New".to_owned(),
                     model: None,
                     effort: None,
+                    names_effort: false,
                     attachments: Vec::new(),
                     bot: None,
                 },
@@ -4729,6 +4791,7 @@ mod test {
                     text: "More".to_owned(),
                     model: None,
                     effort: None,
+                    names_effort: false,
                     attachments: Vec::new(),
                     bot: None,
                 },
@@ -4882,6 +4945,7 @@ mod test {
                 text: "Still send".to_owned(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
             };
             let mut account = account(Log::new().state);
@@ -4951,6 +5015,7 @@ mod test {
             text: "Hi".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot,
         };
@@ -4962,6 +5027,7 @@ mod test {
             text: "Hi".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
         };
         let bot = || {
@@ -5030,6 +5096,7 @@ mod test {
             text: "Find me a deal".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: Some(bot),
         };

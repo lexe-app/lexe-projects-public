@@ -75,11 +75,16 @@ let pickedEffort = $state<string | null>();
 
 /**
  * What a new chat starts with: the model picked, and the effort that the
- * effort's menu shows, which is none for "Default" and while it names none.
- * A task and the connect line start the same chat as the composer.
+ * effort's menu shows, which is none for "Default" and while it names none;
+ * and whether the menu names its effort, for none to be the model's default
+ * then. A task and the connect line start the same chat as the composer.
  */
 export function picks() {
-  return { model: picked, effort: shownEffort ?? undefined };
+  return {
+    model: picked,
+    effort: shownEffort ?? undefined,
+    names_effort: effortWaits !== "unnamed",
+  };
 }
 
 /**

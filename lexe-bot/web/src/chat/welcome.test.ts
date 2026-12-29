@@ -544,6 +544,7 @@ describe("a new chat's words, as its home's view gives them", () => {
         opening: drawn,
         text: opening.tasks[1],
         model: null,
+        names_effort: false,
       },
     ]);
   });
@@ -1021,6 +1022,7 @@ describe("a model or an effort picked in the composer", () => {
           chat: null,
           text: "Hi",
           model: FLASH.id,
+          names_effort: true,
           attachments: [],
         },
       ]);
@@ -1108,7 +1110,14 @@ describe("a model or an effort picked in the composer", () => {
     fill(".composer textarea", "Hi");
     target.querySelector<HTMLFormElement>(".composer")!.requestSubmit();
     expect(sent("send")).toEqual([
-      { kind: "send", chat: null, text: "Hi", model: GLM.id, attachments: [] },
+      {
+        kind: "send",
+        chat: null,
+        text: "Hi",
+        model: GLM.id,
+        names_effort: true,
+        attachments: [],
+      },
     ]);
   });
 
@@ -1177,8 +1186,9 @@ describe("a model or an effort picked in the composer", () => {
     ]);
     expect(shownEffort(page.target)).toBe("Reasoning effort: Default");
     sendHi(page);
+    // None, which it names: the model's default.
     const [send] = sent("send");
-    expect(send).toMatchObject({ text: "Hi" });
+    expect(send).toMatchObject({ text: "Hi", names_effort: true });
     expect((send as { effort?: string | null }).effort).toBeUndefined();
   });
 
@@ -1210,7 +1220,9 @@ describe("a model or an effort picked in the composer", () => {
     const page = render(ChatPage, {});
     expect(shownEffort(page.target)).toBe("Reasoning effort: High");
     sendHi(page);
-    expect(sent("send")).toMatchObject([{ text: "Hi", effort: "high" }]);
+    expect(sent("send")).toMatchObject([
+      { text: "Hi", effort: "high", names_effort: true },
+    ]);
   });
 
   it("starts a new chat on no effort where the model lacks the settings'", () => {
@@ -1220,6 +1232,7 @@ describe("a model or an effort picked in the composer", () => {
     sendHi(page);
     const [send] = sent("send") as { effort?: string | null }[];
     expect(send.effort).toBeUndefined();
+    expect(send).toMatchObject({ names_effort: true });
   });
 
   it("names no effort, and can't be opened, until the settings are read", () => {
@@ -1232,6 +1245,7 @@ describe("a model or an effort picked in the composer", () => {
     sendHi(page);
     const [send] = sent("send") as { effort?: string | null }[];
     expect(send.effort).toBeUndefined();
+    expect(send).toMatchObject({ names_effort: false });
 
     views.settings = { ...settings(null), effort: "low" };
     flushSync();
@@ -1252,7 +1266,9 @@ describe("a model or an effort picked in the composer", () => {
     expect(pressEffort(page.target)).toBe(false);
     // It starts a chat meanwhile as it will once written.
     sendHi(page);
-    expect(sent("send")).toMatchObject([{ text: "Hi", effort: "high" }]);
+    expect(sent("send")).toMatchObject([
+      { text: "Hi", effort: "high", names_effort: true },
+    ]);
 
     views.settings = { ...settings(null), effort: "high" };
     flushSync();

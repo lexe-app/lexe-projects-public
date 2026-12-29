@@ -64,6 +64,7 @@ async fn started(text: &str) -> (Client, Ui) {
         text: text.to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });

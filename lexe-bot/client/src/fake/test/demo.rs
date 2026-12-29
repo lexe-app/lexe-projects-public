@@ -384,6 +384,7 @@ async fn next_finishes_and_an_extra_message_gets_no_script() {
         text: "quick".into(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: vec![],
         bot: None,
     });

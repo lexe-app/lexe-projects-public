@@ -15646,6 +15646,7 @@ class SendIntent extends Intent {
   final String text;
   final String? model;
   final String? effort;
+  final bool namesEffort;
   final List<AttachmentView> attachments;
   final NewBotView? bot;
   const SendIntent({
@@ -15653,6 +15654,7 @@ class SendIntent extends Intent {
     required this.text,
     this.model,
     this.effort = null,
+    this.namesEffort = false,
     this.attachments = const [],
     this.bot = null,
   });
@@ -15661,6 +15663,7 @@ class SendIntent extends Intent {
     String this.text,
     String? this.model,
     String? this.effort,
+    bool this.namesEffort,
     List<AttachmentView> this.attachments,
     NewBotView? this.bot,
   );
@@ -15686,6 +15689,11 @@ class SendIntent extends Intent {
     );
     final effort = effort_lifted.value;
     new_offset += effort_lifted.bytesRead;
+    final namesEffort_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final namesEffort = namesEffort_lifted.value;
+    new_offset += namesEffort_lifted.bytesRead;
     final attachments_lifted = FfiConverterSequenceAttachmentView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -15697,7 +15705,7 @@ class SendIntent extends Intent {
     final bot = bot_lifted.value;
     new_offset += bot_lifted.bytesRead;
     return LiftRetVal(
-      SendIntent._(chat, text, model, effort, attachments, bot),
+      SendIntent._(chat, text, model, effort, namesEffort, attachments, bot),
       new_offset,
     );
   }
@@ -15715,6 +15723,7 @@ class SendIntent extends Intent {
         FfiConverterString.allocationSize(text) +
         FfiConverterOptionalString.allocationSize(model) +
         FfiConverterOptionalString.allocationSize(effort) +
+        FfiConverterBool.allocationSize(namesEffort) +
         FfiConverterSequenceAttachmentView.allocationSize(attachments) +
         FfiConverterOptionalNewBotView.allocationSize(bot) +
         4;
@@ -15740,6 +15749,10 @@ class SendIntent extends Intent {
       effort,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      namesEffort,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterSequenceAttachmentView.write(
       attachments,
       Uint8List.view(buf.buffer, new_offset),
@@ -15759,11 +15772,19 @@ class SendIntent extends Intent {
           text == other.text &&
           model == other.model &&
           effort == other.effort &&
+          namesEffort == other.namesEffort &&
           _uniffiDeepEquals(attachments, other.attachments) &&
           bot == other.bot;
   @override
-  get hashCode =>
-      (chat, text, model, effort, _uniffiDeepHash(attachments), bot).hashCode;
+  get hashCode => (
+    chat,
+    text,
+    model,
+    effort,
+    namesEffort,
+    _uniffiDeepHash(attachments),
+    bot,
+  ).hashCode;
 }
 
 class ContinueIntent extends Intent {
@@ -15815,12 +15836,14 @@ class SendFromOpeningIntent extends Intent {
   final String text;
   final String? model;
   final String? effort;
+  final bool namesEffort;
   final List<AttachmentView> attachments;
   const SendFromOpeningIntent({
     required this.opening,
     required this.text,
     this.model,
     this.effort = null,
+    this.namesEffort = false,
     this.attachments = const [],
   });
   SendFromOpeningIntent._(
@@ -15828,6 +15851,7 @@ class SendFromOpeningIntent extends Intent {
     String this.text,
     String? this.model,
     String? this.effort,
+    bool this.namesEffort,
     List<AttachmentView> this.attachments,
   );
   static LiftRetVal<SendFromOpeningIntent> read(Uint8List buf) {
@@ -15852,13 +15876,25 @@ class SendFromOpeningIntent extends Intent {
     );
     final effort = effort_lifted.value;
     new_offset += effort_lifted.bytesRead;
+    final namesEffort_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final namesEffort = namesEffort_lifted.value;
+    new_offset += namesEffort_lifted.bytesRead;
     final attachments_lifted = FfiConverterSequenceAttachmentView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final attachments = attachments_lifted.value;
     new_offset += attachments_lifted.bytesRead;
     return LiftRetVal(
-      SendFromOpeningIntent._(opening, text, model, effort, attachments),
+      SendFromOpeningIntent._(
+        opening,
+        text,
+        model,
+        effort,
+        namesEffort,
+        attachments,
+      ),
       new_offset,
     );
   }
@@ -15876,6 +15912,7 @@ class SendFromOpeningIntent extends Intent {
         FfiConverterString.allocationSize(text) +
         FfiConverterOptionalString.allocationSize(model) +
         FfiConverterOptionalString.allocationSize(effort) +
+        FfiConverterBool.allocationSize(namesEffort) +
         FfiConverterSequenceAttachmentView.allocationSize(attachments) +
         4;
   }
@@ -15900,6 +15937,10 @@ class SendFromOpeningIntent extends Intent {
       effort,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      namesEffort,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterSequenceAttachmentView.write(
       attachments,
       Uint8List.view(buf.buffer, new_offset),
@@ -15915,10 +15956,17 @@ class SendFromOpeningIntent extends Intent {
           text == other.text &&
           model == other.model &&
           effort == other.effort &&
+          namesEffort == other.namesEffort &&
           _uniffiDeepEquals(attachments, other.attachments);
   @override
-  get hashCode =>
-      (opening, text, model, effort, _uniffiDeepHash(attachments)).hashCode;
+  get hashCode => (
+    opening,
+    text,
+    model,
+    effort,
+    namesEffort,
+    _uniffiDeepHash(attachments),
+  ).hashCode;
 }
 
 class SetTimeZoneIntent extends Intent {
@@ -18851,6 +18899,7 @@ class ConnectIntent extends Intent {
   final DrawnOpening? opening;
   final String? firstChatModel;
   final String? firstChatEffort;
+  final bool firstChatNamesEffort;
   const ConnectIntent({
     required this.home,
     required this.provider,
@@ -18858,6 +18907,7 @@ class ConnectIntent extends Intent {
     this.opening = null,
     this.firstChatModel = null,
     this.firstChatEffort = null,
+    this.firstChatNamesEffort = false,
   });
   ConnectIntent._(
     String this.home,
@@ -18866,6 +18916,7 @@ class ConnectIntent extends Intent {
     DrawnOpening? this.opening,
     String? this.firstChatModel,
     String? this.firstChatEffort,
+    bool this.firstChatNamesEffort,
   );
   static LiftRetVal<ConnectIntent> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
@@ -18899,6 +18950,11 @@ class ConnectIntent extends Intent {
     );
     final firstChatEffort = firstChatEffort_lifted.value;
     new_offset += firstChatEffort_lifted.bytesRead;
+    final firstChatNamesEffort_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final firstChatNamesEffort = firstChatNamesEffort_lifted.value;
+    new_offset += firstChatNamesEffort_lifted.bytesRead;
     return LiftRetVal(
       ConnectIntent._(
         home,
@@ -18907,6 +18963,7 @@ class ConnectIntent extends Intent {
         opening,
         firstChatModel,
         firstChatEffort,
+        firstChatNamesEffort,
       ),
       new_offset,
     );
@@ -18927,6 +18984,7 @@ class ConnectIntent extends Intent {
         FfiConverterOptionalDrawnOpening.allocationSize(opening) +
         FfiConverterOptionalString.allocationSize(firstChatModel) +
         FfiConverterOptionalString.allocationSize(firstChatEffort) +
+        FfiConverterBool.allocationSize(firstChatNamesEffort) +
         4;
   }
 
@@ -18958,6 +19016,10 @@ class ConnectIntent extends Intent {
       firstChatEffort,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      firstChatNamesEffort,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset;
   }
 
@@ -18970,7 +19032,8 @@ class ConnectIntent extends Intent {
           _uniffiDeepEquals(grants, other.grants) &&
           opening == other.opening &&
           firstChatModel == other.firstChatModel &&
-          firstChatEffort == other.firstChatEffort;
+          firstChatEffort == other.firstChatEffort &&
+          firstChatNamesEffort == other.firstChatNamesEffort;
   @override
   get hashCode => (
     home,
@@ -18979,6 +19042,7 @@ class ConnectIntent extends Intent {
     opening,
     firstChatModel,
     firstChatEffort,
+    firstChatNamesEffort,
   ).hashCode;
 }
 

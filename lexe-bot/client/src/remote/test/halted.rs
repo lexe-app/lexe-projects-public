@@ -85,6 +85,7 @@ fn send(chat: Option<ChatId>) -> Intent {
         text: "Waits".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     }
@@ -412,6 +413,7 @@ async fn refuses_new_acts_on_a_halted_home() {
             opening: None,
             first_chat_model: None,
             first_chat_effort: None,
+            first_chat_names_effort: false,
         },
         Intent::ConnectConnector {
             home: home.clone(),

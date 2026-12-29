@@ -214,9 +214,6 @@ pub(crate) struct AccountState {
     /// [`Config::shows_connectors`](crate::config::Config::shows_connectors):
     /// elsewhere an offer of one shows as any other gated call.
     pub shows_connectors: bool,
-    /// Whether this client's composer shows a new chat's effort, as
-    /// [`Config::shows_effort`](crate::config::Config::shows_effort).
-    pub shows_effort: bool,
     /// Whether this client may start a cloud home without its computer, as
     /// [`Config::without_computer`](crate::config::Config::without_computer),
     /// which a wake on the free tier's day's credits needs.
@@ -939,7 +936,6 @@ impl AccountState {
             pays: Pays::Here,
             bots: false,
             shows_connectors: false,
-            shows_effort: false,
             without_computer: false,
             model,
             outbox: Vec::new(),
@@ -3270,15 +3266,6 @@ impl AccountState {
     /// may lack a chat that another device made, or a setting it changed.
     pub fn read_to_end(&self) -> bool {
         self.caught_up && !self.first_sync
-    }
-
-    /// Whether a new chat that this device asks for names its effort
-    /// outright (`names_effort`), so that none is its model's own default:
-    /// on a client whose composer shows the effort, once the settings it
-    /// shows are the account's. Before that it shows none, and a new chat
-    /// that names none gets the settings', as its home has them.
-    pub fn names_effort(&self) -> bool {
-        self.shows_effort && self.read_to_end()
     }
 
     /// The pinned bots in the person's order, with this device's change that

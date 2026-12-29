@@ -41,6 +41,7 @@ impl NewChat {
             text: TEXT.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -368,6 +369,7 @@ async fn a_sent_turn_works_until_its_session_ends() {
             text: TEXT.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });

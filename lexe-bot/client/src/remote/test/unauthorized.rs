@@ -58,6 +58,7 @@ async fn a_refusal_of_an_older_token_leaves_the_newer() {
         text: "Written as the token runs out".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });

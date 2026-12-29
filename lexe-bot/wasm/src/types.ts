@@ -866,15 +866,7 @@ bots: boolean,
  * home, whose agent offers one only where a device shows it. Its
  * embedder says so.
  */
-shows_connectors: boolean, 
-/**
- * Whether this client's composer shows a new chat's reasoning effort,
- * and sends the one it shows. Then a new chat names its effort
- * outright once this device has read the account's settings, and none
- * is its model's own default. Elsewhere, and until then, a new chat
- * that names none gets the settings'. Its embedder says so.
- */
-shows_effort: boolean, };
+shows_connectors: boolean, };
 
 /**
  * What a UI asks before an act that can't be undone.
@@ -2101,15 +2093,16 @@ code: Secret, password: Secret, } | { "kind": "resend_email_code" } | { "kind": 
  */
 model: string | null, 
 /**
- * A new chat's reasoning effort, from its model's `efforts`. On a
- * client that shows the effort
- * ([`Config::shows_effort`](crate::config::Config::shows_effort)),
- * it is the one its composer shows, and none is the model's
- * default, once `settings.loading` is over; elsewhere, and until
- * then, none is the settings'. An existing chat keeps its own:
- * `set_effort` changes it.
+ * A new chat's reasoning effort, from its model's `efforts`. An
+ * existing chat keeps its own: `set_effort` changes it.
  */
 effort?: string | null, 
+/**
+ * Whether the composer named the effort it sends. Then none is
+ * the model's own default; unset, the chat's home gives a request
+ * with no effort the settings'.
+ */
+names_effort?: boolean, 
 /**
  * The files it carries, each as `attach` answered, or as a block
  * or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
@@ -2120,7 +2113,11 @@ attachments?: Array<AttachmentView>,
  * The bot a new chat becomes at once; none for a chat. An existing
  * chat ignores it: `set_bot` makes it a bot.
  */
-bot?: NewBotView | null, } | { "kind": "continue", chat: string, } | { "kind": "send_from_opening", opening: DrawnOpening, text: string, model: string | null, effort?: string | null, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "fix_new_chat_effort", effort: string | null, } | { "kind": "unfix_new_chat_effort" } | { "kind": "set_memory", home: string, text: string, } | { "kind": "add_memory_entry", home: string, text: string, } | { "kind": "change_memory_entry", home: string, id: string, text: string, } | { "kind": "remove_memory_entry", home: string, id: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, 
+bot?: NewBotView | null, } | { "kind": "continue", chat: string, } | { "kind": "send_from_opening", opening: DrawnOpening, text: string, model: string | null, effort?: string | null, 
+/**
+ * As `send`'s `names_effort`.
+ */
+names_effort?: boolean, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "fix_new_chat_effort", effort: string | null, } | { "kind": "unfix_new_chat_effort" } | { "kind": "set_memory", home: string, text: string, } | { "kind": "add_memory_entry", home: string, text: string, } | { "kind": "change_memory_entry", home: string, id: string, text: string, } | { "kind": "remove_memory_entry", home: string, id: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, 
 /**
  * The opening whose connect line started this flow, if any.
  * Connecting mail starts a first chat only while it still matches.
@@ -2134,7 +2131,12 @@ first_chat_model?: string | null,
  * That chat's reasoning effort, as `send`'s `effort` is a new
  * chat's.
  */
-first_chat_effort?: string | null, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "save_file", home: string, path: string, text: string, base: string, } | { "kind": "open_page", home: string, path: string, } | { "kind": "refresh_page", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
+first_chat_effort?: string | null, 
+/**
+ * Whether the composer named that effort, as `send`'s
+ * `names_effort`.
+ */
+first_chat_names_effort?: boolean, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "save_file", home: string, path: string, text: string, base: string, } | { "kind": "open_page", home: string, path: string, } | { "kind": "refresh_page", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
 
 /**
  * What a mailed link does.

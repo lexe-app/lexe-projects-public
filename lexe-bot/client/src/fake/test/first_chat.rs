@@ -21,6 +21,7 @@ fn from_opening(mirror: &Mirror, text: &str) -> Intent {
         text: text.to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
     }
 }
@@ -31,6 +32,7 @@ fn send(chat: Option<String>, text: &str) -> Intent {
         text: text.to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     }
@@ -132,6 +134,7 @@ async fn the_connect_line_starts_the_first_chat() {
         grants: vec![view::Grant::Mail],
         first_chat_model: None,
         first_chat_effort: None,
+        first_chat_names_effort: false,
     });
 
     let asked = "Look through this week's mail and tell me what you could \

@@ -742,15 +742,13 @@ impl FromStr for Scenario {
 
 impl Client {
     /// A client of the fake account on `platform`, starting as `scenario`
-    /// says, for a client whose user `pays` there, which shows connectors
-    /// if it `shows_connectors`, and whose composer shows a new chat's
-    /// effort if it `shows_effort`. See the [module docs](self).
+    /// says, for a client whose user `pays` there, and which shows
+    /// connectors if it `shows_connectors`. See the [module docs](self).
     pub fn fake(
         platform: Arc<dyn Platform>,
         scenario: Scenario,
         pays: Pays,
         shows_connectors: bool,
-        shows_effort: bool,
     ) -> Self {
         if scenario == Scenario::Demo {
             return Self::demo_from(
@@ -770,7 +768,6 @@ impl Client {
         };
         world.pays = pays;
         world.shows_connectors = shows_connectors;
-        world.shows_effort = shows_effort;
         let day = 24 * 60 * 60;
         let plan = world.plan.as_mut().expect("Seeded");
         let mut kept = files::Kept::default();
@@ -1173,9 +1170,6 @@ struct World {
     /// Whether this device's client shows connectors, as
     /// [`Config::shows_connectors`](crate::config::Config::shows_connectors).
     shows_connectors: bool,
-    /// Whether this device's client shows a new chat's effort, as
-    /// [`Config::shows_effort`](crate::config::Config::shows_effort).
-    shows_effort: bool,
     /// The account's seed.
     seed: [u8; 32],
     /// Signs the devices' records: the seed's account key.
@@ -6777,7 +6771,6 @@ impl World {
             pays: Pays::Here,
             bots: false,
             shows_connectors: false,
-            shows_effort: false,
             seed,
             account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::new(2_345_678_900).expect("10 digits"),
@@ -9016,7 +9009,6 @@ impl World {
         state.pays = self.pays;
         state.bots = self.bots;
         state.shows_connectors = self.shows_connectors;
-        state.shows_effort = self.shows_effort;
         // As a client that asks for a home without its computer, which only
         // the free tier's pools tell apart.
         state.without_computer = true;
@@ -12032,7 +12024,7 @@ mod test {
 
     fn client(scenario: Scenario) -> Client {
         let platform = Arc::new(NativePlatform::new(Handle::current()));
-        Client::fake(platform, scenario, Pays::Here, true, false)
+        Client::fake(platform, scenario, Pays::Here, true)
     }
 
     /// Connects a new wallet, replacing none.
@@ -13134,6 +13126,7 @@ mod test {
             opening: None,
             first_chat_model: None,
             first_chat_effort: None,
+            first_chat_names_effort: false,
         });
         let google = "https://accounts.google.invalid/";
         let open = |m: &Mirror| match flow_state(m) {
@@ -13262,6 +13255,7 @@ mod test {
                 opening: None,
                 first_chat_model: None,
                 first_chat_effort: None,
+                first_chat_names_effort: false,
             });
         };
 
@@ -13344,6 +13338,7 @@ mod test {
             text: "Find Acme's invoice in my mail".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -13357,6 +13352,7 @@ mod test {
             opening: None,
             first_chat_model: None,
             first_chat_effort: None,
+            first_chat_names_effort: false,
         });
         let address = EMAIL.to_owned();
         let on = Some(OfferState::Connected { address });
@@ -13382,6 +13378,7 @@ mod test {
             text: "Never mind that".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -13407,6 +13404,7 @@ mod test {
             text: "What's on my calendar tomorrow?".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -13460,6 +13458,7 @@ mod test {
                     opening: None,
                     first_chat_model: None,
                     first_chat_effort: None,
+                    first_chat_names_effort: false,
                 });
                 let connected = Some(ConnectState::Connected);
                 ui.until("connected", |m| flow_state(m) == connected).await;
@@ -14184,6 +14183,7 @@ mod test {
                 text: "Hi".to_owned(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             });
@@ -14334,6 +14334,7 @@ mod test {
             text: "Hi".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -14559,6 +14560,7 @@ mod test {
                 text: "A quick one".to_owned(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             });
@@ -14830,6 +14832,7 @@ mod test {
             text: "Hi".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -15214,6 +15217,7 @@ mod test {
             text: "A quick one".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -15940,6 +15944,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -15978,6 +15983,7 @@ mod test {
             text: "Look at my notes".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -16172,6 +16178,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -16363,6 +16370,7 @@ mod test {
                     text: text.to_owned(),
                     model: None,
                     effort: None,
+                    names_effort: false,
                     attachments: files.iter().copied().cloned().collect(),
                     bot: None,
                 });
@@ -16499,6 +16507,7 @@ mod test {
                 text: text.clone(),
                 model: None,
                 effort: None,
+                names_effort: false,
                 attachments: Vec::new(),
                 bot: None,
             });
@@ -16522,6 +16531,7 @@ mod test {
             text: text.clone(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -16618,6 +16628,7 @@ mod test {
             text: "Write something long".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -16662,6 +16673,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         };
@@ -16868,6 +16880,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         };
@@ -16943,6 +16956,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         };
@@ -16983,6 +16997,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         };
@@ -17029,6 +17044,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         };
@@ -17167,6 +17183,7 @@ mod test {
             text: "Look at my notes".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -17219,6 +17236,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         };
@@ -17336,6 +17354,7 @@ mod test {
             text: quick.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -17369,6 +17388,7 @@ mod test {
             text: long.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
@@ -17407,6 +17427,7 @@ mod test {
             text: "Look at my notes".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });

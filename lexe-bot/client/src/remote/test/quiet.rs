@@ -230,7 +230,7 @@ mod fake {
     #[tokio::test(start_paused = true)]
     async fn fakes_a_quiet_model() {
         let scenario = Scenario::ModelQuiet;
-        let client = Client::fake(device(), scenario, Pays::Here, false, false);
+        let client = Client::fake(device(), scenario, Pays::Here, false);
         let mut watch = Watch::new(&client);
         watch.until("ready", Watch::ready).await;
         let sent = Instant::now();
@@ -239,6 +239,7 @@ mod fake {
             text: "A quick one".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });

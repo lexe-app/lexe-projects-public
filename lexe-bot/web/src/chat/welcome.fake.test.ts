@@ -403,6 +403,7 @@ describe("an account's first chat, on the fake", () => {
         text: words(task),
         model: "glm-5.3",
         effort: "high",
+        names_effort: true,
       },
     ]);
     await until(() => expect(views.chat?.title).toBe(words(task)));
@@ -457,6 +458,7 @@ describe("an account's first chat, on the fake", () => {
         opening: { greeting: GREETING },
         first_chat_model: "glm-5.3",
         first_chat_effort: "high",
+        first_chat_names_effort: true,
       },
     ]);
 
@@ -659,6 +661,7 @@ describe("an effort picked in the composer, on the fake", () => {
     sendHi(page());
     const [send] = sent("send") as { effort?: string | null }[];
     expect(send.effort).toBeUndefined();
+    expect(send).toMatchObject({ names_effort: true });
     // Its home takes the send at its word, the settings' effort aside.
     await until(() => expect(views.chat?.held).toBe(true));
     expect(views.chat?.effort ?? null).toBeNull();

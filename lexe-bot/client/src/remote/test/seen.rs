@@ -112,6 +112,7 @@ async fn refused_entries_never_enter_the_chain() {
             text: text.to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });

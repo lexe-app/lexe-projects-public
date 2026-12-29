@@ -4,13 +4,6 @@
 use super::*;
 use crate::view::AskedEffortView;
 
-/// A client that starts as `scenario` says, whose composer shows a new
-/// chat's effort.
-fn showing_effort(scenario: Scenario) -> Client {
-    let platform = Arc::new(NativePlatform::new(Handle::current()));
-    Client::fake(platform, scenario, Pays::Here, true, true)
-}
-
 /// The settings `mirror` shows.
 fn settings(mirror: &Mirror) -> &SettingsView {
     mirror.settings.as_ref().expect("Shown once ready")
@@ -86,13 +79,25 @@ async fn refusal(ui: &mut Ui) -> String {
     ui.errors.remove(0).message
 }
 
-/// Sends a new chat's message, asking for `model` and `effort`, and waits
-/// until its home has made the chat; returns its id.
+/// Sends a new chat's message, asking for `model` and `effort`, as a
+/// composer that names no effort, and waits until its home has made the
+/// chat; returns its id.
 async fn new_chat(
     client: &Client,
     ui: &mut Ui,
     model: Option<&str>,
     effort: Option<&str>,
+) -> String {
+    send_new_chat(client, ui, model, effort, false).await
+}
+
+/// As [`new_chat`], as a composer that names its effort if `names_effort`.
+async fn send_new_chat(
+    client: &Client,
+    ui: &mut Ui,
+    model: Option<&str>,
+    effort: Option<&str>,
+    names_effort: bool,
 ) -> String {
     let before = shown(&ui.mirror).map(|chat| chat.id.clone());
     client.dispatch(Intent::Send {
@@ -100,6 +105,7 @@ async fn new_chat(
         text: "A quick one".to_owned(),
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
+        names_effort,
         attachments: Vec::new(),
         bot: None,
     });
@@ -265,20 +271,20 @@ async fn a_new_chat_takes_its_requests_effort_or_the_settings() {
     assert!(ui.errors.is_empty(), "{:?}", ui.errors);
 }
 
-/// On a client whose composer shows the effort, a new chat names its effort
+/// A new chat whose send says the composer named its effort names it
 /// outright: with none it runs on its model's default, whatever the settings
 /// name.
 #[tokio::test(start_paused = true)]
 async fn a_new_chat_that_names_its_effort_outright_skips_the_settings() {
-    let client = showing_effort(Scenario::ConnectionsNone);
+    let client = client(Scenario::ConnectionsNone);
     let mut ui = Ui::new(&client);
     ui.until("ready", ready).await;
     let effort = |ui: &Ui| shown(&ui.mirror).unwrap().effort.clone();
 
     choose_effort(&client, &mut ui, Some("xhigh")).await;
-    new_chat(&client, &mut ui, None, None).await;
+    send_new_chat(&client, &mut ui, None, None, true).await;
     assert_eq!(effort(&ui), None);
-    new_chat(&client, &mut ui, None, Some("low")).await;
+    send_new_chat(&client, &mut ui, None, Some("low"), true).await;
     assert_eq!(effort(&ui).as_deref(), Some("low"));
     assert!(ui.errors.is_empty(), "{:?}", ui.errors);
 }
@@ -453,6 +459,7 @@ async fn an_effort_is_set_during_a_turn() {
         text: "Toil through my notes".to_owned(),
         model: None,
         effort: None,
+        names_effort: false,
         attachments: Vec::new(),
         bot: None,
     });
@@ -488,6 +495,7 @@ async fn an_effort_waits_behind_a_model_asked_before_it() {
             text: "Toil through my notes".to_owned(),
             model: None,
             effort: None,
+            names_effort: false,
             attachments: Vec::new(),
             bot: None,
         });
