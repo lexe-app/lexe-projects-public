@@ -5,7 +5,9 @@
 //! the views from it.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    mem,
     time::Duration,
 };
 
@@ -217,6 +219,9 @@ pub(crate) struct AccountState {
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
     pub outbox: Vec<Outgoing>,
+    /// The settings this device changed that no record of its holds yet
+    /// ([`Self::write_settings`]).
+    pub setting_changes: SettingChanges,
     /// The `n`s and sealed bytes' hashes of this device's records that the
     /// log took lately, oldest first, by which a copy of one is known.
     pub recent: VecDeque<(u64, [u8; 32])>,
@@ -715,6 +720,51 @@ impl Outgoing {
     }
 }
 
+/// A setting that this device changed: one field of the `settings` record,
+/// as an intent sets it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SettingChange {
+    Model(Option<ModelId>),
+    ModelFixed(bool),
+    Effort(Option<Effort>),
+    Mode(Mode),
+    Send(LogSendMode),
+    Memory(bool),
+}
+
+impl SettingChange {
+    /// Sets its field of `settings`. A mode stays as it is there if it
+    /// shows as the one set does ([`helpers::rewritten`]).
+    fn apply(&self, settings: &mut Settings) {
+        match self {
+            Self::Model(model) => settings.model = model.clone(),
+            Self::ModelFixed(fixed) => settings.model_fixed = *fixed,
+            Self::Effort(effort) => settings.effort = effort.clone(),
+            Self::Mode(mode) => {
+                let show = helpers::approval_mode;
+                settings.mode = helpers::rewritten(&settings.mode, *mode, show);
+            }
+            Self::Send(send) => {
+                let show = helpers::send_mode;
+                settings.send = helpers::rewritten(&settings.send, *send, show);
+            }
+            Self::Memory(memory) => settings.memory = *memory,
+        }
+    }
+}
+
+/// The settings this device changed while its copy of the log was behind,
+/// which it writes as one `settings` record once the copy is up to date
+/// ([`AccountState::write_settings`]): in the order made, but that a change
+/// which follows one of the same field takes its place.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SettingChanges {
+    pub changes: Vec<SettingChange>,
+    /// Stored on the device, as the outbox is.
+    pub kept: bool,
+}
+
 /// A purge of this device's that it let go, but that a send of it may yet
 /// land: its `n`, its sealed bytes' hash, and the replica's last entry when
 /// it was let go. Each send of it went `after` that entry or an earlier
@@ -877,6 +927,7 @@ impl AccountState {
             without_computer: false,
             model,
             outbox: Vec::new(),
+            setting_changes: SettingChanges::default(),
             recent: VecDeque::new(),
             let_go: Vec::new(),
             my_requests: BTreeSet::new(),
@@ -2012,21 +2063,13 @@ impl AccountState {
 
     /// A record of this device's, signed by it and sealed with `keys`, for
     /// the outbox and the log, unless it is too long to seal, or the device
-    /// can't yet name its epoch or number it. Nor does a first sync write
-    /// `settings`: the record is the latest with a change, and until the
-    /// sync ends, the latest this device holds may be older than the
-    /// account's, or none, and would replace it.
+    /// can't yet name its epoch or number it.
     pub fn write(
         &mut self,
         at: u64,
         body: Body,
         keys: &Keys,
     ) -> Result<Record, ErrorView> {
-        if self.first_sync && matches!(body, Body::Settings(_)) {
-            let message = "Your account is still loading on this device. Try \
-                           again in a moment.";
-            return Err(ErrorView::new(ErrorKind::Other, message));
-        }
         let Some(epoch) = self.model.epoch() else {
             let message =
                 "Not sent, because this device hasn't loaded your chats yet";
@@ -2908,7 +2951,8 @@ impl AccountState {
                 level: self.chat_level(chat).map(PrivacyLevelView::of),
             });
         }
-        let setting = self.settings().and_then(|s| s.effort.as_ref());
+        let settings = self.settings();
+        let setting = settings.as_deref().and_then(|s| s.effort.as_ref());
         let (title, model, effort, level) =
             self.unanswered().find_map(|asked| {
                 let level = || self.asked_level(&asked.home, asked.request);
@@ -2960,7 +3004,8 @@ impl AccountState {
         if let Some(free) = self.free_tier_model() {
             return Some(free.0.clone());
         }
-        let setting = self.settings().and_then(|s| s.model.as_ref());
+        let settings = self.settings();
+        let setting = settings.as_deref().and_then(|s| s.model.as_ref());
         let listed = |id: &&ModelId| self.models.iter().any(|m| m.id == id.0);
         let default = || self.models.iter().find(|m| m.default).map(|m| &m.id);
         [model, setting]
@@ -3134,15 +3179,26 @@ impl AccountState {
         }
     }
 
-    /// The settings, with this device's change that the log doesn't have
-    /// yet.
-    pub fn settings(&self) -> Option<&Settings> {
+    /// The latest settings: this device's record that the log doesn't have
+    /// yet, else the log's.
+    fn latest_settings(&self) -> Option<&Settings> {
         let mut mine = self.outbox.iter().rev().map(|mine| &mine.record.body);
         let written = mine.find_map(|body| match body {
             Body::Settings(settings) => Some(settings),
             _ => None,
         });
         written.or(self.model.settings())
+    }
+
+    /// The settings as they show: the latest, with this device's changes
+    /// that no record holds yet.
+    pub fn settings(&self) -> Option<Cow<'_, Settings>> {
+        let latest = self.latest_settings();
+        let changes = &self.setting_changes.changes;
+        match changes.is_empty() {
+            true => latest.map(Cow::Borrowed),
+            false => Some(Cow::Owned(helpers::changed(latest, changes))),
+        }
     }
 
     /// The pinned bots in the person's order, with this device's change that
@@ -3156,54 +3212,98 @@ impl AccountState {
         written.unwrap_or(self.model.bot_order())
     }
 
-    /// The `settings` record that sets `model`, `model_fixed`, `mode`,
-    /// `send` and `memory`, and `unattended` to `true`. It is the
-    /// latest with those changed, so that the rest, and what this version
-    /// doesn't know, is written back as it was read.
-    pub fn new_settings(
+    /// The latest settings with `changes`, as another device that has read
+    /// as much of the log writes them.
+    #[cfg(test)]
+    pub fn settings_with(&self, changes: &[SettingChange]) -> Settings {
+        helpers::changed(self.latest_settings(), changes)
+    }
+
+    /// What a page changes that sets the settings' `model`, `model_fixed`,
+    /// `mode`, `send` and `memory`: those in which it differs from the
+    /// settings as they show, since a page sends back what its user left as
+    /// it was.
+    pub fn page_changes(
         &self,
         model: Option<ModelId>,
         model_fixed: bool,
         mode: Mode,
         send: LogSendMode,
         memory: bool,
-    ) -> Settings {
-        let Some(latest) = self.settings() else {
-            return Settings {
-                model,
-                model_fixed,
-                effort: None,
-                effort_fixed: false,
-                mode: mode.into(),
-                send: send.into(),
-                unattended: true,
-                wallet_budget: None,
-                memory,
-                rest: Map::new(),
-            };
+    ) -> Vec<SettingChange> {
+        let shown = self.settings();
+        let shown = shown.map_or_else(helpers::first_settings, Cow::into_owned);
+        let changes = |change: &SettingChange| {
+            let mut changed = shown.clone();
+            change.apply(&mut changed);
+            changed != shown
         };
-        let mode =
-            helpers::rewritten(&latest.mode, mode, helpers::approval_mode);
-        let send = helpers::rewritten(&latest.send, send, helpers::send_mode);
-        Settings {
-            model,
-            model_fixed,
-            mode,
-            send,
-            unattended: true,
-            memory,
-            ..latest.clone()
-        }
+        let set = [
+            SettingChange::Model(model),
+            SettingChange::ModelFixed(model_fixed),
+            SettingChange::Mode(mode),
+            SettingChange::Send(send),
+            SettingChange::Memory(memory),
+        ];
+        set.into_iter().filter(changes).collect()
     }
 
-    /// The `settings` record that sets the effort for new chats, the rest as
-    /// the latest has it, or as an account starts.
-    pub fn new_chat_effort(&self, effort: Option<Effort>) -> Settings {
-        let settings = self.settings().cloned().unwrap_or_else(|| {
-            let (mode, send) = (Mode::default(), LogSendMode::default());
-            self.new_settings(None, false, mode, send, true)
-        });
-        Settings { effort, ..settings }
+    /// Changes the settings: keeps `changes` in the order made, each in
+    /// place of the last one if that is of the same field, and writes them
+    /// if it can ([`Self::write_settings`]).
+    pub fn change_settings(
+        &mut self,
+        changes: Vec<SettingChange>,
+        at: u64,
+        keys: &Keys,
+    ) -> Result<Vec<Effect>, ErrorView> {
+        let kept = &mut self.setting_changes;
+        for change in changes {
+            let field = mem::discriminant(&change);
+            kept.changes.pop_if(|last| mem::discriminant(last) == field);
+            kept.changes.push(change);
+            kept.kept = false;
+        }
+        self.write_settings(at, keys)
+    }
+
+    /// Writes this device's changes to the settings as one `settings`
+    /// record: the latest settings with the changes, and `unattended`
+    /// `true`. So the rest, and what this version doesn't know, is written
+    /// back as it was read. The record is whole and the latest wins, so one
+    /// made from an older copy of the log would put back what another
+    /// device changed since. So the changes are kept, and show, until this
+    /// device's copy is up to date, and if they then leave the latest
+    /// settings as they are, nothing is written. The effect tells the
+    /// outbox's keeper, which stores the changes while they are kept.
+    pub fn write_settings(
+        &mut self,
+        at: u64,
+        keys: &Keys,
+    ) -> Result<Vec<Effect>, ErrorView> {
+        if self.setting_changes.changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut records = Vec::new();
+        // A rebuild's mark outlasts the read that ends it by a moment, in
+        // which a record may get no number.
+        if self.sync == SyncState::Live && self.mark.is_none() {
+            let latest = self.latest_settings();
+            let changes = &self.setting_changes.changes;
+            let mut settings = helpers::changed(latest, changes);
+            let unchanged = match latest {
+                Some(latest) => *latest == settings,
+                None => settings == helpers::first_settings(),
+            };
+            if !unchanged {
+                settings.unattended = true;
+                let body = Body::Settings(settings);
+                records.push(self.write(at, body, keys)?);
+            }
+            // Only once written, so that a write that fails keeps them.
+            self.setting_changes = SettingChanges::default();
+        }
+        Ok(vec![Effect::Append(records)])
     }
 
     /// `home`'s memory, with this device's change that the log doesn't
@@ -4085,6 +4185,7 @@ impl AccountState {
     pub fn settings_view(&self) -> SettingsView {
         let (deposit, earlier_deposits) = self.deposit_views();
         let settings = self.settings();
+        let settings = settings.as_deref();
         let model = settings.and_then(|s| s.model.as_ref());
         let effort = settings.and_then(|s| s.effort.as_ref());
         let mode = settings.map_or(Mode::default(), |s| *s.mode);
@@ -5822,6 +5923,35 @@ mod helpers {
         }
     }
 
+    /// The settings of an account that has none yet.
+    pub(super) fn first_settings() -> Settings {
+        Settings {
+            model: None,
+            model_fixed: false,
+            effort: None,
+            effort_fixed: false,
+            mode: Mode::default().into(),
+            send: LogSendMode::default().into(),
+            unattended: true,
+            wallet_budget: None,
+            memory: true,
+            rest: Map::new(),
+        }
+    }
+
+    /// `latest`, or an account's first settings, with `changes` in their
+    /// order.
+    pub(super) fn changed(
+        latest: Option<&Settings>,
+        changes: &[SettingChange],
+    ) -> Settings {
+        let mut settings = latest.cloned().unwrap_or_else(first_settings);
+        for change in changes {
+            change.apply(&mut settings);
+        }
+        settings
+    }
+
     pub(super) fn computer_view(computer: ComputerState) -> ComputerView {
         match computer {
             ComputerState::Starting => ComputerView::Starting,
@@ -6205,10 +6335,8 @@ mod test {
             (chat, log.state.settings_view().new_chat_model)
         };
         let set = |log: &mut Log, model: &str| {
-            let model = Some(ModelId::from(model));
-            let (mode, send) = (Mode::default(), LogSendMode::default());
-            let settings =
-                log.state.new_settings(model, false, mode, send, true);
+            let model = SettingChange::Model(Some(ModelId::from(model)));
+            let settings = log.state.settings_with(&[model]);
             log.write(other_device(), Body::Settings(settings));
         };
         let name = |log: &mut Log, model: &str| {
@@ -6269,7 +6397,8 @@ mod test {
 
     /// The settings as `log` has them, with `effort`, from another device.
     fn set_effort(log: &mut Log, effort: Option<&str>) {
-        let settings = log.state.new_chat_effort(effort.map(Effort::from));
+        let effort = SettingChange::Effort(effort.map(Effort::from));
+        let settings = log.state.settings_with(&[effort]);
         log.write(other_device(), Body::Settings(settings));
     }
 
@@ -6440,6 +6569,141 @@ mod test {
         assert_eq!(shown(&log), (None, None));
     }
 
+    /// The `settings` records of this device that the log doesn't have yet.
+    fn settings_written(log: &Log) -> Vec<Settings> {
+        let bodies = log.state.outbox.iter().map(|mine| &mine.record.body);
+        let settings = bodies.filter_map(|body| match body {
+            Body::Settings(settings) => Some(settings.clone()),
+            _ => None,
+        });
+        settings.collect()
+    }
+
+    /// Settings changed while this device's copy of the log is behind show
+    /// at once, and are written once the copy is up to date: as one record,
+    /// which is the latest settings then, another device's, with the changes
+    /// in the order made.
+    #[test]
+    fn settings_changed_behind_the_log_are_written_at_its_end() {
+        let mut log = started();
+        let keys = keys();
+        let effort = |effort: &str| Some(Effort::from(effort));
+        let kimi = || Some(ModelId::from("kimi-k3"));
+        let shown = |log: &Log| {
+            let view = log.state.settings_view();
+            (view.model, view.effort, view.mode)
+        };
+        let change = |log: &mut Log, change: SettingChange| {
+            log.state.change_settings(vec![change], 0, &keys).unwrap();
+        };
+
+        // One that follows a change of the same field takes its place.
+        change(&mut log, SettingChange::Effort(effort("low")));
+        change(&mut log, SettingChange::Effort(effort("high")));
+        change(&mut log, SettingChange::Model(kimi()));
+        change(&mut log, SettingChange::Effort(effort("max")));
+        let kept = [
+            SettingChange::Effort(effort("high")),
+            SettingChange::Model(kimi()),
+            SettingChange::Effort(effort("max")),
+        ];
+        assert_eq!(log.state.setting_changes.changes, kept);
+        assert!(log.state.outbox.is_empty());
+        let (kimi_shown, max) =
+            (Some("kimi-k3".to_owned()), Some("max".to_owned()));
+        let both = (kimi_shown.clone(), max.clone(), ApprovalMode::Auto);
+        assert_eq!(shown(&log), both);
+
+        // Another device sets the mode meanwhile.
+        let theirs = log.state.settings_with(&[SettingChange::Mode(Mode::Ask)]);
+        log.write(other_device(), Body::Settings(theirs.clone()));
+        assert_eq!(
+            shown(&log),
+            (kimi_shown.clone(), max.clone(), ApprovalMode::Ask)
+        );
+        let _ = log.state.set_sync(SyncState::Live);
+        log.state.write_settings(0, &keys).unwrap();
+        let written = Settings {
+            model: kimi(),
+            effort: effort("max"),
+            ..theirs
+        };
+        assert_eq!(settings_written(&log), [written]);
+        assert!(log.state.setting_changes.changes.is_empty());
+        assert_eq!(shown(&log), (kimi_shown, max, ApprovalMode::Ask));
+    }
+
+    /// Settings changed that leave the latest as they are write nothing: a
+    /// change made behind the log and taken back, and one made to what the
+    /// settings hold. Any other is written at once on a copy of the log
+    /// that is up to date.
+    #[test]
+    fn a_setting_left_as_it_is_writes_nothing() {
+        let mut log = started();
+        let keys = keys();
+        let change = |log: &mut Log, effort: Option<&str>| {
+            let effort = SettingChange::Effort(effort.map(Effort::from));
+            log.state.change_settings(vec![effort], 0, &keys).unwrap();
+        };
+
+        change(&mut log, Some("high"));
+        change(&mut log, None);
+        assert_eq!(log.state.setting_changes.changes.len(), 1);
+        let _ = log.state.set_sync(SyncState::Live);
+        log.state.write_settings(0, &keys).unwrap();
+        assert!(log.state.setting_changes.changes.is_empty());
+        assert!(log.state.outbox.is_empty());
+
+        set_effort(&mut log, Some("max"));
+        change(&mut log, Some("max"));
+        assert!(log.state.setting_changes.changes.is_empty());
+        assert!(log.state.outbox.is_empty());
+        change(&mut log, Some("high"));
+        let written = settings_written(&log);
+        let efforts = written.iter().map(|s| s.effort.as_ref().map(|e| &*e.0));
+        assert_eq!(efforts.collect::<Vec<_>>(), [Some("high")]);
+    }
+
+    /// A page that sets the settings changes those in which it differs from
+    /// the settings as they show, this device's changes that no record holds
+    /// yet included. A mode this version doesn't know shows as `ask`, and
+    /// isn't changed by a page that sends `ask`.
+    #[test]
+    fn a_page_changes_the_settings_it_shows_otherwise() {
+        let mut log = started();
+        let kimi = || Some(ModelId::from("kimi-k3"));
+        let (auto, send) = (Mode::Auto, LogSendMode::default());
+        let state = &log.state;
+        assert!(state.page_changes(None, false, auto, send, true).is_empty());
+        let changes = state.page_changes(kimi(), false, auto, send, false);
+        let both = [SettingChange::Model(kimi()), SettingChange::Memory(false)];
+        assert_eq!(changes, both);
+
+        let later = serde_json::json!({
+            "model": null,
+            "mode": "yolo",
+            "unattended": true,
+            "wallet_budget": null,
+        });
+        let later = serde_json::from_value::<Settings>(later).unwrap();
+        log.write(other_device(), Body::Settings(later));
+        let state = &mut log.state;
+        let ask = Mode::Ask;
+        assert!(state.page_changes(None, false, ask, send, true).is_empty());
+        let changes = state.page_changes(None, false, auto, send, true);
+        assert_eq!(changes, [SettingChange::Mode(auto)]);
+
+        let model = vec![SettingChange::Model(kimi())];
+        state.change_settings(model, 0, &keys()).unwrap();
+        assert!(
+            state
+                .page_changes(kimi(), false, ask, send, true)
+                .is_empty()
+        );
+        let changes = state.page_changes(None, false, ask, send, true);
+        assert_eq!(changes, [SettingChange::Model(None)]);
+    }
+
     /// A home lacks efforts once a status of its comes without
     /// `sets_effort`, and until one comes with it, through the end of its
     /// session. Before any status, it doesn't.
@@ -6520,8 +6784,7 @@ mod test {
             default: ModelId::from("glm-5.3"),
         });
         let kimi = || Some(ModelId::from("kimi-k3"));
-        let (mode, send) = (Mode::default(), LogSendMode::default());
-        let settings = log.state.new_settings(kimi(), false, mode, send, true);
+        let settings = log.state.settings_with(&[SettingChange::Model(kimi())]);
         log.write(other_device(), Body::Settings(settings));
         let opened = Body::Chat {
             chat: chat(),

@@ -48,7 +48,7 @@ use serde_json::Map;
 #[cfg(feature = "tape")]
 use crate::tape::TapedBody;
 use crate::{
-    account::{AccountState, Asking, Changed, Paying, Purchase},
+    account::{AccountState, Asking, Changed, Paying, Purchase, SettingChange},
     connections::FirstChat,
     copies::CopyJob,
     desktop_screen::DesktopScreen,
@@ -115,7 +115,9 @@ pub(crate) enum Effect {
     /// One of the account's intents: sign up, in or out, recover, lock,
     /// unlock, change the password.
     Account(Intent),
-    /// Appends this device's records to the log.
+    /// Appends this device's records to the log, once the device has stored
+    /// them. With none, it only stores what else changed of the outbox it
+    /// keeps.
     Append(Vec<Record>),
     /// Sends `message` on `home`'s session.
     Session {
@@ -2258,17 +2260,13 @@ impl Account {
                     SendMode::Auto => LogSendMode::Auto,
                 };
                 let model = model.map(ModelId);
-                let settings =
-                    state.new_settings(model, model_fixed, mode, send, memory);
-                let record =
-                    state.write(now, Body::Settings(settings), &self.keys)?;
-                return Ok(vec![Effect::Append(vec![record])]);
+                let changes =
+                    state.page_changes(model, model_fixed, mode, send, memory);
+                return state.change_settings(changes, now, &self.keys);
             }
             Intent::SetNewChatEffort { effort } => {
-                let settings = state.new_chat_effort(effort.map(Effort));
-                let record =
-                    state.write(now, Body::Settings(settings), &self.keys)?;
-                return Ok(vec![Effect::Append(vec![record])]);
+                let effort = SettingChange::Effort(effort.map(Effort));
+                return state.change_settings(vec![effort], now, &self.keys);
             }
             // A device writes it itself, so that it holds at once, with
             // the home asleep and nothing woken. A machine home uses only a

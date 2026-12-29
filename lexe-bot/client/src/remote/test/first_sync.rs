@@ -1,8 +1,10 @@
 //! A device's first sync, which reads the account's whole log: its chat
 //! list shows only the chats it made until the sync ends, so that it never
-//! lists one that the log deletes further on, and it writes no settings, as
-//! it may not have read the account's latest. It goes on across restarts
-//! until it reaches the log's end.
+//! lists one that the log deletes further on. It goes on across restarts
+//! until it reaches the log's end. A setting changed meanwhile, or on a
+//! device that is behind the log after its first sync, is written once the
+//! device has read the account's latest settings, and changes nothing else
+//! of them.
 
 use std::{cell::Cell, time::Instant};
 
@@ -422,111 +424,254 @@ async fn their_settings_unread(filled: &Filled) -> (Client, Watch) {
     (client, watch)
 }
 
-/// Lets the first sync read on to the log's end, and waits until the log
-/// has all that the device wrote meanwhile.
-async fn sync_ends(filled: &Filled, client: &Client, watch: &mut Watch) {
-    read_on(&filled.platform, 1000);
-    watch.until("live", live).await;
-    poll_until("the outbox, sent", async || {
-        client.inner().read(|state| {
-            let account = state.session.account();
-            account.is_some_and(|a| a.state.outbox.is_empty())
-        })
-    })
-    .await;
+/// Whether `watch` shows `effort` as the settings' effort for new chats.
+fn shows_effort(effort: &'static str) -> impl Fn(&Watch) -> bool {
+    move |w| {
+        let settings = w.settings.as_ref();
+        settings.is_some_and(|s| s.effort.as_deref() == Some(effort))
+    }
 }
 
-/// What a device is told that changes a setting during its first sync.
-const STILL_LOADING: &str =
-    "Your account is still loading on this device. Try again in a moment.";
+/// Whether `watch` shows `model` as the settings' model.
+fn shows_model(model: &'static str) -> impl Fn(&Watch) -> bool {
+    move |w| {
+        let settings = w.settings.as_ref();
+        settings.is_some_and(|s| s.model.as_deref() == Some(model))
+    }
+}
+
+/// The Settings page's pick of `model` as `watch` shows the page: the rest
+/// as it shows them.
+fn pick_model(watch: &Watch, model: &str) -> Intent {
+    let shown = watch.settings.as_ref().expect("Shown once ready");
+    Intent::SetSettings {
+        model: Some(model.to_owned()),
+        model_fixed: shown.model_fixed,
+        mode: shown.mode,
+        send: shown.send.mode,
+        memory: shown.memory,
+    }
+}
+
+/// Sets the settings' effort for new chats to `effort`.
+fn set_effort(effort: &str) -> Intent {
+    Intent::SetNewChatEffort {
+        effort: Some(effort.to_owned()),
+    }
+}
+
+/// Waits until the account's settings have `value` as `field`, as the
+/// server's log has them, and checks that they are [`their_settings`] with
+/// that alone changed, and that `watch` was told of no error.
+async fn theirs_but(
+    filled: &Filled,
+    watch: &mut Watch,
+    field: &str,
+    value: &str,
+) {
+    let set = async || written(filled)[field] == value;
+    poll_until(field, set).await;
+    let mut theirs = their_settings();
+    theirs[field] = json!(value);
+    assert_eq!(written(filled), theirs);
+    watch.apply_sent();
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+}
+
+/// What `device` keeps of the settings changed that no record holds yet.
+async fn kept_changes(device: &TestPlatform) -> Option<Vec<u8>> {
+    device.native.load("outbox/settings".into()).await.unwrap()
+}
 
 /// Sets the effort for new chats on a device whose first sync has read
-/// `older` as the account's settings, or none, and not the latest: nothing
-/// is written and the user is told, and the same change made once the sync
-/// has ended keeps the rest of the latest.
-async fn sets_no_effort(older: Option<Value>) {
+/// `older` as the account's settings, or none, and not the latest: the
+/// effort shows at once and nothing is written, and once the sync has ended
+/// the latest settings stand, with that effort.
+async fn sets_the_effort_alone(older: Option<Value>) {
     let filled = Filled::new(2).await;
     if let Some(older) = older {
         write_settings(&filled, older);
     }
     let (client, mut watch) = their_settings_unread(&filled).await;
-    let high = || Intent::SetNewChatEffort {
-        effort: Some("high".to_owned()),
-    };
 
-    client.dispatch(high());
-    sync_ends(&filled, &client, &mut watch).await;
+    client.dispatch(set_effort("high"));
+    watch.until("the effort, shown", shows_effort("high")).await;
     assert_eq!(written(&filled), their_settings());
-    let errors = watch.errors.iter().map(|e| e.message.as_str());
-    assert_eq!(errors.collect::<Vec<_>>(), [STILL_LOADING]);
 
-    client.dispatch(high());
-    let set = async || written(&filled)["effort"] == "high";
-    poll_until("the effort", set).await;
-    let mut with_effort = their_settings();
-    with_effort["effort"] = json!("high");
-    assert_eq!(written(&filled), with_effort);
+    read_on(&filled.platform, 1000);
+    theirs_but(&filled, &mut watch, "effort", "high").await;
 }
 
-/// A device whose first sync has read no settings yet sets no effort for
-/// new chats: the record would hold the rest as an account starts, and
-/// replace the settings another device wrote last.
+/// A device whose first sync has read no settings yet sets the effort for
+/// new chats alone: a record made then would hold the rest as an account
+/// starts, and replace the settings another device wrote last.
 #[tokio::test(start_paused = true)]
-async fn a_first_sync_sets_no_effort_for_new_chats() {
-    sets_no_effort(None).await;
+async fn a_first_sync_sets_the_effort_alone() {
+    sets_the_effort_alone(None).await;
 }
 
-/// Nor does one that has read only older settings, which the record would
-/// put back in place of the latest.
+/// So does one that has read only older settings, which a record made then
+/// would put back in place of the latest.
 #[tokio::test(start_paused = true)]
-async fn a_first_sync_sets_no_effort_on_older_settings() {
+async fn a_first_sync_sets_the_effort_alone_on_older_settings() {
     let older = json!({
         "model": "kimi-k2.5",
         "mode": "auto",
         "unattended": true,
         "wallet_budget": null,
     });
-    sets_no_effort(Some(older)).await;
+    sets_the_effort_alone(Some(older)).await;
 }
 
-/// A device in its first sync writes no settings: a model picked on its
-/// Settings page, which sends the rest as the page shows them, would turn
-/// the settings another device wrote last back to an account's first. The
-/// user is told, and the same pick made once the sync has ended keeps the
-/// rest.
+/// A device in its first sync whose Settings page picks a model, and sends
+/// the rest as the page shows them, sets the model alone: the rest of what
+/// it sent is what an account starts with, which would turn back the
+/// settings another device wrote last.
 #[tokio::test(start_paused = true)]
-async fn a_first_sync_writes_no_settings() {
+async fn a_first_sync_sets_the_model_alone() {
     let filled = Filled::new(2).await;
     let (client, mut watch) = their_settings_unread(&filled).await;
-    // The page's pick of a model, the rest as it shows them.
-    let pick = |w: &Watch| {
-        let shown = w.settings.as_ref().expect("Shown once ready");
-        Intent::SetSettings {
-            model: Some("kimi-k2.5".to_owned()),
-            model_fixed: shown.model_fixed,
-            mode: shown.mode,
-            send: shown.send.mode,
-            memory: shown.memory,
-        }
-    };
 
-    client.dispatch(pick(&watch));
-    sync_ends(&filled, &client, &mut watch).await;
+    client.dispatch(pick_model(&watch, "kimi-k2.5"));
+    watch
+        .until("the model, shown", shows_model("kimi-k2.5"))
+        .await;
     assert_eq!(written(&filled), their_settings());
-    let errors = watch.errors.iter().map(|e| e.message.as_str());
-    assert_eq!(errors.collect::<Vec<_>>(), [STILL_LOADING]);
 
-    let theirs = |w: &Watch| {
-        let settings = w.settings.as_ref();
-        settings.is_some_and(|s| s.model.as_deref() == Some("glm-5.3"))
-    };
-    watch.until("their settings", theirs).await;
-    client.dispatch(pick(&watch));
-    let picked = async || written(&filled)["model"] == "kimi-k2.5";
-    poll_until("the model", picked).await;
-    let mut with_model = their_settings();
-    with_model["model"] = json!("kimi-k2.5");
-    assert_eq!(written(&filled), with_model);
+    read_on(&filled.platform, 1000);
+    theirs_but(&filled, &mut watch, "model", "kimi-k2.5").await;
+}
+
+/// A device past its first sync, started again while the server holds back
+/// the log, so that it is behind by what another device writes then,
+/// [`their_settings`]: the settings it holds and shows are older ones.
+async fn behind_their_settings(
+    filled: &Filled,
+) -> (Client, Watch, Arc<TestPlatform>) {
+    let older = json!({
+        "model": "kimi-k2.5",
+        "mode": "auto",
+        "unattended": true,
+        "wallet_budget": null,
+    });
+    write_settings(filled, older);
+    let len = filled.platform.servers().logs[&filled.writer.account].len();
+    let (client, mut watch, device) = filled.sign_in().await;
+    watch.until("live", live).await;
+    poll_until("the replica, whole", async || {
+        let last = device.native.last_log().await.unwrap();
+        let ended = stamp(&device).await["first_sync"] == false;
+        ended && last.is_some_and(|last| last.seq >= len as u64)
+    })
+    .await;
+
+    filled.platform.servers().hold_log_reads = true;
+    let (client, mut watch) = restarted(client, watch, &device).await;
+    watch
+        .until("the older settings", shows_model("kimi-k2.5"))
+        .await;
+    write_settings(filled, their_settings());
+    (client, watch, device)
+}
+
+/// A device behind the log that sets the effort for new chats changes the
+/// effort alone: once it has caught up, the settings another device wrote
+/// meanwhile stand, with that effort.
+#[tokio::test(start_paused = true)]
+async fn a_device_behind_the_log_sets_the_effort_alone() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = behind_their_settings(&filled).await;
+
+    client.dispatch(set_effort("high"));
+    watch.until("the effort, shown", shows_effort("high")).await;
+    filled.platform.servers().hold_log_reads = false;
+    theirs_but(&filled, &mut watch, "effort", "high").await;
+}
+
+/// A device behind the log whose Settings page picks a model, and sends
+/// the rest as the page shows them, changes the model alone.
+#[tokio::test(start_paused = true)]
+async fn a_device_behind_the_log_sets_the_model_alone() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = behind_their_settings(&filled).await;
+
+    client.dispatch(pick_model(&watch, "kimi-k3"));
+    watch
+        .until("the model, shown", shows_model("kimi-k3"))
+        .await;
+    filled.platform.servers().hold_log_reads = false;
+    theirs_but(&filled, &mut watch, "model", "kimi-k3").await;
+}
+
+/// A setting changed behind the log is kept on the device, as the outbox
+/// is, and kept again when it is changed again: a client started again
+/// shows it as last changed, and writes it once it has caught up. Then the
+/// device keeps it no more.
+#[tokio::test(start_paused = true)]
+async fn a_setting_changed_behind_the_log_outlives_a_restart() {
+    let filled = Filled::new(2).await;
+    let (client, watch, device) = behind_their_settings(&filled).await;
+
+    client.dispatch(set_effort("low"));
+    let kept = async || kept_changes(&device).await.is_some();
+    poll_until("the change, kept", kept).await;
+    let low = kept_changes(&device).await;
+    client.dispatch(set_effort("high"));
+    let kept_again = async || kept_changes(&device).await != low;
+    poll_until("the later change, kept", kept_again).await;
+    let (_client, mut watch) = restarted(client, watch, &device).await;
+    watch.until("the effort, shown", shows_effort("high")).await;
+
+    filled.platform.servers().hold_log_reads = false;
+    theirs_but(&filled, &mut watch, "effort", "high").await;
+    let gone = async || kept_changes(&device).await.is_none();
+    poll_until("the kept change, gone", gone).await;
+}
+
+/// The setting that a lost device had changed and not written goes with
+/// its outbox, before a new device reads either.
+#[tokio::test(start_paused = true)]
+async fn a_lost_devices_changed_setting_is_dropped() {
+    let filled = Filled::new(2).await;
+    let (client, watch, device) = behind_their_settings(&filled).await;
+    client.dispatch(set_effort("high"));
+    let kept = async || kept_changes(&device).await.is_some();
+    poll_until("the change, kept", kept).await;
+    drop((client, watch));
+
+    // The keychain lost: the device, and the seed with it.
+    for secret in ["device", "seed"] {
+        let secret = secret.to_owned();
+        device.native.store_secret(secret, None).await.unwrap();
+    }
+    let client = Client::new(config(), device.clone()).unwrap();
+    let mut watch = Watch::new(&client);
+    let locked =
+        |w: &Watch| matches!(w.session, Some(SessionView::Locked { .. }));
+    watch.until("locked", locked).await;
+    assert_eq!(kept_changes(&device).await, None);
+}
+
+/// What this leaves: a device can't tell that it is behind while its sync
+/// shows live, as after a sleep, when the socket it holds brings nothing
+/// more. A setting it changes then is written at once, from the settings
+/// it holds, and takes the place of those another device wrote meanwhile.
+/// Closing this needs the server, or a record that holds one setting.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_seems_live_still_replaces_their_settings() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = filled.sign_in().await;
+    watch.until("live", live).await;
+    watch.until("the settings", |w| w.settings.is_some()).await;
+
+    filled.platform.servers().mute_live = true;
+    write_settings(&filled, their_settings());
+    client.dispatch(set_effort("high"));
+    let set = async || written(&filled)["effort"] == "high";
+    poll_until("the effort", set).await;
+    let latest = written(&filled);
+    assert_eq!(latest["mode"], "auto");
+    assert_eq!(latest.get("theme"), None);
 }
 
 /// Measures a device's first sync of logs of 51 and 5,000 chats, with one

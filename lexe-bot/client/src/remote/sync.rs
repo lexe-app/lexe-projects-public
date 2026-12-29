@@ -750,11 +750,13 @@ impl Ctx {
         }
     }
 
-    /// Shows the sync live, as the server took its socket, and reads what
-    /// the account and its homes are now.
+    /// Shows the sync live, as the server took its socket, writes the
+    /// settings changed while it wasn't, and reads what the account and its
+    /// homes are now.
     async fn go_live(&self, rejoin: bool) {
         let first_sync = self.read_account(|account| account.state.first_sync);
         self.set_sync(SyncState::Live);
+        self.write_settings();
         // The catch-up appended all it read, so the replica reaches the log's
         // end.
         if first_sync.unwrap_or(false)
@@ -1080,6 +1082,21 @@ impl Ctx {
         let effects =
             self.update_account(|account| account.state.set_sync(sync));
         self.run_effects(effects.unwrap_or_default());
+    }
+
+    /// Writes the `settings` record that holds the settings changed while
+    /// the copy of the log was behind, now that it is up to date
+    /// ([`AccountState::write_settings`](crate::account::AccountState::write_settings)).
+    fn write_settings(&self) {
+        let now = self.platform.now_ms();
+        let written = self.update_account(|account| {
+            account.state.write_settings(now, &account.keys)
+        });
+        match written {
+            Some(Ok(effects)) => self.run_effects(effects),
+            Some(Err(error)) => self.error(TaskError::Other(error)),
+            None => (),
+        }
     }
 
     /// Runs `effects`, as the client runs an intent's.

@@ -580,6 +580,7 @@ pub(crate) mod test {
 
     use super::*;
     use crate::{
+        account::SettingChange,
         blocks::test::{
             Log, asks, chat, device, home, id, other_device, started,
         },
@@ -849,9 +850,7 @@ pub(crate) mod test {
 
     /// Has `log`'s account in `mode`.
     fn set_mode(log: &mut Log, mode: Mode) {
-        let settings =
-            log.state
-                .new_settings(None, false, mode, Default::default(), true);
+        let settings = log.state.settings_with(&[SettingChange::Mode(mode)]);
         log.write(device(), Body::Settings(settings));
     }
 

@@ -5,7 +5,8 @@
 //! them, with the hashes of those the log took lately, the purges let go
 //! that may land all the same, and the user's stops held for homes out of
 //! reach. A record and the index that names it are stored as one, and only
-//! then is it sent.
+//! then is it sent. The settings changed that no record holds yet are kept
+//! with it, as one blob sealed the same, which the index says is there.
 
 use std::time::Duration;
 
@@ -24,10 +25,12 @@ use lexe_bot_core::{
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::SysRng;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    account::{self, AccountState, LetGo, Outgoing},
+    account::{
+        self, AccountState, LetGo, Outgoing, SettingChange, SettingChanges,
+    },
     remote::{Ctx, TaskError},
     view::{ErrorKind, ErrorView},
 };
@@ -55,10 +58,17 @@ struct Index {
     /// none in an index kept before stops were held.
     #[serde(default)]
     stops: Vec<(ChatId, RecordRef)>,
+    /// Whether the device keeps
+    /// [`AccountState::setting_changes`](crate::account::AccountState::setting_changes):
+    /// not in an index kept before it did.
+    #[serde(default)]
+    settings: bool,
 }
 
 impl Ctx {
     const OUTBOX: &str = "outbox";
+    /// Where the settings changed that no record holds yet are stored.
+    const SETTINGS: &str = "outbox/settings";
     /// How soon a failed store is tried again, at first.
     const KEEP_RETRY: Duration = match cfg!(test) {
         true => Duration::from_millis(50),
@@ -128,26 +138,35 @@ impl Ctx {
     /// sent.
     async fn keep_changes(&self, stored: &mut Index) -> Result<(), TaskError> {
         let keys = self.me.as_ref().ok_or(TaskError::Stopped)?.keys.clone();
-        let (new, index) = self.read_account(|account| {
+        let (new, changes, index) = self.read_account(|account| {
             let state = &account.state;
             let outbox = state.outbox.iter();
             let new = outbox.filter(|mine| !mine.kept).cloned();
+            let SettingChanges { changes, kept } = &state.setting_changes;
             let index = Index {
                 ns: state.outbox.iter().map(|mine| mine.record.n).collect(),
                 recent: state.recent.iter().copied().collect(),
                 let_go: state.let_go.clone(),
                 stops: state.held_stops.iter().map(|(c, r)| (*c, *r)).collect(),
+                settings: !changes.is_empty(),
             };
-            (new.collect::<Vec<_>>(), index)
+            let changes = (index.settings && !kept).then(|| changes.clone());
+            (new.collect::<Vec<_>>(), changes, index)
         })?;
-        if new.is_empty() && index == *stored {
+        if new.is_empty() && changes.is_none() && index == *stored {
             return Ok(());
         }
 
-        let mut writes = Vec::with_capacity(new.len() + 1);
+        let mut writes = Vec::with_capacity(new.len() + 2);
         for mine in &new {
-            let blob = Self::seal_outgoing(&keys.log, mine)?;
+            let blob = helpers::seal(&keys.log, mine)?;
             writes.push((helpers::key(mine.record.n), Some(blob)));
+        }
+        if let Some(changes) = &changes {
+            let blob = helpers::seal(&keys.log, changes)?;
+            writes.push((Self::SETTINGS.to_owned(), Some(blob)));
+        } else if stored.settings && !index.settings {
+            writes.push((Self::SETTINGS.to_owned(), None));
         }
         let json = serde_json::to_vec(&index).expect("Serializes");
         writes.push((Self::OUTBOX.to_owned(), Some(json)));
@@ -176,29 +195,21 @@ impl Ctx {
         }
 
         // A record rewritten meanwhile, as a purge planned again, waits to
-        // be kept again.
+        // be kept again, and so do settings changed again.
         self.update_account(|account| {
-            let outbox = account.state.outbox.iter_mut();
+            let state = &mut account.state;
             let is_new = |mine: &&mut Outgoing| {
                 new.iter().any(|new| new.sealed == mine.sealed)
             };
-            for mine in outbox.filter(is_new) {
+            for mine in state.outbox.iter_mut().filter(is_new) {
                 mine.kept = true;
+            }
+            if changes.is_some_and(|kept| kept == state.setting_changes.changes)
+            {
+                state.setting_changes.kept = true;
             }
         });
         Ok(())
-    }
-
-    /// `mine`, as it is stored: its blob's hash, then the blob.
-    fn seal_outgoing(
-        log_key: &LogKey,
-        mine: &Outgoing,
-    ) -> Result<Vec<u8>, TaskError> {
-        let json = serde_json::to_vec(mine).expect("Serializes");
-        let sealed = log_key
-            .seal_blob(&mut SysRng::new(), &json)
-            .map_err(|e| TaskError::storage(e.to_string()))?;
-        Ok([sealed.hash.as_slice(), &sealed.data].concat())
     }
 
     /// Deletes the outbox the device kept, as one, if it kept one: how many
@@ -208,51 +219,85 @@ impl Ctx {
             return Ok(0);
         };
         let records = index.ns.iter().map(|n| (helpers::key(*n), None));
-        let deletes = records.chain([(Self::OUTBOX.to_owned(), None)]);
-        let deletes = deletes.collect();
+        let settings = index.settings.then(|| Self::SETTINGS.to_owned());
+        let rest = settings.into_iter().chain([Self::OUTBOX.to_owned()]);
+        let deletes = records.chain(rest.map(|key| (key, None))).collect();
         self.write(|p| p.store_all(deletes)).await?;
         Ok(index.ns.len())
     }
 
     /// Puts the outbox the device kept in `state`, with the hashes of
-    /// records of this device's the log took lately and the purges it let
-    /// go; or, if it can't read them, none of it.
+    /// records of this device's the log took lately, the purges it let go
+    /// and the settings changed that no record holds yet; or, if it can't
+    /// read them, none of it.
     pub(super) async fn load_outbox(
         &self,
         log_key: &LogKey,
         state: &mut AccountState,
     ) -> Result<(), TaskError> {
-        let storage =
-            |e: &dyn std::fmt::Display| TaskError::storage(e.to_string());
         let index = self.load_json::<Index>(Self::OUTBOX).await?;
         let index = index.unwrap_or_default();
         let mut outbox = Vec::with_capacity(index.ns.len());
         for n in &index.ns {
-            let value = self.platform.load(helpers::key(*n)).await?;
-            let value =
-                value.ok_or_else(|| storage(&"A saved change is missing"))?;
-            let (hash, sealed) = value
-                .split_first_chunk::<32>()
-                .ok_or_else(|| storage(&"A saved change is cut short"))?;
-            let json = log_key
-                .open_blob(&BlobHash::from_array(*hash), sealed)
-                .map_err(|e| storage(&e))?;
-            let mut mine = serde_json::from_slice::<Outgoing>(&json)
-                .map_err(|e| storage(&e))?;
+            let key = helpers::key(*n);
+            let mut mine = self.load_sealed::<Outgoing>(log_key, key).await?;
             mine.kept = true;
             outbox.push(mine);
         }
+        let changes = match index.settings {
+            true =>
+                self.load_sealed(log_key, Self::SETTINGS.to_owned()).await?,
+            false => Vec::<SettingChange>::new(),
+        };
         state.outbox = outbox;
+        state.setting_changes = SettingChanges {
+            changes,
+            kept: true,
+        };
         state.recent = index.recent.into();
         state.let_go = index.let_go;
         state.held_stops = index.stops.into_iter().collect();
         Ok(())
     }
+
+    /// What the device stored under `key` as [`helpers::seal`] sealed it.
+    async fn load_sealed<T: DeserializeOwned>(
+        &self,
+        log_key: &LogKey,
+        key: String,
+    ) -> Result<T, TaskError> {
+        let storage =
+            |e: &dyn std::fmt::Display| TaskError::storage(e.to_string());
+        let value = self.platform.load(key).await?;
+        let value =
+            value.ok_or_else(|| storage(&"A saved change is missing"))?;
+        let (hash, sealed) = value
+            .split_first_chunk::<32>()
+            .ok_or_else(|| storage(&"A saved change is cut short"))?;
+        let json = log_key
+            .open_blob(&BlobHash::from_array(*hash), sealed)
+            .map_err(|e| storage(&e))?;
+        serde_json::from_slice(&json).map_err(|e| storage(&e))
+    }
 }
 
 mod helpers {
+    use super::*;
+
     /// Where the outbox's record `n` is stored.
     pub(super) fn key(n: u64) -> String {
         format!("outbox/{n}")
+    }
+
+    /// `value`, as it is stored: its blob's hash, then the blob.
+    pub(super) fn seal(
+        log_key: &LogKey,
+        value: &impl Serialize,
+    ) -> Result<Vec<u8>, TaskError> {
+        let json = serde_json::to_vec(value).expect("Serializes");
+        let sealed = log_key
+            .seal_blob(&mut SysRng::new(), &json)
+            .map_err(|e| TaskError::storage(e.to_string()))?;
+        Ok([sealed.hash.as_slice(), &sealed.data].concat())
     }
 }
