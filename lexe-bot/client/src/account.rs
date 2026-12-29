@@ -3397,7 +3397,7 @@ impl AccountState {
                 Body::Memory(text) if text.home == *home => {
                     let (name, text) = (record.as_ref(), text.clone());
                     let memory = memory.get_or_insert_default().to_mut();
-                    memory.write(name, record.at, text);
+                    memory.write(name, None, record.at, text);
                 }
                 Body::MemoryEntry { home: its, op } if its == home => {
                     let (name, op) = (record.as_ref(), op.clone());

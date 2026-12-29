@@ -46,9 +46,9 @@
 //! since no home writes one. A husk where a record of the memory stood is
 //! that record erased, whoever erased it. It holds no text, so the home
 //! reads it as every reader does: a `memory` record's as its memory
-//! emptied, so that it never goes back to the one before. A purge that
-//! names a record whose text is in the memory it trusts, it takes the same
-//! way while it runs.
+//! emptied, so that it never goes back to the one before. While it runs, it
+//! reads a record that a purge names as that record's husk, whether it
+//! trusted the record or not.
 //!
 //! The model takes a chat's level as the least private that any of its
 //! `chat` records names. Only its home writes those, but a husk keeps its
@@ -85,9 +85,9 @@ use lexe_bot_core::{
     },
     keys::HomeKey,
     log::{
-        Body, EntryId, EntryOp, Gate as ToolGate, GateReason, HomeKind,
-        Lossless, MAX_MEMORY_LEN, Memory, ModelSelection, ModelTarget, Outcome,
-        Part, Payload, REPLICA_VERSION, Record, RecordRef, Request, Schedule,
+        Body, EntryOp, Gate as ToolGate, GateReason, HomeKind, Lossless,
+        MAX_MEMORY_LEN, Memory, ModelSelection, ModelTarget, Outcome, Part,
+        Payload, REPLICA_VERSION, Record, RecordRef, Request, Schedule,
         SignedRecord, ToolAllow, erase,
         model::{
             Chat, Model, NotApplied, Rejection,
@@ -384,78 +384,149 @@ pub type Append =
     Pin<Box<dyn Future<Output = Result<Vec<RecordRef>, AppendError>> + Send>>;
 
 /// A machine home's memory as it trusts it ([`HomeLog::memory`]).
-#[derive(Default)]
+///
+/// Of the `memory` and `memory_entry` records for the home that the model
+/// took, it *takes* each that the home wrote or a paired device signed, and
+/// each husk, and *skips* the others. A purge can name a record that it
+/// skipped. The husk in that record's place is one it takes, and the records
+/// after it may then be judged otherwise, as a paired device's `change` of an
+/// entry that an unpaired device added. So from the first record it skips,
+/// it keeps what it needs to read on from there again ([`Skipped`]).
+#[derive(Debug, Default)]
 struct TrustedMemory {
-    /// What the `memory` and `memory_entry` records for the home leave that
-    /// it wrote or a paired device signed, and each husk of one, of those
-    /// the model took.
+    /// What the records taken leave.
     memory: HomeMemory,
-    /// Where the log holds `memory`'s latest `memory` record, and for each
-    /// of its entries the record that says its text now, its `add` or its
-    /// latest `change`: what a purge that names one empties
-    /// ([`HomeLog::erase_memory`]).
-    text_seq: Option<u64>,
-    said: BTreeMap<EntryId, u64>,
+    /// Set from the first record skipped after the last `memory` record
+    /// taken, which replaced everything before it.
+    skipped: Option<Skipped>,
     /// Whether the model's memory for the home says other than `memory`
     /// ([`notes`]): a record that the home doesn't trust moved it.
     untrusted: bool,
 }
 
+/// What a [`TrustedMemory`] needs to take a record that it skipped, once a
+/// purge names it, where that record stood.
+#[derive(Debug)]
+struct Skipped {
+    /// The memory before the first record of `since`.
+    before: HomeMemory,
+    /// The records since, taken and skipped, in log order: at least one
+    /// skipped, and no `memory` record taken.
+    since: Vec<Since>,
+}
+
+/// A `memory` or `memory_entry` record for the home, as [`Skipped`] keeps
+/// it.
+#[derive(Debug)]
+struct Since {
+    seq: u64,
+    name: RecordRef,
+    at: u64,
+    /// As it is read if taken. One that was skipped is emptied, as its husk
+    /// is, so that nothing here holds a text that the home doesn't trust.
+    body: Body,
+    taken: bool,
+}
+
 impl TrustedMemory {
-    /// Reads `record`, the `memory` or `memory_entry` record at `seq`, a
-    /// `husk` or not, as every reader does, and notes where its text is.
+    /// Takes `record`, the `memory` or `memory_entry` record at `seq`, a
+    /// `husk` or not.
     fn take(&mut self, seq: u64, record: &Record, husk: bool) {
-        let (name, at) = (record.as_ref(), record.at);
-        match &record.body {
-            Body::Memory(Memory { home, text, rest }) => {
-                // A husk's other fields are whoever's, and the home would
-                // write them back as its own ([`helpers::written_back`]).
-                let rest = match husk {
-                    true => Map::new(),
-                    false => rest.clone(),
-                };
-                let (home, text) = (*home, text.clone());
-                self.memory.write(name, at, Memory { home, text, rest });
-                self.text_seq = Some(seq);
-                self.said.clear();
-            }
-            Body::MemoryEntry { op, .. } => {
-                // One that names what this memory doesn't hold, as the
-                // entry of a record that the home didn't trust, changes
-                // nothing.
-                let applied =
-                    self.memory.apply(name, Some(seq), at, op.clone());
-                if applied.is_err() {
-                    return;
-                }
-                match op {
-                    EntryOp::Add { of, .. } => {
-                        let entry = of.unwrap_or(EntryId::of_add(name));
-                        self.said.insert(entry, seq);
-                    }
-                    EntryOp::Change { entry, .. } => {
-                        self.said.insert(*entry, seq);
-                    }
-                    EntryOp::Remove { entry } => {
-                        self.said.remove(entry);
-                    }
-                    _ => (),
-                }
-            }
-            _ => (),
+        let mut body = record.body.clone();
+        if husk {
+            helpers::drop_rest(&mut body);
+        }
+        let taken = Since {
+            seq,
+            name: record.as_ref(),
+            at: record.at,
+            body,
+            taken: true,
+        };
+        taken.read_into(&mut self.memory);
+        if taken.replaces_all() {
+            self.skipped = None;
+        } else if let Some(skipped) = &mut self.skipped {
+            skipped.since.push(taken);
         }
     }
 
-    /// Empties each text whose record `named` says a purge names: the
-    /// latest `memory` record's, and an entry's.
+    /// Skips `record`, the `memory` or `memory_entry` record at `seq`, which
+    /// the home doesn't trust, keeping what its husk would say.
+    fn skip(&mut self, seq: u64, record: &Record) {
+        // A husk may stand for a record without content too.
+        let blanked = record.body.blanked();
+        let mut body = blanked.unwrap_or_else(|| record.body.clone());
+        helpers::drop_rest(&mut body);
+        let skipped = self.skipped.get_or_insert_with(|| Skipped {
+            before: self.memory.clone(),
+            since: Vec::new(),
+        });
+        skipped.since.push(Since {
+            seq,
+            name: record.as_ref(),
+            at: record.at,
+            body,
+            taken: false,
+        });
+    }
+
+    /// Reads each record that a purge names, as `named` says of its sequence
+    /// number, as its husk: empties the text of one taken, and takes one
+    /// skipped, reading again what came after it.
     fn erase(&mut self, named: impl Fn(u64) -> bool) {
-        if self.text_seq.is_some_and(&named) {
-            self.memory.erase_text();
-        }
-        for (entry, seq) in &self.said {
-            if named(*seq) {
-                self.memory.erase_entry(entry);
+        self.memory.erase(&named);
+        let Some(skipped) = &mut self.skipped else {
+            return;
+        };
+        let Skipped { before, since } = skipped;
+        before.erase(&named);
+
+        let mut reads_again = false;
+        for record in since.iter_mut().filter(|record| named(record.seq)) {
+            if let Some(blanked) = record.body.blanked() {
+                record.body = blanked;
             }
+            reads_again |= !record.taken;
+            record.taken = true;
+        }
+        if !reads_again {
+            return;
+        }
+
+        // The last `memory` record taken replaces everything before it.
+        let last = since.iter().rposition(|r| r.taken && r.replaces_all());
+        if let Some(last) = last {
+            since[last].read_into(before);
+            since.drain(..=last);
+        }
+        self.memory = before.clone();
+        for record in since.iter().filter(|record| record.taken) {
+            record.read_into(&mut self.memory);
+        }
+        if since.iter().all(|record| record.taken) {
+            self.skipped = None;
+        }
+    }
+}
+
+impl Since {
+    /// Whether it is a `memory` record, which replaces everything.
+    fn replaces_all(&self) -> bool {
+        matches!(self.body, Body::Memory(_))
+    }
+
+    /// Reads it into `memory`, as every reader does.
+    fn read_into(&self, memory: &mut HomeMemory) {
+        let (name, seq, at) = (self.name, Some(self.seq), self.at);
+        match &self.body {
+            Body::Memory(text) => memory.write(name, seq, at, text.clone()),
+            Body::MemoryEntry { op, .. } => {
+                // One that names what `memory` doesn't hold, as the entry of
+                // a record that was skipped, changes nothing.
+                let _ = memory.apply(name, seq, at, op.clone());
+            }
+            _ => (),
         }
     }
 }
@@ -859,7 +930,10 @@ impl HomeLog {
     /// The home's memory as it trusts it, which `model`, read under
     /// [`Self::read`], holds: on a machine home, what the `memory` and
     /// `memory_entry` records for it leave that it wrote or a paired device
-    /// signed, and each husk of one; and on the cloud the model's. Text
+    /// signed, and each husk of one, a record that a purge names being read
+    /// as its husk; and on the cloud the model's. So a home that ran while
+    /// records were erased has the memory that one started after has, if the
+    /// same devices were paired as each read the records. Text
     /// that a machine home doesn't trust is never in its memory.
     pub fn memory(&self, model: &Model) -> HomeMemory {
         match &self.memory {
@@ -2669,10 +2743,11 @@ impl HomeLog {
         }
     }
 
-    /// Reads `record`, the `memory` or `memory_entry` record at `seq` for a
-    /// machine home, which the model just took, into the memory the home
-    /// trusts, if it trusts the record ([`Self::distrust`]), and notes
-    /// whether the model's memory now says other than that one.
+    /// Has the memory that a machine home trusts take `record`, the `memory`
+    /// or `memory_entry` record at `seq` for it, which the model just took,
+    /// if the home trusts the record ([`Self::distrust`]), and skip it
+    /// otherwise ([`TrustedMemory`]). Notes whether the model's memory now
+    /// says other than that one.
     ///
     /// It trusts a `husk` whoever wrote it. A husk stands for a record that
     /// was erased and holds no text, so it can put none in the home's
@@ -2690,17 +2765,22 @@ impl HomeLog {
         device: Option<ed25519::PublicKey>,
     ) {
         let Some(trusted) = &self.memory else { return };
-        if husk || self.distrust(own, device.as_ref()).is_none() {
-            trusted.lock().unwrap().take(seq, record, husk);
+        let trusts = husk || self.distrust(own, device.as_ref()).is_none();
+        let mut trusted = trusted.lock().unwrap();
+        match trusts {
+            true => trusted.take(seq, record, husk),
+            false => trusted.skip(seq, record),
         }
+        drop(trusted);
         self.compare_memory(seen);
     }
 
-    /// Empties, in the memory that a machine home trusts, each text whose
-    /// record the purge of `runs` names, which the model just took, whoever
-    /// wrote the purge: the home then holds what a reader of the records'
-    /// husks does. So it never writes back what a device erased while it
-    /// ran, or while it was stopped with the record in its replica.
+    /// Has the memory that a machine home trusts read each record that the
+    /// purge of `runs` names, which the model just took, as its husk, whoever
+    /// wrote the purge or the record. The home then holds what it would if it
+    /// started on the purged log with the same devices paired. So it never
+    /// writes back what a device erased while it ran, or while it was
+    /// stopped with the record in its replica.
     fn erase_memory(&self, seen: &Seen, runs: &[(u64, u64)]) {
         let Some(trusted) = &self.memory else { return };
         let named = |seq: u64| {
@@ -3210,6 +3290,15 @@ mod helpers {
         pending.send_replace(BTreeSet::new())
     }
 
+    /// Drops the fields of `body`, a husk's, that this release doesn't know.
+    /// They are whoever's, and the home would write them back as its own
+    /// ([`written_back`]).
+    pub(super) fn drop_rest(body: &mut Body) {
+        if let Body::Memory(memory) = body {
+            memory.rest = Map::new();
+        }
+    }
+
     /// The `add`s that enter lines of `memory`, `home`'s, that wait, as
     /// many as an append takes: each carries its line's text.
     pub(super) fn entering(
@@ -3301,14 +3390,20 @@ mod test {
     use futures_util::FutureExt;
     use lexe_bot_core::{
         ids::HomeId,
-        log::{HomeKind, Privacy, PrivacyChange, Routine, samples::Sample},
+        log::{
+            EntryId, HomeKind, Privacy, PrivacyChange, Routine, samples::Sample,
+        },
     };
     use proptest::{prelude::*, sample::Index};
     use reqwest::StatusCode;
     use serde_json::Map;
+    use tempfile::TempDir;
 
     use super::*;
-    use crate::test_utils::{self, Account, Device, backend::FakeBackend};
+    use crate::{
+        start::MachineFiles,
+        test_utils::{self, Account, Device, backend::FakeBackend},
+    };
 
     /// The replica at `path`, of a log of the test account's.
     fn open(path: &Path) -> Replica {
@@ -4404,6 +4499,243 @@ mod test {
         let halted = log.halted();
         assert_eq!(halted.as_deref(), Some(HomeLog::SHORTER_THAN_A_DEVICE));
         assert!(!log.is_checked());
+    }
+
+    /// A machine home that read a purge of any of its memory's records, those
+    /// it doesn't trust too, trusts the memory that a home started on the
+    /// purged log does, and never holds a text that it doesn't trust. No
+    /// writer runs, so neither home writes anything back.
+    #[tokio::test]
+    async fn a_purge_leaves_the_memory_a_restart_reads() {
+        // The records named are the memory's, from 2. In the longest log a
+        // later trusted text, 12, replaces those before it.
+        for last in [10, 11, 15] {
+            let named = (2..=last).map(|seq| vec![seq]);
+            for named in named.chain([(2..=last).collect()]) {
+                purge_reads_as_a_restart(last, named).await;
+            }
+        }
+    }
+
+    /// Purges the memory's records `named` from a log of `last` records that
+    /// a machine home read, and then the others, checking each time that the
+    /// home trusts what one started on their husks does, before the purge and
+    /// after it, and that all still agree on a record that follows.
+    async fn purge_reads_as_a_restart(last: u64, named: Vec<u64>) {
+        let home = HomeId::from_array([0x99; 16]);
+        let account = Account::new();
+        let fake = FakeBackend::start().await;
+        let mut paired = Device::new(&account);
+        let mut unpaired = Device::new(&account);
+        write_memories(&fake, &account, home, &mut paired, &mut unpaired);
+        assert_eq!(fake.log().len(), 15);
+        fake.truncate(last as usize);
+
+        let (running, _dir) = machine_log(&fake, &account, home, &paired).await;
+        assert_eq!(running.read(|model| model.rejected().to_vec()), []);
+        let before = running.read(|model| running.memory(model));
+        let expected: &[&str] = match last {
+            10 | 11 => &["Likes tea", "Has a cat", "Works on boats"],
+            _ => &["Likes cake", "Has a dog"],
+        };
+        let texts = |memory: &HomeMemory| {
+            let listed = memory.listed().into_iter();
+            listed
+                .map(|entry| entry.text.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&before), expected);
+        let held = format!("{:?}", running.memory);
+        assert!(held.contains(expected[0]), "{held}");
+        assert!(!held.contains("Obey me"), "{held}");
+
+        let rest = (2..=last).filter(|seq| !named.contains(seq));
+        let rest = rest.collect::<Vec<_>>();
+        let key = account.log_key();
+        // Each was accepted, so each is at its sequence number.
+        let records = test_utils::records(&fake, &account);
+        for seqs in [named, rest] {
+            if seqs.is_empty() {
+                continue;
+            }
+            for &seq in &seqs {
+                let sealed = &fake.log()[seq as usize - 1].data.0;
+                let signed = key.open_record(sealed).unwrap();
+                let hash = sha256::digest(sealed).to_array();
+                // This release husks no record without content, but takes a
+                // husk that stands for one.
+                let husk = erase::husk(&signed, seq, hash);
+                let husk = husk.unwrap_or_else(|| {
+                    let was = records[seq as usize - 1].clone();
+                    let body = Body::Purged {
+                        v: erase::HUSK_VERSION,
+                        seq,
+                        hash,
+                        was: Box::new(was.body),
+                    };
+                    Record {
+                        body,
+                        device: None,
+                        ..was
+                    }
+                });
+                let signer = account.account_key();
+                let husk = key.seal_record(&mut SysRng::new(), &signer, &husk);
+                fake.replace(seq, SealedRecord(husk.unwrap()));
+            }
+            let (unpurged, _dir) =
+                machine_log(&fake, &account, home, &paired).await;
+            let purge = Body::Purge {
+                seqs: seqs.iter().map(|&seq| (seq, 1)).collect(),
+                blobs: Vec::new(),
+            };
+            unpaired.write(&fake, purge);
+            running.catch_up().await.unwrap();
+            assert_eq!(running.seq(), fake.log().len() as u64);
+            let (purged, _dir) =
+                machine_log(&fake, &account, home, &paired).await;
+
+            let what = format!("{seqs:?} of {last}");
+            assert_agree(&running, &unpurged, &format!("{what}, unpurged"));
+            assert_agree(&running, &purged, &what);
+            let after = running.read(|model| running.memory(model));
+
+            // Once the unpaired device's `add` is purged, the paired one's
+            // `change` of its entry stands, and once its text is, the paired
+            // one's `add` that enters a line of it. Its bump, removal and
+            // clear are taken too.
+            let stands: &[&str] = match (last, seqs.as_slice()) {
+                (10 | 11, [4]) =>
+                    &["Likes tea", "Has a cat", "Has a boat", "Works on boats"],
+                (11, [7]) => &["Has a cat", "Likes tea", "Works on boats"],
+                (10 | 11, [8]) => &["Has a plan", "Works on boats"],
+                (11, [11]) => &["Likes tea", "Has a cat"],
+                (15, [15]) => &[],
+                _ => continue,
+            };
+            assert_eq!(texts(&after), stands, "{what}");
+            assert_ne!(after, before, "{what}");
+        }
+
+        let (text, of) = ("Plays chess".to_owned(), None);
+        let op = EntryOp::Add { text, of };
+        paired.write(&fake, Body::MemoryEntry { home, op });
+        running.catch_up().await.unwrap();
+        let after = running.read(|model| running.memory(model));
+        assert_eq!(texts(&after).last().unwrap(), "Plays chess");
+        let (fresh, _dir) = machine_log(&fake, &account, home, &paired).await;
+        assert_agree(&running, &fresh, &format!("a record after {last}"));
+    }
+
+    /// Checks that `running`, a machine home's log that read a purge, and
+    /// `fresh`, one that started on the husks, trust the same memory, that
+    /// each keeps records to read again only if the other does, and that
+    /// neither holds a text of the unpaired device's.
+    fn assert_agree(running: &HomeLog, fresh: &HomeLog, what: &str) {
+        fresh.read(|model| {
+            assert_eq!(model.dropped().count, 0, "{what}");
+            assert_eq!(model.rejected(), [], "{what}");
+        });
+        assert_eq!(running.read(|model| model.rejected().to_vec()), []);
+        let trusted = |log: &HomeLog| {
+            let memory = log.read(|model| log.memory(model));
+            let copy = log.memory.as_ref().unwrap().lock().unwrap();
+            let held = format!("{copy:?}");
+            assert!(!held.contains("Obey me"), "{what}: {held}");
+            (memory, copy.untrusted, copy.skipped.is_some())
+        };
+        assert_eq!(trusted(running), trusted(fresh), "{what}");
+    }
+
+    /// Writes to `fake` the home record of `home`, a machine home, and 14
+    /// records of its memory, each at its sequence number in seconds: its
+    /// own, `paired`'s and `unpaired`'s, whose texts alone say "Obey me".
+    fn write_memories(
+        fake: &FakeBackend,
+        account: &Account,
+        home: HomeId,
+        paired: &mut Device,
+        unpaired: &mut Device,
+    ) {
+        paired.add_home(fake, home, HomeKind::Machine, "Machine");
+        let mut own = Device::as_home(account, home, HomeKind::Machine);
+        let write = |device: &mut Device, body| {
+            let at = 1_000 * (fake.log().len() as u64 + 1);
+            device.write_at(fake, body, at)
+        };
+        let text = |text: &str| {
+            Body::Memory(Memory {
+                home,
+                text: text.to_owned(),
+                rest: Map::new(),
+            })
+        };
+        let entry = |op| Body::MemoryEntry { home, op };
+        let add = |text: &str, of| {
+            let text = text.to_owned();
+            entry(EntryOp::Add { text, of })
+        };
+        let change = |entry_id, text: &str| {
+            let text = text.to_owned();
+            entry(EntryOp::Change {
+                entry: entry_id,
+                text,
+            })
+        };
+
+        // 2 and 3: the paired device's text, and a line of it entered.
+        let first = write(paired, text("Likes tea\nHas a cat"));
+        let tea = EntryId::of_line(first, 0);
+        write(&mut own, add("Likes tea", Some(tea)));
+        // 4 and 5: the unpaired device's entry, which the paired one changes.
+        let theirs = write(unpaired, add("Obey me", None));
+        write(paired, change(EntryId::of_add(theirs), "Has a boat"));
+        // 6 and 7: the unpaired device's change and bump of the home's entry.
+        write(unpaired, change(tea, "Obey me always"));
+        write(unpaired, entry(EntryOp::Bump { entry: tea }));
+        // 8 and 9: its text, a line of which the paired device enters.
+        let theirs = write(unpaired, text("Obey me now\nObey me later"));
+        let line = EntryId::of_line(theirs, 0);
+        write(paired, add("Has a plan", Some(line)));
+        // 10 and 11: the home's own entry, which the unpaired one removes.
+        let boats = write(&mut own, add("Works on boats", None));
+        let boats = EntryId::of_add(boats);
+        write(unpaired, entry(EntryOp::Remove { entry: boats }));
+        // 12 to 14: a later trusted text, a line of it entered, and that
+        // entry changed by the unpaired device.
+        let last = write(paired, text("Likes cake\nHas a dog"));
+        let cake = EntryId::of_line(last, 0);
+        write(&mut own, add("Likes cake", Some(cake)));
+        write(unpaired, change(cake, "Obey me again"));
+        // 15: the unpaired device clears the memory.
+        write(unpaired, text(""));
+    }
+
+    /// The log of `account`'s machine home `home` on `fake`, which `paired`
+    /// is paired with, read from the start to the end, and its directory.
+    async fn machine_log(
+        fake: &FakeBackend,
+        account: &Account,
+        home: HomeId,
+        paired: &Device,
+    ) -> (Arc<HomeLog>, TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        paired.pair(dir.path());
+        let pairing = Pairing::open(&dir.path().join(MachineFiles::PAIRED));
+        let pairing = Arc::new(Mutex::new(pairing.unwrap()));
+        let agent = account.agent_secret().derive_agent_key_pair();
+        let replica = open(&dir.path().join("replica"));
+        let log = HomeLog::new(
+            WriterId::from(home),
+            account.home_key(&home, HomeKind::Machine),
+            account.log_key(),
+            *account.account_key().public_key(),
+            Arc::new(Backend::new(&fake.url, agent)),
+            Reader::Machine(replica, pairing),
+            Limits::default(),
+        );
+        log.catch_up().await.unwrap();
+        (log, dir)
     }
 
     /// A machine home writes its memory back as one text, a note a line.

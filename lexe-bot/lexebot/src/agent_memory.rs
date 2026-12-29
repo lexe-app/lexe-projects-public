@@ -781,7 +781,7 @@ mod test {
             text: "Likes tea\nHas a cat".to_owned(),
             rest: Map::new(),
         };
-        memory.write(name(1), 5, text);
+        memory.write(name(1), Some(2), 5, text);
         let of = Some(EntryId::of_line(name(1), 0));
         let text = "Likes tea".to_owned();
         let op = EntryOp::Add { text, of };

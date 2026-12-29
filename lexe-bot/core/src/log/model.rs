@@ -316,8 +316,6 @@ struct Erasable {
     /// The latest `memory` record of each home that cleared it: one whose
     /// writer left its text empty, and no husk.
     cleared: BTreeMap<HomeId, u64>,
-    /// Each home's latest `memory` record.
-    texts: BTreeMap<HomeId, u64>,
     /// The latest `memory` record of each home of which no line waited,
     /// while it was the home's latest: each was entered, or it had none,
     /// as a husk has none.
@@ -918,14 +916,12 @@ impl Model {
     }
 
     /// Notes, of an accepted `memory` or `memory_entry` record, what
-    /// [`Self::owed`] goes by for its home's `memory` records: which is the
-    /// latest, whether it cleared the memory, and whether a line of it
-    /// still waits.
+    /// [`Self::owed`] goes by for its home's `memory` records: whether the
+    /// latest cleared the memory, and whether a line of it still waits.
     fn note_memory_record(&mut self, seq: u64, record: &Record, husk: bool) {
         let index = &mut self.erasable;
         let home = match &record.body {
             Body::Memory(memory) => {
-                index.texts.insert(memory.home, seq);
                 // A husk's text was emptied by whoever erased it.
                 if memory.text.is_empty() && !husk {
                     index.cleared.insert(memory.home, seq);
@@ -945,10 +941,11 @@ impl Model {
     /// Notes `home`'s latest `memory` record as one of which no line
     /// waits, if none does.
     fn note_entered(&mut self, home: HomeId) {
-        let index = &mut self.erasable;
-        let waits = self.memories.get(&home).is_none_or(HomeMemory::waits);
-        if let (false, Some(text)) = (waits, index.texts.get(&home)) {
-            index.entered.insert(home, *text);
+        let memory = self.memories.get(&home);
+        let entered = memory.filter(|memory| !memory.waits());
+        let text = entered.and_then(HomeMemory::text);
+        if let Some(seq) = text.and_then(|text| text.seq) {
+            self.erasable.entered.insert(home, seq);
         }
     }
 
@@ -1154,7 +1151,7 @@ impl Model {
                 let home = memory.home;
                 self.check_memory_writer(writer, &home)?;
                 let of_home = self.memories.entry(home).or_default();
-                of_home.write(name, record.at, memory);
+                of_home.write(name, Some(seq), record.at, memory);
                 None
             }
             Body::MemoryEntry { home, op } => {
@@ -1795,20 +1792,27 @@ impl Model {
             }
         }
 
-        // A reader starting from the husk of a home's latest `memory`
-        // record reads no line of it.
-        let texts = self.erasable.texts.iter();
-        let erased = texts
-            .filter(|(_, text)| named.contains(text))
-            .map(|(home, _)| *home)
-            .collect::<Vec<_>>();
-        for home in erased {
-            let memory = self.memories.get_mut(&home).expect("Its memory");
-            memory.erase_text();
-            self.note_entered(home);
+        // A reader starting from the husks reads none of these texts.
+        for memory in self.memories.values_mut() {
+            memory.erase(|seq| named.contains(&seq));
         }
 
+        // Nor does that reader find a line waiting of a `memory` record
+        // named, its home's latest or not, as a husk has none. A record
+        // that the model rejected has a husk that it rejects too.
         let index = &mut self.erasable;
+        let rejected = &self.rejected;
+        for (home, seqs) in &index.memories {
+            let purged = seqs.iter().rev().filter(|seq| named.contains(seq));
+            let latest = purged.copied().find(|seq| {
+                rejected.binary_search_by_key(seq, |(seq, _)| *seq).is_err()
+            });
+            if let Some(husk) = latest {
+                let entered = index.entered.entry(*home).or_default();
+                *entered = husk.max(*entered);
+            }
+        }
+
         let forget = |seqs: &mut BTreeSet<u64>| {
             seqs.retain(|seq| !named.contains(seq));
             !seqs.is_empty()

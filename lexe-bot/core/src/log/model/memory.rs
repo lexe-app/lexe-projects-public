@@ -23,6 +23,10 @@
 //!   and nothing moves when it was recorded. A `remove` is final. Each of the
 //!   three is rejected unless it names an entry of the home then.
 //! - A text longer than [`MAX_MEMORY_LEN`] is cut to it, at a character's edge.
+//! - A purge empties each text that a record it names says: the latest `memory`
+//!   record's, and an entry's whose `add` or, once it was changed, latest
+//!   `change` it names ([`HomeMemory::erase`]). So the memory is what a reader
+//!   of the husks in those records' places holds.
 //!
 //! The rules read ids and never a text, so that a husk, whose text is
 //! emptied, is judged as its record was. So no record is rejected for what
@@ -60,6 +64,8 @@ pub struct MemoryText {
     /// The record's name, which its lines' ids hold. Its writer is a
     /// device, or the home.
     pub name: RecordRef,
+    /// Its sequence number. `None` while it isn't in the log yet.
+    pub seq: Option<u64>,
     /// When it was written, in unix milliseconds by its writer's clock.
     pub at: u64,
 }
@@ -68,6 +74,10 @@ pub struct MemoryText {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Entry {
     text: String,
+    /// The sequence number of the record that says `text`: its `add`, or its
+    /// latest `change`. `None` while that record isn't in the log yet.
+    said: Option<u64>,
+    /// Its `add`'s sequence number.
     seq: Option<u64>,
     recorded: Option<u64>,
     last_came_up: Option<u64>,
@@ -94,12 +104,24 @@ pub struct MemoryEntry<'a> {
 
 impl HomeMemory {
     /// Reads the home's `memory` record `name`, written at `at`: it
-    /// replaces everything.
-    pub fn write(&mut self, name: RecordRef, at: u64, mut memory: Memory) {
+    /// replaces everything. `seq` is the record's sequence number, if it is
+    /// in the log.
+    pub fn write(
+        &mut self,
+        name: RecordRef,
+        seq: Option<u64>,
+        at: u64,
+        mut memory: Memory,
+    ) {
         cut(&mut memory.text);
         let writer = name.writer;
         *self = Self {
-            text: Some(MemoryText { memory, name, at }),
+            text: Some(MemoryText {
+                memory,
+                name,
+                seq,
+                at,
+            }),
             changed: Some(Change { writer, at }),
             ..Self::default()
         };
@@ -125,6 +147,7 @@ impl HomeMemory {
                 cut(&mut text);
                 let entry = Entry {
                     text,
+                    said: seq,
                     seq,
                     recorded: dated,
                     last_came_up: dated,
@@ -139,6 +162,7 @@ impl HomeMemory {
                 let entry = self.entry_mut(&entry)?;
                 cut(&mut text);
                 entry.text = text;
+                entry.said = seq;
                 entry.last_came_up = entry.last_came_up.max(Some(at));
             }
             EntryOp::Bump { entry } => {
@@ -183,20 +207,20 @@ impl HomeMemory {
         self.text.as_ref()
     }
 
-    /// Empties the text of the home's latest `memory` record, which a
-    /// device erased: a reader of its husk reads no line of it either.
-    pub fn erase_text(&mut self) {
-        if let Some(text) = &mut self.text {
+    /// Empties each text whose record a purge names, as `named` says of its
+    /// sequence number: the latest `memory` record's, and an entry's. A
+    /// reader of the record's husk reads no text there either, and all else
+    /// as it was.
+    pub fn erase(&mut self, named: impl Fn(u64) -> bool) {
+        if let Some(text) = &mut self.text
+            && text.seq.is_some_and(&named)
+        {
             text.memory.text.clear();
         }
-    }
-
-    /// Empties the text of entry `id`, if it is one, as a device erased the
-    /// record that says it: a reader of that record's husk reads no text of
-    /// the entry either.
-    pub fn erase_entry(&mut self, id: &EntryId) {
-        if let Some(entry) = self.entries.get_mut(id) {
-            entry.text.clear();
+        for entry in self.entries.values_mut() {
+            if entry.said.is_some_and(&named) {
+                entry.text.clear();
+            }
         }
     }
 

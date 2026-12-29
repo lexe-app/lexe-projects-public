@@ -8,7 +8,10 @@ use super::{
     memory::{add, bump, change, enter, remove},
     *,
 };
-use crate::log::erase::{HUSK_VERSION, entry_hash, husk, replaces};
+use crate::log::{
+    erase::{HUSK_VERSION, entry_hash, husk, replaces},
+    model::memory::HomeMemory,
+};
 
 /// `value` as the log's JSON.
 fn to_json(value: &impl Serialize) -> Value {
@@ -1170,6 +1173,158 @@ fn a_purge_of_a_homes_latest_text_empties_it() {
     assert!(log.model.memory(&home()).unwrap().is_empty());
     assert_eq!(log.model.owed().seqs(), &BTreeSet::from([old]));
     assert_eq!(owed_without_entries(&log), BTreeSet::new());
+}
+
+/// A purge of any of a memory's records leaves a reader that held them the
+/// memory that a reader of the log with their husks has, owing what that
+/// one owes, whether that one read the purge yet or not. Only the latest
+/// `memory` record, and the `add` or latest `change` that says an entry's
+/// text now, take anything from what the memory says.
+#[test]
+fn a_purged_memory_reads_as_its_husks() {
+    /// A log with every kind of memory record, each written at its sequence
+    /// number in seconds, and one of them given twice.
+    fn memories() -> Log {
+        let mut log = Log::new();
+        let mut write = |writer: WriterId, body| {
+            let at = 1_000 * (log.records.len() as u64 + 1);
+            let (_, name, _) = log.write_at(writer, at, body);
+            name
+        };
+        let (home_writer, line) = (WriterId::from(home()), EntryId::of_line);
+
+        // 2 and 3: an earlier text, and its line entered.
+        let old = write(device(), memory_body(home(), "Likes tea"));
+        write(home_writer, enter(line(old, 0), "Likes tea"));
+        // 4 and 5: two more, each replaced while its line waited.
+        write(device(), memory_body(home(), "Likes green tea"));
+        write(device(), memory_body(home(), "Likes tea\nHas a dog"));
+        // 6: the latest text, whose last line is left waiting.
+        let three = "Likes tea\nHas a cat\nWorks on boats";
+        let text = write(device(), memory_body(home(), three));
+        // 7 and 8: a line entered, and again, which is rejected.
+        write(home_writer, enter(line(text, 0), "Likes tea"));
+        write(device(), enter(line(text, 0), "Likes black tea"));
+        // 9 to 11: another, changed twice.
+        write(home_writer, enter(line(text, 1), "Has a cat"));
+        write(device(), change(line(text, 1), "Has two cats"));
+        write(home_writer, change(line(text, 1), "Has three cats"));
+        // 12 and 13: an entry of its own, bumped.
+        let nuts = EntryId::of_add(write(device(), add("Allergic to nuts")));
+        write(home_writer, bump(nuts));
+        // 14 to 16: one removed, and changed after, which is rejected.
+        let trip = EntryId::of_add(write(home_writer, add("Trip to Lisbon")));
+        write(device(), remove(trip));
+        write(home_writer, change(trip, "Lisbon in May"));
+        // 17 and 18: one changed once.
+        let chess = EntryId::of_add(write(device(), add("Plays chess")));
+        write(device(), change(chess, "Plays go"));
+        // 19: the earlier text again, as a server gives a record twice,
+        // which is rejected.
+        let again = log.records[1].clone();
+        log.records.push(again.clone());
+        assert!(log.model.apply(19, again.unwrap()).is_err());
+        log
+    }
+
+    /// The memory after a purge that names `seqs`, and what the model owes
+    /// then, once it is checked that a reader of the husks held and owed
+    /// the same before the purge, and does after.
+    fn purged(seqs: &BTreeSet<u64>) -> (HomeMemory, Owed) {
+        let mut log = memories();
+        let mut records = log.records.clone();
+        for &seq in seqs {
+            let slot = &mut records[seq as usize - 1];
+            let signed = slot.as_ref().unwrap();
+            let hash = sha256::digest(&signed.json).to_array();
+            // This release husks no record without content, but takes a husk
+            // that stands for one.
+            let husk = husk(signed, seq, hash).unwrap_or_else(|| {
+                let was = signed.record.clone();
+                let body = Body::Purged {
+                    v: HUSK_VERSION,
+                    seq,
+                    hash,
+                    was: Box::new(was.body),
+                };
+                Record { body, ..was }
+            });
+            *slot = Some(SignedRecord::sign(&account_key(), husk));
+        }
+        let unpurged = read(&records);
+
+        let named = Owed {
+            seqs: seqs.clone(),
+            blobs: BTreeMap::new(),
+        };
+        log.ok(device(), named.purge());
+        records.push(log.records.last().unwrap().clone());
+        let memory = log.model.memory(&home()).unwrap();
+        let owed = log.model.owed();
+        for fresh in [unpurged, read(&records)] {
+            assert_eq!(fresh.dropped().count, 0, "{seqs:?}");
+            assert_eq!(fresh.rejected(), log.model.rejected(), "{seqs:?}");
+            assert_eq!(Some(memory), fresh.memory(&home()), "{seqs:?}");
+            assert_eq!(fresh.owed(), owed, "{seqs:?}");
+        }
+        (memory.clone(), owed)
+    }
+
+    fn texts(memory: &HomeMemory) -> Vec<&str> {
+        memory.listed().iter().map(|entry| entry.text).collect()
+    }
+
+    let log = memories();
+    let rejected = [
+        (8, Rejection::NoLine),
+        (16, Rejection::NoEntry),
+        (19, Rejection::Replayed),
+    ];
+    assert_eq!(log.model.rejected(), rejected);
+    let before = log.model.memory(&home()).unwrap();
+    let said = [
+        "Likes tea",
+        "Works on boats",
+        "Has three cats",
+        "Allergic to nuts",
+        "Plays go",
+    ];
+    assert_eq!(texts(before), said);
+
+    // Each record but the first, the home's own.
+    assert_eq!(log.records.len(), 19);
+    let all = (2..=19).collect::<BTreeSet<_>>();
+    let changes = all.iter().copied().filter(|&seq| {
+        let (after, _) = purged(&BTreeSet::from([seq]));
+        after.listed() != before.listed() || after.text() != before.text()
+    });
+    let changes = changes.collect::<BTreeSet<_>>();
+    assert_eq!(changes, BTreeSet::from([6, 7, 11, 12, 18]));
+
+    // The text's: its line no longer waits, and the entries stay.
+    let (after, _) = purged(&BTreeSet::from([6]));
+    let entries = ["Likes tea", "Has three cats", "Allergic to nuts"];
+    assert_eq!(texts(&after), [&entries[..], &["Plays go"]].concat());
+    // An `add`'s and a latest `change`'s: the entry stays, without a text.
+    let (after, _) = purged(&BTreeSet::from([7]));
+    assert_eq!(texts(&after), [&[""][..], &said[1..]].concat());
+    let (after, _) = purged(&BTreeSet::from([11]));
+    assert_eq!(texts(&after), [&said[..2], &[""], &said[3..]].concat());
+    assert_eq!(texts(&purged(&all).0), [""; 4]);
+
+    // A text that another replaced: no line of it waits, so the texts
+    // before it are owed, as a reader of its husk owes them.
+    let texts_owed = |owed: &Owed| {
+        let texts = [2, 4, 5, 6, 19];
+        let texts = owed.seqs().iter().filter(|seq| texts.contains(seq));
+        texts.copied().collect::<Vec<_>>()
+    };
+    assert_eq!(texts_owed(&log.model.owed()), [2]);
+    assert_eq!(texts_owed(&purged(&BTreeSet::from([4])).1), [2]);
+    assert_eq!(texts_owed(&purged(&BTreeSet::from([5])).1), [2, 4]);
+    // The text that the model rejected: its husk is rejected too, so it
+    // is no text of which no line waits.
+    assert_eq!(texts_owed(&purged(&BTreeSet::from([19])).1), [2]);
 }
 
 /// A purge is a device's, and names numbers below its own, ascending and
