@@ -10,11 +10,22 @@ fn live(w: &Watch) -> bool {
     w.sync() == Some(&SyncState::Live)
 }
 
+/// The account that `platform` keeps, if any.
+async fn kept_account(platform: &TestPlatform) -> Option<Value> {
+    let kept = platform.native.load("account".to_owned()).await.unwrap()?;
+    Some(serde_json::from_slice(&kept).unwrap())
+}
+
 /// The sign-in generation that `platform` keeps of its account, if any.
 async fn kept_generation(platform: &TestPlatform) -> Option<u64> {
-    let kept = platform.native.load("account".to_owned()).await.unwrap()?;
-    let kept = serde_json::from_slice::<Value>(&kept).unwrap();
-    kept["sign_in_generation"].as_u64()
+    kept_account(platform).await?["sign_in_generation"].as_u64()
+}
+
+/// Waits until `platform` keeps its account at sign-in `generation`: a
+/// change of the password shows before the device has kept it.
+async fn generation_kept(platform: &TestPlatform, generation: u64) {
+    let kept = async || kept_generation(platform).await == Some(generation);
+    poll_until("the change kept", kept).await;
 }
 
 /// Waits until lexe.bot ended a token, the only one, which it didn't have
@@ -77,7 +88,7 @@ async fn a_change_signs_out_the_other_devices() {
     // That mint and its end, and nothing of the device that changed it.
     assert_eq!(token_asks(&platform), asked + 2);
 
-    assert_eq!(kept_generation(&platform).await, Some(1));
+    generation_kept(&platform, 1).await;
     poll_until("the live log again", async || {
         platform.servers().live.len() > sockets
     })
@@ -266,7 +277,7 @@ async fn a_change_whose_answer_was_lost_is_confirmed() {
 
     change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
     assert_eq!(platform.servers().accounts[&number].sign_in_generation, 1);
-    assert_eq!(kept_generation(&platform).await, Some(1));
+    generation_kept(&platform, 1).await;
     probe_ended(&platform, &minted).await;
     watch.until("live", live).await;
     relock(&client, &mut watch, NEW_PASSWORD).await;
@@ -295,8 +306,9 @@ async fn a_change_confirmed_at_the_kept_generation_is_not_kept() {
     // Unread, if the mint alone failed the confirmation.
     platform.servers().unlanded_kdf = None;
     assert_eq!(platform.servers().accounts[&number].sign_in_generation, 0);
-    assert_eq!(kept_generation(&platform).await, Some(0));
+    // The lock runs once the change has ended, with all it stored.
     relock(&client, &mut watch, PASSWORD).await;
+    assert_eq!(kept_generation(&platform).await, Some(0));
     watch.until("live", live).await;
 }
 
@@ -320,9 +332,10 @@ async fn a_change_that_never_landed_changes_nothing() {
         .await;
     platform.servers().refuse_on = None;
     assert_eq!(platform.servers().accounts[&number].sign_in_generation, 0);
-    assert_eq!(kept_generation(&platform).await, Some(0));
     probe_ended(&platform, &minted).await;
+    // The lock runs once the change has ended, with all it stored.
     relock(&client, &mut watch, PASSWORD).await;
+    assert_eq!(kept_generation(&platform).await, Some(0));
     watch.until("live", live).await;
 }
 
@@ -455,7 +468,11 @@ async fn an_older_server_counts_nothing() {
     let number = *platform.servers().accounts.keys().next().unwrap();
     let (other, mut other_watch) = sign_in_elsewhere(&platform, number).await;
 
+    // Each change draws new parameters, which tell that it was kept.
+    let kdf = async || kept_account(&platform).await.unwrap()["kdf"].clone();
+    let before = kdf().await;
     change_password(&client, &mut watch, PASSWORD, NEW_PASSWORD).await;
+    poll_until("the change kept", async || kdf().await != before).await;
     assert_eq!(kept_generation(&platform).await, Some(0));
     relock(&other, &mut other_watch, PASSWORD).await;
     other_watch.until("live", live).await;

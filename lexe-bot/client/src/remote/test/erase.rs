@@ -357,7 +357,11 @@ async fn a_deleted_chat_is_erased_on_every_device() {
     c_watch
         .until("live", |w| w.sync() == Some(&SyncState::Live))
         .await;
-    assert!(holds_husks(&c_device, &writer, &erased).await);
+    // The log shows live before the device has stored what it read.
+    poll_until("C's husks", async || {
+        holds_husks(&c_device, &writer, &erased).await
+    })
+    .await;
     tokio::time::sleep(QUIET).await;
     assert_eq!(purges(&writer, &platform.servers()).len(), 1);
     while let Some(Some(update)) = c_watch.updates.next().now_or_never() {
