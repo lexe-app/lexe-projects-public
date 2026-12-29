@@ -5,6 +5,7 @@
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet, HashSet},
+    slice,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -61,7 +62,7 @@ use lexe_bot_core::{
         Memory, ModelSelection, ModelTarget, Node, Outcome, Payload, Prompt,
         REPLICA_VERSION, Record, RecordRef, Request, Routine, RoutineRun,
         Schedule, Settings,
-        model::{DropCause, Model, PendingRequest},
+        model::{DropCause, Model, PendingRequest, Rejection},
         samples::Sample,
     },
     seal::LogKey,
@@ -143,12 +144,12 @@ use crate::{
         ConnectBy, ConnectState, ConnectView, ConnectableView,
         ConnectionProvider, ConnectionState, CreditKind, DeletionState,
         DepositView, EmailChange, ErrorKind, ErrorView, Grant, HomeConnectView,
-        HomeState, LinkPurpose, MissedView, NextComputer, NotKeptReason,
-        NwcWallet, PairingState, PayMethod, PayWith, PaymentState,
-        PlanStanding, PortalView, RecoveryChange, RenewalView, RunView,
-        ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
-        SignupPolicy, SyncState, TurnOutcome, WaitingView, WakeStep,
-        WalletKind, WalletStanding, WalletView, WhyOut,
+        HomeState, LinkPurpose, MemoryEntryView, MemoryView, MissedView,
+        NextComputer, NotKeptReason, NwcWallet, PairingState, PayMethod,
+        PayWith, PaymentState, PlanStanding, PortalView, RecoveryChange,
+        RenewalView, RunView, ScheduleView, SendMode, SessionStep, SessionTask,
+        SessionView, SignupPolicy, SyncState, TurnOutcome, WaitingView,
+        WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -7539,6 +7540,618 @@ async fn refuses_a_memory_over_the_limit() {
         ["Memory holds at most 8,000 bytes, and this text has 8,001"]
     );
     assert_eq!(logged(&platform.servers()), Some(MAX_MEMORY_LEN));
+}
+
+/// Sets the whole of `home`'s memory to `text`.
+fn set_memory(home: HomeId, text: &str) -> Intent {
+    Intent::SetMemory {
+        home: home.to_string(),
+        text: text.to_owned(),
+    }
+}
+
+/// Adds a note of `text` to `home`'s memory.
+fn add_note(home: HomeId, text: &str) -> Intent {
+    Intent::AddMemoryEntry {
+        home: home.to_string(),
+        text: text.to_owned(),
+    }
+}
+
+/// Replaces the text of the note that `home`'s view names `id`.
+fn change_note(home: HomeId, id: &str, text: &str) -> Intent {
+    Intent::ChangeMemoryEntry {
+        home: home.to_string(),
+        id: id.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+/// Removes the note that `home`'s view names `id`.
+fn remove_note(home: HomeId, id: &str) -> Intent {
+    Intent::RemoveMemoryEntry {
+        home: home.to_string(),
+        id: id.to_owned(),
+    }
+}
+
+/// The `add` of `text`, which enters the line `of`, if it names one.
+fn add_op(text: &str, of: Option<EntryId>) -> EntryOp {
+    let text = text.to_owned();
+    EntryOp::Add { text, of }
+}
+
+/// The `change` of `entry` to `text`.
+fn change_op(entry: EntryId, text: &str) -> EntryOp {
+    let text = text.to_owned();
+    EntryOp::Change { entry, text }
+}
+
+/// `home`'s memory, as the client shows it now.
+fn memory_now(watch: &mut Watch, home: HomeId) -> MemoryView {
+    watch.apply_sent();
+    memory_of(watch, home).clone()
+}
+
+/// `home`'s memory, as `watch` last saw it.
+fn memory_of(watch: &Watch, home: HomeId) -> &MemoryView {
+    let home = home.to_string();
+    let view = watch.homes.iter().find(|h| h.id == home);
+    &view.expect("The home shows").memory
+}
+
+/// The texts of `memory`'s notes, in the order they show.
+fn note_texts(memory: &MemoryView) -> Vec<&str> {
+    memory.entries.iter().map(|note| &*note.text).collect()
+}
+
+/// The words of each error the client showed.
+fn error_words(watch: &Watch) -> Vec<&str> {
+    watch.errors.iter().map(|e| e.message.as_str()).collect()
+}
+
+/// Each `memory_entry` in `writer`'s log that a reader takes, in log order.
+fn entry_ops(writer: &Writer, servers: &Servers) -> Vec<EntryOp> {
+    let pk = *writer.account_key.public_key();
+    let mut model = Model::new(pk, servers.epochs.read);
+    let log = servers.logs.get(&writer.account).into_iter().flatten();
+    let ops = log.filter_map(|entry| {
+        let signed = writer.log_key.open_record(&entry.data.0).ok()?;
+        let record = model.apply(entry.seq, signed).ok()?.record;
+        match record.body {
+            Body::MemoryEntry { op, .. } => Some(op),
+            _ => None,
+        }
+    });
+    ops.collect()
+}
+
+/// Waits until the log holds as many `memory_entry` records as `ops`, which
+/// must be those.
+async fn entry_ops_are(
+    platform: &TestPlatform,
+    writer: &Writer,
+    ops: &[EntryOp],
+) {
+    let held = |s: &Servers| entry_ops(writer, s).len() >= ops.len();
+    servers_hold(platform, "the entries' records", held).await;
+    let logged = entry_ops(writer, &platform.servers());
+    assert_eq!(logged, ops);
+}
+
+/// How many records the last append held.
+fn last_append(servers: &Servers) -> usize {
+    let mut bodies = servers.bodies.iter().rev();
+    let last = bodies.find_map(|body| parse::<AppendRequest>(body).ok());
+    last.expect("An append").records.len()
+}
+
+/// The id of the entry of `text` in `home`'s memory, as the log has it.
+fn entry_id(
+    writer: &Writer,
+    servers: &Servers,
+    home: HomeId,
+    text: &str,
+) -> EntryId {
+    let model = writer.read(servers);
+    let listed = model.memory(&home).expect("A memory").listed();
+    let entry = listed.iter().find(|entry| entry.text == text);
+    let entry = entry.expect("The entry");
+    entry.id
+}
+
+/// The id of line `line` of the text that `home`'s memory is, once the log
+/// holds it.
+async fn line_id(
+    platform: &TestPlatform,
+    writer: &Writer,
+    home: HomeId,
+    line: u32,
+) -> EntryId {
+    let logged = |s: &Servers| {
+        let model = writer.read(s);
+        let name = model.memory(&home)?.text()?.name;
+        Some(name)
+    };
+    servers_hold(platform, "the text", |s| logged(s).is_some()).await;
+    let name = logged(&platform.servers()).unwrap();
+    EntryId::of_line(name, line)
+}
+
+/// Waits until `client` has read all that the log holds now.
+async fn log_read(client: &Client, platform: &TestPlatform, writer: &Writer) {
+    let len = platform.servers().logs[&writer.account].len() as u64;
+    poll_until("the log read", async || {
+        client.inner().read(|state| {
+            let account = state.session.account().expect("Unlocked");
+            account.state.model.seq() >= len
+        })
+    })
+    .await;
+}
+
+/// A note the user adds shows at once, before the log has it, without the
+/// spaces around its text and with both dates now. It is one `add`, which
+/// wakes nothing. The next one shows before it, as the latest, and after it
+/// in the memory as one text.
+#[tokio::test(start_paused = true)]
+async fn adds_notes_without_waking_the_home() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    assert_eq!(memory_now(&mut watch, home).entries, []);
+
+    platform.servers().hold_appends = true;
+    let at = platform.now_ms();
+    client.dispatch(add_note(home, "  Likes tea\n"));
+    let shown = memory_now(&mut watch, home);
+    let [tea] = &shown.entries[..] else {
+        panic!("Not one note: {shown:?}");
+    };
+    assert_eq!(tea.text, "Likes tea");
+    assert_eq!((tea.recorded, tea.last_came_up), (Some(at), Some(at)));
+    assert_eq!((shown.text.as_str(), shown.len), ("Likes tea", 9));
+    let by = ChangeAuthor::User;
+    assert_eq!(shown.changed, Some(ChangeView { by, at }));
+    assert_eq!(entry_ops(&writer, &platform.servers()), []);
+
+    platform.servers().hold_appends = false;
+    let add_tea = add_op("Likes tea", None);
+    entry_ops_are(&platform, &writer, slice::from_ref(&add_tea)).await;
+
+    // The first stays the note it was, now that the log has it.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    client.dispatch(add_note(home, "Works on boats"));
+    let ops = [add_tea, add_op("Works on boats", None)];
+    entry_ops_are(&platform, &writer, &ops).await;
+    log_read(&client, &platform, &writer).await;
+    let both = memory_now(&mut watch, home);
+    assert_eq!(note_texts(&both), ["Works on boats", "Likes tea"]);
+    assert_eq!(both.entries[1], *tea);
+    assert_eq!(both.text, "Likes tea\nWorks on boats");
+    assert_eq!(both.len, 23);
+    assert_eq!(watch.errors, []);
+    assert_eq!(platform.servers().wakes, 0);
+}
+
+/// A memory lists the notes that came up first, the latest before the
+/// others, and then the lines that wait, in their order. A change brings a
+/// note to the top, and leaves when it was recorded.
+#[tokio::test(start_paused = true)]
+async fn lists_the_notes_that_came_up_first() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let step = Duration::from_secs(1);
+
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    for text in ["Has a cat", "Has a dog"] {
+        tokio::time::sleep(step).await;
+        client.dispatch(add_note(home, text));
+    }
+    let shown = memory_now(&mut watch, home);
+    let order = ["Has a dog", "Has a cat", "Likes tea", "Works on boats"];
+    assert_eq!(note_texts(&shown), order);
+
+    tokio::time::sleep(step).await;
+    let at = platform.now_ms();
+    let cat = &shown.entries[1];
+    client.dispatch(change_note(home, &cat.id, "Has two cats"));
+    let changed = memory_now(&mut watch, home);
+    let order = ["Has two cats", "Has a dog", "Likes tea", "Works on boats"];
+    assert_eq!(note_texts(&changed), order);
+    let cats = MemoryEntryView {
+        text: "Has two cats".to_owned(),
+        last_came_up: Some(at),
+        ..cat.clone()
+    };
+    assert_eq!(changed.entries[0], cats);
+    assert_eq!(watch.errors, []);
+}
+
+/// A change of a line that waits enters it with its own text and then
+/// changes it, in one append. The note keeps its id, and has no date but
+/// when it last came up. The other line waits on, and once its home enters
+/// it, the memory shows as it did, last changed by the user.
+#[tokio::test(start_paused = true)]
+async fn changes_a_line_that_waits() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    let lines = memory_now(&mut watch, home);
+    let [tea, boats] = &lines.entries[..] else {
+        panic!("Not two notes: {lines:?}");
+    };
+    for line in [tea, boats] {
+        assert_eq!((line.recorded, line.last_came_up), (None, None));
+    }
+    let tea_line = line_id(&platform, &writer, home, 0).await;
+    let boats_line = line_id(&platform, &writer, home, 1).await;
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let at = platform.now_ms();
+    client.dispatch(change_note(home, &boats.id, "Works on ships"));
+    let changed = memory_now(&mut watch, home);
+    let ships = MemoryEntryView {
+        id: boats.id.clone(),
+        text: "Works on ships".to_owned(),
+        recorded: None,
+        last_came_up: Some(at),
+    };
+    assert_eq!(changed.entries, [ships, tea.clone()]);
+    let by = ChangeAuthor::User;
+    assert_eq!(changed.changed, Some(ChangeView { by, at }));
+    let ops = [
+        add_op("Works on boats", Some(boats_line)),
+        change_op(boats_line, "Works on ships"),
+    ];
+    entry_ops_are(&platform, &writer, &ops).await;
+    assert_eq!(last_append(&platform.servers()), 2);
+
+    let op = add_op("Likes tea", Some(tea_line));
+    let enter = Body::MemoryEntry { home, op };
+    writer.write(&mut platform.servers(), home.into(), enter);
+    log_read(&client, &platform, &writer).await;
+    assert_eq!(memory_now(&mut watch, home), changed);
+    assert_eq!(watch.errors, []);
+    assert_eq!(platform.servers().wakes, 0);
+}
+
+/// Removing a line that waits enters it with its own text and then removes
+/// it, in one append, so that it is gone and doesn't wait again. The other
+/// line waits on.
+#[tokio::test(start_paused = true)]
+async fn removes_a_line_that_waits() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    let lines = memory_now(&mut watch, home);
+    let [tea, boats] = &lines.entries[..] else {
+        panic!("Not two notes: {lines:?}");
+    };
+    let line = line_id(&platform, &writer, home, 1).await;
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let at = platform.now_ms();
+    client.dispatch(remove_note(home, &boats.id));
+    let removed = memory_now(&mut watch, home);
+    assert_eq!(removed.entries, slice::from_ref(tea));
+    let by = ChangeAuthor::User;
+    assert_eq!(removed.changed, Some(ChangeView { by, at }));
+    let ops = [
+        add_op("Works on boats", Some(line)),
+        EntryOp::Remove { entry: line },
+    ];
+    entry_ops_are(&platform, &writer, &ops).await;
+    assert_eq!(last_append(&platform.servers()), 2);
+
+    log_read(&client, &platform, &writer).await;
+    assert_eq!(memory_now(&mut watch, home), removed);
+    assert_eq!(watch.errors, []);
+    assert_eq!(platform.servers().wakes, 0);
+}
+
+/// A note that was removed can be neither changed nor removed again, and nor
+/// can one that never was. Each is refused, and writes nothing.
+#[tokio::test(start_paused = true)]
+async fn refuses_a_note_no_longer_in_the_memory() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(add_note(home, "Likes tea"));
+    let add_tea = add_op("Likes tea", None);
+    entry_ops_are(&platform, &writer, slice::from_ref(&add_tea)).await;
+    let entry = entry_id(&writer, &platform.servers(), home, "Likes tea");
+    let id = memory_now(&mut watch, home).entries[0].id.clone();
+
+    client.dispatch(remove_note(home, &id));
+    let removed = memory_now(&mut watch, home);
+    assert_eq!(removed.entries, []);
+    let by = removed.changed.as_ref().map(|change| change.by);
+    assert_eq!(by, Some(ChangeAuthor::User));
+    assert_eq!(watch.errors, []);
+
+    client.dispatch(change_note(home, &id, "Likes coffee"));
+    client.dispatch(remove_note(home, &id));
+    client.dispatch(remove_note(home, "No note's id"));
+    assert_eq!(memory_now(&mut watch, home), removed);
+    let words = "That note is no longer in the memory";
+    assert_eq!(error_words(&watch), [words; 3]);
+
+    // Had one of them written a record, it would come before this one's.
+    client.dispatch(add_note(home, "Has a cat"));
+    let remove = EntryOp::Remove { entry };
+    let ops = [add_tea, remove, add_op("Has a cat", None)];
+    entry_ops_are(&platform, &writer, &ops).await;
+}
+
+/// A note that its home removed stays gone, though this device changed it
+/// before it heard of that: the log has the `remove` first, so the `change`
+/// after it changes nothing. The server holds the device's append until the
+/// `remove` is in the log.
+#[tokio::test(start_paused = true)]
+async fn a_change_after_a_remove_brings_no_note_back() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(add_note(home, "Likes tea"));
+    let add = add_op("Likes tea", None);
+    entry_ops_are(&platform, &writer, slice::from_ref(&add)).await;
+    log_read(&client, &platform, &writer).await;
+    let entry = entry_id(&writer, &platform.servers(), home, "Likes tea");
+    let id = memory_now(&mut watch, home).entries[0].id.clone();
+
+    platform.servers().hold_appends = true;
+    client.dispatch(change_note(home, &id, "Likes coffee"));
+    let changed = memory_now(&mut watch, home);
+    assert_eq!(note_texts(&changed), ["Likes coffee"]);
+    let len = {
+        let mut servers = platform.servers();
+        let op = EntryOp::Remove { entry };
+        let remove = Body::MemoryEntry { home, op };
+        writer.write(&mut servers, home.into(), remove);
+        servers.hold_appends = false;
+        servers.logs[&writer.account].len()
+    };
+    watch
+        .until("the note gone", |w| memory_of(w, home).entries.is_empty())
+        .await;
+
+    log_holds(&platform, writer.account, len + 1).await;
+    log_read(&client, &platform, &writer).await;
+    let shown = memory_now(&mut watch, home);
+    assert_eq!(shown.entries, []);
+    let by = shown.changed.map(|change| change.by);
+    assert_eq!(by, Some(ChangeAuthor::Agent));
+    let ops = [add, EntryOp::Remove { entry }];
+    entry_ops_are(&platform, &writer, &ops).await;
+}
+
+/// A change of a line that waits holds, and shows no error, though the home
+/// entered the line before this device's records came: the log rejects the
+/// device's `add` and takes its `change`. The server holds the device's
+/// append until the home's `add` is in the log.
+#[tokio::test(start_paused = true)]
+async fn changes_a_line_that_its_home_entered_first() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    let line = line_id(&platform, &writer, home, 1).await;
+    log_read(&client, &platform, &writer).await;
+    let id = memory_now(&mut watch, home).entries[1].id.clone();
+
+    platform.servers().hold_appends = true;
+    let at = platform.now_ms();
+    client.dispatch(change_note(home, &id, "Works on ships"));
+    let enter = add_op("Works on boats", Some(line));
+    let len = {
+        let mut servers = platform.servers();
+        let op = enter.clone();
+        let body = Body::MemoryEntry { home, op };
+        writer.write(&mut servers, home.into(), body);
+        servers.hold_appends = false;
+        servers.logs[&writer.account].len()
+    };
+    log_holds(&platform, writer.account, len + 2).await;
+    log_read(&client, &platform, &writer).await;
+
+    let model = writer.read(&platform.servers());
+    let add = len as u64 + 1;
+    assert_eq!(model.rejected(), [(add, Rejection::NoLine)]);
+    let ops = [enter, change_op(line, "Works on ships")];
+    entry_ops_are(&platform, &writer, &ops).await;
+    let shown = memory_now(&mut watch, home);
+    assert_eq!(watch.errors, []);
+    let ships = MemoryEntryView {
+        id,
+        text: "Works on ships".to_owned(),
+        recorded: None,
+        last_came_up: Some(at),
+    };
+    assert_eq!(note_texts(&shown), ["Works on ships", "Likes tea"]);
+    assert_eq!(shown.entries[0], ships);
+    let by = ChangeAuthor::User;
+    assert_eq!(shown.changed, Some(ChangeView { by, at }));
+}
+
+/// A change of a line whose text was replaced before this device's records
+/// came is lost, and shows one error, the `change`'s: none for the `add`
+/// before it, which the log rejects too. The new text's lines wait. The
+/// server holds the device's append until the new text is in the log.
+#[tokio::test(start_paused = true)]
+async fn a_change_of_a_replaced_line_shows_one_error() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    line_id(&platform, &writer, home, 1).await;
+    log_read(&client, &platform, &writer).await;
+    let id = memory_now(&mut watch, home).entries[1].id.clone();
+
+    platform.servers().hold_appends = true;
+    client.dispatch(change_note(home, &id, "Works on ships"));
+    let changed = memory_now(&mut watch, home);
+    assert_eq!(note_texts(&changed), ["Works on ships", "Likes tea"]);
+    let len = {
+        let mut servers = platform.servers();
+        let body = Body::Memory(Memory {
+            home,
+            text: "Has a cat\nHas a dog".to_owned(),
+            rest: Map::new(),
+        });
+        writer.write(&mut servers, home.into(), body);
+        servers.hold_appends = false;
+        servers.logs[&writer.account].len()
+    };
+    log_holds(&platform, writer.account, len + 2).await;
+    log_read(&client, &platform, &writer).await;
+
+    let model = writer.read(&platform.servers());
+    let add = len as u64 + 1;
+    let rejected = [(add, Rejection::NoLine), (add + 1, Rejection::NoEntry)];
+    assert_eq!(model.rejected(), rejected);
+    let shown = memory_now(&mut watch, home);
+    let words = "lexe.bot's server refused the change. No such entry of the \
+                 home's memory";
+    assert_eq!(error_words(&watch), [words]);
+    assert_eq!(note_texts(&shown), ["Has a cat", "Has a dog"]);
+    for line in &shown.entries {
+        assert_eq!((line.recorded, line.last_came_up), (None, None));
+    }
+    let by = shown.changed.map(|change| change.by);
+    assert_eq!(by, Some(ChangeAuthor::Agent));
+}
+
+/// The notes' texts may hold 8,000 bytes together, and what would pass that
+/// is refused and writes nothing. Where two writers left more, a note may
+/// still change to a text no longer than its own.
+#[tokio::test(start_paused = true)]
+async fn refuses_a_note_over_the_limit() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let over = |len: &str| {
+        format!(
+            "Memory holds at most 8,000 bytes of notes, and with this it \
+             would hold {len}"
+        )
+    };
+
+    // Bytes count, not characters: the short note's are 5 and 10.
+    let long = "a".repeat(MAX_MEMORY_LEN - 10);
+    let short = "é".repeat(5);
+    client.dispatch(add_note(home, &long));
+    client.dispatch(add_note(home, &format!("{short}b")));
+    assert_eq!(memory_now(&mut watch, home).len, 7_990);
+    assert_eq!(error_words(&watch), [over("8,001")]);
+    client.dispatch(add_note(home, &short));
+    let full = memory_now(&mut watch, home);
+    assert_eq!((full.len, full.max_len), (8_000, 8_000));
+    let mut ops = vec![add_op(&long, None), add_op(&short, None)];
+    entry_ops_are(&platform, &writer, &ops).await;
+    let entry = entry_id(&writer, &platform.servers(), home, &short);
+    let note = full.entries.iter().find(|note| note.text == short);
+    let id = note.expect("The short note").id.clone();
+
+    // The home adds a note as if it hadn't read the last.
+    let more = add_op(&"c".repeat(100), None);
+    let op = more.clone();
+    let body = Body::MemoryEntry { home, op };
+    writer.write(&mut platform.servers(), home.into(), body);
+    watch
+        .until("the home's note", |w| memory_of(w, home).len == 8_100)
+        .await;
+    client.dispatch(change_note(home, &id, &"d".repeat(11)));
+    assert_eq!(memory_now(&mut watch, home).len, 8_100);
+    let refusals = [over("8,001"), over("8,101")];
+    assert_eq!(error_words(&watch), refusals);
+
+    // As long as the old text, and shorter.
+    for (new, len) in [(10, 8_100), (5, 8_095)] {
+        let text = "d".repeat(new);
+        client.dispatch(change_note(home, &id, &text));
+        let shown = memory_now(&mut watch, home);
+        assert!(note_texts(&shown).contains(&text.as_str()));
+        assert_eq!(shown.len, len);
+    }
+    assert_eq!(error_words(&watch), refusals);
+    let same = change_op(entry, &"d".repeat(10));
+    let shorter = change_op(entry, &"d".repeat(5));
+    ops.extend([more, same, shorter]);
+    entry_ops_are(&platform, &writer, &ops).await;
+}
+
+/// A note's text can't be blank: such an `add` or `change` is refused. A
+/// change to the text that a note has, or that a line that waits has, is no
+/// error. None of them writes anything.
+#[tokio::test(start_paused = true)]
+async fn writes_no_blank_or_unchanged_note() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    client.dispatch(set_memory(home, "Likes tea"));
+    client.dispatch(add_note(home, "Works on boats"));
+    let before = memory_now(&mut watch, home);
+    assert_eq!(note_texts(&before), ["Works on boats", "Likes tea"]);
+
+    for note in &before.entries {
+        let text = format!(" {}\n", note.text);
+        client.dispatch(change_note(home, &note.id, &text));
+    }
+    assert_eq!(memory_now(&mut watch, home), before);
+    assert_eq!(watch.errors, []);
+
+    client.dispatch(add_note(home, " \n"));
+    client.dispatch(change_note(home, &before.entries[0].id, ""));
+    assert_eq!(memory_now(&mut watch, home), before);
+    assert_eq!(error_words(&watch), ["A note can't be empty"; 2]);
+
+    // Had one of them written a record, it would come before this one's.
+    client.dispatch(add_note(home, "Has a cat"));
+    let ops = ["Works on boats", "Has a cat"].map(|text| add_op(text, None));
+    entry_ops_are(&platform, &writer, &ops).await;
+}
+
+/// A change of a note of a home that the account doesn't have is refused as
+/// one of the whole memory is.
+#[tokio::test(start_paused = true)]
+async fn refuses_a_note_of_an_unknown_home() {
+    let (client, platform, mut watch) = signed_up().await;
+    let writer = Writer::of(&client);
+    let home = HomeId::from_rng(&mut SysRng::new());
+    let logged = || platform.servers().logs[&writer.account].len();
+    let before = logged();
+    client.dispatch(set_memory(home, "Likes tea"));
+    client.dispatch(add_note(home, "Likes tea"));
+    client.dispatch(change_note(home, "An id", "Likes tea"));
+    client.dispatch(remove_note(home, "An id"));
+    watch.apply_sent();
+    let refused = ErrorView::new(ErrorKind::Other, "That home doesn't exist");
+    assert_eq!(watch.errors, vec![refused; 4]);
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(logged(), before);
+}
+
+/// An entry without text, as erasing its record leaves it, is no note.
+#[tokio::test(start_paused = true)]
+async fn shows_no_note_for_an_entry_without_text() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let ops = ["", "Likes tea"].map(|text| add_op(text, None));
+    let bodies = ops.clone().map(|op| Body::MemoryEntry { home, op });
+    writer.write_all(&mut platform.servers(), home.into(), bodies);
+    watch
+        .until("the note", |w| !memory_of(w, home).entries.is_empty())
+        .await;
+    log_read(&client, &platform, &writer).await;
+    let shown = memory_now(&mut watch, home);
+    assert_eq!(note_texts(&shown), ["Likes tea"]);
+    assert_eq!(shown.len, 9);
+    entry_ops_are(&platform, &writer, &ops).await;
 }
 
 /// Memory turned off shows at once and is written as `false`; turned on

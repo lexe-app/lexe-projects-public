@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Intent } from "../../wasm/lexe_bot_wasm.js";
+import type { FakeScenario, Intent } from "../../wasm/lexe_bot_wasm.js";
 import { startApp, until } from "../test/app";
 
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -11,6 +11,10 @@ vi.mock("../lib/client", async (actual) => ({
 
 /** The fake's seeded memory of "Cloud", which its agent wrote. */
 const CLOUD = "Likes food and walking.\nVisits Lisbon for three days in March.";
+/** Its memory of "Work laptop". */
+const LAPTOP =
+  "The weekly report starts from notes.md.\n" +
+  "Weekly reports go to team@example.com, as bullet points.";
 const PLACEHOLDER =
   "Nothing yet. Your agent adds to the memory as it learns what matters, and " +
   "you can write here yourself.";
@@ -20,11 +24,11 @@ const words = (e: Element | null | undefined) =>
 afterEach(() => vi.restoreAllMocks());
 
 /**
- * Settings on the fake, signed in, once each home's memory block shows: a
+ * Settings on the fake in `scenario`, once each home's memory block shows: a
  * home's block and its controls, the dialog, and the intents sent since.
  */
-async function start() {
-  const app = await startApp("signed_in", "/settings/homes");
+async function start(scenario: FakeScenario = "signed_in") {
+  const app = await startApp(scenario, "/settings/homes");
   const { views, target, flushSync } = app;
   const block = (name: string) => {
     const home = views.homes.find((h) => h.name === name);
@@ -104,16 +108,30 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     // Nothing to save until the text changes.
     expect(buttons("Cloud")).toEqual(["Clear"]);
 
-    // The machine's, never written: the placeholder, and no Clear.
-    expect(field("Work laptop").value).toBe("");
-    expect(field("Work laptop").placeholder).toBe(PLACEHOLDER);
+    expect(field("Work laptop").value).toBe(LAPTOP);
     expect(lines("Work laptop")).toEqual([
       "Your agent keeps this text from one chat to the next. Every new " +
         "chat on Work laptop starts with this text.",
+      expect.stringMatching(/^Changed by your agent at .*[AP]M$/),
       "A chat keeps the memory it started with, so changes show only in new " +
         "chats.",
     ]);
-    expect(buttons("Work laptop")).toEqual([]);
+    expect(buttons("Work laptop")).toEqual(["Clear"]);
+  });
+
+  it("shows the placeholder, and no Clear, for one never written", {
+    timeout: 30_000,
+  }, async () => {
+    const { field, buttons, lines } = await start("memory_empty");
+    expect(field("Cloud").value).toBe("");
+    expect(field("Cloud").placeholder).toBe(PLACEHOLDER);
+    expect(lines("Cloud")).toEqual([
+      "Your agent keeps this text from one chat to the next. Every new " +
+        "chat on Cloud starts with this text.",
+      "A chat keeps the memory it started with, so changes show only in new " +
+        "chats.",
+    ]);
+    expect(buttons("Cloud")).toEqual([]);
   });
 
   it("saves an edit as the user's, or cancels it", {
@@ -172,7 +190,7 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     expect(sent("set_memory")).toEqual([]);
     // What the user typed stays whole.
     expect(field("Work laptop").value).toBe(long);
-    expect(buttons("Work laptop")).toEqual(["Save", "Cancel"]);
+    expect(buttons("Work laptop")).toEqual(["Clear", "Save", "Cancel"]);
   });
 
   it("clears once the user confirms", { timeout: 30_000 }, async () => {

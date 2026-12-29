@@ -31,14 +31,16 @@ use lexe_bot_core::{
     },
     keys::AttachSecret,
     log::{
-        About, BlobRef, Body, ConnectionProvider as LogProvider, Deposit, Home,
-        HomeKind as LogHomeKind, Lossless, MAX_ATTACHMENTS, MAX_MEMORY_LEN,
-        Memory, Mode, Node, Outcome, Payload, Record, RecordRef, Request,
-        Routine, Schedule, SendMode as LogSendMode, Settings, SignedRecord,
+        About, BlobRef, Body, ConnectionProvider as LogProvider, Deposit,
+        EntryId, EntryOp, Home, HomeKind as LogHomeKind, Lossless,
+        MAX_ATTACHMENTS, MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Payload,
+        Record, RecordRef, Request, Routine, Schedule, SendMode as LogSendMode,
+        Settings, SignedRecord,
         erase::Owed,
         model::{
             AboutEntry, Accepted, Change, Chat, Model, NotApplied,
-            PendingRequest, Rejection, Skip, memory::HomeMemory,
+            PendingRequest, Rejection, Skip,
+            memory::{HomeMemory, MemoryEntry},
         },
     },
     mark,
@@ -81,12 +83,12 @@ use crate::{
         CreditKind, CreditsChange, CreditsView, DeletionState, DeletionView,
         DepositView, DiskView, DrawnFrom, DueView, EarlierDepositView,
         ErrorKind, ErrorView, FreeView, GhostColor, GhostShape, GhostView,
-        HaltView, HomeKind, HomeState, HomeUpdate, HomeView, MemoryView,
-        MethodsView, MissedView, ModelView, NextComputer, NotKeptReason,
-        OfferView, PayMethod, PayWith, PaymentPurpose, PaymentState,
-        PaymentView, PeriodView, PlanFailureView, PlanStanding, PlanView,
-        PortalView, PrivacyLevelView, RoutineRef, RoutineView, RunView,
-        SandboxView, ScheduleView, SearchView, SendMode, SendView,
+        HaltView, HomeKind, HomeState, HomeUpdate, HomeView, MemoryEntryView,
+        MemoryView, MethodsView, MissedView, ModelView, NextComputer,
+        NotKeptReason, OfferView, PayMethod, PayWith, PaymentPurpose,
+        PaymentState, PaymentView, PeriodView, PlanFailureView, PlanStanding,
+        PlanView, PortalView, PrivacyLevelView, RoutineRef, RoutineView,
+        RunView, SandboxView, ScheduleView, SearchView, SendMode, SendView,
         SettingsView, SyncState, SyncView, TimedWords, ToolTitle, TurnOutcome,
         WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
     },
@@ -1262,10 +1264,11 @@ impl AccountState {
 
     /// Takes this device's record `re` out of the outbox, as the log has it:
     /// it must be the outbox's next, by its `n` and the `hash` of its sealed
-    /// bytes. A rejected one shows an error that names it. A copy of one the
-    /// log took lately, as a retried append makes, changes nothing, and nor
-    /// does one the replica had from before the outbox's first, which was
-    /// checked when it was fresh. A purge let go that lands all the same is
+    /// bytes. A rejected one shows an error that names it, unless it only
+    /// entered a line of a memory. A copy of one the log took lately, as a
+    /// retried append makes, changes nothing, and nor does one the replica
+    /// had from before the outbox's first, which was checked when it was
+    /// fresh. A purge let go that lands all the same is
     /// taken as landed, in place of the one that names nothing under its
     /// `n`. Anything else means the server reordered or withheld this
     /// device's records, or another writer shares its id.
@@ -1297,7 +1300,20 @@ impl AccountState {
             {
                 self.effects.push(Effect::Stop { home: *home, chat });
             }
-            if let Some(rejection) = rejection {
+            // The `add` that enters a line for a note's change says nothing
+            // of its own. The home may have entered the line first, and
+            // then the change after it holds; where it doesn't, its own
+            // rejection tells the user.
+            let entering = matches!(
+                &mine.record.body,
+                Body::MemoryEntry {
+                    op: EntryOp::Add { of: Some(_), .. },
+                    ..
+                }
+            );
+            if let Some(rejection) = rejection
+                && !entering
+            {
                 let what = describe(&mine.record.body);
                 let message =
                     format!("lexe.bot's server refused {what}. {rejection}");
@@ -3383,15 +3399,104 @@ impl AccountState {
                     let memory = memory.get_or_insert_default().to_mut();
                     memory.write(name, record.at, text);
                 }
+                Body::MemoryEntry { home: its, op } if its == home => {
+                    let (name, op) = (record.as_ref(), op.clone());
+                    let memory = memory.get_or_insert_default().to_mut();
+                    // What the model will reject changes nothing here
+                    // either.
+                    let _ = memory.apply(name, None, record.at, op);
+                }
                 _ => (),
             }
         }
         memory
     }
 
+    /// The `memory_entry` records that add a note of `text` to `home`'s
+    /// memory, unless it is blank or the memory has no room for it.
+    pub fn new_note(
+        &self,
+        home: &HomeId,
+        text: &str,
+    ) -> Result<Vec<EntryOp>, ErrorView> {
+        let text = helpers::note_text(text)?;
+        let memory = self.memory(home);
+        let len = memory.map_or(0, |memory| memory.len());
+        helpers::room_for_note(len, 0, text.len())?;
+        Ok(vec![EntryOp::Add { text, of: None }])
+    }
+
+    /// The `memory_entry` records that replace the text of the note `id`
+    /// of `home`'s memory with `text`: none if the note says so already.
+    /// A line that waits is entered first, as only an entry can change.
+    /// Refused if `text` is blank, if the memory has no such note, or if
+    /// it has no room for the longer text.
+    pub fn changed_note(
+        &self,
+        home: &HomeId,
+        id: &str,
+        text: &str,
+    ) -> Result<Vec<EntryOp>, ErrorView> {
+        let text = helpers::note_text(text)?;
+        let memory = self.memory(home);
+        let note = helpers::note(memory.as_deref(), id)?;
+        if note.text == text {
+            return Ok(Vec::new());
+        }
+        let len = memory.as_ref().map_or(0, |memory| memory.len());
+        helpers::room_for_note(len, note.text.len(), text.len())?;
+        let change = EntryOp::Change {
+            entry: note.id,
+            text,
+        };
+        Ok(helpers::entering(&note)
+            .into_iter()
+            .chain([change])
+            .collect())
+    }
+
+    /// The `memory_entry` records that remove the note `id` from `home`'s
+    /// memory, unless it has no such note. A line that waits is entered
+    /// first, as only an entry can be removed, and so that it doesn't wait
+    /// again.
+    pub fn removed_note(
+        &self,
+        home: &HomeId,
+        id: &str,
+    ) -> Result<Vec<EntryOp>, ErrorView> {
+        let memory = self.memory(home);
+        let note = helpers::note(memory.as_deref(), id)?;
+        let remove = EntryOp::Remove { entry: note.id };
+        Ok(helpers::entering(&note)
+            .into_iter()
+            .chain([remove])
+            .collect())
+    }
+
+    /// Writes each of `ops` as a `memory_entry` record of `home`, for one
+    /// append, so that the log takes them together and in order.
+    pub fn write_notes(
+        &mut self,
+        at: u64,
+        home: HomeId,
+        ops: Vec<EntryOp>,
+        keys: &Keys,
+    ) -> Result<Vec<Effect>, ErrorView> {
+        if ops.is_empty() {
+            return Ok(Vec::new());
+        }
+        let records = ops
+            .into_iter()
+            .map(|op| self.write(at, Body::MemoryEntry { home, op }, keys))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(vec![Effect::Append(records)])
+    }
+
     /// The `memory` record that sets `home`'s to `text`, unless it is
     /// longer than a memory may be. It keeps what this version doesn't know
     /// of the latest.
+    // TODO(ai): Remove once the web and the app show a home's memory as
+    // cards.
     pub fn new_memory(
         &self,
         home: HomeId,
@@ -4741,8 +4846,18 @@ impl AccountState {
             },
             at: change.at,
         });
+        let (text, entries, len) = match &memory {
+            Some(memory) => (
+                memory.joined(),
+                helpers::note_views(memory),
+                memory.len() as u32,
+            ),
+            None => Default::default(),
+        };
         MemoryView {
-            text: memory.map(|memory| memory.joined()).unwrap_or_default(),
+            text,
+            entries,
+            len,
             max_len: MAX_MEMORY_LEN as u32,
             changed,
         }
@@ -6035,6 +6150,116 @@ mod helpers {
         let message = format!("{id} isn't a valid ID");
         id.parse()
             .map_err(|_| ErrorView::new(ErrorKind::Other, message))
+    }
+
+    /// What `memory` says: its lines that wait and its entries, as it lists
+    /// them, but for an entry without text. A husk made that one or emptied
+    /// it, so it says nothing, as to its home's agent.
+    pub(super) fn notes(memory: &HomeMemory) -> Vec<MemoryEntry<'_>> {
+        let mut notes = memory.listed();
+        notes.retain(|note| !note.text.is_empty());
+        notes
+    }
+
+    /// `memory`'s notes as a list shows them: those that came up, the
+    /// latest first, then those that never did, as their lines stood.
+    pub(super) fn note_views(memory: &HomeMemory) -> Vec<MemoryEntryView> {
+        // The memory lists those that never came up first, then the others,
+        // the latest last.
+        let notes = notes(memory);
+        let came_up = notes.iter().filter(|note| note.last_came_up.is_some());
+        let never = notes.iter().filter(|note| note.last_came_up.is_none());
+        let shown = came_up.rev().chain(never);
+        shown
+            .map(|note| MemoryEntryView {
+                id: note_id(&note.id),
+                text: note.text.to_owned(),
+                recorded: note.recorded,
+                last_came_up: note.last_came_up,
+            })
+            .collect()
+    }
+
+    /// How a view names the note `id`: by its writer and number, and its
+    /// line if it was one, with a stop between.
+    pub(super) fn note_id(id: &EntryId) -> String {
+        let EntryId { writer, n, line } = id;
+        match line {
+            Some(line) => format!("{writer}.{n}.{line}"),
+            None => format!("{writer}.{n}"),
+        }
+    }
+
+    /// The note that a view named `id` ([`note_id`]), if `memory` has it.
+    pub(super) fn note<'a>(
+        memory: Option<&'a HomeMemory>,
+        id: &str,
+    ) -> Result<MemoryEntry<'a>, ErrorView> {
+        let mut parts = id.split('.');
+        let writer = parts.next().and_then(|writer| writer.parse().ok());
+        let n = parts.next().and_then(|n| n.parse().ok());
+        let line = parts.next().map(|line| line.parse().ok());
+        let named = match (writer, n, line, parts.next()) {
+            (Some(writer), Some(n), None, None) => Some(EntryId {
+                writer,
+                n,
+                line: None,
+            }),
+            (Some(writer), Some(n), Some(Some(line)), None) => {
+                let line = Some(line);
+                Some(EntryId { writer, n, line })
+            }
+            _ => None,
+        };
+        let notes = memory.map(notes).unwrap_or_default();
+        let found = notes.into_iter().find(|note| Some(note.id) == named);
+        found.ok_or_else(|| {
+            let message = "That note is no longer in the memory";
+            ErrorView::new(ErrorKind::Other, message)
+        })
+    }
+
+    /// The `add` that enters `note`, if it is a line that waits: with the
+    /// line's own text, so that the memory says what it said.
+    pub(super) fn entering(note: &MemoryEntry<'_>) -> Option<EntryOp> {
+        note.waits.then(|| EntryOp::Add {
+            text: note.text.to_owned(),
+            of: Some(note.id),
+        })
+    }
+
+    /// The text of a note that the user wrote, without the spaces around
+    /// it, unless nothing is left.
+    pub(super) fn note_text(text: &str) -> Result<String, ErrorView> {
+        let text = text.trim();
+        if text.is_empty() {
+            let message = "A note can't be empty";
+            return Err(ErrorView::new(ErrorKind::Other, message));
+        }
+        Ok(text.to_owned())
+    }
+
+    /// Refuses a write that puts `new` bytes of text in place of `old` in
+    /// a memory whose notes hold `len`, if they would then hold more than
+    /// [`MAX_MEMORY_LEN`]. One that adds none is never refused, so that the
+    /// notes of a memory that is over can be shortened: the rule of the
+    /// agent's own tools.
+    pub(super) fn room_for_note(
+        len: usize,
+        old: usize,
+        new: usize,
+    ) -> Result<(), ErrorView> {
+        let len = len - old + new;
+        if len <= MAX_MEMORY_LEN || new <= old {
+            return Ok(());
+        }
+        let len = credit::helpers::grouped(len as u64);
+        let max = credit::helpers::grouped(MAX_MEMORY_LEN as u64);
+        let message = format!(
+            "Memory holds at most {max} bytes of notes, and with this it \
+             would hold {len}"
+        );
+        Err(ErrorView::new(ErrorKind::Other, message))
     }
 }
 

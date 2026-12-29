@@ -162,6 +162,11 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "Signed in, with the effort for new chats set to High in Settings",
   effort_refused:
     "Signed in, where the cloud home refuses each change of a chat's effort",
+  memory_undated:
+    "Signed in, with Cloud's memory an older text, whose lines have no dates",
+  memory_empty: "Signed in, with nothing in Cloud's memory yet",
+  memory_full: "Signed in, with no room left in Cloud's memory",
+  memory_off: "Signed in, with memory turned off, and its notes kept",
   secrets_kept:
     "Signed in, with the cloud home asleep, keeping three secrets, one of " +
     "which a chat typed into a page",

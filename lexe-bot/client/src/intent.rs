@@ -521,9 +521,37 @@ pub enum Intent {
     /// Sets `home`'s memory to `text`; the empty text clears it. It holds at
     /// once, wakes nothing, and starts the home's next new chats. A text over
     /// `memory.max_len` bytes is refused.
+    // TODO(ai): Remove once the web and the app show a home's memory as
+    // cards.
     SetMemory {
         home: String,
         text: String,
+    },
+    /// Adds a note of `text` to `home`'s memory, without the spaces around
+    /// it. It holds at once and wakes nothing, as `set_memory` does, and
+    /// leaves the other notes as they are. Refused if `text` is blank, or
+    /// if the notes' texts would then hold more than `memory.max_len`
+    /// bytes.
+    AddMemoryEntry {
+        home: String,
+        text: String,
+    },
+    /// Replaces the text of the note `id` of `home`'s memory
+    /// (`memory.entries`) with `text`, as `add_memory_entry` takes one.
+    /// The note last came up now. Refused if the memory has no such note,
+    /// or if its notes' texts would then hold more than `memory.max_len`
+    /// bytes, unless the new text is no longer than the old. The text the
+    /// note has changes nothing.
+    ChangeMemoryEntry {
+        home: String,
+        id: String,
+        text: String,
+    },
+    /// Removes the note `id` from `home`'s memory, for good. Refused if
+    /// the memory has no such note.
+    RemoveMemoryEntry {
+        home: String,
+        id: String,
     },
     /// Sets `field` of what the user set about themselves, and keeps the
     /// other as it is, so that two devices that each change one don't undo

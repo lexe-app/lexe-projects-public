@@ -1,0 +1,64 @@
+Prefers short answers first, with the reasoning after, and no closing summary.
+Lives in a third-floor flat with no lift, so heavy deliveries go to the shop on the corner, which keeps them until seven in the evening.
+Works Monday to Thursday. Fridays are for the pottery class in the morning and errands after it.
+Is vegetarian but eats fish on holidays. Never suggest recipes with coriander.
+The weekly report goes out every Thursday by four. It starts with the numbers, then what changed since last week, then what is blocked, each in no more than five bullet points.
+Keeps receipts in ~/Documents/receipts, one folder a year, each file named by its date and the shop.
+Has a bicycle with 28-inch wheels and hub gears. The rear tyre was replaced in spring; the shop said that the chain should be next.
+Learns Portuguese for the trips to Lisbon: knows the present tense well, mixes up the two past tenses, and likes ten minutes of practice with everyday sentences better than word lists.
+Pays the rent on the first of the month by standing order, and the electricity every second month by hand.
+The home router is in the hall cupboard. When the network drops, restarting the small white box first and the router second has worked each time.
+Reads mostly history and travel writing, on paper. Gave up on two long novels this year and doesn't want more of them suggested.
+Wants dates written with the month in words, as in 4 March, because the team is spread over countries that read numbers differently.
+Tea in the morning, with milk. Coffee only when travelling.
+The balcony faces north-west, so it has sun from about three o'clock in summer. Ferns and mint do well there; the tomatoes failed twice, and the basil moved to the kitchen window.
+Is planning a walk along the coast in September, five days with a light pack, sleeping in guest houses. Booked the first two nights, and still needs a place for the third, which is the longest stretch.
+Uses a spreadsheet for the household budget, with a sheet a month. The totals are in the first row, not the last.
+Dislikes phone calls. Where there is a choice between calling and writing, find the address or the form to write to.
+The old laptop in the study is only for scanning. Its scans land in ~/Scans and should be moved to the right folder within the week.
+Runs twice a week, along the river, about six kilometres. Is slowly building up to ten by the end of the year, with no race in mind.
+Shoe size 42, and a wide fit where there is one.
+The kitchen is to be repainted in spring: pale green walls, white cabinets, and the wooden counter stays as it is. Two quotes came in above the budget, so a third painter is to look at it before anything is decided.
+For slides, use the plain template with the dark title, one idea a slide, and no pictures that are only there for decoration.
+Backs up photos on the first Sunday of the month to the grey disk in the desk drawer. The blue disk is full and is kept as it is.
+Cooks for six on most Sundays. Likes dishes that can be made the day before, such as stews, bakes and a good lentil soup, and keeps a list of what each guest doesn't eat in ~/Documents/recipes/guests.md.
+Has a library card that ends in June. Renewing it takes a proof of address no older than three months.
+Prefers trains to planes under eight hours, a seat by the window, and at least twenty minutes to change.
+The team's notes are in ~/work/notes, a file a meeting. Decisions are marked with an arrow at the start of the line, so searching for the arrow finds them all.
+Is allergic to penicillin, which matters whenever a form asks.
+Writes to customers in a friendly tone, by first name, without exclamation marks, and signs with the first name alone.
+The spare key is with the neighbour across the landing, who is away for most of August.
+Finds long tables hard to read on the phone. Give at most three columns, or a list.
+Is comparing three used cameras and leans to the smallest one. Weight counts for more than zoom, and the price should stay under four hundred with one lens.
+Goes to the choir on Wednesday evenings from seven to nine, so nothing should be planned then from September to June.
+The washing machine shows an error about its drain when the filter is blocked. Cleaning the filter behind the lower flap takes five minutes and fixes it.
+Would like a reminder a week before each birthday in the family calendar, with an idea for a present that isn't another book.
+Tidies the Downloads folder by type: documents, pictures, installers. Installers older than a month can go without asking.
+Learned to bake bread last winter. The recipe that works is the one with the long cold rise: mixed in the evening, left in the fridge overnight, baked before lunch.
+The heating is serviced every October. The engineer needs the hall cupboard cleared and about an hour, and leaves a sheet that goes with the other papers for the flat.
+Saves articles to read later and rarely gets to them. A summary of the week's saved ones on Sunday morning is welcome, three sentences each.
+Draws with ink and a dip pen, mostly plants. Buys paper by the pad, 200 grams or heavier, since anything lighter buckles.
+When a file is to be changed, make a copy beside it first, with the day in its name, unless it is under version control.
+The car is shared with a neighbour and is free on Tuesdays, Saturdays and every other Sunday. It takes unleaded, and the parking permit is for zone C.
+Speaks German with the family and English at work. Drafts for the family may be in German, in an informal tone.
+Watches one film a week, on Saturday. Likes slow ones and old comedies, and nothing with much blood in it.
+The desk is 120 centimetres wide and stands under the window, so a new monitor must be no taller than 45 centimetres with its foot.
+Orders contact lenses twice a year, in March and September. The prescription is in ~/Documents/health, and the left eye is the stronger one.
+Uses metric units everywhere, and the 24-hour clock except when writing to the team in Chicago.
+The charts in the monthly summary use the same four colours each time, in the order of the regions: north, east, south, west. The template is in ~/work/templates.
+Has tried three to-do apps and went back to a text file. It is ~/todo.md, with today's tasks at the top and everything else below a line.
+Sleeps badly after screens late in the evening, and asked not to be offered more work after ten.
+The bakery on the square closes on Mondays, and the market is on Saturday mornings until one. The cheese stall there takes cash only.
+Is putting together a small photo book of last year's trips, forty pages at most. Lisbon and the lakes are chosen; the mountains still have about two hundred pictures to go through.
+Compares prices with delivery included, and would rather pay a little more for something that can be repaired.
+The printer takes the XL cartridges. It prints on both sides only when that is chosen by hand each time.
+Travel insurance runs through the bank card and covers trips of up to 45 days, if the tickets were paid with it.
+Keeps passwords in a manager and never wants them written in notes, files or messages.
+Is reading up on heat pumps for the building's next owners' meeting, and collects the questions in ~/Documents/flat/heating.md.
+Likes to see the plan before a long task starts, in a few lines, and then only hear about it when it is done or stuck.
+Plays chess by post with an old friend: one move a week, noted in ~/chess.txt.
+The wall clock in the hall runs four minutes fast on purpose. Leave it that way in any plan that counts back from a train.
+Has a standing order for vegetables from a farm outside town: a box every second Thursday, which can be skipped until the Monday before.
+Wants quotes and figures in the weekly report checked against their source, with the source named in brackets after each.
+Keeps the notes for the garden plot in ~/Documents/garden, with a sketch of the beds and what grew where each year, so that the beans move on.
+Prefers aisles to be quiet: shops early on weekday mornings.

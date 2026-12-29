@@ -1,5 +1,5 @@
 // What each home's agent remembers, in Settings over the fake's `signed_in`:
-// the cloud home's seeded memory and the machine home's empty one, an edit
+// each home's seeded memory, and an empty one over `memory_empty`, an edit
 // saved or cancelled, the count and the refusal past the limit, Clear after
 // its question, which says the earlier versions are erased while lexe.bot
 // erases a memory's entries, the user's edits kept under the agent's change,
@@ -34,6 +34,11 @@ import 'fixtures.dart' show TestStore, erasing, homes;
 const String cloudText =
     "Likes food and walking.\nVisits Lisbon for three days in March.";
 
+/// Its memory of "Work laptop".
+const String laptopText =
+    "The weekly report starts from notes.md.\n"
+    "Weekly reports go to team@example.com, as bullet points.";
+
 const String placeholder =
     "Nothing yet. Your agent adds to the memory as it learns what matters, and "
     "you can write here yourself.";
@@ -42,11 +47,14 @@ const String bottomLine =
     "A chat keeps the memory it started with, so changes show only in new "
     "chats.";
 
-/// Settings over the fake, `size` big (tall enough by default to build all
-/// of it), opened at the memory of the home named `openAt` if given, once
-/// each home's memory is read. Each intent sent is recorded in `sent`.
+/// Settings over the fake in `scenario`, `size` big (tall enough by default
+/// to build all of it), opened at the memory of the home named `openAt` if
+/// given, once each home's memory is read, `cloud` being that of "Cloud".
+/// Each intent sent is recorded in `sent`.
 Future<({ClientStore store, List<Intent> sent})> pumpSettings(
   WidgetTester tester, {
+  String scenario = "signed_in",
+  String cloud = cloudText,
   String? openAt,
   Size size = const Size(800, 3600),
 }) async {
@@ -54,7 +62,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
   addTearDown(tester.view.resetPhysicalSize);
   final sent = <Intent>[];
   final store = await tester.runAsync(() async {
-    final client = AppClient.fake(scenario: "signed_in", pays: Pays.here);
+    final client = AppClient.fake(scenario: scenario, pays: Pays.here);
     final store = ClientStore(
       dispatch: (intent) {
         sent.add(intent);
@@ -71,7 +79,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
       () =>
           store.settings.value != null &&
           store.homes.value.length == 2 &&
-          kept(store, "Cloud").text == cloudText,
+          kept(store, "Cloud").text == cloud,
     );
     return store;
   });
@@ -147,10 +155,8 @@ Future<void> answer(WidgetTester tester, String label) async {
 }
 
 void main() {
-  testWidgets("each home's block: the cloud home's seeded memory with who "
-      "wrote it and Clear, the machine home's empty, with the placeholder", (
-    tester,
-  ) async {
+  testWidgets("each home's block: its seeded memory with who wrote it, and "
+      "Clear", (tester) async {
     await pumpSettings(tester);
 
     expect(inBlock("Cloud", find.text("What your agent remembers")), findsOne);
@@ -177,20 +183,11 @@ void main() {
     // Nothing to save until the text changes.
     expect(buttons(tester, "Cloud"), ["Clear"]);
 
-    // The machine's, never written: the placeholder, no changed line, and no
-    // Clear.
     expect(
       inBlock("Work laptop", find.text("What your agent remembers")),
       findsOne,
     );
-    expect(fieldText(tester, "Work laptop"), "");
-    expect(
-      tester
-          .widget<TextField>(inBlock("Work laptop", find.byType(TextField)))
-          .decoration!
-          .hintText,
-      placeholder,
-    );
+    expect(fieldText(tester, "Work laptop"), laptopText);
     expect(
       inBlock(
         "Work laptop",
@@ -203,10 +200,26 @@ void main() {
       findsOne,
     );
     expect(
-      inBlock("Work laptop", find.textContaining("Changed by")),
-      findsNothing,
+      inBlock("Work laptop", find.textContaining("Changed by your agent at ")),
+      findsOne,
     );
-    expect(buttons(tester, "Work laptop"), isEmpty);
+    expect(buttons(tester, "Work laptop"), ["Clear"]);
+  });
+
+  testWidgets("a memory never written shows the placeholder, no changed line, "
+      "and no Clear", (tester) async {
+    await pumpSettings(tester, scenario: "memory_empty", cloud: "");
+
+    expect(fieldText(tester, "Cloud"), "");
+    expect(
+      tester
+          .widget<TextField>(inBlock("Cloud", find.byType(TextField)))
+          .decoration!
+          .hintText,
+      placeholder,
+    );
+    expect(inBlock("Cloud", find.textContaining("Changed by")), findsNothing);
+    expect(buttons(tester, "Cloud"), isEmpty);
   });
 
   testWidgets("an edit shows Save and Cancel; Cancel puts the kept text "
@@ -266,7 +279,7 @@ void main() {
     await tester.pump();
     expect(sent.whereType<SetMemoryIntent>(), isEmpty);
     expect(fieldText(tester, "Work laptop"), long);
-    expect(buttons(tester, "Work laptop"), ["Save", "Cancel"]);
+    expect(buttons(tester, "Work laptop"), ["Save", "Cancel", "Clear"]);
   });
 
   testWidgets("Clear asks first, with the home's name, and then empties it", (
@@ -324,7 +337,12 @@ void main() {
             connect: cloud.connect,
             newChat: cloud.newChat,
             files: cloud.files,
-            memory: const MemoryView(text: cloudText, maxLen: 8000),
+            memory: const MemoryView(
+              text: cloudText,
+              entries: [],
+              len: 61,
+              maxLen: 8000,
+            ),
             secrets: cloud.secrets,
             state: cloud.state,
           ),

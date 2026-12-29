@@ -138,7 +138,7 @@ HomeView cloud(
     connect: connect,
     newChat: const PlainNewChatView(suggestions: []),
     files: const HomeFilesView(changesFiles: false, hasTrash: false),
-    memory: const MemoryView(text: "", maxLen: 8000),
+    memory: const MemoryView(text: "", entries: [], len: 0, maxLen: 8000),
     secrets: const HomeSecretsView(kept: [], setsUses: false),
   );
 }

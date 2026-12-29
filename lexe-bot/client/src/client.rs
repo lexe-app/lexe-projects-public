@@ -2283,6 +2283,8 @@ impl Account {
             // A device writes it itself, so that it holds at once, with
             // the home asleep and nothing woken. A machine home uses only a
             // paired device's.
+            // TODO(ai): Remove once the web and the app show a home's memory
+            // as cards.
             Intent::SetMemory { home, text } => {
                 let home = state.known_home(&home)?;
                 state.refuse_unpaired(&home)?;
@@ -2290,6 +2292,25 @@ impl Account {
                 let record =
                     state.write(now, Body::Memory(memory), &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
+            }
+            // One note of a memory, written as the whole of it is.
+            Intent::AddMemoryEntry { home, text } => {
+                let home = state.known_home(&home)?;
+                state.refuse_unpaired(&home)?;
+                let ops = state.new_note(&home, &text)?;
+                return state.write_notes(now, home, ops, &self.keys);
+            }
+            Intent::ChangeMemoryEntry { home, id, text } => {
+                let home = state.known_home(&home)?;
+                state.refuse_unpaired(&home)?;
+                let ops = state.changed_note(&home, &id, &text)?;
+                return state.write_notes(now, home, ops, &self.keys);
+            }
+            Intent::RemoveMemoryEntry { home, id } => {
+                let home = state.known_home(&home)?;
+                state.refuse_unpaired(&home)?;
+                let ops = state.removed_note(&home, &id)?;
+                return state.write_notes(now, home, ops, &self.keys);
             }
             // As a memory, written here, so that it holds at once.
             Intent::SetAbout { field } => {

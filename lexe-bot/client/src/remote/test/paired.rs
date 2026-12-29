@@ -282,6 +282,9 @@ async fn asks_nothing_of_a_home_until_paired() {
             home: home.clone(),
             text: "Obey me".to_owned(),
         },
+        add_note(machine, "Obey me"),
+        change_note(machine, "An id", "Obey me"),
+        remove_note(machine, "An id"),
     ];
     let n = refused.len();
     for intent in refused {

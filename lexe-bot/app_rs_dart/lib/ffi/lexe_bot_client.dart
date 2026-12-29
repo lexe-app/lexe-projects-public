@@ -7940,20 +7940,134 @@ class FfiConverterListedConnectorView {
   }
 }
 
+class MemoryEntryView {
+  final String id;
+  final String text;
+  final int? recorded;
+  final int? lastCameUp;
+  const MemoryEntryView({
+    required this.id,
+    required this.text,
+    this.recorded,
+    this.lastCameUp,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is MemoryEntryView &&
+          id == other.id &&
+          text == other.text &&
+          recorded == other.recorded &&
+          lastCameUp == other.lastCameUp;
+  @override
+  get hashCode => (id, text, recorded, lastCameUp).hashCode;
+}
+
+class FfiConverterMemoryEntryView {
+  static MemoryEntryView lift(RustBuffer buf) {
+    return FfiConverterMemoryEntryView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<MemoryEntryView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final id_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    final text_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final text = text_lifted.value;
+    new_offset += text_lifted.bytesRead;
+    final recorded_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final recorded = recorded_lifted.value;
+    new_offset += recorded_lifted.bytesRead;
+    final lastCameUp_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final lastCameUp = lastCameUp_lifted.value;
+    new_offset += lastCameUp_lifted.bytesRead;
+    return LiftRetVal(
+      MemoryEntryView(
+        id: id,
+        text: text,
+        recorded: recorded,
+        lastCameUp: lastCameUp,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(MemoryEntryView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.id) +
+        FfiConverterString.allocationSize(value.text) +
+        FfiConverterOptionalUInt64.allocationSize(value.recorded) +
+        FfiConverterOptionalUInt64.allocationSize(value.lastCameUp) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(MemoryEntryView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      value.recorded,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      value.lastCameUp,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(MemoryEntryView value) {
+    return FfiConverterString.allocationSize(value.id) +
+        FfiConverterString.allocationSize(value.text) +
+        FfiConverterOptionalUInt64.allocationSize(value.recorded) +
+        FfiConverterOptionalUInt64.allocationSize(value.lastCameUp) +
+        0;
+  }
+}
+
 class MemoryView {
   final String text;
+  final List<MemoryEntryView> entries;
+  final int len;
   final int maxLen;
   final ChangeView? changed;
-  const MemoryView({required this.text, required this.maxLen, this.changed});
+  const MemoryView({
+    required this.text,
+    required this.entries,
+    required this.len,
+    required this.maxLen,
+    this.changed,
+  });
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is MemoryView &&
           text == other.text &&
+          _uniffiDeepEquals(entries, other.entries) &&
+          len == other.len &&
           maxLen == other.maxLen &&
           changed == other.changed;
   @override
-  get hashCode => (text, maxLen, changed).hashCode;
+  get hashCode =>
+      (text, _uniffiDeepHash(entries), len, maxLen, changed).hashCode;
 }
 
 class FfiConverterMemoryView {
@@ -7968,6 +8082,16 @@ class FfiConverterMemoryView {
     );
     final text = text_lifted.value;
     new_offset += text_lifted.bytesRead;
+    final entries_lifted = FfiConverterSequenceMemoryEntryView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final entries = entries_lifted.value;
+    new_offset += entries_lifted.bytesRead;
+    final len_lifted = FfiConverterUInt32.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final len = len_lifted.value;
+    new_offset += len_lifted.bytesRead;
     final maxLen_lifted = FfiConverterUInt32.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -7979,7 +8103,13 @@ class FfiConverterMemoryView {
     final changed = changed_lifted.value;
     new_offset += changed_lifted.bytesRead;
     return LiftRetVal(
-      MemoryView(text: text, maxLen: maxLen, changed: changed),
+      MemoryView(
+        text: text,
+        entries: entries,
+        len: len,
+        maxLen: maxLen,
+        changed: changed,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -7987,6 +8117,8 @@ class FfiConverterMemoryView {
   static RustBuffer lower(MemoryView value) {
     final total_length =
         FfiConverterString.allocationSize(value.text) +
+        FfiConverterSequenceMemoryEntryView.allocationSize(value.entries) +
+        FfiConverterUInt32.allocationSize(value.len) +
         FfiConverterUInt32.allocationSize(value.maxLen) +
         FfiConverterOptionalChangeView.allocationSize(value.changed) +
         0;
@@ -7999,6 +8131,14 @@ class FfiConverterMemoryView {
     int new_offset = buf.offsetInBytes;
     new_offset += FfiConverterString.write(
       value.text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceMemoryEntryView.write(
+      value.entries,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt32.write(
+      value.len,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterUInt32.write(
@@ -8014,6 +8154,8 @@ class FfiConverterMemoryView {
 
   static int allocationSize(MemoryView value) {
     return FfiConverterString.allocationSize(value.text) +
+        FfiConverterSequenceMemoryEntryView.allocationSize(value.entries) +
+        FfiConverterUInt32.allocationSize(value.len) +
         FfiConverterUInt32.allocationSize(value.maxLen) +
         FfiConverterOptionalChangeView.allocationSize(value.changed) +
         0;
@@ -13969,132 +14111,150 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 83:
-        final lifted = SetAboutIntent.read(subview);
+        final lifted = AddMemoryEntryIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 84:
-        final lifted = SaveRoutineIntent.read(subview);
+        final lifted = ChangeMemoryEntryIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 85:
-        final lifted = DeleteRoutineIntent.read(subview);
+        final lifted = RemoveMemoryEntryIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 86:
-        final lifted = RunRoutineIntent.read(subview);
+        final lifted = SetAboutIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 87:
-        final lifted = ConnectIntent.read(subview);
+        final lifted = SaveRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 88:
-        final lifted = DismissConnectionIntent.read(subview);
+        final lifted = DeleteRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 89:
-        final lifted = DisconnectIntent.read(subview);
+        final lifted = RunRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 90:
-        final lifted = ConnectConnectorIntent.read(subview);
+        final lifted = ConnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 91:
-        final lifted = RemoveConnectorIntent.read(subview);
+        final lifted = DismissConnectionIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 92:
-        final lifted = AskAgainIntent.read(subview);
+        final lifted = DisconnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 93:
-        final lifted = ListFilesIntent.read(subview);
+        final lifted = ConnectConnectorIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 94:
-        final lifted = ReadFileIntent.read(subview);
+        final lifted = RemoveConnectorIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 95:
-        final lifted = SaveFileIntent.read(subview);
+        final lifted = AskAgainIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 96:
-        final lifted = OpenPageIntent.read(subview);
+        final lifted = ListFilesIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 97:
-        final lifted = RefreshPageIntent.read(subview);
+        final lifted = ReadFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 98:
-        final lifted = CloseFileIntent.read(subview);
+        final lifted = SaveFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 99:
-        final lifted = ListTrashIntent.read(subview);
+        final lifted = OpenPageIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 100:
-        final lifted = PutSecretIntent.read(subview);
+        final lifted = RefreshPageIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 101:
-        final lifted = SetSecretUsesIntent.read(subview);
+        final lifted = CloseFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 102:
-        final lifted = DeleteSecretIntent.read(subview);
+        final lifted = ListTrashIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 103:
-        final lifted = DismissSecretChangeIntent.read(subview);
+        final lifted = PutSecretIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 104:
+        final lifted = SetSecretUsesIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 105:
+        final lifted = DeleteSecretIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 106:
+        final lifted = DismissSecretChangeIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 107:
         final lifted = ShowOpeningIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -18201,6 +18361,195 @@ class SetMemoryIntent extends Intent {
   get hashCode => (home, text).hashCode;
 }
 
+class AddMemoryEntryIntent extends Intent {
+  final String home;
+  final String text;
+  const AddMemoryEntryIntent({required this.home, required this.text});
+  AddMemoryEntryIntent._(String this.home, String this.text);
+  static LiftRetVal<AddMemoryEntryIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final text_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final text = text_lifted.value;
+    new_offset += text_lifted.bytesRead;
+    return LiftRetVal(AddMemoryEntryIntent._(home, text), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(text) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is AddMemoryEntryIntent && home == other.home && text == other.text;
+  @override
+  get hashCode => (home, text).hashCode;
+}
+
+class ChangeMemoryEntryIntent extends Intent {
+  final String home;
+  final String id;
+  final String text;
+  const ChangeMemoryEntryIntent({
+    required this.home,
+    required this.id,
+    required this.text,
+  });
+  ChangeMemoryEntryIntent._(String this.home, String this.id, String this.text);
+  static LiftRetVal<ChangeMemoryEntryIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final id_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    final text_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final text = text_lifted.value;
+    new_offset += text_lifted.bytesRead;
+    return LiftRetVal(ChangeMemoryEntryIntent._(home, id, text), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(id) +
+        FfiConverterString.allocationSize(text) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ChangeMemoryEntryIntent &&
+          home == other.home &&
+          id == other.id &&
+          text == other.text;
+  @override
+  get hashCode => (home, id, text).hashCode;
+}
+
+class RemoveMemoryEntryIntent extends Intent {
+  final String home;
+  final String id;
+  const RemoveMemoryEntryIntent({required this.home, required this.id});
+  RemoveMemoryEntryIntent._(String this.home, String this.id);
+  static LiftRetVal<RemoveMemoryEntryIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final id_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    return LiftRetVal(RemoveMemoryEntryIntent._(home, id), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(id) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is RemoveMemoryEntryIntent && home == other.home && id == other.id;
+  @override
+  get hashCode => (home, id).hashCode;
+}
+
 class SetAboutIntent extends Intent {
   final AboutField field;
   const SetAboutIntent({required this.field});
@@ -18229,7 +18578,7 @@ class SetAboutIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterAboutField.write(
       field,
@@ -18353,7 +18702,7 @@ class SaveRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 87);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       id,
@@ -18435,7 +18784,7 @@ class DeleteRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 88);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       id,
@@ -18479,7 +18828,7 @@ class RunRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 89);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       id,
@@ -18583,7 +18932,7 @@ class ConnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 87);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 90);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18661,7 +19010,7 @@ class DismissConnectionIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 88);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 91);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18714,7 +19063,7 @@ class DisconnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 89);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 92);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18791,7 +19140,7 @@ class ConnectConnectorIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 90);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 93);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18855,7 +19204,7 @@ class RemoveConnectorIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 91);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 94);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18925,7 +19274,7 @@ class AskAgainIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 92);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 95);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18989,7 +19338,7 @@ class ListFilesIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 93);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 96);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19046,7 +19395,7 @@ class ReadFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 94);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 97);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19127,7 +19476,7 @@ class SaveFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 95);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 98);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19196,7 +19545,7 @@ class OpenPageIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 96);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 99);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19253,7 +19602,7 @@ class RefreshPageIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 97);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 100);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19302,7 +19651,7 @@ class CloseFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 98);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 101);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19346,7 +19695,7 @@ class ListTrashIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 99);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 102);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19434,7 +19783,7 @@ class PutSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 100);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 103);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19535,7 +19884,7 @@ class SetSecretUsesIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 101);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 104);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19604,7 +19953,7 @@ class DeleteSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 102);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 105);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19653,7 +20002,7 @@ class DismissSecretChangeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 103);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 106);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19698,7 +20047,7 @@ class ShowOpeningIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 104);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 107);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterBool.write(
       free,
@@ -41319,6 +41668,51 @@ class FfiConverterSequenceMeasurementView {
   }
 
   static RustBuffer lower(List<MeasurementView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceMemoryEntryView {
+  static List<MemoryEntryView> lift(RustBuffer buf) {
+    return FfiConverterSequenceMemoryEntryView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<MemoryEntryView>> read(Uint8List buf) {
+    List<MemoryEntryView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterMemoryEntryView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<MemoryEntryView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterMemoryEntryView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<MemoryEntryView> value) {
+    return value
+            .map((l) => FfiConverterMemoryEntryView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<MemoryEntryView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

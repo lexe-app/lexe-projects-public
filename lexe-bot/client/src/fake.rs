@@ -44,9 +44,13 @@
 //!   waiting or not, and a response it stops keeps no usage, as a home's.
 //! - A message that a Continue sent gets a short thought and a reply that go on
 //!   from where the chat's cut turn stopped.
-//! - A message with "remember" in it gets a call to `remember`, which keeps the
-//!   message as a new line of its home's memory, unless the settings turn
-//!   memory off. "Cloud"'s memory starts with a few lines.
+//! - A message with "remember" in it gets a call to `remember`, which adds the
+//!   message to its home's memory as a note, unless the settings turn memory
+//!   off. "Cloud"'s memory starts with two notes, one of which came up again
+//!   days after it was written, and "Work laptop"'s with two. "Cloud"'s is
+//!   another in [`Scenario::MemoryUndated`], [`Scenario::MemoryEmpty`] and
+//!   [`Scenario::MemoryFull`]. No home here enters the lines of an older text,
+//!   so they wait for good.
 //! - A message with "call me" in it gets a call to `set_about_user` that sets
 //!   the name to what follows, up to a comma, a stop or the line's end, and one
 //!   with "time zone" one that sets the time zone to the word after it. The
@@ -174,11 +178,11 @@ use lexe_bot_core::{
     log::{
         About, AllowedTool, BlobRef, Body, Connection, ConnectionProvider,
         ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
-        Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost, Memory,
-        Mode, Node, Outcome, Part, Payload, Record, RecordRef, Request,
-        Routine, RoutineRun, Schedule, SecretUse, SendMode, Settings,
+        EntryId, EntryOp, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind,
+        KeyHost, Memory, Mode, Node, Outcome, Part, Payload, Record, RecordRef,
+        Request, Routine, RoutineRun, Schedule, SecretUse, SendMode, Settings,
         SignedRecord, Usage, UserSecret,
-        model::{Model, PendingRequest, memory::HomeMemory},
+        model::{Model, PendingRequest},
     },
     order::Order,
     pictures::Pictures,
@@ -613,6 +617,18 @@ pub enum Scenario {
     /// `set_effort` a few seconds after it is asked, as it would an effort
     /// that the chat's model doesn't take.
     EffortRefused,
+    /// Signed in, with the cloud home's memory one text of five lines that a
+    /// device wrote six days ago, from before notes had dates, one of them
+    /// too long for a phone's line: each line is a note without dates.
+    MemoryUndated,
+    /// Signed in, where nobody ever wrote the cloud home's memory.
+    MemoryEmpty,
+    /// Signed in, with the cloud home's memory at its limit, 8,000 bytes of
+    /// dated notes, so that it has no room for one more.
+    MemoryFull,
+    /// Signed in, with memory turned off in the settings, and the notes of
+    /// the homes' memories kept.
+    MemoryOff,
     /// Signed in, with the cloud home asleep and keeping three secrets, so
     /// that a change of them wakes it, and a chat whose agent typed one
     /// into a page.
@@ -747,6 +763,9 @@ impl Client {
         let mut world = match scenario {
             Scenario::FirstChat | Scenario::FirstChatFree =>
                 World::seed_homes(now).world,
+            Scenario::MemoryUndated
+            | Scenario::MemoryEmpty
+            | Scenario::MemoryFull => World::seed_chats(now),
             _ => World::seed(now),
         };
         world.pays = pays;
@@ -925,6 +944,9 @@ impl Client {
                 world.choose_effort("high", false, now);
             }
             Scenario::EffortFixed => world.choose_effort("high", true, now),
+            Scenario::MemoryUndated => world.memory_undated(now),
+            Scenario::MemoryFull => world.memory_full(now),
+            Scenario::MemoryOff => world.turn_memory_off(now),
             Scenario::FilesAsleep => kept = world.files_opened(now),
             Scenario::MailConnected | Scenario::SendAuto => {
                 let cloud = world.wake_cloud();
@@ -2609,6 +2631,10 @@ impl Ctx {
             | Scenario::FilesChange
             | Scenario::FilesFallAsleep
             | Scenario::ModelQuiet
+            | Scenario::MemoryUndated
+            | Scenario::MemoryEmpty
+            | Scenario::MemoryFull
+            | Scenario::MemoryOff
             | Scenario::SecretsKept
             | Scenario::SecretsFull
             | Scenario::BrowserHandOver
@@ -2848,6 +2874,10 @@ impl Ctx {
             | Scenario::FilesChange
             | Scenario::FilesFallAsleep
             | Scenario::ModelQuiet
+            | Scenario::MemoryUndated
+            | Scenario::MemoryEmpty
+            | Scenario::MemoryFull
+            | Scenario::MemoryOff
             | Scenario::SecretsKept
             | Scenario::SecretsFull
             | Scenario::BrowserHandOver
@@ -5727,8 +5757,8 @@ impl Ctx {
         Ok(Some(Outcome::Done))
     }
 
-    /// Keeps `note` as a new line of `home`'s memory with a call to
-    /// `remember`, unless the settings turn memory off.
+    /// Adds `note` to `home`'s memory with a call to `remember`, unless the
+    /// settings turn memory off.
     async fn remember(
         &self,
         home: HomeId,
@@ -5737,26 +5767,33 @@ impl Ctx {
     ) -> Result<Option<Outcome>, Stopped> {
         let input = json!({ "note": note }).to_string();
         let call = self.tool_call(home, chat, "remember", &input, None).await?;
-        let memory = self.with_model(home, |model| {
-            let on = model.settings().is_none_or(|s| s.memory);
-            let text = model.memory(&home).map(HomeMemory::joined);
-            on.then(|| text.unwrap_or_default().trim_end().to_owned())
+        let on = self.with_model(home, |model| {
+            model.settings().is_none_or(|s| s.memory)
         });
-        let Some(mut text) = memory else {
+        if !on {
             let output = script::MEMORY_OFF;
             self.tool_result(home, chat, &call, output, true).await?;
             return self.say(home, chat, script::MEMORY_OFF_REPLY).await;
-        };
-
-        if !text.is_empty() {
-            text.push('\n');
         }
-        text.push_str(note);
-        let output = format!("Remembered. Your memory is now:\n\n{text}");
-        let rest = Map::new();
-        self.write(home, Body::Memory(Memory { home, text, rest }));
+
+        let kept = self.add_note(home, note);
+        let output = format!("Remembered: {kept}");
         self.tool_result(home, chat, &call, &output, false).await?;
         self.say(home, chat, script::REMEMBERED_REPLY).await
+    }
+
+    /// Adds a note of `text` to `home`'s memory, as its agent; returns the
+    /// note as the agent reads it.
+    fn add_note(&self, home: HomeId, text: &str) -> String {
+        let op = EntryOp::Add {
+            text: text.to_owned(),
+            of: None,
+        };
+        let body = Body::MemoryEntry { home, op };
+        let mut world = self.lock();
+        self.write_locked(&mut world, home.into(), body);
+        let seq = world.log.len() as u64;
+        helpers::note_object(seq, self.platform.now_ms(), text)
     }
 
     /// Sets what `input` gives of the user's name and time zone with a call
@@ -6785,8 +6822,31 @@ impl World {
         }
     }
 
-    /// The fake account, with two homes and three chats, as of `now`.
+    /// The fake account, with two homes, their memories and three chats, as
+    /// of `now`.
     fn seed(now: u64) -> Self {
+        let mut world = Self::seed_chats(now);
+        let cloud = world.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded").id;
+        let day = 24 * 60 * 60 * 1000;
+        let [first, last] = [20, 12].map(|days| now - days * day);
+        let mut notes = script::CLOUD_MEMORY.lines();
+        let mut note = |at| {
+            let text = notes.next().expect("Two lines");
+            world.add_note(cloud, at, text)
+        };
+        note(first);
+        let entry = note(last);
+        // The trip came up again in the chat that plans it.
+        let op = EntryOp::Bump { entry };
+        let bump = Body::MemoryEntry { home: cloud, op };
+        world.write(cloud.into(), now - 2 * day, bump);
+        world
+    }
+
+    /// The fake account as [`World::seed`] has it but for "Cloud"'s memory,
+    /// which nobody wrote.
+    fn seed_chats(now: u64) -> Self {
         let Seeded {
             mut world,
             other,
@@ -6812,12 +6872,6 @@ impl World {
         }
         seed.assistant(Some(script::LISBON_REASONING), script::LISBON);
         seed.ack(Outcome::Done);
-        let memory = Memory {
-            home: cloud,
-            text: script::CLOUD_MEMORY.to_owned(),
-            rest: Map::new(),
-        };
-        seed.write(cloud.into(), Body::Memory(memory));
 
         // Tidying files: tool calls.
         at = now - 26 * hour;
@@ -6887,6 +6941,11 @@ impl World {
         seed.ack(Outcome::Failed {
             message: "Slack isn't connected on this computer.".to_owned(),
         });
+
+        let day = 24 * hour;
+        for (days, text) in script::LAPTOP_NOTES {
+            world.add_note(laptop, now - days * day, text);
+        }
         world
     }
 
@@ -7651,6 +7710,53 @@ impl World {
         let settings = Settings {
             effort: Some(Effort::from(effort)),
             effort_fixed: fixed,
+            ..latest.expect("Seeded").clone()
+        };
+        self.write(self.device.writer, at, Body::Settings(settings));
+    }
+
+    /// Adds a note of `text` to `home`'s memory as its agent, at `at` in unix
+    /// milliseconds; returns the note's id.
+    fn add_note(&mut self, home: HomeId, at: u64, text: &str) -> EntryId {
+        let op = EntryOp::Add {
+            text: text.to_owned(),
+            of: None,
+        };
+        let body = Body::MemoryEntry { home, op };
+        EntryId::of_add(self.write(home.into(), at, body))
+    }
+
+    /// The cloud home's memory in [`Scenario::MemoryUndated`], as of `now` in
+    /// unix milliseconds.
+    fn memory_undated(&mut self, now: u64) {
+        let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let memory = Memory {
+            home: cloud.expect("Seeded").id,
+            text: script::UNDATED_MEMORY.to_owned(),
+            rest: Map::new(),
+        };
+        let at = now - 6 * 24 * 60 * 60 * 1000;
+        self.write(self.device.writer, at, Body::Memory(memory));
+    }
+
+    /// The cloud home's memory in [`Scenario::MemoryFull`], as of `now` in
+    /// unix milliseconds: a note every other day, the last two days ago.
+    fn memory_full(&mut self, now: u64) {
+        let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded").id;
+        let day = 24 * 60 * 60 * 1000;
+        let count = script::FULL_MEMORY.lines().count() as u64;
+        for (i, text) in (0..).zip(script::FULL_MEMORY.lines()) {
+            self.add_note(cloud, now - 2 * (count - i) * day, text);
+        }
+    }
+
+    /// Has the settings turn memory off, written on this device at `at` in
+    /// unix milliseconds.
+    fn turn_memory_off(&mut self, at: u64) {
+        let latest = self.homes.values().find_map(|home| home.model.settings());
+        let settings = Settings {
+            memory: false,
             ..latest.expect("Seeded").clone()
         };
         self.write(self.device.writer, at, Body::Settings(settings));
@@ -9835,10 +9941,40 @@ mod script {
                                        notes. I'll list the folder first, \
                                        then offer to save a summary.";
 
-    /// What "Cloud"'s agent keeps from the chats it seeds.
+    /// What "Cloud"'s agent keeps from the chats it seeds, a note a line.
     pub(super) const CLOUD_MEMORY: &str = "Likes food and walking.\n\
                                            Visits Lisbon for three days in \
                                            March.";
+
+    /// The notes "Work laptop"'s agent keeps, each with how many days ago it
+    /// wrote it.
+    pub(super) const LAPTOP_NOTES: [(u64, &str); 2] = [
+        (9, "The weekly report starts from notes.md."),
+        (
+            5,
+            "Weekly reports go to team@example.com, as bullet points.",
+        ),
+    ];
+
+    /// "Cloud"'s memory in [`Scenario::MemoryUndated`].
+    ///
+    /// [`Scenario::MemoryUndated`]: super::Scenario::MemoryUndated
+    pub(super) const UNDATED_MEMORY: &str = "Prefers short answers, with the reasons after.\n\
+         Works from home on Tuesdays and Thursdays.\n\
+         Is planning to repaint the kitchen in spring: pale green walls, white \
+         cabinets, and the wooden counter stays. Two quotes came in above the \
+         budget, so a third painter is to look at it on a weekday morning. \
+         Wants a reminder the day before to move the plants, cover the stove \
+         and open the windows.\n\
+         Drinks tea with milk, never coffee.\n\
+         Keeps recipes in ~/Documents/recipes.";
+
+    /// "Cloud"'s memory in [`Scenario::MemoryFull`], a note a line: 8,000
+    /// bytes without the line ends.
+    ///
+    /// [`Scenario::MemoryFull`]: super::Scenario::MemoryFull
+    pub(super) const FULL_MEMORY: &str =
+        include_str!("fake/texts/full-memory.txt");
 
     pub(super) const REMEMBERED_REPLY: &str = "Noted in my memory for our \
                                                next chats.";
@@ -11576,6 +11712,47 @@ mod helpers {
         pieces
     }
 
+    /// The note of `text` that the record at `seq` made at `at`, in unix
+    /// milliseconds, as a home's agent reads it: a JSON object on one line,
+    /// its dates as days in UTC.
+    pub(super) fn note_object(seq: u64, at: u64, text: &str) -> String {
+        /// The object's keys, in this order.
+        #[derive(Serialize)]
+        struct Note<'a> {
+            id: String,
+            recorded: &'a str,
+            last_came_up: &'a str,
+            text: &'a str,
+        }
+
+        let (year, month, day) = view::utc_date(at / 1000);
+        let day = format!("{year}-{month:02}-{day:02}");
+        let note = Note {
+            id: note_id(seq),
+            recorded: &day,
+            last_came_up: &day,
+            text,
+        };
+        let object = serde_json::to_string(&note).expect("Serializes");
+        // As a home escapes it, so that no text closes a prompt's section.
+        object.replace('<', "\\u003c")
+    }
+
+    /// The `id` by which a home's agent names the note that the record at
+    /// `seq` made: `seq` in Crockford's base 32, in lower case.
+    fn note_id(mut seq: u64) -> String {
+        const DIGITS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
+        let mut id = String::new();
+        loop {
+            id.insert(0, char::from(DIGITS[(seq % 32) as usize]));
+            seq /= 32;
+            if seq == 0 {
+                return id;
+            }
+        }
+    }
+
     /// Answers a desktop view's ask: the fake has no desktop to show.
     pub(super) fn no_desktop<T>(answer: DesktopAnswer<T>) {
         let why = "The fake has no desktop.".to_owned();
@@ -11613,9 +11790,10 @@ mod test {
             ChatView, ConnectBy, ConnectState, ConnectableView,
             CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
             DeletionState, DepositView, DrawnFrom, ErrorView, ExportParts,
-            HomeUpdate, HomeView, MissedView, ModelView, NotKeptReason,
-            NoteList, NwcWallet, OfferState, OrderStage, OrderView, PayMethod,
-            PayWith, PaymentState, PaymentView, PictureView, PlaceCardView,
+            HomeUpdate, HomeView, MemoryEntryView, MemoryView, MissedView,
+            ModelView, NotKeptReason, NoteList, NwcWallet, OfferState,
+            OrderStage, OrderView, OutputPart, PayMethod, PayWith,
+            PaymentState, PaymentView, PictureView, PlaceCardView,
             PlanStanding, PortalView, PreviewNote, PreviewRow, PreviewSubject,
             PreviewView, ProductView, RoutineView, RunView, SandboxView,
             ScheduleView, SearchView, SendMode, SendView, SessionView,
@@ -13801,6 +13979,10 @@ mod test {
             ("model_quiet", Scenario::ModelQuiet),
             ("effort_fixed", Scenario::EffortFixed),
             ("effort_refused", Scenario::EffortRefused),
+            ("memory_undated", Scenario::MemoryUndated),
+            ("memory_empty", Scenario::MemoryEmpty),
+            ("memory_full", Scenario::MemoryFull),
+            ("memory_off", Scenario::MemoryOff),
             ("secrets_kept", Scenario::SecretsKept),
             ("secrets_full", Scenario::SecretsFull),
             ("browser_hand_over", Scenario::BrowserHandOver),
@@ -16544,16 +16726,135 @@ mod test {
         assert!(!has(&ui.mirror, approval));
     }
 
+    /// The memory of the home named `name`.
+    fn memory(mirror: &Mirror, name: &str) -> MemoryView {
+        let home = mirror.homes.iter().find(|h| h.name == name);
+        home.expect("Seeded").memory.clone()
+    }
+
+    /// The texts of `memory`'s notes, as it lists them.
+    fn note_texts(memory: &MemoryView) -> Vec<&str> {
+        memory.entries.iter().map(|e| e.text.as_str()).collect()
+    }
+
+    /// How many days after it was written `note` last came up. `None` for a
+    /// note without dates.
+    fn days_apart(note: &MemoryEntryView) -> Option<u64> {
+        let apart = note.last_came_up? - note.recorded?;
+        Some(apart / (24 * 60 * 60 * 1000))
+    }
+
+    /// A client that starts as `scenario` says, once it is ready.
+    async fn started(scenario: Scenario) -> (Client, Ui) {
+        let client = client(scenario);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        (client, ui)
+    }
+
+    /// Each home starts with two dated notes, the latest to come up first:
+    /// "Cloud"'s first came up days after it was written, and the others on
+    /// the day they were.
+    #[tokio::test(start_paused = true)]
+    async fn starts_with_dated_notes() {
+        let (_client, ui) = started(Scenario::SignedIn).await;
+        let cloud = memory(&ui.mirror, "Cloud");
+        assert_eq!(cloud.text, script::CLOUD_MEMORY);
+        let latest_first = script::CLOUD_MEMORY.lines().rev();
+        assert_eq!(note_texts(&cloud), latest_first.collect::<Vec<_>>());
+        let apart = cloud.entries.iter().map(days_apart);
+        assert_eq!(apart.collect::<Vec<_>>(), [Some(10), Some(0)]);
+
+        let laptop = memory(&ui.mirror, "Work laptop");
+        let latest_first = script::LAPTOP_NOTES.iter().rev();
+        let texts = latest_first.map(|(_, text)| *text).collect::<Vec<_>>();
+        assert_eq!(note_texts(&laptop), texts);
+        let apart = laptop.entries.iter().map(days_apart);
+        assert_eq!(apart.collect::<Vec<_>>(), [Some(0), Some(0)]);
+    }
+
+    /// The lines of an older text show as notes without dates, in their
+    /// order, as the user's.
+    #[tokio::test(start_paused = true)]
+    async fn starts_with_undated_notes() {
+        let (_client, ui) = started(Scenario::MemoryUndated).await;
+        let cloud = memory(&ui.mirror, "Cloud");
+        assert_eq!(cloud.text, script::UNDATED_MEMORY);
+        let lines = script::UNDATED_MEMORY.lines().collect::<Vec<_>>();
+        assert_eq!(note_texts(&cloud), lines);
+        let undated = |note: &MemoryEntryView| {
+            (note.recorded, note.last_came_up) == (None, None)
+        };
+        assert!(cloud.entries.iter().all(undated));
+        let by = cloud.changed.map(|change| change.by);
+        assert_eq!(by, Some(ChangeAuthor::User));
+    }
+
+    /// A memory nobody wrote has no notes, and no change.
+    #[tokio::test(start_paused = true)]
+    async fn starts_with_an_empty_memory() {
+        let (_client, ui) = started(Scenario::MemoryEmpty).await;
+        let cloud = memory(&ui.mirror, "Cloud");
+        assert_eq!((cloud.text.as_str(), cloud.len), ("", 0));
+        assert!(cloud.entries.is_empty());
+        assert_eq!(cloud.changed, None);
+    }
+
+    /// A memory at its limit holds dated notes, and refuses the smallest one
+    /// more.
+    #[tokio::test(start_paused = true)]
+    async fn starts_with_a_full_memory() {
+        let (client, mut ui) = started(Scenario::MemoryFull).await;
+        let cloud = memory(&ui.mirror, "Cloud");
+        assert_eq!(cloud.len, cloud.max_len);
+        let latest_first = script::FULL_MEMORY.lines().rev();
+        assert_eq!(note_texts(&cloud), latest_first.collect::<Vec<_>>());
+        assert!(cloud.entries.iter().all(|n| days_apart(n) == Some(0)));
+
+        let home = ui.mirror.homes.iter().find(|h| h.name == "Cloud");
+        client.dispatch(Intent::AddMemoryEntry {
+            home: home.expect("Seeded").id.clone(),
+            text: "x".to_owned(),
+        });
+        ui.drain();
+        assert_eq!(ui.errors.len(), 1);
+        assert_eq!(memory(&ui.mirror, "Cloud"), cloud);
+    }
+
+    /// With memory turned off, the notes stay.
+    #[tokio::test(start_paused = true)]
+    async fn starts_with_memory_off() {
+        let (_client, ui) = started(Scenario::MemoryOff).await;
+        let on = ui.mirror.settings.as_ref().map(|s| s.memory);
+        assert_eq!(on, Some(false));
+        let cloud = memory(&ui.mirror, "Cloud");
+        assert_eq!(cloud.text, script::CLOUD_MEMORY);
+        assert_eq!(cloud.entries.len(), 2);
+    }
+
+    /// A note reads to the agent as a home's does.
+    #[test]
+    fn writes_a_note_as_a_home_does() {
+        // 2026-03-02, 23:59:59 UTC.
+        let at = 1_772_495_999_000;
+        let day = "2026-03-02";
+        assert_eq!(
+            helpers::note_object(19_567, at, "Likes <b>tea</b>"),
+            format!(
+                r#"{{"id":"k3f","recorded":"{day}","last_came_up":"{day}",{}}}"#,
+                r#""text":"Likes \u003cb>tea\u003c/b>""#,
+            ),
+        );
+    }
+
     /// "Cloud" starts with a memory its agent kept. A message with
-    /// "remember" in it keeps a line there as the agent's, unless memory is
-    /// turned off, and the user's text shows at once.
+    /// "remember" in it adds a note there as the agent's, dated then, unless
+    /// memory is turned off, and the user's text shows at once.
     #[tokio::test(start_paused = true)]
     async fn keeps_a_memory() {
         use crate::view::HomeKind;
 
-        let client = client(Scenario::SignedIn);
-        let mut ui = Ui::new(&client);
-        ui.until("ready", ready).await;
+        let (client, mut ui) = started(Scenario::SignedIn).await;
         let cloud = |m: &Mirror| {
             let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
             cloud.unwrap().clone()
@@ -16577,8 +16878,27 @@ mod test {
         .await;
         let memory = script::CLOUD_MEMORY;
         let kept = format!("{memory}\nPlease remember I like tea");
-        assert_eq!(cloud(&ui.mirror).memory.text, kept);
+        let now = cloud(&ui.mirror).memory;
+        assert_eq!(now.text, kept);
         assert_eq!(by(&ui.mirror), Some(ChangeAuthor::Agent));
+        // The latest note comes first in the list.
+        assert_eq!(now.entries.len(), 3);
+        let note = &now.entries[0];
+        assert_eq!(note.text, "Please remember I like tea");
+        assert!(note.recorded.is_some());
+        assert_eq!(note.recorded, note.last_came_up);
+        let answered = |b: &BlockContent| match b {
+            BlockContent::ToolCall { output, .. } =>
+                output.iter().any(|part| {
+                    matches!(
+                        part,
+                        OutputPart::Text { text }
+                            if text.starts_with("Remembered: {\"id\":\"")
+                    )
+                }),
+            _ => false,
+        };
+        assert!(has(&ui.mirror, answered));
 
         let home = cloud(&ui.mirror).id;
         let text = "Likes coffee".to_owned();

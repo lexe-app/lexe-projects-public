@@ -86,7 +86,7 @@ function cloud(state: HomeView["state"]): HomeView {
       has_trash: false,
       trash: null,
     },
-    memory: { text: "", max_len: 8000, changed: null },
+    memory: { text: "", entries: [], len: 0, max_len: 8000, changed: null },
     secrets: { kept: [], change: null, sets_uses: false },
     level: null,
     enclave: null,

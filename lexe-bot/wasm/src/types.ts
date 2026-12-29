@@ -1563,7 +1563,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "demo" | "first_chat" | "first_chat_free" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "sync_connecting" | "sync_slow" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "photos" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "event_add_waiting" | "event_change_silent_waiting" | "event_delete_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "files_fall_asleep" | "model_quiet" | "effort_fixed" | "effort_refused" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "cut_thinking" | "cut_answer" | "cut_after_calls" | "continued_thinking" | "continued_answer" | "continued_after_calls" | "continued_cut_again" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent";
+export type FakeScenario = "signed_out" | "signed_in" | "demo" | "first_chat" | "first_chat_free" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "sync_connecting" | "sync_slow" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "photos" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "event_add_waiting" | "event_change_silent_waiting" | "event_delete_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "files_fall_asleep" | "model_quiet" | "effort_fixed" | "effort_refused" | "memory_undated" | "memory_empty" | "memory_full" | "memory_off" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "cut_thinking" | "cut_answer" | "cut_after_calls" | "continued_thinking" | "continued_answer" | "continued_after_calls" | "continued_cut_again" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -2120,7 +2120,7 @@ attachments?: Array<AttachmentView>,
  * The bot a new chat becomes at once; none for a chat. An existing
  * chat ignores it: `set_bot` makes it a bot.
  */
-bot?: NewBotView | null, } | { "kind": "continue", chat: string, } | { "kind": "send_from_opening", opening: DrawnOpening, text: string, model: string | null, effort?: string | null, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "fix_new_chat_effort", effort: string | null, } | { "kind": "unfix_new_chat_effort" } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, 
+bot?: NewBotView | null, } | { "kind": "continue", chat: string, } | { "kind": "send_from_opening", opening: DrawnOpening, text: string, model: string | null, effort?: string | null, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "fix_new_chat_effort", effort: string | null, } | { "kind": "unfix_new_chat_effort" } | { "kind": "set_memory", home: string, text: string, } | { "kind": "add_memory_entry", home: string, text: string, } | { "kind": "change_memory_entry", home: string, id: string, text: string, } | { "kind": "remove_memory_entry", home: string, id: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, 
 /**
  * The opening whose connect line started this flow, if any.
  * Connecting mail starts a first chat only while it still matches.
@@ -2276,19 +2276,51 @@ export type MeasurementView = { name: string,
 value: string, };
 
 /**
- * What a home's agent keeps about the user from one chat for the next:
- * who they are, what they work on, how they like things done. The agent
- * changes it with its memory tools, as `remember`, and the user with
- * `set_memory`.
+ * A note of a home's memory.
+ */
+export type MemoryEntryView = { 
+/**
+ * Names it to `change_memory_entry` and `remove_memory_entry`. It is
+ * the note's for as long as the note is there, and no one else's.
+ */
+id: string, text: string, 
+/**
+ * When it was written, in unix milliseconds by its writer's clock.
+ * `None` for a line of a text from before notes had dates.
+ */
+recorded: number | null, 
+/**
+ * When it last came up, likewise: was written or changed, or was of
+ * use to the agent in a chat. `None` for such a line until it does.
+ */
+last_came_up: number | null, };
+
+/**
+ * What a home's agent keeps about the user from one chat for the next,
+ * as notes: who they are, what they work on, how they like things done.
+ * The agent changes it with its memory tools, as `remember`, and the user
+ * a note at a time, with `add_memory_entry`, `change_memory_entry` and
+ * `remove_memory_entry`. This device's changes show at once, before the
+ * log has them.
  */
 export type MemoryView = { 
 /**
- * Empty until someone writes it, and once cleared.
+ * The notes as one text, a line each, which `set_memory` replaces
+ * whole. Empty until someone writes it, and once cleared.
  */
 text: string, 
 /**
- * The most bytes `text` may hold, in UTF-8: `set_memory` refuses a
- * longer text.
+ * The notes, as a list shows them: those that came up, the latest
+ * first, then those that never did, as their lines stood.
+ */
+entries: Array<MemoryEntryView>, 
+/**
+ * The bytes that the notes' texts hold together, in UTF-8.
+ */
+len: number, 
+/**
+ * The most bytes that the notes' texts may hold together. A change
+ * that would leave more is refused, unless it adds none.
  */
 max_len: number, 
 /**

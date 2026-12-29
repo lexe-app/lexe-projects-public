@@ -153,7 +153,7 @@ void main() {
             connect: HomeConnectView(),
             newChat: PlainNewChatView(suggestions: []),
             files: HomeFilesView(changesFiles: false, hasTrash: false),
-            memory: MemoryView(text: "", maxLen: 8000),
+            memory: MemoryView(text: "", entries: [], len: 0, maxLen: 8000),
             secrets: HomeSecretsView(kept: [], setsUses: false),
             state: FailedHomeState(
               error: ErrorView(kind: ErrorKind.other, message: "Too slow"),

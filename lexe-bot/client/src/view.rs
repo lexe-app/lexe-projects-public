@@ -2668,21 +2668,48 @@ pub enum NewChatView {
     Waiting,
 }
 
-/// What a home's agent keeps about the user from one chat for the next:
-/// who they are, what they work on, how they like things done. The agent
-/// changes it with its memory tools, as `remember`, and the user with
-/// `set_memory`.
+/// What a home's agent keeps about the user from one chat for the next,
+/// as notes: who they are, what they work on, how they like things done.
+/// The agent changes it with its memory tools, as `remember`, and the user
+/// a note at a time, with `add_memory_entry`, `change_memory_entry` and
+/// `remove_memory_entry`. This device's changes show at once, before the
+/// log has them.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct MemoryView {
-    /// Empty until someone writes it, and once cleared.
+    /// The notes as one text, a line each, which `set_memory` replaces
+    /// whole. Empty until someone writes it, and once cleared.
+    // TODO(ai): Remove once the web and the app show a home's memory as
+    // cards.
     pub text: String,
-    /// The most bytes `text` may hold, in UTF-8: `set_memory` refuses a
-    /// longer text.
+    /// The notes, as a list shows them: those that came up, the latest
+    /// first, then those that never did, as their lines stood.
+    pub entries: Vec<MemoryEntryView>,
+    /// The bytes that the notes' texts hold together, in UTF-8.
+    pub len: u32,
+    /// The most bytes that the notes' texts may hold together. A change
+    /// that would leave more is refused, unless it adds none.
     pub max_len: u32,
     /// Who changed it last, and when; `None` until someone does.
     pub changed: Option<ChangeView>,
+}
+
+/// A note of a home's memory.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct MemoryEntryView {
+    /// Names it to `change_memory_entry` and `remove_memory_entry`. It is
+    /// the note's for as long as the note is there, and no one else's.
+    pub id: String,
+    pub text: String,
+    /// When it was written, in unix milliseconds by its writer's clock.
+    /// `None` for a line of a text from before notes had dates.
+    pub recorded: Option<u64>,
+    /// When it last came up, likewise: was written or changed, or was of
+    /// use to the agent in a chat. `None` for such a line until it does.
+    pub last_came_up: Option<u64>,
 }
 
 /// A change of a home's memory, or of what the user set about themselves.
