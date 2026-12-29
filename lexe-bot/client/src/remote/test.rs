@@ -9838,11 +9838,11 @@ async fn keeps_the_credit_the_history_found_first() {
         .until("the history's credit", shows_balance(4_321_000))
         .await;
 
-    let reads = platform.servers().homes_reads;
+    let changed = |k: &KeptCredit| k.balance_micro == 4_321_000;
+    kept_until(&platform, "the change kept", changed).await;
+
     platform.servers().hold_homes = false;
-    servers_hold(&platform, "the account read", |s| s.homes_reads > reads)
-        .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    homes_polled(&platform).await;
 
     lock_unread(&client, &mut watch, &platform).await;
     unlock(&client);
@@ -9928,13 +9928,8 @@ async fn a_kept_credit_that_may_spend_wakes_before_the_read() {
         bot: None,
     });
     servers_hold(&platform, "woken", |s| s.wakes == 1).await;
-    let reads = {
-        let mut servers = platform.servers();
-        servers.hold_homes = false;
-        servers.homes_reads
-    };
-    servers_hold(&platform, "read", |s| s.homes_reads > reads).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    platform.servers().hold_homes = false;
+    homes_polled(&platform).await;
     assert_eq!(platform.servers().wakes, 1);
 }
 

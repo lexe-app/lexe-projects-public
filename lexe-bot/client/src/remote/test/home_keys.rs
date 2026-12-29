@@ -15,9 +15,8 @@ async fn a_keyless_machine_home_gets_its_key_once() {
     let (logged, _capture) = Logged::capture();
     let writer = Writer::of(&client);
     let (laptop, pk) = listed_machine(&mut platform.servers(), &writer);
-    servers_hold(&platform, "the key", |s| s.home_keys.contains_key(&laptop))
-        .await;
-    later_reads(&platform).await;
+    send_ended(&logged, laptop, "Sent the home's key").await;
+    homes_polled(&platform).await;
 
     let request = PutHomeRequest {
         kind: HomeKind::Machine,
@@ -64,7 +63,7 @@ async fn only_a_keyless_machine_home_in_the_log_gets_a_put() {
     };
     servers_hold(&platform, "the key", |s| s.home_keys.contains_key(&keyless))
         .await;
-    later_reads(&platform).await;
+    homes_polled(&platform).await;
 
     let servers = platform.servers();
     let put = servers.key_puts.iter().map(|(home, ..)| *home);
@@ -85,9 +84,8 @@ async fn a_refused_key_isnt_sent_again() {
         servers.home_keys.insert(another, pk);
         (laptop, pk)
     };
-    servers_hold(&platform, "the PUT", |s| !key_puts(s, laptop).is_empty())
-        .await;
-    later_reads(&platform).await;
+    send_ended(&logged, laptop, "so it isn't sent again").await;
+    homes_polled(&platform).await;
 
     assert_eq!(key_puts(&platform.servers(), laptop).len(), 1);
     let logged = logged.text();
@@ -139,9 +137,8 @@ async fn a_refusals_words_arent_logged() {
         servers.refuse_key_puts.push(refusal);
         (laptop, pk)
     };
-    servers_hold(&platform, "the PUT", |s| !key_puts(s, laptop).is_empty())
-        .await;
-    later_reads(&platform).await;
+    send_ended(&logged, laptop, "Couldn't send the key").await;
+    homes_polled(&platform).await;
 
     assert_eq!(key_puts(&platform.servers(), laptop).len(), 1);
     let logged = logged.text();
@@ -167,9 +164,8 @@ async fn a_home_gone_when_its_key_arrives_isnt_added_back() {
         servers.homes.remove(&laptop);
     })
     .await;
-    servers_hold(&platform, "the PUT", |s| !key_puts(s, laptop).is_empty())
-        .await;
-    later_reads(&platform).await;
+    send_ended(&logged, laptop, "has no such home").await;
+    homes_polled(&platform).await;
 
     let servers = platform.servers();
     assert_eq!(key_puts(&servers, laptop).len(), 1);
@@ -271,7 +267,7 @@ async fn nothing_is_sent_before_the_log_is_live() {
     let client = Client::new(config(), platform.clone()).unwrap();
     let mut watch = Watch::new(&client);
     watch.until("the laptop", shows(laptop)).await;
-    later_reads(&platform).await;
+    homes_polled(&platform).await;
     assert!(key_puts(&platform.servers(), laptop).is_empty());
 
     platform.servers().hold_log_reads = false;
@@ -352,8 +348,11 @@ fn key_puts(servers: &Servers, home: HomeId) -> Vec<PutHomeRequest> {
     puts.map(|(_, put, _)| put.clone()).collect()
 }
 
-/// Waits for three more reads of the homes, each of which may send a key.
-async fn later_reads(platform: &TestPlatform) {
-    let reads = platform.servers().homes_reads;
-    servers_hold(platform, "later reads", |s| s.homes_reads > reads + 2).await;
+/// Waits until the client logged `said` of `home`, as it does once it is
+/// done sending the home's key: only a later listing can then have it sent
+/// again.
+async fn send_ended(logged: &Logged, home: HomeId, said: &str) {
+    let home = format!("home={home}");
+    let ended = |l: &str| l.contains(said) && l.contains(&home);
+    poll_until(said, async || logged.text().lines().any(ended)).await;
 }
