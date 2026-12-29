@@ -1,7 +1,7 @@
 // A model as the pickers list it: its name and lock and, at the row's end,
-// quieter, its price against the cheapest model's; the caption over the
-// list; the composer's picker; and the models' prices, which a picker's "How
-// model prices work" opens, and the credit page shows.
+// quieter, its price against the cheapest model's; the composer's picker; and
+// the models' prices, which a picker's "How model prices work" opens, and
+// the credit page shows.
 
 import 'dart:math' show max;
 
@@ -11,19 +11,17 @@ import 'package:flutter/material.dart';
 import 'package:lexe_bot/level.dart' show turnLevel;
 import 'package:lexe_bot/models.dart'
     show ModelOptions, hasPrices, modelChoices, modelsCaption, relativePrice;
-import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show openPage;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
+import 'package:lexe_bot/widget/pick_menu.dart'
+    show PickCaption, PickMenu, PickRow;
 
 /// The item that opens [openModelPrices] from a picker.
 const String pricesItem = "How model prices work";
 
-/// A chat's model, from the models the client offers: a quiet pill naming
-/// it, whose menu changes it. The menu opens upward, so neither the screen's
-/// edge nor the keyboard under the composer covers it, and a long one
-/// scrolls.
-class ModelPicker extends StatefulWidget {
+/// A chat's model, picked from the models the client offers.
+class ModelPicker extends StatelessWidget {
   const ModelPicker({
     super.key,
     required this.model,
@@ -52,188 +50,61 @@ class ModelPicker extends StatefulWidget {
   final ValueChanged<String> onSelected;
 
   @override
-  State<ModelPicker> createState() => _ModelPickerState();
-}
-
-class _ModelPickerState extends State<ModelPicker> {
-  /// The room the menu leaves free, which bounds its size: all left of the
-  /// pill, where it starts, the screen's safe edges, the keyboard and, when
-  /// it opens upward, everything from just above the pill down.
-  EdgeInsets reserved = const EdgeInsets.all(Space.s200);
-
-  /// Opens the menu from `pill`, upward if there is more room above it than
-  /// below, or closes it.
-  void toggle(BuildContext pill, MenuController menu) {
-    if (menu.isOpen) {
-      menu.close();
-      return;
-    }
-    // A selection's context menu stays open past a click outside it, so it
-    // closes here rather than show under this menu.
-    ContextMenuController.removeAny();
-    final overlay = Overlay.of(pill).context.findRenderObject()! as RenderBox;
-    final box = pill.findRenderObject()! as RenderBox;
-    final Offset(dx: left, dy: top) = box.localToGlobal(
-      Offset.zero,
-      ancestor: overlay,
-    );
-    final height = overlay.size.height;
-    // The scaffold takes the keyboard's inset out of its body's, so the
-    // window says where the keyboard is.
-    final view = MediaQueryData.fromView(View.of(pill));
-    final safe = view.padding + EdgeInsets.only(bottom: view.viewInsets.bottom);
-    final upward =
-        top - safe.top > height - safe.bottom - top - box.size.height;
-    this.setState(() {
-      // Cut to the room right of the pill, the menu stays clear of the
-      // screen's right edge, which the layout would push it flush against.
-      this.reserved = EdgeInsets.fromLTRB(
-        left,
-        Space.s200 + safe.top,
-        Space.s200 + safe.right,
-        upward ? height - top + Space.s100 : Space.s200 + safe.bottom,
-      );
-    });
-    // Placed at the screen's bottom edge, the menu doesn't fit, so it moves
-    // above the pill, where `reserved` keeps it short enough to fit.
-    menu.open(position: upward ? Offset(0, height - top) : null);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    final label = "Model: ${this.widget.name}";
-    final options = this.widget.options;
+    final options = this.options;
     final models = options.models;
     final available = options.available;
-    final listed = modelChoices(
-      models,
-      this.widget.model,
-      available: available?.id,
-    );
+    final listed = modelChoices(models, this.model, available: available?.id);
     final choices = [
       for (final model in listed)
         (
           model: model,
-          level: turnLevel(
-            model,
-            this.widget.home,
-            chat: this.widget.chatLevel,
-          ),
+          level: turnLevel(model, this.home, chat: this.chatLevel),
         ),
     ];
     // The caption says nobody else reads the chats, which an open lock
     // contradicts: the chat's own, or a model's.
-    final levels = [this.widget.chatLevel, for (final c in choices) c.level];
+    final levels = [this.chatLevel, for (final c in choices) c.level];
     final closed = levels.every(
       (level) => (level ?? PrivacyLevelView.tee) == PrivacyLevelView.tee,
     );
-    return MenuAnchor(
-      // Otherwise the menu takes its longest name's width, past the screen.
-      crossAxisUnconstrained: false,
-      reservedPadding: this.reserved,
-      alignmentOffset: const Offset(0, Space.s100),
-      style: const MenuStyle(
-        maximumSize: WidgetStatePropertyAll(Size(352, double.infinity)),
-      ),
-      menuChildren: [
-        if (closed) ...const [
-          Padding(padding: EdgeInsets.all(Space.s300), child: ModelsCaption()),
-          Divider(height: Space.s200),
-        ],
+    return PickMenu(
+      label: "Model",
+      picked: this.name,
+      caption: closed ? modelsCaption : null,
+      enabled: models.isNotEmpty,
+      children: [
         if (available != null)
           Padding(
             padding: const EdgeInsets.all(Space.s300),
-            child: ModelsCaption(
-              text:
-                  "Choose ${available.name} for this chat only, even if it’s "
-                  "already checked. Your default stays the same.",
+            child: PickCaption(
+              "Choose ${available.name} for this chat only, even if it’s "
+              "already checked. Your default stays the same.",
             ),
           ),
-        for (final (:model, :level) in choices)
-          this.item(context, model, level),
+        for (final (:model, :level) in choices) this.row(model, level),
         if (hasPrices(models)) ...[
           const Divider(height: Space.s200),
           MenuItemButton(
             onPressed: () => openModelPrices(context, models),
-            style: this.itemStyle(context),
+            style: PickMenu.itemStyle(context),
             leadingIcon: const Icon(LxIcons.credits, size: 18),
             child: const Text(pricesItem),
           ),
         ],
       ],
-      builder: (pill, menu, _) => Tooltip(
-        message: label,
-        excludeFromSemantics: true,
-        child: TextButton(
-          onPressed: models.isEmpty ? null : () => this.toggle(pill, menu),
-          style: TextButton.styleFrom(
-            foregroundColor: p.fgSecondary,
-            iconColor: p.fgSecondary,
-            disabledForegroundColor: p.fgTertiary,
-            disabledIconColor: p.fgTertiary,
-            minimumSize: const Size(0, 32),
-            padding: const EdgeInsets.symmetric(horizontal: Space.s200),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(LxRadius.r200),
-            ),
-            textStyle: Fonts.fontUI.copyWith(
-              fontSize: Fonts.size100,
-              fontVariations: [Fonts.weightMedium],
-            ),
-          ),
-          child: Semantics(
-            label: label,
-            excludeSemantics: true,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    this.widget.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 2),
-                const Icon(LxIcons.chevronDown, size: 16),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// The menu's items' style.
-  ButtonStyle itemStyle(BuildContext context) {
-    final p = LxPalette.of(context);
-    return MenuItemButton.styleFrom(
-      foregroundColor: p.foreground,
-      iconColor: p.foreground,
-      textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
     );
   }
 
   /// `choice` in the menu, checked if it is the chat's, with the lock of
   /// `level`.
-  Widget item(BuildContext context, ModelView choice, PrivacyLevelView? level) {
-    final enabled = this.widget.options.canPick(choice.id);
-    final checked = enabled && choice.id == this.widget.model;
-    final select = this.widget.onSelected;
-    return MenuItemButton(
-      key: ValueKey((choice.id, this.widget.options.free)),
-      onPressed: enabled ? () => select(choice.id) : null,
-      style: this.itemStyle(context),
-      leadingIcon: Visibility.maintain(
-        visible: checked,
-        child: const Icon(LxIcons.check, size: 18),
-      ),
-      child: Semantics(
-        checked: checked,
-        inMutuallyExclusiveGroup: true,
-        child: ModelChoice(model: choice, level: level),
-      ),
+  Widget row(ModelView choice, PrivacyLevelView? level) {
+    final enabled = this.options.canPick(choice.id);
+    return PickRow(
+      key: ValueKey((choice.id, this.options.free)),
+      checked: enabled && choice.id == this.model,
+      onPick: enabled ? () => this.onSelected(choice.id) : null,
+      child: ModelChoice(model: choice, level: level),
     );
   }
 }
@@ -281,27 +152,6 @@ class ModelChoice extends StatelessWidget {
       ],
     );
   }
-}
-
-/// A caption above the models in a picker.
-class ModelsCaption extends StatelessWidget {
-  const ModelsCaption({super.key, this.text = modelsCaption});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => ConstrainedBox(
-    // Narrower than the menu would grow for it, as wide as about its rows.
-    constraints: const BoxConstraints(maxWidth: 280),
-    child: Text(
-      this.text,
-      style: Fonts.fontUI.copyWith(
-        color: LxPalette.of(context).fgSecondary,
-        fontSize: Fonts.size100,
-        height: 1.4,
-      ),
-    ),
-  );
 }
 
 /// Opens [ModelPrices] of `models`: a page on a phone, a dialog on a wide

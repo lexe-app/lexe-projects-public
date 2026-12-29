@@ -24,6 +24,7 @@ import 'package:lexe_bot/widget/attached.dart' show AttachedImage, pictureTypes;
 import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
 import 'package:lexe_bot/widget/components.dart'
     show ErrorLine, Spinner, isApple, isDesktop;
+import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 import 'package:mime/mime.dart' show lookupMimeType;
@@ -40,19 +41,23 @@ void sendMessage(
   required String text,
   List<rs.AttachmentView> attachments = const [],
 }) {
-  final model = chat == null ? store.takeNewChatModel() : null;
+  final picks = chat == null ? store.takeNewChatPicks() : null;
   store.dispatch(
     chat == null && opening != null
         ? rs.SendFromOpeningIntent(
             opening: opening,
             text: text,
-            model: model,
+            model: picks?.model,
+            effort: picks?.effort,
+            namesEffort: picks?.namesEffort ?? false,
             attachments: attachments,
           )
         : rs.SendIntent(
             chat: chat,
             text: text,
-            model: model,
+            model: picks?.model,
+            effort: picks?.effort,
+            namesEffort: picks?.namesEffort ?? false,
             attachments: attachments,
           ),
   );
@@ -67,9 +72,9 @@ void sendMessage(
 /// take the text past the core's cap is one such file. Send waits while any
 /// uploads, and takes files with no text.
 ///
-/// Under the field, a bar holds the attach button and the model picker, and
-/// Send or Stop. The picker sets the open chat's model, or the model a new
-/// chat starts on.
+/// Under the field, a bar holds the attach button, the pickers of the model
+/// and its reasoning effort, and Send or Stop. The pickers set the open
+/// chat's, or what a new chat starts with.
 ///
 /// It tells the client when it gains focus (`focus`), at each keystroke that
 /// changes the text (`typing`) and at each pointer down in it (`tap`), for
@@ -326,6 +331,21 @@ class ComposerState extends State<Composer> {
     if (isDesktop) this.focusNode.requestFocus();
   }
 
+  /// Sets `chat`'s reasoning effort, null for the model's default. With none
+  /// open, sets the new chat's, which the core writes as the settings' for
+  /// new chats too unless they fix theirs.
+  void pickEffort(String? effort, String? chat) {
+    // As a model's pick, it can come after another chat opened.
+    if (!this.mounted || this.widget.chat != chat) return;
+    final store = this.widget.store;
+    if (chat != null) {
+      store.dispatch(rs.SetEffortIntent(chat: chat, effort: effort));
+    } else {
+      store.pickNewChatEffort(effort);
+    }
+    if (isDesktop) this.focusNode.requestFocus();
+  }
+
   /// On a desktop: Enter sends, unless an input method is composing;
   /// Shift+Enter falls through to the field, which breaks the line.
   KeyEventResult onKey(FocusNode node, KeyEvent event) {
@@ -516,8 +536,9 @@ class ComposerState extends State<Composer> {
     );
   }
 
-  /// Under the field: the attach button and the model picker, then Send or
-  /// Stop. The picker's name is cut short before it would push Send.
+  /// Under the field: the attach button and the pickers, then Send or Stop.
+  /// Short of room, the model's name is cut first; the effort's only past
+  /// half of the pickers' room, as at a large text size.
   Widget bar(BuildContext context, {required bool stops}) {
     final p = LxPalette.of(context);
     final store = this.widget.store;
@@ -533,26 +554,51 @@ class ComposerState extends State<Composer> {
           child: Align(
             alignment: Alignment.centerLeft,
             child: ListenableBuilder(
-              listenable: Listenable.merge([this.modelSources, store.homes]),
+              listenable: Listenable.merge([
+                this.modelSources,
+                store.homes,
+                store.newChatEffort,
+              ]),
               builder: (context, _) {
                 final id = this.widget.chat;
                 final model = store.modelOf(id);
                 // The open chat, while it is this composer's.
                 final chat = store.chat.value;
                 final own = chat != null && chat.id == id;
+                final home = id == null
+                    ? store.selectedHome
+                    : own
+                    ? store.home(chat.home)
+                    : null;
                 final options = store.modelOptions;
-                return ModelPicker(
-                  model: model,
-                  name: store.modelName(model),
-                  options: options,
-                  home: id == null
-                      ? store.selectedHome
-                      : own
-                      ? store.home(chat.home)
-                      : null,
-                  chatLevel: own ? chat.level : null,
-                  onSelected: (pick) =>
-                      this.pickModel(pick, id, free: options.free),
+                return LayoutBuilder(
+                  builder: (context, room) => Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: ModelPicker(
+                          model: model,
+                          name: store.modelName(model),
+                          options: options,
+                          home: home,
+                          chatLevel: own ? chat.level : null,
+                          onSelected: (pick) =>
+                              this.pickModel(pick, id, free: options.free),
+                        ),
+                      ),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: room.maxWidth / 2,
+                        ),
+                        child: EffortPicker(
+                          efforts: store.effortsOf(model, home),
+                          effort: store.effortOf(id),
+                          waits: store.effortWaits(id),
+                          onSelected: (pick) => this.pickEffort(pick, id),
+                        ),
+                      ),
+                    ],
+                  ),
                 );
               },
             ),

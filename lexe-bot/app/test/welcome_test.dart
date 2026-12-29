@@ -19,13 +19,17 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeConnectView,
         HomeView,
         HomesUpdate,
+        ModelView,
+        ModelsUpdate,
         NewChatView,
         OpenConnectState,
         OpeningNewChatView,
+        PrivacyLevelView,
         ReadyConnectableView,
         SendFromOpeningIntent,
         SendIntent,
         SessionUpdate,
+        SettingsUpdate,
         SignedOutSessionView,
         StartingConnectState,
         WaitingNewChatView;
@@ -40,7 +44,24 @@ import 'package:lexe_bot/widget/opening.dart' show ConnectLine, OpeningMessage;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
 
+import 'composer_test.dart' show settingsNaming;
 import 'fixtures.dart';
+
+/// A model that takes an effort.
+const fast = ModelView(
+  id: "fast",
+  name: "Fast",
+  default_: true,
+  seesImages: false,
+  efforts: ["high"],
+  level: PrivacyLevelView.tee,
+);
+
+/// Lists [fast], with the settings read: a new chat then names its effort.
+void nameEfforts(TestStore t) {
+  t.apply(const ModelsUpdate(models: [fast]));
+  t.apply(SettingsUpdate(settings: settingsNaming(null)));
+}
 
 /// The app in a wide window, signed in as `t`, at a new chat.
 Future<void> pumpNewChat(WidgetTester tester, TestStore t) async {
@@ -187,6 +208,7 @@ void main() {
       "which sends a task as it reads", (tester) async {
     final t = TestStore()..signIn();
     t.apply(HomesUpdate(homes: openingIn()));
+    nameEfforts(t);
     await pumpNewChat(tester, t);
     // The greeting, after the ghost.
     expect(find.textContaining(opening.greeting), findsOneWidget);
@@ -198,6 +220,7 @@ void main() {
     expect(find.textContaining("Only you can read your chats"), findsNothing);
 
     t.store.newChatModel.value = "fast";
+    t.store.pickNewChatEffort("high");
     await tester.tap(find.text(opening.tasks[1]));
     expect(
       t.dispatched.last,
@@ -205,9 +228,12 @@ void main() {
         opening: drawn,
         text: opening.tasks[1],
         model: "fast",
+        effort: "high",
+        namesEffort: true,
       ),
     );
     expect(t.store.newChatModel.value, isNull);
+    expect(t.store.newChatEffort.value, isNull);
   });
 
   testWidgets("a typed first message carries the opening and model", (
@@ -300,7 +326,7 @@ void main() {
                 settings: null,
                 line: opening.connect!,
                 opening: drawn,
-                model: () => null,
+                picks: () => (model: null, effort: null, namesEffort: false),
                 store: TestStore().store,
               ),
             ),
@@ -490,6 +516,7 @@ void main() {
     );
     final t = TestStore()..signIn();
     t.apply(HomesUpdate(homes: openingIn(can: can)));
+    nameEfforts(t);
     await pumpNewChat(tester, t);
     await tester.tap(find.text(opening.connect!));
     await tester.pump();
@@ -499,6 +526,7 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, "Connect"));
     await tester.pumpAndSettle();
     t.store.newChatModel.value = "fast";
+    t.store.pickNewChatEffort("high");
     await tester.tap(find.text("Use another browser"));
     await tester.pump();
     await tester.tap(find.text("Agree and continue"));
@@ -510,6 +538,8 @@ void main() {
         grants: const [Grant.mail],
         opening: drawn,
         firstChatModel: "fast",
+        firstChatEffort: "high",
+        firstChatNamesEffort: true,
       ),
     );
     await openMail(tester, t);
@@ -522,8 +552,12 @@ void main() {
     expect(copied.length == 1 && copied.single == mailLink, isTrue);
     expect(launcher.opened.isEmpty, isTrue);
     expect(t.dispatched.whereType<ConnectIntent>(), hasLength(1));
-    // Agreeing alone (including a failed or cancelled flow) keeps the pick.
-    expect(t.store.newChatModel.value, "fast");
+    // Agreeing alone (including a failed or cancelled flow) keeps the picks.
+    expect(t.store.newChatPicks, (
+      model: "fast",
+      effort: "high",
+      namesEffort: true,
+    ));
     t.apply(
       flowAt(
         const FailedConnectState(

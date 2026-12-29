@@ -14,7 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/connections.dart'
     show ConnectStep, providersOf, saysEnded, startsAgain;
-import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/store.dart' show ClientStore, NewChatPicks;
 import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show LxLogo, Spinner;
 import 'package:lexe_bot/widget/connections.dart'
@@ -117,7 +117,7 @@ class ConnectLine extends StatefulWidget {
     required this.settings,
     required this.line,
     required this.opening,
-    required this.model,
+    required this.picks,
     required this.store,
   });
 
@@ -127,7 +127,7 @@ class ConnectLine extends StatefulWidget {
   final SettingsView? settings;
   final String line;
   final DrawnOpening opening;
-  final ValueGetter<String?> model;
+  final ValueGetter<NewChatPicks> picks;
   final ClientStore store;
 
   @override
@@ -219,7 +219,7 @@ class _ConnectLineState extends State<ConnectLine> {
               store: this.widget.store,
               firstChat: (
                 opening: this.widget.opening,
-                model: this.widget.model,
+                picks: this.widget.picks,
               ),
               reveal: true,
             ),

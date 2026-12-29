@@ -446,7 +446,7 @@ void main() {
     await tester.tap(row);
     await tester.pump();
     expect(sent.whereType<SetSettingsIntent>().last.memory, isFalse);
-    await waitFor(tester, () => store.settings.value?.memory == false);
+    await waitForSettings(tester, store, (settings) => !settings.memory);
     expect(tester.widget<SwitchListTile>(row).value, isFalse);
     for (final name in ["Cloud", "Work laptop"]) {
       expect(
@@ -460,7 +460,7 @@ void main() {
     await tester.tap(row);
     await tester.pump();
     expect(sent.whereType<SetSettingsIntent>().last.memory, isTrue);
-    await waitFor(tester, () => store.settings.value?.memory == true);
+    await waitForSettings(tester, store, (settings) => settings.memory);
     expect(find.textContaining(off, findRichText: true), findsNothing);
   });
 

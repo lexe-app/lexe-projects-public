@@ -200,7 +200,11 @@ void main() {
         memory: before.memory,
       ),
     ]);
-    await waitFor(tester, () => sendOf(store).mode == SendMode.auto);
+    await waitForSettings(
+      tester,
+      store,
+      (settings) => settings.send.mode == SendMode.auto,
+    );
     expect(shown(tester), SendMode.auto);
     expect(find.text(sendOf(store).detail), findsOne);
   });
@@ -244,7 +248,11 @@ void main() {
         memory: before.memory,
       ),
     ]);
-    await waitFor(tester, () => sendOf(store).mode == SendMode.ask);
+    await waitForSettings(
+      tester,
+      store,
+      (settings) => settings.send.mode == SendMode.ask,
+    );
     expect(shown(tester), SendMode.ask);
   });
 
@@ -330,7 +338,11 @@ void main() {
   ) async {
     final (:store, sent: _) = await pumpOn(tester, "mail_connected");
     await tester.tap(find.widgetWithText(RawRadio<ApprovalMode>, askFirst));
-    await waitFor(tester, () => store.settings.value!.mode == ApprovalMode.ask);
+    await waitForSettings(
+      tester,
+      store,
+      (settings) => settings.mode == ApprovalMode.ask,
+    );
 
     await tester.tap(row(goAhead));
     await tester.pumpAndSettle();

@@ -42,11 +42,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WorkingDepositView;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show FocusSemanticEvent;
+import 'package:flutter/services.dart' show HardwareKeyboard, KeyEvent;
 import 'package:lexe_bot/appearance.dart' show Appearance;
 import 'package:lexe_bot/connections.dart'
     show listed, sentence, showsConnections;
 import 'package:lexe_bot/date_format.dart' as date_format;
-import 'package:lexe_bot/models.dart' show hasPrices, modelChoices;
+import 'package:lexe_bot/models.dart'
+    show hasPrices, modelChoices, modelsCaption;
 import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/debug.dart' show openDebug;
@@ -85,6 +87,7 @@ import 'package:lexe_bot/widget/components.dart'
         openPage,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
+import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/five_taps.dart' show FiveTaps;
 import 'package:lexe_bot/widget/homes.dart'
@@ -102,9 +105,10 @@ import 'package:lexe_bot/widget/mailed_code.dart'
     show FakeMailNote, MailedCodeField, resentNote;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 import 'package:lexe_bot/widget/models.dart'
-    show ModelChoice, ModelsCaption, openModelPrices, pricesItem;
+    show ModelChoice, openModelPrices, pricesItem;
 import 'package:lexe_bot/widget/panes.dart'
     show CardStyle, CardTitle, Section, SectionPanes, Subsection, panesWidth;
+import 'package:lexe_bot/widget/pick_menu.dart' show PickCaption, PickWaits;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 import 'package:lexe_bot/widget/sync.dart' show erasesEntries;
 
@@ -472,12 +476,25 @@ class _SettingsPageState extends State<SettingsPage> {
     final homes = store.homes.value;
     final toWake = _depositWake(settings, homes, store.readCredit);
     final away = depositLines(settings, wake: toWake?.label);
+    // The levels of the model that new chats run on.
+    final efforts = store.effortsOf(store.defaultModel, null);
     return [
       Subsection(
         id: "model",
         title: _modelTitle,
         child: _ModelSetting(store: store, settings: settings),
       ),
+      if (efforts.isNotEmpty)
+        Subsection(
+          id: "effort",
+          title: _effortTitle,
+          child: _EffortSetting(
+            settings: settings,
+            efforts: efforts,
+            waits: store.effortWaits(null),
+            dispatch: store.dispatch,
+          ),
+        ),
       Subsection(
         id: "approvals",
         title: "Approvals",
@@ -1877,7 +1894,7 @@ class _ModelSetting extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(height: Space.s200),
-                  ModelsCaption(),
+                  PickCaption(modelsCaption),
                   SizedBox(height: Space.s300),
                   Divider(),
                 ],
@@ -1922,16 +1939,162 @@ class _ModelSetting extends StatelessWidget {
         ),
       ),
     );
-    if (!inCard) return ListTile(title: menu);
+    return _MenuField(menu: menu);
+  }
+}
+
+/// A setting's menu in its place: in a card, a field of its own.
+class _MenuField extends StatelessWidget {
+  const _MenuField({required this.menu});
+
+  final Widget menu;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!InCard.of(context)) {
+      // Open at its first choice, the menu starts above the tile, where the
+      // title over it ends: with this room, it leaves the title's letters
+      // whole.
+      return Padding(
+        padding: const EdgeInsets.only(top: Space.s200),
+        child: ListTile(title: this.menu),
+      );
+    }
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: Space.s300, vertical: 9),
       decoration: BoxDecoration(
         border: Border.all(color: LxPalette.of(context).border),
         borderRadius: BorderRadius.circular(LxRadius.r300),
       ),
-      child: menu,
+      child: this.menu,
     );
   }
+}
+
+const String _effortTitle = "Effort for new chats";
+
+/// A choice in the effort's menu: "Last used", or a level, none for the
+/// model's default.
+typedef _EffortChoice = ({bool lastUsed, String? level});
+
+/// The reasoning effort that new chats start with: a menu, as the model's.
+/// "Last used" until the user fixes a level, then that level, and "Default"
+/// for one that the model lacks.
+///
+/// While it waits, it can't be opened, and a loading circle takes its
+/// arrow's place. It keeps its size and the focus, and names no choice
+/// until the settings are read.
+class _EffortSetting extends StatelessWidget {
+  const _EffortSetting({
+    required this.settings,
+    required this.efforts,
+    required this.waits,
+    required this.dispatch,
+  });
+
+  final SettingsView settings;
+
+  /// The levels of the model that new chats run on.
+  final List<String> efforts;
+
+  /// What the menu waits on, if it waits.
+  final PickWaits? waits;
+  final void Function(rs.Intent) dispatch;
+
+  static const _EffortChoice _lastUsed = (lastUsed: true, level: null);
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = this.settings;
+    final waits = this.waits;
+    final level = this.efforts.contains(settings.effort)
+        ? settings.effort
+        : null;
+    final names = <(_EffortChoice, String)>[
+      (_lastUsed, "Last used"),
+      for (final level in [null, ...this.efforts])
+        ((lastUsed: false, level: level), EffortPicker.nameOf(level)),
+    ];
+    // One node, which a screen reader calls by the title.
+    final menu = MergeSemantics(
+      child: Semantics(
+        label: _effortTitle,
+        child: _Unpressable(
+          unpressable: waits != null,
+          child: DropdownButton<_EffortChoice>(
+            value: settings.effortFixed
+                ? (lastUsed: false, level: level)
+                : _lastUsed,
+            isExpanded: true,
+            // As tall as the model's.
+            itemHeight: null,
+            underline: const SizedBox.shrink(),
+            // Not bolder than the other settings' values.
+            style: InCard.of(context)
+                ? Fonts.fontUI.copyWith(color: LxPalette.of(context).foreground)
+                : null,
+            // In the arrow's box. A screen reader hears that it waits.
+            icon: waits == null
+                ? null
+                : const SizedBox.square(
+                    dimension: 24,
+                    child: Center(child: Spinner(label: "Loading")),
+                  ),
+            onChanged: (choice) {
+              if (choice == null || waits != null) return;
+              this.dispatch(
+                choice.lastUsed
+                    ? const rs.UnfixNewChatEffortIntent()
+                    : rs.FixNewChatEffortIntent(effort: choice.level),
+              );
+            },
+            // Unnamed, the name keeps its room.
+            selectedItemBuilder: (context) => [
+              for (final (_, name) in names)
+                Opacity(
+                  opacity: waits == PickWaits.unnamed ? 0 : 1,
+                  child: Text(name),
+                ),
+            ],
+            items: [
+              for (final (choice, name) in names)
+                DropdownMenuItem(value: choice, child: Text(name)),
+            ],
+          ),
+        ),
+      ),
+    );
+    return _MenuField(menu: menu);
+  }
+}
+
+/// Keeps `child` from a press while `unpressable`, by a pointer and by the
+/// keys that press what has the focus. The child keeps its look, and the
+/// focus, which disabling it would take.
+class _Unpressable extends StatelessWidget {
+  const _Unpressable({required this.unpressable, required this.child});
+
+  final bool unpressable;
+  final Widget child;
+
+  /// Whether `event` presses what has the focus.
+  static bool _presses(KeyEvent event) =>
+      WidgetsApp.defaultShortcuts.entries.any(
+        (shortcut) =>
+            (shortcut.value is ActivateIntent ||
+                shortcut.value is ButtonActivateIntent) &&
+            shortcut.key.accepts(event, HardwareKeyboard.instance),
+      );
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (_, event) => this.unpressable && _presses(event)
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored,
+    child: IgnorePointer(ignoring: this.unpressable, child: this.child),
+  );
 }
 
 /// Which calls wait for approval, and whether mail and invites do.

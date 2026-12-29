@@ -84,7 +84,7 @@ import 'package:lexe_bot/connectors.dart'
         services,
         tokenAt,
         updateLine;
-import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/store.dart' show ClientStore, NewChatPicks;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
@@ -317,9 +317,9 @@ class ConnectSteps extends StatelessWidget {
   final ValueChanged<ConnectStep?> show;
   final ClientStore store;
 
-  /// Only the opening's connect line supplies this. Read the pick at
-  /// approval, but keep it in the composer until a chat actually opens.
-  final ({DrawnOpening opening, ValueGetter<String?> model})? firstChat;
+  /// Only the opening's connect line supplies this. Read the picks at
+  /// approval, but keep them in the composer until a chat actually opens.
+  final ({DrawnOpening opening, ValueGetter<NewChatPicks> picks})? firstChat;
 
   /// Whether a step scrolls its buttons into view as it opens, as in a chat,
   /// where it may open below what shows, or under a phone's keyboard. Else it
@@ -440,22 +440,27 @@ class ConnectSteps extends StatelessWidget {
       refused: step.refused,
       agree: asking.isEmpty
           ? null
-          : (autoOpen) => this.start(
-              ConnectIntent(
-                home: this.home,
-                provider: step.provider,
-                grants: asking,
-                opening: this.firstChat?.opening,
-                firstChatModel: this.firstChat?.model(),
-              ),
-              autoOpen,
-              (why) => ProviderStep(
-                provider: step.provider,
-                grants: step.grants,
-                again: step.again,
-                refused: why,
-              ),
-            ),
+          : (autoOpen) {
+              final picks = this.firstChat?.picks();
+              return this.start(
+                ConnectIntent(
+                  home: this.home,
+                  provider: step.provider,
+                  grants: asking,
+                  opening: this.firstChat?.opening,
+                  firstChatModel: picks?.model,
+                  firstChatEffort: picks?.effort,
+                  firstChatNamesEffort: picks?.namesEffort ?? false,
+                ),
+                autoOpen,
+                (why) => ProviderStep(
+                  provider: step.provider,
+                  grants: step.grants,
+                  again: step.again,
+                  refused: why,
+                ),
+              );
+            },
       cancel: () => this.show(null),
     );
   }

@@ -764,28 +764,42 @@ void main() {
     bool flowIs<T>(ClientStore store) =>
         cloudOf(store).connect.flow?.state is T;
 
-    testWidgets("mail starts the first chat with the pick and consumes it", (
+    testWidgets("mail starts the first chat with the picks and consumes them", (
       tester,
     ) async {
       await tester.runAsync(() async {
         final store = startFake("first_chat");
-        await until(() => drawnOpening(store.selectedHome) != null);
+        // With its models listed and its settings read, the picks name
+        // their effort.
+        await until(
+          () =>
+              drawnOpening(store.selectedHome) != null &&
+              store.models.value.isNotEmpty &&
+              store.settings.value?.loading == false,
+        );
         final opening = drawnOpening(store.selectedHome)!;
         store.newChatModel.value = "glm-5.3";
+        store.newChatEffort.value = (level: "high");
+        final picks = store.newChatPicks;
+        expect(picks, (model: "glm-5.3", effort: "high", namesEffort: true));
         store.dispatch(
           ConnectIntent(
             home: opening.home,
             provider: google,
             grants: const [Grant.mail],
             opening: opening,
-            firstChatModel: store.newChatModel.value,
+            firstChatModel: picks.model,
+            firstChatEffort: picks.effort,
+            firstChatNamesEffort: picks.namesEffort,
           ),
         );
         await until(() => flowIs<OpenConnectState>(store));
-        expect(store.newChatModel.value, "glm-5.3");
+        expect(store.newChatPicks, picks);
         await until(() => store.chat.value != null);
         expect(store.chat.value!.model, "glm-5.3");
+        expect(store.chat.value!.effort, "high");
         expect(store.newChatModel.value, isNull);
+        expect(store.newChatEffort.value, isNull);
         expect(launcher.opened, hasLength(1));
       });
     });

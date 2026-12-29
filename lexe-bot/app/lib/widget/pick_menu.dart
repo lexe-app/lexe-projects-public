@@ -1,0 +1,268 @@
+// The composer's quiet menus, which pick one of a few choices: a pill naming
+// the picked one, the menu it opens, a choice's row, and a caption over them.
+
+import 'dart:math' show max, min;
+
+import 'package:flutter/material.dart';
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/components.dart' show Spinner;
+
+/// What a [PickMenu] waits on while it can't be opened: a pick on its way,
+/// which it names already, or what it can't name yet.
+enum PickWaits { named, unnamed }
+
+/// A quiet pill naming what is picked, whose menu changes it. The menu opens
+/// upward, so neither the screen's edge nor the keyboard under the composer
+/// covers it, and a long one scrolls. A pill short of room cuts its name.
+///
+/// While it waits, it can't be opened, and a loading circle takes its
+/// chevron's place. It keeps its size, its place and the focus: unnamed, the
+/// name is unseen, and keeps its room.
+class PickMenu extends StatefulWidget {
+  const PickMenu({
+    super.key,
+    required this.label,
+    required this.picked,
+    this.caption,
+    this.enabled = true,
+    this.waits,
+    required this.children,
+  });
+
+  /// What the menu picks, for the pill's tooltip and screen readers.
+  final String label;
+
+  /// The picked choice's name.
+  final String picked;
+
+  /// Over the choices, ruled apart.
+  final String? caption;
+  final bool enabled;
+
+  /// What it waits on, if it waits.
+  final PickWaits? waits;
+
+  /// The menu's items, mostly [PickRow]s.
+  final List<Widget> children;
+
+  /// The style of the menu's items.
+  static ButtonStyle itemStyle(BuildContext context) {
+    final p = LxPalette.of(context);
+    return MenuItemButton.styleFrom(
+      foregroundColor: p.foreground,
+      iconColor: p.foreground,
+      textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+    );
+  }
+
+  @override
+  State<PickMenu> createState() => _PickMenuState();
+}
+
+class _PickMenuState extends State<PickMenu> {
+  /// The room a menu gets at the default text size, if the screen has it.
+  static const double least = 128;
+
+  final MenuController menu = MenuController();
+
+  /// The room the menu leaves free, which bounds its size: all left of where
+  /// it starts, the screen's safe edges, the keyboard and, when it opens
+  /// upward, everything from just above the pill down.
+  EdgeInsets reserved = const EdgeInsets.all(Space.s200);
+
+  /// How far right of the pill's left edge the menu starts; negative for a
+  /// pill too near the screen's right edge.
+  double shift = 0;
+
+  @override
+  void didUpdateWidget(PickMenu old) {
+    super.didUpdateWidget(old);
+    // It is never open while it waits.
+    if (this.widget.waits != null && this.menu.isOpen) this.menu.close();
+  }
+
+  /// Opens the menu from `pill`, upward if there is more room above it than
+  /// below, or closes it. A press opens nothing while it waits.
+  void toggle(BuildContext pill) {
+    final menu = this.menu;
+    if (menu.isOpen) {
+      menu.close();
+      return;
+    }
+    if (this.widget.waits != null) return;
+    // A selection's context menu stays open past a click outside it, so it
+    // closes here rather than show under this menu.
+    ContextMenuController.removeAny();
+    final overlay = Overlay.of(pill).context.findRenderObject()! as RenderBox;
+    final box = pill.findRenderObject()! as RenderBox;
+    final Offset(dx: left, dy: top) = box.localToGlobal(
+      Offset.zero,
+      ancestor: overlay,
+    );
+    final Size(:width, :height) = overlay.size;
+    // The scaffold takes the keyboard's inset out of its body's, so the
+    // window says where the keyboard is.
+    final view = MediaQueryData.fromView(View.of(pill));
+    final safe = view.padding + EdgeInsets.only(bottom: view.viewInsets.bottom);
+    final upward =
+        top - safe.top > height - safe.bottom - top - box.size.height;
+    final right = Space.s200 + safe.right;
+    final room = MediaQuery.textScalerOf(pill).scale(least);
+    final start = min(left, max(Space.s200 + safe.left, width - right - room));
+    this.setState(() {
+      this.shift = start - left;
+      // Cut to the room right of its start, the menu stays clear of the
+      // screen's right edge, which the layout would push it flush against.
+      this.reserved = EdgeInsets.fromLTRB(
+        start,
+        Space.s200 + safe.top,
+        right,
+        upward ? height - top + Space.s100 : Space.s200 + safe.bottom,
+      );
+    });
+    // Placed at the screen's bottom edge, the menu doesn't fit, so it moves
+    // above the pill, where `reserved` keeps it short enough to fit.
+    menu.open(position: upward ? Offset(this.shift, height - top) : null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final waits = this.widget.waits;
+    final unnamed = waits == PickWaits.unnamed;
+    final label = unnamed
+        ? this.widget.label
+        : "${this.widget.label}: ${this.widget.picked}";
+    return MenuAnchor(
+      controller: this.menu,
+      // Otherwise the menu takes its longest name's width, past the screen.
+      crossAxisUnconstrained: false,
+      reservedPadding: this.reserved,
+      alignmentOffset: Offset(this.shift, Space.s100),
+      style: const MenuStyle(
+        maximumSize: WidgetStatePropertyAll(Size(352, double.infinity)),
+      ),
+      menuChildren: [
+        if (this.widget.caption case final caption?) ...[
+          Padding(
+            padding: const EdgeInsets.all(Space.s300),
+            child: PickCaption(caption),
+          ),
+          const Divider(height: Space.s200),
+        ],
+        ...this.widget.children,
+      ],
+      builder: (pill, _, _) => Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: TextButton(
+          onPressed: this.widget.enabled ? () => this.toggle(pill) : null,
+          style: TextButton.styleFrom(
+            foregroundColor: p.fgSecondary,
+            iconColor: p.fgSecondary,
+            disabledForegroundColor: p.fgTertiary,
+            disabledIconColor: p.fgTertiary,
+            minimumSize: const Size(0, 32),
+            padding: const EdgeInsets.symmetric(horizontal: Space.s200),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(LxRadius.r200),
+            ),
+            textStyle: Fonts.fontUI.copyWith(
+              fontSize: Fonts.size100,
+              fontVariations: [Fonts.weightMedium],
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Semantics(
+                  label: label,
+                  excludeSemantics: true,
+                  child: Opacity(
+                    opacity: unnamed ? 0 : 1,
+                    child: Text(
+                      this.widget.picked,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              if (waits == null)
+                const Icon(LxIcons.chevronDown, size: 16)
+              else
+                // In the chevron's box. Paler and smaller than the name, so
+                // that it doesn't read as one of its letters. A screen reader
+                // hears that it waits.
+                SizedBox.square(
+                  dimension: 16,
+                  child: Center(
+                    child: Spinner(
+                      size: 9,
+                      color: p.fgTertiary,
+                      label: "Loading",
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A choice in a [PickMenu], marked while it is the picked one.
+class PickRow extends StatelessWidget {
+  const PickRow({
+    super.key,
+    required this.checked,
+    required this.onPick,
+    required this.child,
+  });
+
+  final bool checked;
+
+  /// None if it can't be picked.
+  final VoidCallback? onPick;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MenuItemButton(
+    onPressed: this.onPick,
+    style: PickMenu.itemStyle(context),
+    leadingIcon: Visibility.maintain(
+      visible: this.checked,
+      child: const Icon(LxIcons.check, size: 18),
+    ),
+    child: Semantics(
+      checked: this.checked,
+      inMutuallyExclusiveGroup: true,
+      child: this.child,
+    ),
+  );
+}
+
+/// A caption above the choices in a picker.
+class PickCaption extends StatelessWidget {
+  const PickCaption(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    // Narrower than the menu would grow for it, as wide as about its rows.
+    constraints: const BoxConstraints(maxWidth: 280),
+    child: Text(
+      this.text,
+      style: Fonts.fontUI.copyWith(
+        color: LxPalette.of(context).fgSecondary,
+        fontSize: Fonts.size100,
+        height: 1.4,
+      ),
+    ),
+  );
+}

@@ -1249,7 +1249,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                     settings: store.settings.value,
                     line: connect,
                     opening: drawn,
-                    model: () => store.newChatModel.value,
+                    picks: () => store.newChatPicks,
                     store: store,
                   ),
                 ] else if (home != null &&

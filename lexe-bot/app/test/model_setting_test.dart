@@ -26,7 +26,7 @@ import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
-import 'fake.dart' show until, waitFor;
+import 'fake.dart' show until, waitForSettings;
 import 'fixtures.dart';
 
 /// The settings page at 360 wide, its model for new chats `model`, fixed,
@@ -319,7 +319,7 @@ void main() {
       expect(sent.whereType<SetSettingsIntent>(), [
         written(before, model: "glm-5.3", modelFixed: true),
       ]);
-      await waitFor(tester, () => store.settings.value!.modelFixed);
+      await waitForSettings(tester, store, (settings) => settings.modelFixed);
       expect(showing("GLM 5.3"), findsOne);
 
       await showNewChat(tester, store);
@@ -337,13 +337,13 @@ void main() {
       final before = store.settings.value!;
       await showSettings(tester, store);
       await choose(tester, "GLM 5.3");
-      await waitFor(tester, () => store.settings.value!.modelFixed);
+      await waitForSettings(tester, store, (settings) => settings.modelFixed);
       await choose(tester, "Last used");
       expect(
         sent.whereType<SetSettingsIntent>().last,
         written(before, model: "glm-5.3", modelFixed: false),
       );
-      await waitFor(tester, () => !store.settings.value!.modelFixed);
+      await waitForSettings(tester, store, (settings) => !settings.modelFixed);
       expect(showing("Last used"), findsOne);
 
       await showNewChat(tester, store);
@@ -352,9 +352,10 @@ void main() {
         sent.whereType<SetSettingsIntent>().last,
         written(before, model: "kimi-k3.1-pro", modelFixed: false),
       );
-      await waitFor(
+      await waitForSettings(
         tester,
-        () => store.settings.value!.model == "kimi-k3.1-pro",
+        store,
+        (settings) => settings.model == "kimi-k3.1-pro",
       );
 
       await showSettings(tester, store);

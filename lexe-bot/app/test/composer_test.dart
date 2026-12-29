@@ -49,11 +49,12 @@ import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
-import 'package:lexe_bot/widget/models.dart'
-    show ModelChoice, ModelPicker, ModelsCaption;
+import 'package:lexe_bot/widget/models.dart' show ModelChoice, ModelPicker;
+import 'package:lexe_bot/widget/pick_menu.dart' show PickCaption;
 
 import 'drops.dart' show dragFiles, dropFiles, dropFolder;
-import 'fake.dart' show drawUntil, startFake, until, untilShown, waitFor;
+import 'fake.dart'
+    show drawUntil, startFake, until, untilShown, waitForSettings;
 import 'fixtures.dart';
 
 Future<TestStore> pumpComposer(
@@ -186,22 +187,33 @@ Future<List<PrivacyLevelView>> pickerLocks(WidgetTester tester) async {
 
 final desktop = TargetPlatformVariant.only(TargetPlatform.macOS);
 
-/// The settings, naming `model` for new chats, fixed if `fixed`, the
-/// others not as they start.
-SettingsView settingsNaming(String? model, {bool fixed = false}) =>
-    SettingsView(
-      model: model,
-      modelFixed: fixed,
-      newChatModel: model ?? "deepseek-v4.1-flash",
-      mode: ApprovalMode.auto,
-      send: sendAsk,
-      memory: false,
-      about: aboutNothing,
-      deposit: const CheckingDepositView(),
-      earlierDeposits: const [],
-      verification: unverified,
-      version: "lexe.bot 0.1.2",
-    );
+/// The settings, naming `model`, fixed if `fixed`, and `effort`, fixed if
+/// `effortFixed`, for new chats, the others not as they start: not read to
+/// the log's end yet if `loading`, and with a change on its way if `pending`.
+SettingsView settingsNaming(
+  String? model, {
+  bool fixed = false,
+  String? effort,
+  bool effortFixed = false,
+  bool loading = false,
+  bool pending = false,
+}) => SettingsView(
+  effort: effort,
+  effortFixed: effortFixed,
+  model: model,
+  modelFixed: fixed,
+  newChatModel: model ?? "deepseek-v4.1-flash",
+  mode: ApprovalMode.auto,
+  send: sendAsk,
+  memory: false,
+  loading: loading,
+  pending: pending,
+  about: aboutNothing,
+  deposit: const CheckingDepositView(),
+  earlierDeposits: const [],
+  verification: unverified,
+  version: "lexe.bot 0.1.2",
+);
 
 void main() {
   testWidgets("on a desktop, Enter sends", (tester) async {
@@ -938,7 +950,7 @@ void main() {
       await tester.pump();
       expect(t.dispatched.whereType<SetSettingsIntent>(), isEmpty);
       expect(t.dispatched.whereType<SendIntent>(), [
-        const SendIntent(text: "Hello", model: "glm-5.3"),
+        const SendIntent(text: "Hello", model: "glm-5.3", namesEffort: true),
       ]);
     });
 
@@ -970,7 +982,7 @@ void main() {
       await tester.tap(find.byTooltip("Send"));
       await tester.pump();
       expect(t.dispatched.whereType<SendIntent>(), [
-        const SendIntent(text: "My draft", model: "glm-5.3"),
+        const SendIntent(text: "My draft", model: "glm-5.3", namesEffort: true),
       ]);
       expect(t.store.newChatModel.value, isNull);
       expect(t.store.defaultModel, "deepseek-v4.1-flash");
@@ -1010,7 +1022,11 @@ void main() {
         ),
       );
       await pickModel(tester, "GLM 5.3");
-      await waitFor(tester, () => store.settings.value?.model == "glm-5.3");
+      await waitForSettings(
+        tester,
+        store,
+        (settings) => settings.model == "glm-5.3",
+      );
 
       await tester.pumpWidget(
         AppearanceScope(
@@ -1188,7 +1204,7 @@ void main() {
         final menu = tester.getRect(
           find
               .ancestor(
-                of: find.byType(ModelsCaption),
+                of: find.byType(PickCaption),
                 matching: find.byType(Material),
               )
               .first,

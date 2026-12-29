@@ -42,8 +42,8 @@ import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, LxTheme;
 import 'package:lexe_bot/widget/components.dart' show AccountNumber;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
-import 'package:lexe_bot/widget/models.dart' show ModelsCaption;
 import 'package:lexe_bot/widget/panes.dart' show CardTitle, SectionPanes;
+import 'package:lexe_bot/widget/pick_menu.dart' show PickCaption;
 
 import 'fixtures.dart' show TestStore, aboutNothing, cloudIn, halt, unverified;
 
@@ -848,7 +848,7 @@ void main() {
     expect(themes(menu), isNot(page));
     await tester.tap(menu);
     await tester.pumpAndSettle();
-    expect(themes(find.byType(ModelsCaption).last), page);
+    expect(themes(find.byType(PickCaption).last), page);
   });
 
   testWidgets("beside a home's name are its icon, state and action, whatever "

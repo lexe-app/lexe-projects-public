@@ -4,7 +4,7 @@
 import 'dart:io' show Directory;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
-import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays, SettingsView;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/files.dart' show safePdfName;
 import 'package:lexe_bot/store.dart' show ClientStore;
@@ -84,15 +84,17 @@ Future<void> until(bool Function() done) async {
 Future<void> untilShown(WidgetTester tester, Finder finder) =>
     drawUntil(tester, () => finder.evaluate().isNotEmpty, what: "$finder");
 
-/// Draws until `done` holds, for ten seconds at most. The fake answers
-/// outside the test's fake clock, and what the app does with each answer
-/// waits on it, so each turn lets both go on.
+/// Draws until `done` holds, for ten seconds at most, or `within` what a
+/// scenario that answers late needs. The fake answers outside the test's
+/// fake clock, and what the app does with each answer waits on it, so each
+/// turn lets both go on.
 Future<void> drawUntil(
   WidgetTester tester,
   bool Function() done, {
   String what = "the test's condition",
+  Duration within = const Duration(seconds: 10),
 }) async {
-  final end = DateTime.now().add(const Duration(seconds: 10));
+  final end = DateTime.now().add(within);
   while (!done()) {
     if (DateTime.now().isAfter(end)) fail("Timed out waiting for $what");
     await tester.runAsync(
@@ -107,3 +109,15 @@ Future<void> waitFor(WidgetTester tester, bool Function() done) async {
   await tester.runAsync(() => until(done));
   await tester.pumpAndSettle();
 }
+
+/// Waits until `store`'s settings are as `done` says and hold each change
+/// this device made to them, then draws. While one is on its way, the
+/// effort's menus show a loading circle, which drawing can't outlast.
+Future<void> waitForSettings(
+  WidgetTester tester,
+  ClientStore store,
+  bool Function(SettingsView settings) done,
+) => waitFor(tester, () {
+  final settings = store.settings.value;
+  return settings != null && !settings.pending && done(settings);
+});

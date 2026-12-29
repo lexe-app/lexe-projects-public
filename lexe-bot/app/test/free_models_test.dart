@@ -112,6 +112,7 @@ void main() {
           opening: drawn,
           text: opening.tasks.first,
           model: flash.id,
+          namesEffort: true,
         ),
       ]);
       expect(store.newChatModel.value, isNull);
@@ -143,8 +144,8 @@ void main() {
     expect(store.newChatModel.value, flash.id);
     await send("Explicit");
     expect(t.dispatched.whereType<SendIntent>(), [
-      const SendIntent(text: "Default"),
-      SendIntent(text: "Explicit", model: flash.id),
+      const SendIntent(text: "Default", namesEffort: true),
+      SendIntent(text: "Explicit", model: flash.id, namesEffort: true),
     ]);
     expect(t.dispatched.whereType<SetSettingsIntent>(), isEmpty);
   });

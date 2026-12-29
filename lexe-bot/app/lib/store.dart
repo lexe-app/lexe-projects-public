@@ -68,6 +68,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SendMode,
         SessionUpdate,
         SessionView,
+        SetNewChatEffortIntent,
         SetSettingsIntent,
         SettingsUpdate,
         SettingsView,
@@ -98,6 +99,7 @@ import 'package:lexe_bot/widget/attached.dart'
         isPicture,
         pictureTypes;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
+import 'package:lexe_bot/widget/pick_menu.dart' show PickWaits;
 
 /// Text for a composer, by the key of its [ClientStore.drafts].
 typedef ComposerText = ({String draft, String text});
@@ -212,6 +214,13 @@ bool Function(ConnectFlowView)? _autoOpen(HomeView home, Intent intent) {
   }
   return null;
 }
+
+/// A picked reasoning effort; null is the model's default.
+typedef PickedEffort = ({String? level});
+
+/// What a new chat's first message carries: the model picked for it, the
+/// effort its menu shows, and whether the menu names one.
+typedef NewChatPicks = ({String? model, String? effort, bool namesEffort});
 
 /// Holds what the client last said of each view, and sends it intents.
 class ClientStore {
@@ -354,6 +363,11 @@ class ClientStore {
   /// leaves that pick in place until the user changes it.
   final ValueNotifier<String?> newChatModel = ValueNotifier(null);
 
+  /// The reasoning effort picked for a new chat, whose `level` is null for
+  /// the model's default; none until one is picked. Leaving the new chat
+  /// forgets it.
+  final ValueNotifier<PickedEffort?> newChatEffort = ValueNotifier(null);
+
   /// A successful mail connection can send the first message itself.
   /// Rust lists the request, opens it, then retires the opening.
   String? _firstRequest;
@@ -471,6 +485,8 @@ class ClientStore {
     }
     // A jump left pending doesn't carry over to a chat opened after it.
     if (intent is OpenChatIntent) {
+      // A phone's list of chats opens none, so no `ChatUpdate` tells of it.
+      this.newChatEffort.value = null;
       this.jump.value = null;
       this._switched = null;
     }
@@ -500,12 +516,40 @@ class ClientStore {
     }
   }
 
-  /// Takes [newChatModel] for a new chat's first message, which leaves none
-  /// picked for the chat after it.
-  String? takeNewChatModel() {
-    final model = this.newChatModel.value;
+  /// What a new chat's first message carries: the model picked, and the
+  /// effort that the effort's menu shows, which is none for "Default" and
+  /// while it names none; and whether the menu names its effort, for none
+  /// to be the model's default then.
+  NewChatPicks get newChatPicks {
+    final named = this.effortWaits(null) != PickWaits.unnamed;
+    final effort = this.effortOf(null);
+    final efforts = this.effortsOf(this.modelOf(null), this.selectedHome);
+    return (
+      model: this.newChatModel.value,
+      effort: named && efforts.contains(effort) ? effort : null,
+      namesEffort: named,
+    );
+  }
+
+  /// Takes [newChatPicks] for a new chat's first message, which leaves none
+  /// for the chat after it.
+  NewChatPicks takeNewChatPicks() {
+    final picks = this.newChatPicks;
+    this._clearPicks();
+    return picks;
+  }
+
+  void _clearPicks() {
     this.newChatModel.value = null;
-    return model;
+    this.newChatEffort.value = null;
+  }
+
+  /// Picks effort `level`, null for the default, for the next new chat. The
+  /// core writes it as the settings' for new chats too, unless they fix
+  /// theirs.
+  void pickNewChatEffort(String? level) {
+    this.newChatEffort.value = (level: level);
+    this.dispatch(SetNewChatEffortIntent(effort: level));
   }
 
   /// Writes the given settings, and the rest as the store has them now,
@@ -829,6 +873,7 @@ class ClientStore {
       this.bots,
       this.search,
       this.newChatModel,
+      this.newChatEffort,
       this.jump,
       ...this._files.values,
       ?this._transfers,
@@ -894,10 +939,11 @@ class ClientStore {
         this.chats.value = chats;
       case ChatUpdate(:final chat):
         if (chat != null && !chat.held && chat.id == first) {
-          this.newChatModel.value = null;
+          this._clearPicks();
         }
         // Another chat's blocks are gone; all of the new one's follow.
         if (chat?.id != this.chat.value?.id) {
+          this.newChatEffort.value = null;
           this._leavePictures();
           this.blocks.clear();
         }
@@ -1074,7 +1120,7 @@ class ClientStore {
     }
     if (gone) {
       this.homes.value = const [];
-      this.newChatModel.value = null;
+      this._clearPicks();
       this._forget({
         ...this.drafts.keys,
         ...this._files.keys,
@@ -1211,6 +1257,41 @@ class ClientStore {
   String? modelOf(String? chat) => chat == null
       ? this.newChatModel.value ?? this.defaultModel
       : this.chat.value?.model ?? this.defaultModel;
+
+  /// The reasoning effort of open chat `chat`, or the one it asked its home
+  /// for; or with none, a new chat's: the one picked for it, else the
+  /// settings'. None is the model's default.
+  String? effortOf(String? chat) {
+    if (chat != null) {
+      final open = this.chat.value;
+      final asked = open?.askedEffort;
+      return asked == null ? open?.effort : asked.effort;
+    }
+    final picked = this.newChatEffort.value;
+    return picked == null ? this.settings.value?.effort : picked.level;
+  }
+
+  /// What the effort's menu waits on, when it can't be opened, for open chat
+  /// `chat`, or with none, for a new chat: the account's settings, until
+  /// they are read, when it names no effort; then a pick on its way, which
+  /// it names: a new chat's to the settings, as any change of them is, and
+  /// an open chat's to its home.
+  PickWaits? effortWaits(String? chat) {
+    final settings = this.settings.value;
+    if (settings == null || settings.loading) return PickWaits.unnamed;
+    final onItsWay = chat == null
+        ? settings.pending
+        : this.chat.value?.askedEffort != null;
+    return onItsWay ? PickWaits.named : null;
+  }
+
+  /// The reasoning efforts to pick from: those that model `id` takes, on a
+  /// `home` that sets them.
+  List<String> effortsOf(String? id, HomeView? home) {
+    if (home?.lacksEffort ?? false) return const [];
+    final model = this.models.value.where((model) => model.id == id);
+    return model.firstOrNull?.efforts ?? const [];
+  }
 
   /// Whether model `id` sees images. One the client doesn't list doesn't.
   bool seesImages(String? id) =>
