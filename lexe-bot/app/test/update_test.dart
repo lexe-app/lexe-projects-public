@@ -2,6 +2,9 @@
 // Settings, and nowhere in a chat; the question while a chat runs there; and
 // restarting on the fake, as it goes and as it is refused.
 
+import 'dart:async' show Completer;
+
+import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         BlocksUpdate,
@@ -18,7 +21,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeView,
         HomesUpdate,
         OnlineHomeState,
+        Pays,
         RunView,
+        Update,
         UpdateLexebotIntent,
         WorkingDeletionState;
 import 'package:flutter/material.dart';
@@ -300,10 +305,13 @@ void main() {
   });
 
   group("on the fake", () {
-    /// The app over the fake in `scenario`, once the laptop has its update.
-    Future<ClientStore> pumpFake(WidgetTester tester, String scenario) async {
+    /// The app over the fake `start` creates, once the laptop has its update.
+    Future<ClientStore> pumpFake(
+      WidgetTester tester,
+      ClientStore Function() start,
+    ) async {
       final store = (await tester.runAsync(() async {
-        final store = startFake(scenario);
+        final store = start();
         await until(() => laptop(store)?.update != null);
         return store;
       }))!;
@@ -320,18 +328,44 @@ void main() {
     testWidgets("restarts, connects, and comes back with no update", (
       tester,
     ) async {
-      final store = await pumpFake(tester, "update_ready");
+      late final Completer<void> restarting;
+      late final Completer<bool> renderedRestart;
+      final store = await pumpFake(tester, () {
+        restarting = Completer<void>();
+        renderedRestart = Completer<bool>();
+        return startUpdateFake(renderedRestart);
+      });
       // It connects for only a moment, so the store says when.
       var connected = false;
-      void follow() => connected |= laptop(store)?.state is ConnectingHomeState;
+      void follow() {
+        final home = laptop(store);
+        if (home?.update?.restarting == true && !restarting.isCompleted) {
+          restarting.complete();
+        }
+        connected |=
+            restarting.isCompleted && home?.state is ConnectingHomeState;
+      }
+
       store.homes.addListener(follow);
       addTearDown(() => store.homes.removeListener(follow));
 
-      await tester.tap(inTile(find.text("Restart to update")));
-      await untilShown(tester, inTile(find.text("Restarting")));
+      final restart = inTile(find.text("Restart to update")).hitTestable();
+      expect(restart, findsOne);
+      await tester.tap(restart);
       await tester.runAsync(
-        () => until(() => connected && laptop(store)!.state is OnlineHomeState),
+        () => restarting.future.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => fail("The store did not see the laptop restarting"),
+        ),
       );
+      expect(laptop(store)?.update?.restarting, isTrue);
+      await tester.pump();
+      expect(inTile(find.text("Restarting")), findsOne);
+
+      await tester.runAsync(() async {
+        renderedRestart.complete(true);
+        await until(() => connected && laptop(store)!.state is OnlineHomeState);
+      });
       await tester.pump();
       expect(laptop(store)!.update, isNull);
       expect(inTile(find.text("Online")), findsOne);
@@ -340,7 +374,7 @@ void main() {
     });
 
     testWidgets("refused, says why, and the button comes back", (tester) async {
-      final store = await pumpFake(tester, "update_refused");
+      final store = await pumpFake(tester, () => startFake("update_refused"));
       final errors = <ErrorView>[];
       final listening = store.errors.listen(errors.add);
       addTearDown(listening.cancel);
@@ -360,6 +394,46 @@ void main() {
       expect(laptop(store)!.state, isA<OnlineHomeState>());
     });
   });
+}
+
+/// Lets Flutter draw the real restarting update before it sees later views.
+ClientStore startUpdateFake(Completer<bool> renderedRestart) {
+  final client = AppClient.fake(scenario: "update_ready", pays: Pays.here);
+  List<Update>? afterRestarting;
+  final store = ClientStore(
+    dispatch: (intent) => client.dispatch(intent: intent),
+    nextUpdates: () async {
+      if (afterRestarting case final rest?) {
+        afterRestarting = null;
+        if (!await renderedRestart.future) return const [];
+        if (rest.isNotEmpty) return rest;
+      }
+
+      final batch = await client.nextUpdates();
+      if (renderedRestart.isCompleted) return batch;
+      final restarting = batch.indexWhere(
+        (update) =>
+            update is HomesUpdate &&
+            update.homes.any(
+              (home) =>
+                  home.name == "Work laptop" && home.update?.restarting == true,
+            ),
+      );
+      if (restarting < 0) return batch;
+
+      // Rust can return the next home state in the same batch.
+      final end = restarting + 1;
+      afterRestarting = batch.sublist(end);
+      return batch.sublist(0, end);
+    },
+    onClose: () {
+      if (!renderedRestart.isCompleted) renderedRestart.complete(false);
+      client.close();
+      client.dispose();
+    },
+  );
+  addTearDown(store.close);
+  return store;
 }
 
 /// Draws for a second: long enough for a dialog to open or close, where a
