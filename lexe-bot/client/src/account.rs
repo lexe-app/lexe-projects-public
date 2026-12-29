@@ -6216,7 +6216,7 @@ mod helpers {
         let notes = memory.map(notes).unwrap_or_default();
         let found = notes.into_iter().find(|note| Some(note.id) == named);
         found.ok_or_else(|| {
-            let message = "That note is no longer in the memory";
+            let message = "That memory is gone";
             ErrorView::new(ErrorKind::Other, message)
         })
     }
@@ -6235,7 +6235,7 @@ mod helpers {
     pub(super) fn note_text(text: &str) -> Result<String, ErrorView> {
         let text = text.trim();
         if text.is_empty() {
-            let message = "A note can't be empty";
+            let message = "A memory can't be empty";
             return Err(ErrorView::new(ErrorKind::Other, message));
         }
         Ok(text.to_owned())
@@ -6258,8 +6258,8 @@ mod helpers {
         let len = credit::helpers::grouped(len as u64);
         let max = credit::helpers::grouped(MAX_MEMORY_LEN as u64);
         let message = format!(
-            "Memory holds at most {max} bytes of notes, and with this it \
-             would hold {len}"
+            "Memory holds at most {max} bytes, and with this it would hold \
+             {len}"
         );
         Err(ErrorView::new(ErrorKind::Other, message))
     }

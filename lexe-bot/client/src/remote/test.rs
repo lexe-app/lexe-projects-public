@@ -8076,7 +8076,7 @@ async fn refuses_a_note_no_longer_in_the_memory() {
     client.dispatch(remove_note(home, &id));
     client.dispatch(remove_note(home, "No note's id"));
     assert_eq!(memory_now(&mut watch, home), removed);
-    let words = "That note is no longer in the memory";
+    let words = "That memory is gone";
     assert_eq!(error_words(&watch), [words; 3]);
 
     // Had one of them written a record, it would come before this one's.
@@ -8234,8 +8234,8 @@ async fn refuses_a_note_over_the_limit() {
     let writer = Writer::of(&client);
     let over = |len: &str| {
         format!(
-            "Memory holds at most 8,000 bytes of notes, and with this it \
-             would hold {len}"
+            "Memory holds at most 8,000 bytes, and with this it would hold \
+             {len}"
         )
     };
 
@@ -8306,7 +8306,7 @@ async fn writes_no_blank_or_unchanged_note() {
     client.dispatch(add_note(home, " \n"));
     client.dispatch(change_note(home, &before.entries[0].id, ""));
     assert_eq!(memory_now(&mut watch, home), before);
-    assert_eq!(error_words(&watch), ["A note can't be empty"; 2]);
+    assert_eq!(error_words(&watch), ["A memory can't be empty"; 2]);
 
     // Had one of them written a record, it would come before this one's.
     client.dispatch(add_note(home, "Has a cat"));
