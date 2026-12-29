@@ -58,7 +58,13 @@ function link(name: string, status: ToolStatus) {
 
 describe("a memory tool's call in a chat", () => {
   it("links to what the agent remembers once it ends, done or refused", () => {
-    for (const name of ["remember", "edit_memory"]) {
+    for (const name of [
+      "remember",
+      "edit_memory",
+      "change_memory",
+      "bump_memory",
+      "forget_memory",
+    ]) {
       for (const status of ["done", "failed"] as const) {
         const shown = link(name, status);
         expect(words(shown)).toBe("What your agent remembers");

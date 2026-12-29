@@ -107,6 +107,19 @@ export function day(
 }
 
 /**
+ * The day `at` (unix ms) falls on in the IANA time zone `zone`, always with
+ * its year: `Nov 12, 2026` in en-US, `12 Nov 2026` in en-GB.
+ */
+export function dayWithYear(at: number, zone = LOCAL_TZ): string {
+  return formatter({
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: zone,
+  }).format(at);
+}
+
+/**
  * The day and the time `at` (unix ms) falls on, joined as the browser's
  * language joins them: `Nov 12, 9:14 AM`, or `Nov 12, 2025, 9:14 AM` in
  * another year than `now`'s, as en-US writes them.

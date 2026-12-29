@@ -845,11 +845,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
               {/if}
               {#if !removing(home)}
                 <div class="part">
-                  <HomeMemory
-                    {home}
-                    on={views.settings?.memory ?? true}
-                    shown={section === "homes"}
-                  />
+                  <HomeMemory {home} on={views.settings?.memory ?? true} />
                 </div>
                 <div class="part"><HomeSecrets {home} /></div>
               {/if}

@@ -35,6 +35,9 @@ const ICONS: Record<string, IconName> = {
   write_file: "file",
   remember: "bookmark",
   edit_memory: "bookmark",
+  change_memory: "bookmark",
+  bump_memory: "bookmark",
+  forget_memory: "bookmark",
   set_about_user: "user",
   web_search: "search",
   read_page: "file",
@@ -101,7 +104,13 @@ function oneLine(text: string): string {
 }
 
 /** The tools that change a home's memory. */
-export const MEMORY_TOOLS = new Set(["remember", "edit_memory"]);
+export const MEMORY_TOOLS = new Set([
+  "remember",
+  "edit_memory",
+  "change_memory",
+  "bump_memory",
+  "forget_memory",
+]);
 
 /** The tool that changes what the user set about themselves. */
 export const ABOUT_TOOL = "set_about_user";

@@ -39,7 +39,9 @@ describe("a memory tool's call, on the fake", () => {
       expect(location.pathname).toBe("/settings/homes");
       expect(document.activeElement?.id).toBe(`memory-${cloud}`);
     });
-    const field = document.activeElement!.querySelector("textarea")!;
-    expect(field.value).toContain("Please remember I like tea");
+    const notes = document.activeElement!.querySelectorAll("li p.text");
+    expect([...notes].map((note) => note.textContent)).toContain(
+      "Please remember I like tea",
+    );
   });
 });

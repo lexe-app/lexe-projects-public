@@ -9,15 +9,17 @@ vi.mock("../lib/client", async (actual) => ({
   makeClient,
 }));
 
-/** The fake's seeded memory of "Cloud", which its agent wrote. */
-const CLOUD = "Likes food and walking.\nVisits Lisbon for three days in March.";
-/** Its memory of "Work laptop". */
-const LAPTOP =
-  "The weekly report starts from notes.md.\n" +
-  "Weekly reports go to team@example.com, as bullet points.";
+/** The notes the fake seeds for "Cloud", as the list has them. */
+const LISBON = "Visits Lisbon for three days in March.";
+const FOOD = "Likes food and walking.";
+/** Those it seeds for "Work laptop", with which this device isn't paired. */
+const REPORTS = "Weekly reports go to team@example.com, as bullet points.";
+const REPORT = "The weekly report starts from notes.md.";
 const PLACEHOLDER =
-  "Nothing yet. Your agent adds to the memory as it learns what matters, and " +
-  "you can write here yourself.";
+  "Nothing yet. Your agent adds memories as it learns what matters, and " +
+  "you can add one yourself.";
+/** What a card says once its memory changed under the user's edit. */
+const CHANGED = "This memory changed while you were editing.";
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
@@ -48,22 +50,37 @@ async function start(scenario: FakeScenario = "signed_in") {
       .filter((intent) => intent.kind === kind);
   const memory = (name: string) =>
     views.homes.find((h) => h.name === name)!.memory;
-  const field = (name: string) => block(name)!.querySelector("textarea")!;
-  const type = (name: string, text: string) => {
-    field(name).value = text;
-    field(name).dispatchEvent(new Event("input", { bubbles: true }));
+  const cards = (name: string) => [...block(name)!.querySelectorAll("li")];
+  /** The texts of the cards at rest, in order. */
+  const texts = (name: string) =>
+    [...block(name)!.querySelectorAll("li p.text")].map(words);
+  /** The lines of days under the cards' texts, in order. */
+  const days = (name: string) =>
+    [...block(name)!.querySelectorAll("li p.hint")].map(words);
+  const field = (within: Element) => within.querySelector("textarea")!;
+  const type = (within: Element, text: string) => {
+    field(within).value = text;
+    field(within).dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
   };
-  const buttons = (name: string) =>
-    [...block(name)!.querySelectorAll("button")].map(words);
-  const press = (name: string, button: string) => {
-    [...block(name)!.querySelectorAll("button")]
-      .find((b) => words(b) === button)!
-      .click();
+  const button = (within: Element, name: string) =>
+    [...within.querySelectorAll("button")].find((b) => words(b) === name)!;
+  const buttons = (within: Element) =>
+    [...within.querySelectorAll("button")].map(words);
+  const press = (within: Element, name: string) => {
+    button(within, name).click();
     flushSync();
   };
-  const lines = (name: string) =>
-    [...block(name)!.querySelectorAll("p")].map(words);
+  /** Waits for the button `name` in `within` to have focus. */
+  const focused = (within: Element, name: string) =>
+    until(() => expect(document.activeElement).toBe(button(within, name)));
+  /** The lines around the cards. */
+  const lines = (name: string) => {
+    const list = block(name)!.querySelector("ul");
+    return [...block(name)!.querySelectorAll("p")]
+      .filter((p) => !list?.contains(p))
+      .map(words);
+  };
   const dialog = () => document.querySelector("dialog");
   /** Answers the dialog with its button `name`, and lets the page see it. */
   const answer = async (name: string) => {
@@ -78,10 +95,15 @@ async function start(scenario: FakeScenario = "signed_in") {
     block,
     sent,
     memory,
+    cards,
+    texts,
+    days,
     field,
     type,
+    button,
     buttons,
     press,
+    focused,
     lines,
     dialog,
     answer,
@@ -91,114 +113,290 @@ async function start(scenario: FakeScenario = "signed_in") {
 describe("what a home's agent remembers, in Settings on the fake", () => {
   beforeEach(() => vi.resetModules());
 
-  it("shows each home's, with who changed it", {
+  it("shows each home's notes as cards, with who changed them", {
     timeout: 30_000,
   }, async () => {
-    const { block, field, buttons, lines } = await start();
-    const cloud = block("Cloud")!;
-    expect(words(cloud.querySelector("h4"))).toBe("What your agent remembers");
-    expect(field("Cloud").value).toBe(CLOUD);
-    expect(lines("Cloud")).toEqual([
-      "Your agent keeps this text from one chat to the next. Every new " +
-        "chat on Cloud starts with this text.",
+    const { block, cards, texts, days, buttons, lines } = await start();
+    const DAY = "[A-Z][a-z]{2} \\d{1,2}, \\d{4}";
+    const one = expect.stringMatching(new RegExp(`^Added ${DAY}$`));
+    const both = expect.stringMatching(
+      new RegExp(`^Added ${DAY} · Last came up ${DAY}$`),
+    );
+    const about = (name: string) => [
+      "Your agent keeps these memories from one chat to the next. Every " +
+        `new chat on ${name} starts with them.`,
       expect.stringMatching(/^Changed by your agent at .*[AP]M$/),
       "A chat keeps the memory it started with, so changes show only in new " +
         "chats.",
-    ]);
-    // Nothing to save until the text changes.
-    expect(buttons("Cloud")).toEqual(["Clear"]);
+    ];
 
-    expect(field("Work laptop").value).toBe(LAPTOP);
-    expect(lines("Work laptop")).toEqual([
-      "Your agent keeps this text from one chat to the next. Every new " +
-        "chat on Work laptop starts with this text.",
-      expect.stringMatching(/^Changed by your agent at .*[AP]M$/),
-      "A chat keeps the memory it started with, so changes show only in new " +
-        "chats.",
-    ]);
-    expect(buttons("Work laptop")).toEqual(["Clear"]);
+    expect(words(block("Cloud")!.querySelector("h4"))).toBe(
+      "What your agent remembers",
+    );
+    expect(texts("Cloud")).toEqual([LISBON, FOOD]);
+    expect(days("Cloud")).toEqual([both, one]);
+    expect(lines("Cloud")).toEqual(about("Cloud"));
+    // The laptop's too, though this device isn't paired with it.
+    expect(texts("Work laptop")).toEqual([REPORTS, REPORT]);
+    expect(days("Work laptop")).toEqual([one, one]);
+    expect(lines("Work laptop")).toEqual(about("Work laptop"));
+
+    for (const name of ["Cloud", "Work laptop"]) {
+      for (const card of cards(name)) {
+        expect(buttons(card)).toEqual(["Edit", "Delete"]);
+      }
+      expect(buttons(block(name)!)).toEqual([
+        "Add a memory",
+        "Edit",
+        "Delete",
+        "Edit",
+        "Delete",
+        "Clear",
+      ]);
+    }
+  });
+
+  it("shows no days for notes that have none", {
+    timeout: 30_000,
+  }, async () => {
+    const { texts, days } = await start("memory_undated");
+    expect(texts("Cloud")).toHaveLength(5);
+    expect(days("Cloud")).toEqual([]);
   });
 
   it("shows the placeholder, and no Clear, for one never written", {
     timeout: 30_000,
   }, async () => {
-    const { field, buttons, lines } = await start("memory_empty");
-    expect(field("Cloud").value).toBe("");
-    expect(field("Cloud").placeholder).toBe(PLACEHOLDER);
+    const { block, cards, buttons, press, lines } = await start("memory_empty");
+    expect(cards("Cloud")).toEqual([]);
     expect(lines("Cloud")).toEqual([
-      "Your agent keeps this text from one chat to the next. Every new " +
-        "chat on Cloud starts with this text.",
+      "Your agent keeps these memories from one chat to the next. Every " +
+        "new chat on Cloud starts with them.",
+      PLACEHOLDER,
       "A chat keeps the memory it started with, so changes show only in new " +
         "chats.",
     ]);
-    expect(buttons("Cloud")).toEqual([]);
+    expect(buttons(block("Cloud")!)).toEqual(["Add a memory"]);
+
+    // The new note's card stands in the placeholder's place.
+    press(block("Cloud")!, "Add a memory");
+    expect(cards("Cloud")).toHaveLength(1);
+    expect(lines("Cloud")).not.toContain(PLACEHOLDER);
   });
 
-  it("saves an edit as the user's, or cancels it", {
-    timeout: 30_000,
-  }, async () => {
-    const { views, sent, memory, field, type, buttons, press, lines } =
-      await start();
+  it("saves a note's edit, or cancels it", { timeout: 30_000 }, async () => {
+    const app = await start();
+    const { sent, memory, cards, texts, field, type, buttons, press } = app;
+    const { views, flushSync, focused, lines } = app;
     const cloud = views.homes.find((h) => h.name === "Cloud")!.id;
+    const { id } = memory("Cloud").entries[1];
+    const food = cards("Cloud")[1];
 
-    type("Cloud", `${CLOUD}\nDrinks tea.`);
-    expect(buttons("Cloud")).toEqual(["Clear", "Save", "Cancel"]);
-    press("Cloud", "Cancel");
-    expect(field("Cloud").value).toBe(CLOUD);
-    expect(buttons("Cloud")).toEqual(["Clear"]);
-    expect(sent("set_memory")).toEqual([]);
+    press(food, "Edit");
+    expect(field(food).value).toBe(FOOD);
+    expect(document.activeElement).toBe(field(food));
+    expect(field(food).selectionStart).toBe(FOOD.length);
+    expect(buttons(food)).toEqual(["Save", "Cancel"]);
+    type(food, "Likes tea.");
+    press(food, "Cancel");
+    expect(texts("Cloud")).toEqual([LISBON, FOOD]);
+    expect(buttons(food)).toEqual(["Edit", "Delete"]);
+    await focused(food, "Edit");
+    expect(sent("change_memory_entry")).toEqual([]);
 
-    // Typing back to what is kept is no edit.
-    type("Cloud", `${CLOUD}!`);
-    type("Cloud", CLOUD);
-    expect(buttons("Cloud")).toEqual(["Clear"]);
-
-    type("Cloud", `${CLOUD}\nDrinks tea.`);
-    press("Cloud", "Save");
-    const text = `${CLOUD}\nDrinks tea.`;
-    expect(sent("set_memory")).toEqual([
-      { kind: "set_memory", home: cloud, text },
+    press(food, "Edit");
+    type(food, "  Likes food, walking and tea.\n");
+    press(food, "Save");
+    const text = "Likes food, walking and tea.";
+    expect(sent("change_memory_entry")).toEqual([
+      { kind: "change_memory_entry", home: cloud, id, text },
     ]);
-    await until(() => expect(memory("Cloud").text).toBe(text));
-    await until(() => expect(buttons("Cloud")).toEqual(["Clear"]));
-    expect(field("Cloud").value).toBe(text);
-    expect(lines("Cloud")[1]).toMatch(/^Changed by you at /);
+    // It came up now, so it is first; its card is the same one.
+    await until(() => {
+      flushSync();
+      expect(texts("Cloud")).toEqual([text, LISBON]);
+    });
+    expect(cards("Cloud")[0]).toBe(food);
+    expect(buttons(food)).toEqual(["Edit", "Delete"]);
+    await focused(food, "Edit");
+    expect(lines("Cloud")).toContainEqual(
+      expect.stringMatching(/^Changed by you at /),
+    );
   });
 
-  it("counts from 80% on, and won't save past the limit", {
+  it("sends nothing for an edit that changes nothing, or a blank one", {
     timeout: 30_000,
   }, async () => {
-    const { block, sent, field, type, buttons, press } = await start();
-    const count = () => words(block("Work laptop")!.querySelector(".count"));
-    const save = () =>
-      [...block("Work laptop")!.querySelectorAll("button")].find(
-        (b) => words(b) === "Save",
-      )!;
+    const { sent, cards, texts, field, type, button, press } = await start();
+    const [lisbon] = cards("Cloud");
+    press(lisbon, "Edit");
+    type(lisbon, " \n ");
+    expect(button(lisbon, "Save").disabled).toBe(true);
+    press(lisbon, "Save");
+    expect(field(lisbon).value).toBe(" \n ");
 
-    type("Work laptop", "a".repeat(6_399));
-    expect(count()).toBeUndefined();
-    // Bytes, as the core counts them: "é" is two.
-    type("Work laptop", `${"a".repeat(7_410)}é`);
-    expect(count()).toBe("7,412 of 8,000");
-    expect(save().disabled).toBe(false);
+    type(lisbon, `${LISBON}\n`);
+    expect(button(lisbon, "Save").disabled).toBe(false);
+    press(lisbon, "Save");
+    expect(texts("Cloud")).toEqual([LISBON, FOOD]);
+    expect(sent("change_memory_entry")).toEqual([]);
+  });
 
-    const long = "a".repeat(8_123);
-    type("Work laptop", long);
-    expect(count()).toBe("8,123 of 8,000, 123 over");
-    expect(save().disabled).toBe(true);
-    press("Work laptop", "Save");
-    expect(sent("set_memory")).toEqual([]);
-    // What the user typed stays whole.
-    expect(field("Work laptop").value).toBe(long);
-    expect(buttons("Work laptop")).toEqual(["Clear", "Save", "Cancel"]);
+  it("adds a note", { timeout: 30_000 }, async () => {
+    const app = await start();
+    const { block, sent, cards, texts, field, type, button, buttons } = app;
+    const { views, flushSync, press, focused } = app;
+    const home = views.homes.find((h) => h.name === "Cloud")!.id;
+    const cloud = block("Cloud")!;
+
+    press(cloud, "Add a memory");
+    expect(cards("Cloud")).toHaveLength(3);
+    const [added] = cards("Cloud");
+    expect(field(added).value).toBe("");
+    expect(document.activeElement).toBe(field(added));
+    expect(buttons(added)).toEqual(["Save", "Cancel"]);
+    expect(button(added, "Save").disabled).toBe(true);
+    expect(button(cloud, "Add a memory").disabled).toBe(true);
+    press(added, "Cancel");
+    expect(cards("Cloud")).toHaveLength(2);
+    await focused(cloud, "Add a memory");
+
+    // One that says what another says is a note of its own.
+    press(cloud, "Add a memory");
+    type(cards("Cloud")[0], ` ${FOOD}`);
+    press(cards("Cloud")[0], "Save");
+    expect(sent("add_memory_entry")).toEqual([
+      { kind: "add_memory_entry", home, text: FOOD },
+    ]);
+    await until(() => {
+      flushSync();
+      expect(texts("Cloud")).toEqual([FOOD, LISBON, FOOD]);
+      expect(cards("Cloud")).toHaveLength(3);
+    });
+    expect(button(cloud, "Add a memory").disabled).toBe(false);
+    await focused(cloud, "Add a memory");
+  });
+
+  it("deletes a note once the user confirms", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await start();
+    const { views, flushSync, sent, memory, cards, texts, press } = app;
+    const { dialog, answer } = app;
+    const home = views.homes.find((h) => h.name === "Cloud")!.id;
+    const { id } = memory("Cloud").entries[0];
+    const plain = "New chats on Cloud start without it.";
+    const erased =
+      `${plain} The memory is erased from your devices and our servers. ` +
+      "Deleting can't be undone. Chats you already have keep what they " +
+      "started with.";
+    for (const [entries, body] of [
+      [false, plain],
+      [true, erased],
+    ] as const) {
+      const session = views.session;
+      if (session?.kind !== "ready") throw new Error("Not signed in");
+      const account = { ...session.account, erases_entries: entries };
+      views.session = { ...session, account };
+      press(cards("Cloud")[0], "Delete");
+      expect(words(dialog()?.querySelector("h2"))).toBe("Delete this memory?");
+      expect(words(dialog()?.querySelector("p"))).toBe(body);
+      await answer("Cancel");
+    }
+    expect(sent("remove_memory_entry")).toEqual([]);
+    expect(texts("Cloud")).toEqual([LISBON, FOOD]);
+
+    press(cards("Cloud")[0], "Delete");
+    await answer("Delete");
+    expect(sent("remove_memory_entry")).toEqual([
+      { kind: "remove_memory_entry", home, id },
+    ]);
+    await until(() => {
+      flushSync();
+      expect(texts("Cloud")).toEqual([FOOD]);
+    });
+  });
+
+  it("keeps the text of a note that the full memory refuses", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await start("memory_full");
+    const { block, sent, memory, cards, field, type, button, press } = app;
+    const cloud = block("Cloud")!;
+    expect(words(cloud.querySelector(".count"))).toBe("8,000 of 8,000");
+    const count = memory("Cloud").entries.length;
+    // What a note there says already, which doesn't make it the new one.
+    const text = `${memory("Cloud").entries[1].text} `;
+
+    press(cloud, "Add a memory");
+    const [added] = cards("Cloud");
+    type(added, text);
+    press(added, "Save");
+    expect(sent("add_memory_entry")).toHaveLength(1);
+    await app.shows("Memory holds at most 8,000 bytes, and with this");
+    expect(cards("Cloud")[0]).toBe(added);
+    expect(field(added).value).toBe(text);
+    expect(button(added, "Save").disabled).toBe(false);
+    expect(memory("Cloud").entries).toHaveLength(count);
+  });
+
+  it("keeps what is typed after a refusal as the note comes to the text sent", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await start("memory_full");
+    const { views, dispatch, flushSync, shows, sent, memory } = app;
+    const { cards, field, type, buttons, press } = app;
+    const home = views.homes.find((h) => h.name === "Cloud")!.id;
+    const [note, other] = memory("Cloud").entries;
+    const [card] = cards("Cloud");
+    const longer = `${note.text} So it is.`;
+    const typed = `${note.text} So it was.`;
+    press(card, "Edit");
+    type(card, longer);
+    press(card, "Save");
+    expect(sent("change_memory_entry")).toHaveLength(1);
+    await shows("Memory holds at most 8,000 bytes, and with this");
+    type(card, typed);
+
+    // Another writer makes room, and gives the note the text refused here.
+    dispatch({ kind: "remove_memory_entry", home, id: other.id });
+    dispatch({ kind: "change_memory_entry", home, id: note.id, text: longer });
+    await until(() => {
+      const now = memory("Cloud").entries.find((e) => e.id === note.id);
+      expect(now?.text).toBe(longer);
+    });
+    await until(() => {
+      flushSync();
+      expect(words(card.querySelector(".callout p"))).toBe(CHANGED);
+    });
+    expect(field(card).value).toBe(typed);
+    expect(buttons(card)).toEqual(["Show the new text", "Save", "Cancel"]);
+  });
+
+  it("keeps the text of an edit that an unpaired home refuses", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await start();
+    const { shows, sent, memory, cards, field, type, buttons, press } = app;
+    const [reports] = cards("Work laptop");
+    press(reports, "Edit");
+    type(reports, "Reports are weekly.");
+    press(reports, "Save");
+    expect(sent("change_memory_entry")).toHaveLength(1);
+    await shows("Pair this device with Work laptop first.");
+    expect(field(reports).value).toBe("Reports are weekly.");
+    expect(buttons(reports)).toEqual(["Save", "Cancel"]);
+    expect(memory("Work laptop").entries[0].text).toBe(REPORTS);
   });
 
   it("clears once the user confirms", { timeout: 30_000 }, async () => {
-    const { views, sent, memory, field, buttons, press, dialog, answer } =
-      await start();
-    const cloud = views.homes.find((h) => h.name === "Cloud")!.id;
+    const app = await start();
+    const { views, flushSync, block, sent, cards, texts, buttons } = app;
+    const { press, dialog, answer } = app;
+    const home = views.homes.find((h) => h.name === "Cloud")!.id;
+    const cloud = block("Cloud")!;
 
-    press("Cloud", "Clear");
+    press(cloud, "Clear");
     expect(words(dialog()?.querySelector("h2"))).toBe(
       "Clear what your agent remembers on Cloud?",
     );
@@ -207,22 +405,24 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     );
     await answer("Cancel");
     expect(sent("set_memory")).toEqual([]);
-    expect(field("Cloud").value).toBe(CLOUD);
+    expect(texts("Cloud")).toEqual([LISBON, FOOD]);
 
-    press("Cloud", "Clear");
+    press(cloud, "Clear");
     await answer("Clear");
     expect(sent("set_memory")).toEqual([
-      { kind: "set_memory", home: cloud, text: "" },
+      { kind: "set_memory", home, text: "" },
     ]);
-    await until(() => expect(memory("Cloud").text).toBe(""));
-    await until(() => expect(buttons("Cloud")).toEqual([]));
-    expect(field("Cloud").value).toBe("");
+    await until(() => {
+      flushSync();
+      expect(cards("Cloud")).toEqual([]);
+    });
+    expect(buttons(cloud)).toEqual(["Add a memory"]);
   });
 
   it("says the earlier versions are erased only while lexe.bot erases notes", {
     timeout: 30_000,
   }, async () => {
-    const { views, sent, press, dialog, answer } = await start();
+    const { views, block, sent, press, dialog, answer } = await start();
     const plain = "New chats on Cloud start without the memory.";
     const erased =
       `${plain} The memory's earlier versions are erased from your devices ` +
@@ -240,70 +440,79 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
         erases_entries: entries,
       };
       views.session = { ...session, account };
-      press("Cloud", "Clear");
+      press(block("Cloud")!, "Clear");
       expect(words(dialog()?.querySelector("p"))).toBe(body);
       await answer("Cancel");
     }
     expect(sent("set_memory")).toEqual([]);
   });
 
-  it("keeps the user's edits as the agent changes it", {
+  it("keeps the user's edit as the note changes under it", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, block, memory, field, type, press, lines, answer } =
-      await start();
-    const notice = () => block("Cloud")!.querySelector(".callout");
-    const mine = `${CLOUD}\nDrinks tea.`;
-    type("Cloud", mine);
+    const app = await start();
+    const { dispatch, flushSync, memory, cards, texts, field } = app;
+    const { type, buttons, press, answer, views } = app;
+    const home = views.homes.find((h) => h.name === "Cloud")!.id;
+    const { id } = memory("Cloud").entries[1];
+    const change = (text: string) =>
+      dispatch({ kind: "change_memory_entry", home, id, text });
+    const food = cards("Cloud")[1];
+    const notice = () => words(food.querySelector(".callout p"));
+    const mine = `${FOOD} Drinks tea.`;
+    press(food, "Edit");
+    type(food, mine);
 
-    // The fake's agent keeps a message with "remember" in it.
-    dispatch({
-      kind: "send",
-      chat: null,
-      text: "Remember I swim",
-      model: null,
+    // Another note's change is none of this card's, which keeps its focus.
+    const lisbon = memory("Cloud").entries[0].id;
+    const text = "Visits Porto.";
+    dispatch({ kind: "change_memory_entry", home, id: lisbon, text });
+    await until(() => {
+      flushSync();
+      expect(texts("Cloud")).toEqual([text]);
     });
-    await until(() => expect(memory("Cloud").text).toContain("I swim"));
-    await until(() =>
-      expect(words(notice()?.querySelector("p"))).toBe(
-        "Your agent changed the memory while you were editing.",
-      ),
-    );
-    expect(field("Cloud").value).toBe(mine);
-    expect(lines("Cloud")).toContain(
-      "Your agent changed the memory while you were editing.",
-    );
+    expect(notice()).toBeUndefined();
 
-    // Showing the agent's text asks first; kept edits stay.
-    press("Cloud", "Show the new text");
+    change("Likes swimming.");
+    await until(() => {
+      flushSync();
+      expect(notice()).toBe(CHANGED);
+    });
+    await until(() => expect(document.activeElement).toBe(field(food)));
+    expect(field(food).value).toBe(mine);
+    expect(buttons(food)).toEqual(["Show the new text", "Save", "Cancel"]);
+
+    // Showing the new text asks first; kept edits stay.
+    press(food, "Show the new text");
     await answer("Cancel");
-    expect(field("Cloud").value).toBe(mine);
-    press("Cloud", "Show the new text");
+    expect(field(food).value).toBe(mine);
+    press(food, "Show the new text");
     await answer("Drop edits");
-    expect(field("Cloud").value).toBe(memory("Cloud").text);
-    expect(notice()).toBeNull();
+    expect(words(food.querySelector("p.text"))).toBe("Likes swimming.");
+    expect(notice()).toBeUndefined();
 
-    // Saved over the agent's, the user's text wins.
-    type("Cloud", mine);
-    dispatch({
-      kind: "send",
-      chat: null,
-      text: "Remember I run",
-      model: null,
+    // Saved over the other's, the user's text wins.
+    press(food, "Edit");
+    type(food, mine);
+    change("Likes hiking.");
+    await until(() => {
+      flushSync();
+      expect(notice()).toBeDefined();
     });
-    await until(() => expect(memory("Cloud").text).toContain("I run"));
-    await until(() => expect(notice()).not.toBeNull());
-    press("Cloud", "Save");
-    await until(() => expect(memory("Cloud").text).toBe(mine));
-    await until(() => expect(notice()).toBeNull());
-    expect(field("Cloud").value).toBe(mine);
+    press(food, "Save");
+    await until(() => {
+      flushSync();
+      expect(texts("Cloud")[0]).toBe(mine);
+    });
+    expect(notice()).toBeUndefined();
   });
 
   it("stays editable with memory off, which the switch turns", {
     timeout: 30_000,
   }, async () => {
-    const { views, target, flushSync, sent, lines, type, buttons } =
-      await start();
+    const app = await start("memory_off");
+    const { views, target, flushSync, sent, lines, texts, cards, type } = app;
+    const { buttons, press } = app;
     const OFF = "Memory is off.";
     const box = () => {
       const label = [...target.querySelectorAll("label.check")].find((l) =>
@@ -316,21 +525,19 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
         "without the memory, and your agent adds nothing to the memory. The " +
         "memory stays until you clear it.",
     );
-    expect(box().checked).toBe(true);
-    expect(lines("Cloud")[0]).not.toContain(OFF);
-
-    box().click();
-    flushSync();
-    expect(sent("set_settings").at(-1)).toMatchObject({ memory: false });
-    await until(() => expect(views.settings?.memory).toBe(false));
+    expect(box().checked).toBe(false);
+    expect(lines("Cloud")[0]).toContain(OFF);
+    expect(lines("Work laptop")[0]).toContain(OFF);
+    expect(texts("Cloud")).toEqual([LISBON, FOOD]);
+    const [lisbon] = cards("Cloud");
+    press(lisbon, "Edit");
+    type(lisbon, "Edited while off");
+    expect(buttons(lisbon)).toEqual(["Save", "Cancel"]);
+    press(lisbon, "Save");
     await until(() => {
       flushSync();
-      expect(lines("Cloud")[0]).toContain(OFF);
+      expect(texts("Cloud")).toEqual(["Edited while off", FOOD]);
     });
-    expect(lines("Work laptop")[0]).toContain(OFF);
-    expect(box().checked).toBe(false);
-    type("Cloud", "Edited while off");
-    expect(buttons("Cloud")).toEqual(["Clear", "Save", "Cancel"]);
 
     box().click();
     flushSync();
@@ -339,6 +546,15 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     await until(() => {
       flushSync();
       expect(lines("Cloud")[0]).not.toContain(OFF);
+    });
+
+    box().click();
+    flushSync();
+    expect(sent("set_settings").at(-1)).toMatchObject({ memory: false });
+    await until(() => expect(views.settings?.memory).toBe(false));
+    await until(() => {
+      flushSync();
+      expect(lines("Cloud")[0]).toContain(OFF);
     });
   });
 });

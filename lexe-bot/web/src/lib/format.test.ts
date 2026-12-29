@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   day,
   dayAndTime,
+  dayWithYear,
   multiplier,
   relativePrice,
   time,
@@ -31,6 +32,14 @@ describe("dates and times", () => {
     expect(time(at)).toBe("9:14");
     expect(day(at, { now })).toBe("12 Nov");
     expect(day(at, { now: nextYear })).toBe("12 Nov 2026");
+  });
+
+  it("name a day in a time zone, always with its year", () => {
+    const late = Date.UTC(2026, 2, 2, 23);
+    expect(dayWithYear(late, "UTC")).toBe("Mar 2, 2026");
+    expect(dayWithYear(late, "Asia/Tokyo")).toBe("Mar 3, 2026");
+    locale("en-GB");
+    expect(dayWithYear(late, "UTC")).toBe("2 Mar 2026");
   });
 
   it("join a day and a time as the browser's language does", () => {

@@ -685,6 +685,7 @@ describe("Settings, going between its sections", () => {
     views.settings = settings;
     views.homes = [home("laptop", "Work laptop")];
     const { target, click, fill, set } = page("homes");
+    click("Add a memory");
     const memory = `#${memoryBlock("laptop")} textarea`;
     const value = (selector: string) =>
       target.querySelector<HTMLInputElement>(selector)?.value;
