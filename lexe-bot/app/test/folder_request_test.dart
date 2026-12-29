@@ -54,6 +54,7 @@ Future<List<rs.Intent>> pumpCard(
           actions: BlockActions(
             dispatch: sent.add,
             send: (_) {},
+            goOn: () {},
             picture: t.store.picture,
             attached: t.store.attached,
             report: t.store.reportReply,

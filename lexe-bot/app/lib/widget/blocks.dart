@@ -137,6 +137,7 @@ class BlockActions {
     required this.dispatch,
     this.connections,
     required this.send,
+    required this.goOn,
     required this.picture,
     required this.attached,
     required this.report,
@@ -168,6 +169,10 @@ class BlockActions {
 
   /// Sends a message in the open chat, as its composer does.
   final ValueChanged<String> send;
+
+  /// Goes on from the turn cut off that ends the open chat, with no message
+  /// of the user's.
+  final VoidCallback goOn;
 
   /// A picture's bytes, downloaded once while kept.
   final LoadPicture picture;
@@ -351,20 +356,32 @@ class BlockView extends StatelessWidget {
   /// sent for the user to go on from a turn cut off, unless it has versions
   /// or waits for more than being sent.
   Widget row(Block block) => switch (block.content) {
-    ApprovalBlockContent(state: AnsweredApprovalState()) ||
-    UserBlockContent(
-      continues: true,
-      branches: null,
-    ) => const SizedBox.shrink(),
-    PendingSendBlockContent(continues: true)
-        when this.actions.goingOn == null =>
+    ApprovalBlockContent(state: AnsweredApprovalState()) =>
       const SizedBox.shrink(),
+    final content when this.goesOnUnseen(content) => const SizedBox.shrink(),
     _ when this.stacked => this.content(block),
     _ => _BlockRow(
       padding: _padding(block.content),
       child: this.content(block),
     ),
   };
+
+  /// Whether `content` is a message that a client sent for the user to go on
+  /// from a turn cut off, with nothing of its own to show.
+  bool goesOnUnseen(BlockContent content) => switch (content) {
+    UserBlockContent(continues: true, branches: null) => true,
+    PendingSendBlockContent(continues: true) => this.actions.goingOn == null,
+    _ => false,
+  };
+
+  /// Whether all that follows block `key` is a message that goes on from it,
+  /// which doesn't show.
+  bool awaitsNext(String key) {
+    final blocks = this.actions.blocks;
+    final later = blocks.keys.skipWhile((other) => other != key).skip(1);
+    return later.isNotEmpty &&
+        later.every((key) => this.goesOnUnseen(blocks[key].value.content));
+  }
 
   // A removed block keeps its notifier until the next frame.
   ValueGetter<bool> currentOffer(Block shown) {
@@ -474,7 +491,12 @@ class BlockView extends StatelessWidget {
           outcome: outcome,
           request: this.request,
           onCredits: this.actions.onCredits,
-          onContinue: this.last ? () => this.actions.send("Continue") : null,
+          onContinue: !this.last
+              ? null
+              : outcome is CutTurnOutcome
+              ? this.actions.goOn
+              : () => this.actions.send("Continue"),
+          awaitsNext: outcome is CutTurnOutcome && this.awaitsNext(block.key),
           onTryAgain: this.last ? this.tryAgain(block.key) : null,
         ),
         // A turn that shows no reply or call has its versions here.
@@ -504,6 +526,9 @@ class BlockView extends StatelessWidget {
   }
 }
 
+/// The space around most blocks.
+const EdgeInsets _rowPadding = EdgeInsets.symmetric(vertical: Space.s200);
+
 /// The space around a block: more before a user's message, which starts a
 /// turn, unless it only goes on from the last.
 EdgeInsets _padding(BlockContent content) => switch (content) {
@@ -511,7 +536,7 @@ EdgeInsets _padding(BlockContent content) => switch (content) {
   PendingSendBlockContent(
     continues: false,
   ) => const EdgeInsets.only(top: Space.s500, bottom: Space.s200),
-  _ => const EdgeInsets.symmetric(vertical: Space.s200),
+  _ => _rowPadding,
 };
 
 /// A row of the chat's list, `padding` around it, in the chat's width.
@@ -2281,6 +2306,11 @@ class _Disclosure extends StatefulWidget {
     this.open = false,
   });
 
+  /// The space around the header, in what the user presses.
+  static const EdgeInsets headerPadding = EdgeInsets.symmetric(
+    vertical: Space.s100,
+  );
+
   final Widget header;
   final Widget child;
 
@@ -2318,7 +2348,7 @@ class _DisclosureState extends State<_Disclosure> with _KeptOpen {
       borderRadius: BorderRadius.circular(LxRadius.r200),
       onTap: this.press,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: Space.s100),
+        padding: _Disclosure.headerPadding,
         child: Row(
           children: [
             Expanded(child: this.widget.header),
@@ -4489,14 +4519,15 @@ const String cutOff =
 
 /// A turn that ended early: stopped; failed, or done with nothing to show,
 /// with the way to run it again; out of credit, with the way to the credit
-/// page; stopped at its bound, with the way on; or cut off at the model's
-/// limit, with what its request cost if nothing else shows it.
+/// page; or stopped at its bound or cut off at the model's limit, with the
+/// way on. One cut off shows what its request cost if nothing else does.
 class _TurnEnd extends StatelessWidget {
   const _TurnEnd({
     required this.outcome,
     this.request,
     required this.onCredits,
     this.onContinue,
+    this.awaitsNext = false,
     this.onTryAgain,
   });
 
@@ -4507,8 +4538,12 @@ class _TurnEnd extends StatelessWidget {
 
   final VoidCallback onCredits;
 
-  /// Goes on from a turn stopped at its bound, while the turn ends the chat.
+  /// Goes on from a turn stopped at its bound or cut off, while the turn ends
+  /// the chat.
   final VoidCallback? onContinue;
+
+  /// Whether the chat goes on from the turn, but shows nothing after it yet.
+  final bool awaitsNext;
 
   /// Runs a failed turn, or one with no answer, again from its message,
   /// while the turn ends the chat.
@@ -4545,6 +4580,8 @@ class _TurnEnd extends StatelessWidget {
       CutTurnOutcome() => Center(
         child: _RequestCost(
           request: this.request,
+          // The button is always under the note, never beside it, so that the
+          // note stays where it is as the button goes.
           builder: (figure, split) => Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -4565,6 +4602,18 @@ class _TurnEnd extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [figure, ?split],
+                  ),
+                ),
+              if (this.onContinue != null || this.awaitsNext)
+                Padding(
+                  padding: const EdgeInsets.only(left: _IconLabel.labelIndent),
+                  child: _ThoughtRoom(
+                    child: switch (this.onContinue) {
+                      final onContinue? => _ContinueButton(
+                        onPressed: onContinue,
+                      ),
+                      null => null,
+                    },
                   ),
                 ),
             ],
@@ -4600,9 +4649,39 @@ class _TurnEnd extends StatelessWidget {
   );
 }
 
-/// The Continue of a turn stopped at its bound, which goes dead once pressed,
-/// so that a second press, before the send takes the note off the chat's end,
-/// sends nothing.
+/// Room as tall as the row of a closed thought, with `child` in it, if any.
+///
+/// The chat's list grows from its bottom, so what is above moves unless the
+/// thought that comes next takes just the room that Continue leaves.
+class _ThoughtRoom extends StatelessWidget {
+  const _ThoughtRoom({this.child});
+
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    alignment: Alignment.centerLeft,
+    children: [
+      // Built as the thought's row is, so that it is as tall in any text size.
+      // Its label is a space, as a line of no text can be a pixel taller.
+      Visibility(
+        visible: false,
+        maintainState: true,
+        maintainAnimation: true,
+        maintainSize: true,
+        child: Padding(
+          padding: _rowPadding + _Disclosure.headerPadding,
+          child: const _IconLabel(icon: LxIcons.reasoning, label: " "),
+        ),
+      ),
+      ?this.child,
+    ],
+  );
+}
+
+/// The Continue of a turn stopped at its bound or cut off, which goes dead once
+/// pressed, so that a second press, before the send takes the note off the
+/// chat's end, sends nothing.
 class _ContinueButton extends StatefulWidget {
   const _ContinueButton({required this.onPressed});
 

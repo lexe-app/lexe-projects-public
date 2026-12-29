@@ -2,26 +2,34 @@
 // with a message of "Continue", as the composer sends a message. A failed
 // turn's notice, or one of no answer, runs the turn again from its message
 // while it ends the chat. A turn that ends on a thought alone has no answer.
-// One cut off at the model's limit is a quiet note with no button, which
-// shows what the request cost where no reply or steps do. A message that a
-// client sent for the user to go on from it shows no bubble, and no gap.
+// One cut off at the model's limit is a quiet note, whose one button goes on
+// with no message of the user's, and which shows what the request cost where
+// no reply or steps do. The note stays where it is as its button goes. A
+// message that a client sent for the user to go on from it shows no bubble,
+// and no gap.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AssistantBlockContent,
         Block,
+        BlockContent,
         Branches,
         ChatUpdate,
         ChatView,
+        ContinueIntent,
         CutTurnOutcome,
         FailedTurnOutcome,
         HomesUpdate,
         NoAnswerTurnOutcome,
+        ParagraphMdBlock,
         PendingSendBlockContent,
+        ReasoningBlockContent,
         RegenerateIntent,
         RunView,
         SendIntent,
         ShowBranchIntent,
         StepsTurnOutcome,
+        TextInline,
         TurnEndBlockContent,
         UserBlockContent,
         WakeStep,
@@ -31,10 +39,12 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
+import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/blocks.dart'
     show CostSplit, ErrorCallout, cutOff;
+import 'package:lexe_bot/widget/components.dart' show Spinner;
 
-import 'fake.dart' show startFake, until, untilShown;
+import 'fake.dart' show drawUntil, startFake, until, untilShown;
 import 'fixtures.dart';
 import 'phone_width_test.dart' show phone;
 import 'stack_test.dart' show call, thought;
@@ -108,6 +118,32 @@ Finder buttons() => find.descendant(
   matching: find.bySubtype<ButtonStyleButton>(),
 );
 
+/// The Continue that the user can press.
+Finder shownContinue() =>
+    find.widgetWithText(OutlinedButton, "Continue").hitTestable();
+
+/// A message on its way, which a client sent to go on from a turn cut off.
+const Block goingOn = Block(
+  key: "send",
+  content: PendingSendBlockContent(
+    text: "Continue",
+    attachments: [],
+    continues: true,
+  ),
+);
+
+/// The thought `t2` while it streams.
+const Block thinking = Block(
+  key: "t2",
+  content: ReasoningBlockContent(
+    node: "n-t2",
+    markdown: [
+      ParagraphMdBlock(inlines: [TextInline(text: "Which")]),
+    ],
+    streaming: true,
+  ),
+);
+
 void main() {
   testWidgets("is a quiet note whose one button sends Continue once", (
     tester,
@@ -142,7 +178,7 @@ void main() {
     expect(buttons(), findsNothing);
   });
 
-  testWidgets("a turn cut off says so whole on a phone, with no button", (
+  testWidgets("a turn cut off says so whole on a phone, over its button", (
     tester,
   ) async {
     tester.view.physicalSize =
@@ -156,7 +192,11 @@ void main() {
     );
     expect(words, findsOne);
     expect(find.byType(ErrorCallout), findsNothing);
-    expect(find.text("Continue"), findsNothing);
+    expect(shownContinue(), findsOne);
+    expect(
+      tester.getTopLeft(shownContinue()).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(words).dy),
+    );
     expect(find.text("Try again"), findsNothing);
 
     // Over several lines, none of them cut short.
@@ -166,6 +206,147 @@ void main() {
     expect(shown.didExceedMaxLines, isFalse);
     const twoLines = 2 * Fonts.size200;
     expect(tester.getSize(words).height, greaterThanOrEqualTo(twoLines));
+  });
+
+  testWidgets("a turn cut off goes on once from its button, with no message "
+      "of the user's", (tester) async {
+    final t = await pumpChat(tester, [userBlock("u", "Tidy up"), cut]);
+
+    // Two taps before the store's update, as a double tap can be.
+    await tester.tap(shownContinue());
+    await tester.tap(shownContinue());
+    expect(t.dispatched.whereType<ContinueIntent>(), [
+      const ContinueIntent(chat: "a"),
+    ]);
+    expect(t.dispatched.whereType<SendIntent>(), isEmpty);
+    await tester.pump();
+    expect(tester.widget<OutlinedButton>(shownContinue()).enabled, isFalse);
+  });
+
+  testWidgets("going on from a turn cut off shows the chat's end", (
+    tester,
+  ) async {
+    final t = await pumpChat(tester, [
+      for (var i = 0; i < 30; i++) userBlock("u$i", "Message $i"),
+      cut,
+    ]);
+    final position = tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(BlockListView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
+    // Up a little, with the button still in view.
+    position.jumpTo(20);
+    await tester.pumpAndSettle();
+    await tester.tap(shownContinue());
+    await tester.pumpAndSettle();
+    expect(t.dispatched.whereType<ContinueIntent>(), hasLength(1));
+    expect(position.pixels, 0);
+  });
+
+  testWidgets("only the turn cut off that ends the chat has Continue", (
+    tester,
+  ) async {
+    const again = Block(
+      key: "end2",
+      at: 6,
+      content: TurnEndBlockContent(outcome: CutTurnOutcome()),
+    );
+    final first = [userBlock("u", "Tidy up"), cut];
+    final t = await pumpChat(tester, [
+      ...first,
+      userBlock("u2", "Continue", continues: true),
+      thought("t"),
+      again,
+    ]);
+    expect(find.text(cutOff), findsExactly(2));
+    expect(find.text("Continue"), findsOne);
+    expect(
+      tester.getTopLeft(shownContinue()).dy,
+      greaterThan(tester.getBottomLeft(find.text(cutOff).last).dy),
+    );
+
+    t.openChat([...first, userBlock("u2", "Never mind")]);
+    await tester.pumpAndSettle();
+    expect(find.text(cutOff), findsOne);
+    expect(find.text("Continue"), findsNothing);
+  });
+
+  for (final (size, platform, scale) in const [
+    (Size(390, 844), TargetPlatform.android, 1.0),
+    (Size(390, 844), TargetPlatform.android, 1.5),
+    (Size(1280, 800), TargetPlatform.macOS, 1.0),
+  ]) {
+    testWidgets(
+      "a turn cut off keeps its note and cost where they are as its button "
+      "goes and a thought comes, at $size with text at $scale",
+      (tester) async {
+        await phone(tester, size: size);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final semantics = tester.ensureSemantics();
+        final before = [
+          userBlock("u", "Tidy up", cost: researchCost),
+          thought("t"),
+          cut,
+        ];
+        final t = await pumpChat(tester, before);
+        final figure = find.text("about 167 credits");
+        List<Rect> places() => [
+          tester.getRect(find.text(cutOff)),
+          tester.getRect(figure),
+        ];
+        final placed = places();
+        final [words, cost] = placed;
+        final button = tester.getRect(shownContinue());
+        expect(button.left, words.left);
+        expect(button.top, greaterThanOrEqualTo(cost.bottom));
+        expect(find.semantics.byLabel("Continue"), findsOne);
+
+        // On its way, then sent, and then as the next thought streams, which
+        // takes just the room that the button left, and once it is finished.
+        final sent = userBlock("u2", "Continue", continues: true);
+        for (final next in [
+          [goingOn],
+          [sent],
+          [sent, thinking],
+          [sent, thought("t2")],
+        ]) {
+          t.openChat([...before, ...next]);
+          // The streaming thought's spinner never settles.
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+          expect(places(), placed, reason: "$next");
+          final streams = next.contains(thinking);
+          expect(find.text("Thinking"), streams ? findsOne : findsNothing);
+          expect(find.byType(Spinner), streams ? findsOne : findsNothing);
+          expect(find.text("Continue"), findsNothing);
+          expect(find.semantics.byLabel("Continue"), findsNothing);
+        }
+        expect(find.text("Reasoning"), findsExactly(2));
+        semantics.dispose();
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
+  }
+
+  testWidgets("a turn cut off has Continue again if the message that went on "
+      "from it goes", (tester) async {
+    final before = [userBlock("u", "Tidy up"), cut];
+    final t = await pumpChat(tester, before);
+    await tester.tap(shownContinue());
+    await tester.pump();
+    t.openChat([...before, goingOn]);
+    await tester.pumpAndSettle();
+    expect(shownContinue(), findsNothing);
+    t.openChat(before);
+    await tester.pumpAndSettle();
+    expect(tester.widget<OutlinedButton>(shownContinue()).enabled, isTrue);
   });
 
   testWidgets("a message that goes on from a turn cut off has no bubble, "
@@ -259,7 +440,8 @@ void main() {
     final t = await pumpChat(tester, before);
     final place = tester.getRect(find.text(cutOff));
 
-    // Only being sent, it takes no space, so the note stays where it was.
+    // Only being sent, it shows nothing, and the button's room stays, so the
+    // note stays where it was.
     t.openChat([...before, sending(continues: true)]);
     await tester.pumpAndSettle();
     expect(tester.getRect(find.text(cutOff)), place);
@@ -437,6 +619,45 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, "Try again"));
     await untilShown(tester, find.text("2 / 2"));
     expect(notice, findsOne);
+  });
+
+  testWidgets("on the fake, a turn cut off goes on under its note, with no "
+      "message of the user's", (tester) async {
+    // Tall enough for the note to stay in view above a long reply.
+    await phone(tester, size: const Size(800, 3000));
+    final store = (await tester.runAsync(() async {
+      final store = startFake("cut_thinking");
+      await until(() => store.chats.value.isNotEmpty);
+      final chat = store.chats.value.firstWhere(
+        (chat) => chat.title == "Launch plan page",
+      );
+      store.openChat(chat.id);
+      await until(() => store.chat.value?.id == chat.id);
+      return store;
+    }))!;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: Scaffold(body: ChatPane(store: store)),
+      ),
+    );
+    await untilShown(tester, shownContinue());
+    Iterable<BlockContent> contents() =>
+        store.blocks.keys.map((key) => store.blocks[key].value.content);
+    expect(contents().whereType<AssistantBlockContent>(), isEmpty);
+
+    await tester.tap(shownContinue());
+    await drawUntil(
+      tester,
+      () =>
+          store.chat.value?.run == RunView.idle &&
+          contents().lastOrNull is AssistantBlockContent,
+      what: "the reply that goes on from the turn",
+    );
+    final [_, sent] = contents().whereType<UserBlockContent>().toList();
+    expect(sent.continues, isTrue);
+    expect(find.text(cutOff), findsOne);
+    expect(find.text("Continue"), findsNothing);
   });
 
   testWidgets("a failure's Try again is offered while a turn runs, which "

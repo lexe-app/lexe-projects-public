@@ -39,6 +39,7 @@ Future<void> pumpCard(WidgetTester tester) async {
               actions: BlockActions(
                 dispatch: t.store.dispatch,
                 send: (_) {},
+                goOn: () {},
                 picture: t.store.picture,
                 attached: t.store.attached,
                 report: t.store.reportReply,

@@ -879,6 +879,7 @@ BlockActions actions(TestStore t, {List<String>? sent, List<bool>? opened}) =>
     BlockActions(
       dispatch: t.store.dispatch,
       send: (text) => sent?.add(text),
+      goOn: () {},
       picture: t.store.picture,
       attached: t.store.attached,
       report: t.store.reportReply,

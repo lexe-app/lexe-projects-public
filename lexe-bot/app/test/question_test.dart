@@ -40,6 +40,7 @@ Future<void> pumpCard(
           actions: BlockActions(
             dispatch: t.store.dispatch,
             send: (text) => sent?.add(text),
+            goOn: () {},
             picture: t.store.picture,
             attached: t.store.attached,
             report: t.store.reportReply,

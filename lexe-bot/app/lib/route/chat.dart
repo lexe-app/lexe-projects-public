@@ -226,6 +226,10 @@ class _ChatPaneState extends State<ChatPane> {
                             );
                             this.list.currentState?.toBottom();
                           },
+                          goOn: () {
+                            store.dispatch(rs.ContinueIntent(chat: chat.id));
+                            this.list.currentState?.toBottom();
+                          },
                           picture: store.picture,
                           attached: store.attached,
                           report: store.reportReply,
