@@ -949,8 +949,11 @@ mod helpers {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         for suffix in ["-wal", "-shm", "-journal"] {
             let sibling = path.with_file_name(format!("{name}{suffix}"));
-            if std::fs::symlink_metadata(&sibling).is_ok() {
-                own(&sibling, false, 0o600)?;
+            // SQLite removes these as a write ends, which another
+            // connection's may at any moment: one that is gone needs nothing.
+            match own(&sibling, false, 0o600) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                owned => owned?,
             }
         }
         Ok(())
@@ -1440,6 +1443,35 @@ mod test {
             NativePlatform::open(Handle::current(), linked.path(), None)
                 .is_err()
         );
+    }
+
+    /// A journal's file that SQLite removes while the database is made
+    /// private, as another connection's write ends, fails nothing.
+    #[cfg(unix)]
+    #[test]
+    fn makes_the_database_private_beside_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lexe-bot.sqlite");
+        helpers::create_private(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA synchronous = OFF; CREATE TABLE n (n);")
+            .unwrap();
+
+        // Each write makes the journal's file, then removes it.
+        let done = Arc::new(AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let done = done.clone();
+            move || {
+                while !done.load(Ordering::SeqCst) {
+                    db.execute("INSERT INTO n VALUES (1)", ()).unwrap();
+                }
+            }
+        });
+        let made = (0..5_000)
+            .try_for_each(|_| helpers::make_private(dir.path(), &path));
+        done.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+        made.unwrap();
     }
 
     #[tokio::test]
