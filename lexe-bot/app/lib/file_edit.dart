@@ -118,7 +118,8 @@ abstract interface class FileEditHost {
 
   /// Asks its user whether the edit may go, if it has text that isn't saved
   /// or a save under way, and ends it unless the answer keeps it. Whether it
-  /// ended.
+  /// ended. While a question of its own waits for an answer, it asks no
+  /// other, and the edit stays.
   Future<bool> mayLeave();
 }
 

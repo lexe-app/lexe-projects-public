@@ -29,6 +29,7 @@ import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/code_link.dart' show CodeLinks, CodeLinksScope;
 import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/places.dart' show placesOf;
+import 'package:lexe_bot/quit.dart' show onQuitAsked;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
     show
@@ -141,7 +142,8 @@ class _TitleBarInset extends StatelessWidget {
 /// unlocking, or the chats, after the agreement that a platform may ask for
 /// before an account's first use on a device. Leaving `ready` closes every
 /// page opened over the chats. Errors no view shows appear for a moment at
-/// the bottom, and a mailed code that no code step takes, in a dialog.
+/// the bottom, and a mailed code that no code step takes, in a dialog. A
+/// quit of the app is answered by [onQuitAsked].
 class SessionGate extends StatefulWidget {
   const SessionGate({
     super.key,
@@ -189,7 +191,10 @@ class _SessionGateState extends State<SessionGate> {
     this.errors = this.store.errors.listen(this.showError);
     this.said = placesOf(this.store).said.listen(this.showSaid);
     this.tellZone();
-    this.lifecycle = AppLifecycleListener(onResume: this.tellZone);
+    this.lifecycle = AppLifecycleListener(
+      onResume: this.tellZone,
+      onExitRequested: () => onQuitAsked(this.store),
+    );
   }
 
   @override

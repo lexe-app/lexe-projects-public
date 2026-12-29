@@ -226,6 +226,10 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
   /// The open file's edit, and the box that its text shows in.
   late final FileEdit edit;
 
+  /// How many questions about [edit] wait for an answer: one, or a second
+  /// that a save's end brought over the first.
+  int asking = 0;
+
   /// The edited file's home as it was at Edit.
   HomeView? editedHome;
 
@@ -507,9 +511,12 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
   }
 
   /// Asks whether the page may leave the file being edited, if anything is at
-  /// stake, and ends the edit if so.
+  /// stake, and ends the edit if so. It asks one question at a time: while
+  /// one waits for its answer, what asks from outside the page, as a quit
+  /// does, may not go on.
   @override
   Future<bool> mayLeave() async {
+    if (this.asking > 0) return false;
     final edit = this.edit;
     final asks = edit.saving
         ? askLeaveSaving
@@ -528,7 +535,13 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     Future<T> Function(BuildContext context, FileEdit edit) question,
   ) async {
     this.text.currentState?.hold();
-    final answer = await question(this.context, this.edit);
+    this.asking++;
+    final T answer;
+    try {
+      answer = await question(this.context, this.edit);
+    } finally {
+      this.asking--;
+    }
     this.focusText(always: true);
     return answer;
   }

@@ -1,9 +1,11 @@
 // The Files page's text editor: where Edit is offered, the text that becomes
 // editable where it is, the head's two sets of buttons, the ways off an edit
-// and their questions, its keys and focus, and the bars under a text; on
-// made-up views, and in the fake's scenes.
+// and their questions, a quit of the app over one, its keys and focus, and the
+// bars under a text; on made-up views, and in the fake's scenes.
 
 import 'dart:async' show unawaited;
+import 'dart:typed_data' show ByteData;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -43,10 +45,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderEditable, RenderParagraph;
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, MethodCall, MethodChannel, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/file_edit.dart' show editsOf, maxEdit;
+import 'package:lexe_bot/quit.dart' show onQuitAsked;
 import 'package:lexe_bot/route/files.dart' show FilesPage, openFilesPage;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/store.dart' show ClientStore;
@@ -709,6 +713,228 @@ void main() {
         expect(_pages, findsOneWidget);
       });
     }
+  });
+
+  group("a quit", () {
+    /// Opens a file of "one", and types an "x" before it.
+    Future<_Files> typedIn(
+      WidgetTester tester, {
+      Size window = _window,
+      bool inApp = true,
+    }) async {
+      final t = await _open(tester, "one", window: window, inApp: inApp);
+      await _edit(tester);
+      await _type(tester, "x");
+      return t;
+    }
+
+    /// The same, with its save under way.
+    Future<_Files> midSave(WidgetTester tester, {bool inApp = true}) async {
+      final t = await typedIn(tester, inApp: inApp);
+      await _tap(tester, "Save");
+      t.shows("one", save: _saving);
+      await tester.pump();
+      return t;
+    }
+
+    /// No question shows, and the edit goes on, with what was typed.
+    void goesOn(WidgetTester tester) {
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(_editing(tester), isTrue);
+      expect(_box(tester).text, "xone");
+    }
+
+    testWidgets("goes on with no edit, and with one that has no changes", (
+      tester,
+    ) async {
+      final calls = _macWindow(tester);
+      await _open(tester, "one", window: _window, inApp: true);
+      expect(await _systemQuits(tester), "exit");
+      await _pass(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+
+      await _edit(tester);
+      expect(await _systemQuits(tester), "exit");
+      await _pass(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(calls, isEmpty);
+    }, variant: desktop);
+
+    for (final (where, window) in _layouts) {
+      testWidgets("over changes is called off at once, and asks about them in "
+          "the window, $where", (tester) async {
+        final calls = _macWindow(tester);
+        await typedIn(tester, window: window);
+        expect(await _systemQuits(tester), "cancel");
+        await _pass(tester);
+        expect(find.text("Discard changes?"), findsOneWidget);
+        expect(calls, ["show"]);
+        await _tap(tester, "Keep editing");
+        goesOn(tester);
+      }, variant: desktop);
+    }
+
+    testWidgets("asked for again while its question shows opens no second one, "
+        "and shows the window again", (tester) async {
+      final calls = _macWindow(tester);
+      await typedIn(tester);
+      for (final shown in [
+        ["show"],
+        ["show", "show"],
+      ]) {
+        expect(await _systemQuits(tester), "cancel");
+        await _pass(tester);
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(calls, shown);
+      }
+      await _tap(tester, "Keep editing");
+      goesOn(tester);
+    }, variant: desktop);
+
+    testWidgets("while the page's own question shows is called off, asks no "
+        "other, and shows the window", (tester) async {
+      final calls = _macWindow(tester);
+      await typedIn(tester);
+      await _press(tester, LogicalKeyboardKey.escape);
+      expect(find.text("Discard changes?"), findsOneWidget);
+      expect(await _systemQuits(tester), "cancel");
+      await _pass(tester);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(calls, ["show"]);
+      await _tap(tester, "Keep editing");
+      goesOn(tester);
+    }, variant: desktop);
+
+    testWidgets("mid-save asks whether to leave, and Stay stays", (
+      tester,
+    ) async {
+      _macWindow(tester);
+      await midSave(tester);
+      expect(await _systemQuits(tester), "cancel");
+      await _pass(tester);
+      expect(find.text("a.txt is still saving"), findsOneWidget);
+      await _tap(tester, "Stay");
+      goesOn(tester);
+      expect(_word(tester), "Saving");
+    }, variant: desktop);
+
+    testWidgets("asks over a chat that is over the edit", (tester) async {
+      _macWindow(tester);
+      final t = await typedIn(tester, window: _phone);
+      _menu(tester, "New Chat");
+      await _pass(tester);
+      expect(find.byType(FilesPage), findsNothing);
+      expect(_pages, findsOneWidget);
+
+      expect(await _systemQuits(tester), "cancel");
+      await _pass(tester);
+      expect(find.text("Discard changes?").hitTestable(), findsOneWidget);
+      await _tap(tester, "Keep editing");
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(editsOf(t.t.store).atStake, isTrue);
+    }, variant: desktop);
+
+    final others = TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+    });
+
+    // With the window's channel unmocked, as only the Mac has it.
+    testWidgets("over changes asks about them on the other desktops", (
+      tester,
+    ) async {
+      await typedIn(tester);
+      expect(await _systemQuits(tester), "cancel");
+      await _pass(tester);
+      expect(find.text("Discard changes?"), findsOneWidget);
+      await _tap(tester, "Keep editing");
+      goesOn(tester);
+    }, variant: others);
+
+    testWidgets("asks for no window on the other desktops", (tester) async {
+      final calls = _macWindow(tester);
+      final t = await typedIn(tester, inApp: false);
+      await onQuitAsked(t.t.store, quit: () {});
+      await _pass(tester);
+      expect(find.text("Discard changes?"), findsOneWidget);
+      expect(calls, isEmpty);
+    }, variant: others);
+
+    /// Asks to quit `t`'s app, which is called off for a question. Gives how
+    /// many times the app has quit since.
+    Future<int Function()> asks(WidgetTester tester, _Files t) async {
+      var quits = 0;
+      final answer = await onQuitAsked(t.t.store, quit: () => quits++);
+      expect(answer, AppExitResponse.cancel);
+      await _pass(tester);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(quits, 0);
+      return () => quits;
+    }
+
+    testWidgets("comes of Discard, and not of Keep editing", (tester) async {
+      final t = await typedIn(tester, inApp: false);
+      final kept = await asks(tester, t);
+      await _tap(tester, "Keep editing");
+      goesOn(tester);
+      expect(kept(), 0);
+
+      final discarded = await asks(tester, t);
+      await _tap(tester, "Discard");
+      expect(editsOf(t.t.store).editing, isFalse);
+      expect((kept(), discarded()), (0, 1));
+    });
+
+    testWidgets("doesn't come of Discard in the page's own question", (
+      tester,
+    ) async {
+      _macWindow(tester);
+      final t = await typedIn(tester, inApp: false);
+      await _press(tester, LogicalKeyboardKey.escape);
+      final quits = await asks(tester, t);
+      await _tap(tester, "Discard");
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(editsOf(t.t.store).editing, isFalse);
+      expect(quits(), 0);
+    }, variant: desktop);
+
+    testWidgets("mid-save comes of Leave", (tester) async {
+      final t = await midSave(tester, inApp: false);
+      final quits = await asks(tester, t);
+      await _tap(tester, "Leave");
+      expect(editsOf(t.t.store).editing, isFalse);
+      expect(quits(), 1);
+    });
+
+    testWidgets("mid-save comes of the save as it lands", (tester) async {
+      final t = await midSave(tester, inApp: false);
+      final quits = await asks(tester, t);
+      t.shows("xone", version: "v2");
+      await _pass(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(editsOf(t.t.store).editing, isFalse);
+      expect(quits(), 1);
+    });
+
+    testWidgets("mid-save is off once the save fails", (tester) async {
+      final t = await midSave(tester, inApp: false);
+      final quits = await asks(tester, t);
+      t.shows("one", save: _failed);
+      await _pass(tester);
+      goesOn(tester);
+      expect(quits(), 0);
+    });
+
+    testWidgets("is the system's own with nothing at stake", (tester) async {
+      final t = await _open(tester, "one");
+      await _edit(tester);
+      var quits = 0;
+      final answer = await onQuitAsked(t.t.store, quit: () => quits++);
+      await _pass(tester);
+      expect(answer, AppExitResponse.exit);
+      expect(quits, 0);
+      expect(_editing(tester), isTrue);
+    });
   });
 
   group("on a desktop", () {
@@ -1590,6 +1816,39 @@ void _menu(WidgetTester tester, String label) {
     _ => [item],
   };
   bar.menus.expand(items).firstWhere((i) => i.label == label).onSelected!();
+}
+
+/// The system asks the app to quit: what the app answers, before anything it
+/// may ask has been answered.
+Future<Object?> _systemQuits(WidgetTester tester) async {
+  const platform = SystemChannels.platform;
+  ByteData? reply;
+  unawaited(
+    tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      platform.name,
+      platform.codec.encodeMethodCall(
+        const MethodCall("System.requestAppExit"),
+      ),
+      (data) => reply = data,
+    ),
+  );
+  await tester.pump();
+  expect(reply, isNotNull, reason: "the app answers at once");
+  final answer = platform.codec.decodeEnvelope(reply!) as Map<String, Object?>;
+  return answer["response"];
+}
+
+/// The Mac's window, as `MainFlutterWindow.swift` has it: the calls it got.
+List<String> _macWindow(WidgetTester tester) {
+  const channel = MethodChannel("lexe.bot/window");
+  final calls = <String>[];
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (call) async {
+    calls.add(call.method);
+    return null;
+  });
+  addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  return calls;
 }
 
 /// Opens "Cloud"'s file at `path`, which holds `text`.
