@@ -94,6 +94,7 @@ const READY: Update = {
       file_cache: "mb100",
       model_consent: true,
       erases: true,
+      erases_entries: true,
     } as AccountView,
   },
 };

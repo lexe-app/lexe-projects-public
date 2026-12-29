@@ -13,6 +13,11 @@
 //!   `add`'s text and neither time. Such an `add` is rejected unless `of` names
 //!   a line of the latest `memory` record that no `add` named before. So a line
 //!   is entered once, whoever enters it.
+//! - Each `memory`, `change` and `remove`, and each `add` without `of`, is the
+//!   memory's last change ([`HomeMemory::changed`]). An `add` that enters a
+//!   line isn't: it carries the line's text, so the memory says after it what
+//!   it said. One that carries another text isn't either, as the rules read no
+//!   text.
 //! - A `change` replaces an entry's text, and a `bump` says that it came up.
 //!   Each moves when it last came up to its record's `at`, if that is later,
 //!   and nothing moves when it was recorded. A `remove` is final. Each of the
@@ -42,7 +47,8 @@ pub struct HomeMemory {
     /// entries since.
     entered: BTreeSet<u32>,
     entries: BTreeMap<EntryId, Entry>,
-    /// The record that last changed what the memory says.
+    /// The record that last changed what the memory says, which no `add`
+    /// that enters a line does.
     changed: Option<Change>,
 }
 
@@ -124,6 +130,10 @@ impl HomeMemory {
                     last_came_up: dated,
                 };
                 self.entries.insert(id, entry);
+                // Entering a line is no change of what the memory says.
+                if of.is_some() {
+                    return Ok(());
+                }
             }
             EntryOp::Change { entry, mut text } => {
                 let entry = self.entry_mut(&entry)?;
@@ -175,9 +185,18 @@ impl HomeMemory {
 
     /// Empties the text of the home's latest `memory` record, which a
     /// device erased: a reader of its husk reads no line of it either.
-    pub(super) fn erase_text(&mut self) {
+    pub fn erase_text(&mut self) {
         if let Some(text) = &mut self.text {
             text.memory.text.clear();
+        }
+    }
+
+    /// Empties the text of entry `id`, if it is one, as a device erased the
+    /// record that says it: a reader of that record's husk reads no text of
+    /// the entry either.
+    pub fn erase_entry(&mut self, id: &EntryId) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.text.clear();
         }
     }
 
@@ -193,7 +212,7 @@ impl HomeMemory {
     }
 
     /// The record that last changed what the memory says: a `memory`, an
-    /// `add`, a `change` or a `remove`.
+    /// `add` that enters no line, a `change` or a `remove`.
     pub fn changed(&self) -> Option<Change> {
         self.changed
     }
@@ -257,9 +276,8 @@ impl HomeMemory {
     /// The memory as one text: the latest `memory` record's as it is, while
     /// the memory is no more than that ([`Self::is_text_alone`]), and then
     /// the lines that wait and the entries' texts, as [`Self::listed`]
-    /// orders them, each on a line.
-    // TODO(ai): Remove once the web and the app show a home's memory as
-    // cards.
+    /// orders them, each on a line. A machine home writes this back over
+    /// a memory it doesn't trust.
     pub fn joined(&self) -> String {
         if self.is_text_alone() {
             let text = self.text.as_ref().map(|text| &*text.memory.text);

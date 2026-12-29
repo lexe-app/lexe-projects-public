@@ -38,6 +38,7 @@ SessionUpdate attaching(AttachState attach) => SessionUpdate(
       modelConsent: true,
       sendsFeedback: true,
       erases: false,
+      erasesEntries: false,
       sync_: const SyncView(
         state: LiveSyncState(),
         withheld: 0,

@@ -299,6 +299,7 @@ const AccountView readyAccount = AccountView(
   modelConsent: true,
   sendsFeedback: true,
   erases: false,
+  erasesEntries: false,
   sync_: SyncView(
     state: LiveSyncState(),
     withheld: 0,
@@ -320,6 +321,7 @@ SessionUpdate syncing(SyncState state, {bool firstSync = false}) =>
           modelConsent: true,
           sendsFeedback: true,
           erases: false,
+          erasesEntries: false,
           sync_: SyncView(
             state: state,
             withheld: 0,
@@ -330,8 +332,9 @@ SessionUpdate syncing(SyncState state, {bool firstSync = false}) =>
       ),
     );
 
-/// The ready account, where lexe.bot `erases` what is deleted or not.
-SessionUpdate erasing(bool erases) => SessionUpdate(
+/// The ready account, where lexe.bot `erases` what is deleted or not, and a
+/// memory's `entries` too or not.
+SessionUpdate erasing(bool erases, {bool entries = false}) => SessionUpdate(
   session: ReadySessionView(
     account: AccountView(
       number: readyAccount.number,
@@ -342,6 +345,7 @@ SessionUpdate erasing(bool erases) => SessionUpdate(
       modelConsent: true,
       sendsFeedback: true,
       erases: erases,
+      erasesEntries: entries,
       sync_: readyAccount.sync_,
     ),
   ),

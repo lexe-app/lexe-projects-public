@@ -1,6 +1,6 @@
 <script lang="ts">
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
-import { dispatch, erasesDeleted } from "../lib/views.svelte";
+import { dispatch, erasesEntries } from "../lib/views.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import {
@@ -63,7 +63,7 @@ function save() {
 }
 
 async function clear() {
-  if (!(await confirmDialog(clearDialog(home, erasesDeleted())))) return;
+  if (!(await confirmDialog(clearDialog(home, erasesEntries())))) return;
   draft = null;
   dispatch({ kind: "set_memory", home: home.id, text: "" });
 }

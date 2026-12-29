@@ -58,8 +58,8 @@ export function memoryIntro(home: HomeView): string {
 
 /**
  * The question before clearing `home`'s memory. Only while lexe.bot `erases`
- * what is deleted does it say the earlier versions are erased, and can't be
- * undone.
+ * a memory's notes too, as `erasesEntries` says, does it say the earlier
+ * versions are erased, and can't be undone.
  */
 export function clearDialog(home: HomeView, erases: boolean): ConfirmOptions {
   const body = `New chats on ${home.name} start without the memory.`;

@@ -389,10 +389,10 @@ impl Home {
         let turn_model = rules.turn_model(model, wanted);
         let effort = rules.turn_effort(&turn_model, effort);
         let sections = rules.sections(model, *chat, &path);
-        let memory = self.log.memory(model);
         let prompt = agent_memory::prompt(
             model,
-            memory.as_ref(),
+            &self.log.memory(model),
+            plan::opening_zone(&path),
             &about::prompt(model, prompt),
         );
         Turn {

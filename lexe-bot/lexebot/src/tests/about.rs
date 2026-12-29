@@ -11,7 +11,9 @@ use lexe_bot_core::{
 use serde_json::Map;
 
 use super::{
-    memory::{last, set_memory, system, with_memory},
+    memory::{
+        array, entered_alone, last, set_memory, system, undated, with_memory,
+    },
     routines::{auto_settings, chat_starting, routine},
     user_secrets::with_none_kept,
     *,
@@ -104,6 +106,7 @@ async fn a_chat_starts_with_the_name() {
     let endpoint = ScriptedEndpoint::start(replies).await;
     let running = world.start_agent(&endpoint).await;
     let base = running.home.prompt.system.clone();
+    let id = entered_alone(&world, "Likes tea").await;
 
     let chat = chat_id();
     let re = world.new_chat(chat, "hi");
@@ -120,7 +123,8 @@ async fn a_chat_starts_with_the_name() {
 
     let requests = endpoint.requests();
     let systems = requests.iter().map(system).collect::<Vec<_>>();
-    let robert = with_memory(&with_name(&base, "Robert"), "Likes tea");
+    let notes = array(&[undated(&id, "Likes tea")]);
+    let robert = with_memory(&with_name(&base, "Robert"), &notes);
     let robert = with_none_kept(&robert);
     let off = with_none_kept(&with_name(&base, "Rob"));
     let none = with_none_kept(&base);

@@ -10,7 +10,7 @@ use lexe_bot_agent::{test_utils::endpoint::Reply, tools::ask::AskTool};
 
 use super::{
     folders::MachineHome,
-    memory::{set_memory, system, with_memory},
+    memory::{array, entered_alone, set_memory, system, undated, with_memory},
     user_secrets::with_none_kept,
     *,
 };
@@ -53,15 +53,12 @@ async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_computer() {
         "\n\n<computer>\n{not_theirs}\n\n{sleep}\n\n{trash}\n</computer>"
     );
 
-    let (sent, harness) = first_system(HomeKind::Cloud).await;
+    let (sent, harness, notes) = first_prompt(HomeKind::Cloud).await;
     let expected = format!("{harness}{skills}{computer}");
-    assert_eq!(sent, with_none_kept(&with_memory(&expected, "Likes tea")));
+    assert_eq!(sent, with_none_kept(&with_memory(&expected, &notes)));
     assert_eq!(sent.matches(not_theirs).count(), 1, "{sent}");
-    let (sent, harness) = first_system(HomeKind::Machine).await;
-    assert_eq!(
-        sent,
-        with_memory(&format!("{harness}{skills}"), "Likes tea")
-    );
+    let (sent, harness, notes) = first_prompt(HomeKind::Machine).await;
+    assert_eq!(sent, with_memory(&format!("{harness}{skills}"), &notes));
     assert!(!sent.contains(not_theirs), "{sent}");
     assert!(harness.ends_with("</rules>"), "{harness}");
     let listed = "\n- read_skill: Read one of your skills\n";
@@ -213,13 +210,22 @@ async fn a_machine_home_asks_before_it_installs() {
 /// The system prompt that a new chat on a home of `kind` sends the model,
 /// with the home's memory set, and the home's harness's own.
 async fn first_system(kind: HomeKind) -> (String, String) {
+    let (sent, harness, _) = first_prompt(kind).await;
+    (sent, harness)
+}
+
+/// What [`first_system`] gives, and the memory's notes, as the JSON array
+/// that the prompt shows.
+async fn first_prompt(kind: HomeKind) -> (String, String, String) {
     let mut world = World::new(kind).await;
     set_memory(&mut world, "Likes tea");
     let endpoint = ScriptedEndpoint::start([Reply::text("Hi")]).await;
     let running = world.start_agent(&endpoint).await;
+    let id = entered_alone(&world, "Likes tea").await;
     let re = world.new_chat(chat_id(), "hi");
     world.answered(re).await;
     let harness = running.home.harness.prompt().system;
     running.stop().await;
-    (system(&endpoint.requests()[0]).to_owned(), harness)
+    let sent = system(&endpoint.requests()[0]).to_owned();
+    (sent, harness, array(&[undated(&id, "Likes tea")]))
 }

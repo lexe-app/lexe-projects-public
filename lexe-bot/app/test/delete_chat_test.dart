@@ -18,7 +18,7 @@ import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/store.dart' show AttachedFile;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
-import 'package:lexe_bot/widget/sync.dart' show erasesDeleted;
+import 'package:lexe_bot/widget/sync.dart' show erasesDeleted, erasesEntries;
 
 import 'fixtures.dart';
 
@@ -96,11 +96,16 @@ void main() {
     expect(t.dispatched.whereType<DeleteIntent>().single.chat, "a");
   });
 
-  test("the flag reads as not erasing until the account is open", () {
+  test("the flags read as not erasing until the account is open", () {
     expect(erasesDeleted(null), false);
     expect(erasesDeleted(const LockedSessionView(account: "1234")), false);
     expect(erasesDeleted(erasing(false).session), false);
     expect(erasesDeleted(erasing(true).session), true);
+
+    expect(erasesEntries(null), false);
+    expect(erasesEntries(const LockedSessionView(account: "1234")), false);
+    expect(erasesEntries(erasing(true).session), false);
+    expect(erasesEntries(erasing(true, entries: true).session), true);
   });
 
   testWidgets("a deleted chat's draft and files go, deleted here or on "

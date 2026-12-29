@@ -92,14 +92,21 @@ sync: SyncView,
 /**
  * Whether deletes erase, as lexe.bot said when this device last read
  * the log: false until the sync first reads it. Erasing, a deleted
- * chat's records and a cleared memory's earlier versions are emptied
- * in place, in lexe.bot's log and on every device and home, but for
+ * chat's records and a cleared memory's earlier texts are emptied in
+ * place, in lexe.bot's log and on every device and home, but for
  * messages that a chat not deleted builds on; the files only they
- * refer to are deleted. Otherwise a delete only hides. lexe.bot erases
+ * refer to are deleted. The records of the memory's notes go only with
+ * `erases_entries`. Otherwise a delete only hides. lexe.bot erases
  * only while it refuses every app, web client and lexebot too old to
  * read an emptied record.
  */
 erases: boolean, 
+/**
+ * Whether clearing a memory or forgetting a note also erases the
+ * note's records, as lexe.bot said at the same read. Never true unless
+ * `erases` is.
+ */
+erases_entries: boolean, 
 /**
  * As the `signed_out` session's. Switched off, the device forgets the
  * seed at once, and the session goes on; on, it keeps it at once.
@@ -2271,8 +2278,8 @@ value: string, };
 /**
  * What a home's agent keeps about the user from one chat for the next:
  * who they are, what they work on, how they like things done. The agent
- * changes it with its `remember` and `edit_memory` tools, and the user
- * with `set_memory`.
+ * changes it with its memory tools, as `remember`, and the user with
+ * `set_memory`.
  */
 export type MemoryView = { 
 /**

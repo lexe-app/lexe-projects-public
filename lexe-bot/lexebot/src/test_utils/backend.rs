@@ -1609,6 +1609,10 @@ async fn append_batch(
     if !fake.authorized(&headers) {
         return unauthorized();
     }
+    // The backend takes no more records at once.
+    if request.records.len() > AppendRequest::MAX_RECORDS {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, BotErrorKind::TooLong);
+    }
     if let Some(after) = after
         && let Some(send) = fake.delay_append_if.lock().unwrap().take()
     {

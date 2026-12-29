@@ -2531,6 +2531,7 @@ class AccountView {
   final AttachState? attach;
   final SyncView sync_;
   final bool erases;
+  final bool erasesEntries;
   final bool? keepUnlocked;
   final FileCache fileCache;
   final bool modelConsent;
@@ -2547,6 +2548,7 @@ class AccountView {
     this.attach,
     required this.sync_,
     required this.erases,
+    required this.erasesEntries,
     this.keepUnlocked,
     required this.fileCache,
     required this.modelConsent,
@@ -2567,6 +2569,7 @@ class AccountView {
           attach == other.attach &&
           sync_ == other.sync_ &&
           erases == other.erases &&
+          erasesEntries == other.erasesEntries &&
           keepUnlocked == other.keepUnlocked &&
           fileCache == other.fileCache &&
           modelConsent == other.modelConsent &&
@@ -2584,6 +2587,7 @@ class AccountView {
     attach,
     sync_,
     erases,
+    erasesEntries,
     keepUnlocked,
     fileCache,
     modelConsent,
@@ -2653,6 +2657,11 @@ class FfiConverterAccountView {
     );
     final erases = erases_lifted.value;
     new_offset += erases_lifted.bytesRead;
+    final erasesEntries_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final erasesEntries = erasesEntries_lifted.value;
+    new_offset += erasesEntries_lifted.bytesRead;
     final keepUnlocked_lifted = FfiConverterOptionalBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -2686,6 +2695,7 @@ class FfiConverterAccountView {
         attach: attach,
         sync_: sync_,
         erases: erases,
+        erasesEntries: erasesEntries,
         keepUnlocked: keepUnlocked,
         fileCache: fileCache,
         modelConsent: modelConsent,
@@ -2710,6 +2720,7 @@ class FfiConverterAccountView {
         FfiConverterOptionalAttachState.allocationSize(value.attach) +
         FfiConverterSyncView.allocationSize(value.sync_) +
         FfiConverterBool.allocationSize(value.erases) +
+        FfiConverterBool.allocationSize(value.erasesEntries) +
         FfiConverterOptionalBool.allocationSize(value.keepUnlocked) +
         FfiConverterFileCache.allocationSize(value.fileCache) +
         FfiConverterBool.allocationSize(value.modelConsent) +
@@ -2766,6 +2777,10 @@ class FfiConverterAccountView {
       value.erases,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.erasesEntries,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterOptionalBool.write(
       value.keepUnlocked,
       Uint8List.view(buf.buffer, new_offset),
@@ -2799,6 +2814,7 @@ class FfiConverterAccountView {
         FfiConverterOptionalAttachState.allocationSize(value.attach) +
         FfiConverterSyncView.allocationSize(value.sync_) +
         FfiConverterBool.allocationSize(value.erases) +
+        FfiConverterBool.allocationSize(value.erasesEntries) +
         FfiConverterOptionalBool.allocationSize(value.keepUnlocked) +
         FfiConverterFileCache.allocationSize(value.fileCache) +
         FfiConverterBool.allocationSize(value.modelConsent) +

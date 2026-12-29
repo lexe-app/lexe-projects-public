@@ -26,7 +26,8 @@ class HomeMemory extends StatefulWidget {
   final bool on;
   final ValueChanged<Intent> dispatch;
 
-  /// Clearing it erases its earlier versions, as its question then says.
+  /// Clearing it erases its earlier versions, its notes' records included, as
+  /// its question then says.
   final bool erases;
 
   /// Scrolls into view once built, as Settings opened at it.

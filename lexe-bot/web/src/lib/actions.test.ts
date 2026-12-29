@@ -9,7 +9,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { verificationView } from "../test/verification";
 import { deleteChat, signOut } from "./actions";
-import { connect, views } from "./views.svelte";
+import { connect, erasesDeleted, erasesEntries, views } from "./views.svelte";
 
 const confirmDialog = vi.hoisted(() =>
   vi.fn(
@@ -117,5 +117,24 @@ describe("deleting a chat", () => {
       keep_unlocked: null,
     };
     expect(await deleteBody(locked)).toBe(goes);
+  });
+});
+
+describe("whether lexe.bot erases", () => {
+  const ready = (erases: boolean, entries: boolean): SessionView => ({
+    kind: "ready",
+    account: { erases, erases_entries: entries } as AccountView,
+  });
+
+  it("tells a memory's notes from other deletes", () => {
+    views.session = null;
+    expect(erasesEntries()).toBe(false);
+    views.session = ready(false, false);
+    expect(erasesEntries()).toBe(false);
+    views.session = ready(true, false);
+    expect(erasesDeleted()).toBe(true);
+    expect(erasesEntries()).toBe(false);
+    views.session = ready(true, true);
+    expect(erasesEntries()).toBe(true);
   });
 });

@@ -2,8 +2,8 @@
 // the cloud home's seeded memory and the machine home's empty one, an edit
 // saved or cancelled, the count and the refusal past the limit, Clear after
 // its question, which says the earlier versions are erased while lexe.bot
-// erases, the user's edits kept under the agent's change, the switch off
-// and on, and Settings opened at a home's block.
+// erases a memory's entries, the user's edits kept under the agent's change,
+// the switch off and on, and Settings opened at a home's block.
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -305,7 +305,7 @@ void main() {
   });
 
   testWidgets("Clear says the earlier versions are erased only while "
-      "lexe.bot erases what is deleted", (tester) async {
+      "lexe.bot erases a memory's entries", (tester) async {
     tester.view.physicalSize =
         const Size(800, 3600) * tester.view.devicePixelRatio;
     addTearDown(tester.view.resetPhysicalSize);
@@ -347,8 +347,12 @@ void main() {
         "New chats on Cloud start without the memory. The memory's earlier "
         "versions are erased from your devices and our servers. Clearing can't "
         "be undone. Chats you already have keep what they started with.";
-    for (final (erases, body) in [(false, plain), (true, erased)]) {
-      t.apply(erasing(erases));
+    for (final (erases, entries, body) in [
+      (false, false, plain),
+      (true, false, plain),
+      (true, true, erased),
+    ]) {
+      t.apply(erasing(erases, entries: entries));
       await tester.pumpAndSettle();
       await press(tester, "Cloud", "Clear");
       expect(

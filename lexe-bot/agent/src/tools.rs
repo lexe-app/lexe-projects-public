@@ -63,6 +63,14 @@ pub trait Tool: Send + Sync {
         &[]
     }
 
+    /// Whether a new chat is told of it: its declaration, its line in the
+    /// list of tools and its rules. A tool that a harness holds and doesn't
+    /// declare still answers a call, which a chat that began while it was
+    /// declared may make.
+    fn declared(&self) -> bool {
+        true
+    }
+
     /// Whether a call runs a program on the computer, which no check of
     /// the paths it is given can see into.
     fn runs_programs(&self) -> bool {

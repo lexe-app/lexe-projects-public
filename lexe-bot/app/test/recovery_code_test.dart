@@ -62,6 +62,7 @@ AccountView account({RecoveryChange? change, bool noCode = false}) =>
       modelConsent: true,
       sendsFeedback: true,
       erases: false,
+      erasesEntries: false,
       recoveryChange: change,
       sync_: readyAccount.sync_,
     );

@@ -1616,6 +1616,7 @@ impl State {
                         .map(|attaching| attaching.state.clone()),
                     sync: account.state.sync_view(),
                     erases: account.state.erases,
+                    erases_entries: account.state.erases_entries,
                     keep_unlocked: self.keep_unlocked,
                     file_cache: account.state.copies.cache,
                     model_consent: self.model_consent,

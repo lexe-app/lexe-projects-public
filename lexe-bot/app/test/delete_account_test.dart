@@ -120,6 +120,7 @@ void deletion(TestStore t, AccountDeletion? deletion) => t.apply(
         modelConsent: true,
         sendsFeedback: true,
         erases: false,
+        erasesEntries: false,
         deletion: deletion,
         sync_: readyAccount.sync_,
       ),

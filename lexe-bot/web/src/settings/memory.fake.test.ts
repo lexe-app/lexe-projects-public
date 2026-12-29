@@ -201,6 +201,34 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     expect(field("Cloud").value).toBe("");
   });
 
+  it("says the earlier versions are erased only while lexe.bot erases notes", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, sent, press, dialog, answer } = await start();
+    const plain = "New chats on Cloud start without the memory.";
+    const erased =
+      `${plain} The memory's earlier versions are erased from your devices ` +
+      "and our servers. Clearing can't be undone. Chats you already have " +
+      "keep what they started with.";
+    for (const [entries, body] of [
+      [false, plain],
+      [true, erased],
+    ] as const) {
+      const session = views.session;
+      if (session?.kind !== "ready") throw new Error("Not signed in");
+      const account = {
+        ...session.account,
+        erases: true,
+        erases_entries: entries,
+      };
+      views.session = { ...session, account };
+      press("Cloud", "Clear");
+      expect(words(dialog()?.querySelector("p"))).toBe(body);
+      await answer("Cancel");
+    }
+    expect(sent("set_memory")).toEqual([]);
+  });
+
   it("keeps the user's edits as the agent changes it", {
     timeout: 30_000,
   }, async () => {

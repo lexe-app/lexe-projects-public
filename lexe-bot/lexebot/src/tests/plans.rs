@@ -38,6 +38,15 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
         };
         world.device.write(&world.backend, Body::Memory(memory));
     }
+    // The reader enters its memory's line, and the turns below start with
+    // the note as it is from then on.
+    let reading = reader.home.id();
+    world
+        .until("the reader's note", |model| {
+            let memory = model.memory(&reading)?;
+            (!memory.waits()).then_some(())
+        })
+        .await;
 
     // A new chat, a message, an edit and a regeneration.
     world.new_chat(c, "hi");

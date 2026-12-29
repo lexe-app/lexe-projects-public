@@ -314,20 +314,20 @@ impl AgentHarness {
         self
     }
 
-    /// What a new chat starts from: the tools' declarations, and a system
-    /// prompt of Pi's shape: what the agent is, its tools, the rules for
-    /// them, then each of `sections` under its name.
+    /// What a new chat starts from: the declarations of the tools it is
+    /// told of ([`Tool::declared`]), and a system prompt of Pi's shape: what
+    /// the agent is, those tools, the rules for them, then each of
+    /// `sections` under its name.
     pub fn prompt(&self, sections: &[(&str, &str)]) -> Prompt {
-        let listed = self
-            .tools
-            .iter()
+        let declared = || self.tools.iter().filter(|tool| tool.declared());
+        let listed = declared()
             .filter_map(|tool| {
                 let (name, snippet) = (tool.name(), tool.snippet()?);
                 Some(format!("- {name}: {snippet}"))
             })
             .collect::<Vec<_>>();
         let mut rules = Vec::<&str>::new();
-        let all = self.tools.iter().flat_map(|tool| tool.guidelines());
+        let all = declared().flat_map(|tool| tool.guidelines());
         let kept = |rule: &&str| {
             self.has_computer || !Self::COMPUTER_RULES.contains(rule)
         };
@@ -350,11 +350,8 @@ impl AgentHarness {
             "{preamble}\n\n<tools>\n{tools}\n</tools>\n\n\
              <rules>\n{rules}\n</rules>"
         );
-        let tools = self
-            .tools
-            .iter()
-            .map(|tool| tools::declaration(&**tool))
-            .collect();
+        let tools =
+            declared().map(|tool| tools::declaration(&**tool)).collect();
         let mut prompt = Prompt { system, tools };
         for (name, content) in sections {
             Self::add_section(&mut prompt, name, content);

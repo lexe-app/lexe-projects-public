@@ -365,11 +365,19 @@ export function awaitsSync(chat: string): boolean {
 }
 
 /**
- * Whether lexe.bot erases what is deleted, as a chat or a memory's earlier
- * versions, as the log last said: not until the account is open and its log
- * read.
+ * Whether lexe.bot erases what is deleted, as a chat, as the log last said:
+ * not until the account is open and its log read.
  */
 export function erasesDeleted(): boolean {
   const session = views.session;
   return session?.kind === "ready" && session.account.erases;
+}
+
+/**
+ * Whether lexe.bot also erases the notes of a memory that is cleared, as the
+ * log last said: not until the account is open and its log read.
+ */
+export function erasesEntries(): boolean {
+  const session = views.session;
+  return session?.kind === "ready" && session.account.erases_entries;
 }

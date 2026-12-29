@@ -106,7 +106,7 @@ import 'package:lexe_bot/widget/models.dart'
 import 'package:lexe_bot/widget/panes.dart'
     show CardStyle, CardTitle, Section, SectionPanes, Subsection, panesWidth;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
-import 'package:lexe_bot/widget/sync.dart' show erasesDeleted;
+import 'package:lexe_bot/widget/sync.dart' show erasesEntries;
 
 /// The narrowest window that has room for Settings' two panes, with a
 /// dialog's margins around them. A narrower one has one page of all the
@@ -547,7 +547,7 @@ class _SettingsPageState extends State<SettingsPage> {
               key: ValueKey(store.connectionKey(home.id)),
               home: home,
               store: store,
-              erases: erasesDeleted(session),
+              erases: erasesEntries(session),
               reveal: home.id == this.widget.homeOf && !this.paned,
               revealMemory: home.id == this.widget.memoryOf,
             ),

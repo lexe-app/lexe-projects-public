@@ -8,9 +8,10 @@
 //!
 //! The lane for the requests about no chat also refuses what a machine home
 //! withholds ([`HomeLog::withheld`](crate::log::HomeLog::withheld)), of any
-//! chat, and nothing else acts on those. It writes back the memory a machine
-//! home trusts over one it doesn't, too
-//! ([`HomeLog::restore_memory`](crate::log::HomeLog::restore_memory)).
+//! chat, and nothing else acts on those. It puts the home's memory in order
+//! too ([`HomeLog::tidy_memory`](crate::log::HomeLog::tidy_memory)): it
+//! writes back the memory a machine home trusts over one it doesn't, and
+//! enters the lines of an older text that wait.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -89,9 +90,9 @@ pub async fn dispatch(home: Arc<Home>) {
             let id = home.id();
             let pending = model.pending(&id).map(|p| p.chat);
             // What is withheld is refused in the lane about no chat, which
-            // writes back the memory too, and sweeps routines into bots.
+            // puts the memory in order too, and sweeps routines into bots.
             let withheld = model.withheld(&id).map(|_| None);
-            let memory = home.log.memory_untrusted().then_some(None);
+            let memory = home.log.memory_due(model).then_some(None);
             let sweep = home.bots && bots::sweep_due(model, id);
             pending
                 .chain(withheld)
@@ -145,11 +146,11 @@ pub async fn dispatch(home: Arc<Home>) {
     while tasks.join_next().await.is_some() {}
 }
 
-/// Refuses the requests withheld, writes back the memory a machine home
-/// trusts, then answers the requests about no chat, until there is none of
-/// these, once the log is checked. With bots on, it sweeps the home's
-/// routines into bots ([`bots::sweep`]) ahead of those requests, so that no
-/// answer races a move.
+/// Refuses the requests withheld, puts the home's memory in order, then
+/// answers the requests about no chat, until there is none of these, once
+/// the log is checked. With bots on, it sweeps the home's routines into bots
+/// ([`bots::sweep`]) ahead of those requests, so that no answer races a
+/// move.
 pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
     if home.log.checked().await.is_err() {
         return Ok(());
@@ -163,8 +164,8 @@ pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
             settle(home, requests, result).await?;
             continue;
         }
-        if home.log.memory_untrusted() {
-            home.log.restore_memory().await?;
+        if home.log.read(|model| home.log.memory_due(model)) {
+            home.log.tidy_memory().await?;
             continue;
         }
         if home.bots && bots::sweep(home).await? {

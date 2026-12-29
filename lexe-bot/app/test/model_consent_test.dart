@@ -34,6 +34,7 @@ AccountView account({required bool consent}) => AccountView(
   modelConsent: consent,
   sendsFeedback: true,
   erases: false,
+  erasesEntries: false,
   sync_: readyAccount.sync_,
 );
 

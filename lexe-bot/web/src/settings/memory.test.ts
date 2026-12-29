@@ -49,7 +49,7 @@ describe("the question before a clear", () => {
   const home = { name: "Cloud" } as HomeView;
   const body = "New chats on Cloud start without the memory.";
 
-  it("says the earlier versions are erased only while lexe.bot erases", () => {
+  it("says the earlier versions are erased only while lexe.bot erases notes", () => {
     expect(clearDialog(home, true)).toEqual({
       title: "Clear what your agent remembers on Cloud?",
       body:

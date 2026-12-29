@@ -246,7 +246,7 @@ fn a_removal_is_final() {
 }
 
 /// Who last changed what a memory says: the writer of its latest `memory`,
-/// `add`, `change` or `remove`.
+/// `add` that enters no line, `change` or `remove`.
 #[test]
 fn who_last_changed_a_memory() {
     let mut log = Log::new();
@@ -273,6 +273,29 @@ fn who_last_changed_a_memory() {
     assert_eq!(log.rejects(device(), bump(novel)), Rejection::NoEntry);
     ok_at(&mut log, device(), 5_000, entry_body(EntryOp::Unknown));
     assert_eq!(changed(&log), Some((agent, 4_000)));
+}
+
+/// An `add` that enters a line leaves who last changed the memory as it
+/// was: after a device's text, the device, whoever enters its lines.
+#[test]
+fn entering_a_line_is_no_change_of_the_memory() {
+    let mut log = Log::new();
+    let changed = |log: &Log| memory(log).changed().map(|c| (c.writer, c.at));
+
+    let text = "Likes tea\nWorks on a novel";
+    let text = ok_at(&mut log, device(), 1_000, memory_body(home(), text));
+    let tea = EntryId::of_line(text, 0);
+    ok_at(&mut log, home(), 2_000, enter(tea, "Likes tea"));
+    assert_eq!(changed(&log), Some((device(), 1_000)));
+    let novel = EntryId::of_line(text, 1);
+    ok_at(&mut log, device(), 3_000, enter(novel, "Works on a novel"));
+    assert_eq!(changed(&log), Some((device(), 1_000)));
+    let said = listed(&log).into_iter().map(|(text, ..)| text);
+    assert_eq!(said.collect::<Vec<_>>(), ["Likes tea", "Works on a novel"]);
+
+    // A change of an entered line is one as any entry's is.
+    ok_at(&mut log, home(), 4_000, change(tea, "Likes green tea"));
+    assert_eq!(changed(&log), Some((WriterId::from(home()), 4_000)));
 }
 
 /// Each line of a `memory` record that isn't blank waits, numbered from 0

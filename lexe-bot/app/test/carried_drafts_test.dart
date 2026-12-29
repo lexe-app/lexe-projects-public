@@ -53,6 +53,7 @@ SessionUpdate ready(String account) => SessionUpdate(
       modelConsent: true,
       sendsFeedback: true,
       erases: false,
+      erasesEntries: false,
       sync_: readyAccount.sync_,
     ),
   ),

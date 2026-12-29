@@ -20,6 +20,15 @@ fn erases(w: &Watch) -> Option<bool> {
     }
 }
 
+/// Whether the account's view says that clearing a memory erases its
+/// entries.
+fn erases_entries(w: &Watch) -> Option<bool> {
+    match &w.session {
+        Some(SessionView::Ready { account }) => Some(account.erases_entries),
+        _ => None,
+    }
+}
+
 /// Has lexe.bot erase deleted chats from each device's next connection,
 /// and waits until `watch`'s device knows it.
 pub(super) async fn start_erasing(platform: &TestPlatform, watch: &mut Watch) {
@@ -32,21 +41,16 @@ pub(super) async fn start_erasing(platform: &TestPlatform, watch: &mut Watch) {
 }
 
 /// Has lexe.bot erase a memory's entries too from each device's next
-/// connection, and waits until `client`, `watch`'s device, knows it.
+/// connection, and waits until `watch`'s device knows it.
 pub(super) async fn start_erasing_entries(
-    client: &Client,
     platform: &TestPlatform,
     watch: &mut Watch,
 ) {
     platform.servers().erases_entries = true;
     start_erasing(platform, watch).await;
-    poll_until("erasing entries", async || {
-        client.inner().read(|state| {
-            let account = state.session.account().expect("Unlocked");
-            account.state.erases_entries
-        })
-    })
-    .await;
+    watch
+        .until("erasing entries", |w| erases_entries(w) == Some(true))
+        .await;
 }
 
 /// Each purge in `writer`'s log that a reader takes, in log order: its
@@ -580,7 +584,7 @@ async fn a_removed_entry_is_erased_only_once_lexe_bot_erases_entries() {
         assert!(!is_husk(&writer, &servers, add));
     }
 
-    start_erasing_entries(&a, &platform, &mut watch).await;
+    start_erasing_entries(&platform, &mut watch).await;
     servers_hold(&platform, "the entry's purge", |s| {
         purges(&writer, s).iter().flatten().any(|&seq| seq == add)
     })

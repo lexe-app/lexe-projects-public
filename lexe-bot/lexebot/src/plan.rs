@@ -272,10 +272,10 @@ impl TurnPlan {
 
         let runs = runs(model, &path);
         let sections = rules.sections(model, chat, &path);
-        let memory = rules.log.memory(model);
         let prompt = agent_memory::prompt(
             model,
-            memory.as_ref(),
+            &rules.log.memory(model),
+            opening_zone(&path),
             &about::prompt(model, prompt),
         );
         Turn {
@@ -530,6 +530,16 @@ pub fn head_move_behind(model: &Model, opener: &PendingRequest) -> bool {
 pub fn zone(tz: Option<&str>) -> Option<String> {
     let tz = tz.filter(|tz| tz.len() <= MAX_ZONE_LEN)?;
     TimeZone::get(tz).is_ok().then(|| tz.to_owned())
+}
+
+/// The time zone of the first message of the chat whose path is `path`, as
+/// its node holds it: the one its home took ([`zone`]) as it wrote the
+/// node. A fork's is that of the chat it forked.
+pub fn opening_zone(path: &[Node]) -> Option<&str> {
+    path.iter().find_map(|node| match &node.payload {
+        Payload::User { tz, .. } => Some(tz.as_deref()),
+        _ => None,
+    })?
 }
 
 /// The answer to `chat`'s first request that a running turn doesn't hold

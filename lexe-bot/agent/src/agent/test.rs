@@ -2429,6 +2429,93 @@ async fn a_pinned_computer_tool_says_what_the_plan_adds() {
     assert!(stored.contains(&result("c2", "Tool fly not found", true)));
 }
 
+/// A tool named `retired`, declared if `0`, which fails each call with
+/// [`Self::WHY`].
+struct Retired(bool);
+
+impl Retired {
+    const WHY: &str = "retired is gone";
+}
+
+#[async_trait]
+impl Tool for Retired {
+    fn name(&self) -> &str {
+        "retired"
+    }
+
+    fn description(&self) -> &str {
+        "Did something once"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("Did something once")
+    }
+
+    fn guidelines(&self) -> &[&str] {
+        &["Call retired rarely"]
+    }
+
+    fn declared(&self) -> bool {
+        self.0
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Err(ToolError::Failed(Self::WHY.to_owned()))
+    }
+}
+
+/// A tool that a harness holds and doesn't declare is in no part of its
+/// prompt. It still answers a call from a chat whose prompt declares it,
+/// without a computer too, where a declared tool that the harness lacks is
+/// taken for one of the computer's.
+#[tokio::test]
+async fn an_undeclared_tool_still_answers() {
+    let replies = [
+        Reply::text("Hello"),
+        Reply::calls("", &[("c1", "retired", "{}")]),
+        Reply::text("I can't"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let holding = |declared| {
+        let ask = Arc::new(AskTool) as Arc<dyn Tool>;
+        let tools = vec![ask, Arc::new(Retired(declared))];
+        harness_with(&endpoint, tools, None)
+    };
+    let lacking = harness_with(&endpoint, vec![Arc::new(AskTool)], None);
+    assert_eq!(holding(false).prompt(&[]), lacking.prompt(&[]));
+
+    let declaring = holding(true);
+    let pinned = declaring.prompt(&[]);
+    assert_ne!(pinned, lacking.prompt(&[]));
+    let path = asked("Hi");
+    let first = turn(&declaring, path.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) =
+        run(&declaring, first, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    let later = holding(false).without_computer();
+    let path = asked_after(&sink.path(&path), 0xb0, "Do it again");
+    let next = turn(&later, path, Mode::Ask);
+    let sink = RecordingSink::after(&sink);
+    let (end, sink, _) = run(&later, next, &NoComputer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(endpoint.requests()[1]["tools"], json!(pinned.tools));
+    assert!(payloads(&sink).contains(&result("c1", Retired::WHY, true)));
+}
+
 /// A chat begun without a computer runs, on a start with one, on that
 /// start's prompt, which declares the computer's tools, and then pins it.
 #[tokio::test]

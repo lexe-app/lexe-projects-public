@@ -65,6 +65,7 @@ AccountView account({
   modelConsent: true,
   sendsFeedback: true,
   erases: false,
+  erasesEntries: false,
   sync_: readyAccount.sync_,
 );
 

@@ -84,6 +84,7 @@ final keylessAccount = AccountView(
   modelConsent: true,
   sendsFeedback: false,
   erases: false,
+  erasesEntries: false,
   sync_: readyAccount.sync_,
 );
 

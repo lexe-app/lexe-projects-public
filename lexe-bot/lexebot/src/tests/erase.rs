@@ -486,7 +486,7 @@ fn plan(world: &World) -> Erasure {
 
 /// Erases the record at `seq` alone, with a husk that carries `hash`, as a
 /// device can of any record that opens, whether the model took it or not.
-fn erase_at(world: &mut World, seq: u64, hash: [u8; 32]) {
+pub(super) fn erase_at(world: &mut World, seq: u64, hash: [u8; 32]) {
     let log = world.backend.log();
     let sealed = &log[seq as usize - 1].data.0;
     let signed = world.account.log_key().open_record(sealed).unwrap();

@@ -811,6 +811,7 @@ void main() {
               modelConsent: true,
               sendsFeedback: true,
               erases: false,
+              erasesEntries: false,
               sync_: SyncView(
                 state: OfflineSyncState(
                   error: ErrorView(
