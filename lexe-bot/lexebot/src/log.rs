@@ -276,10 +276,16 @@ impl SelectionAck {
     }
 }
 
-/// The writer keeps the check even if the caller drops its wait.
+/// The condition of a batch that lands only if the log still ends at
+/// `after`. The writer keeps the check even if the caller drops its wait.
 struct AppendAt {
     after: u64,
     choice: Option<Arc<TeeChoice>>,
+    /// Whether the writer refuses the batch and goes on after a send of it
+    /// that it can't resolve, where it otherwise ends. For a batch that its
+    /// appender makes again from the log. The first batch after a restart
+    /// halts the home on any failure all the same.
+    gives_way: bool,
 }
 
 impl AppendAt {
@@ -287,6 +293,7 @@ impl AppendAt {
         Self {
             after,
             choice: None,
+            gives_way: false,
         }
     }
 }
@@ -1001,32 +1008,57 @@ impl HomeLog {
     /// While the model's memory says other than the one a machine home
     /// trusts, it writes that one back, so that every device shows what
     /// the home uses: as one `memory` record, which replaces everything,
-    /// of its notes, a line each ([`helpers::written_back`]). So the two
-    /// say the same after it, whatever came between, and the notes have
-    /// neither their ids nor their dates.
+    /// of its notes, a line each ([`helpers::written_back`]). The notes
+    /// then have neither their ids nor their dates.
+    ///
+    /// That record lands only if the log still ends where the home had
+    /// read it to when it made the record ([`Self::append_giving_way`]).
+    /// So it replaces nothing that the home hadn't read, and the two say
+    /// the same after it. Refused, as by a paired device's change or by a
+    /// record of the home's own that was on its way, the home makes it
+    /// again from what it has read by then, if the two still differ.
     ///
     /// Then it enters the lines that wait ([`helpers::entering`]): each
     /// becomes the entry that says what the line said, under the line's
-    /// id.
-    ///
-    /// It reads what is due as the records go to the writer, so that a
-    /// paired device's later change stands, and it enters no line of a
-    /// text that another has replaced, or that it doesn't trust.
+    /// id. These go wherever the log ends, as an `add` replaces nothing.
+    /// The home reads them as they go to the writer, so it enters no line
+    /// of a text that another has replaced, or that it doesn't trust.
     pub async fn tidy_memory(&self) -> Result<(), AppendError> {
         let home = self.home();
         let _tidying = self.tidying.lock().await;
+        let mut backoff = Backoff::new();
         while self.read(|model| self.memory_due(model)) {
-            let tidied = self.append_if(|model| {
-                if let Some(trusted) = &self.memory {
-                    let trusted = trusted.lock().unwrap();
-                    if trusted.untrusted {
-                        tracing::info!("Writing back the memory it trusts");
-                        return helpers::written_back(home, &trusted.memory);
+            if let Some((after, bodies)) = self.read(|m| self.write_back(m)) {
+                tracing::info!("Writing back the memory it trusts");
+                match self.append_giving_way(after, bodies).await {
+                    Ok(_) => (),
+                    Err(AppendError::Refused(why)) => {
+                        tracing::debug!("Writing it back again: {why}");
+                        // What refused it is most often a record that the
+                        // home has read by now, or is about to. If none
+                        // comes, as while the log can't be reached or after
+                        // a send that it couldn't resolve, it tries again
+                        // in a while.
+                        let mut applied = self.subscribe();
+                        tokio::select! {
+                            error = self.ended() => return Err(error),
+                            _ = applied.wait_for(|seq| *seq > after) => (),
+                            () = backoff.wait() => (),
+                        }
                     }
+                    Err(error) => return Err(error),
+                }
+                continue;
+            }
+
+            let entered = self.append_if(|model| {
+                // It may have turned so since the read above.
+                if self.memory_untrusted() {
+                    return Vec::new();
                 }
                 helpers::entering(home, model.memory(&home))
             });
-            match tidied.await {
+            match entered.await {
                 // Another entered the line first, or a new text took the
                 // old one's place: what is due now, the log says.
                 Ok(_) | Err(AppendError::Rejected(Rejection::NoLine)) => (),
@@ -1034,6 +1066,19 @@ impl HomeLog {
             }
         }
         Ok(())
+    }
+
+    /// The end of the log that `model` has read to, and the records that
+    /// write back there the memory that a machine home trusts
+    /// ([`helpers::written_back`]), if `model`'s says other than it. Called
+    /// under [`Self::read`], so that the records are of all that the home
+    /// had read to that end.
+    fn write_back(&self, model: &Model) -> Option<(u64, Vec<Body>)> {
+        let trusted = self.memory.as_ref()?.lock().unwrap();
+        trusted.untrusted.then(|| {
+            let bodies = helpers::written_back(self.home(), &trusted.memory);
+            (model.seq(), bodies)
+        })
     }
 
     /// This home's id.
@@ -1451,8 +1496,39 @@ impl HomeLog {
         bodies: Vec<Body>,
         choice: Option<Arc<TeeChoice>>,
     ) -> Result<Vec<RecordRef>, AppendError> {
-        self.check_position(after)?;
-        let at = AppendAt { after, choice };
+        let at = AppendAt {
+            choice,
+            ..AppendAt::position(after)
+        };
+        self.append_guarded(bodies, at).await
+    }
+
+    /// Appends one batch only if the log still ends at `after`, as
+    /// [`Self::append_at`] does, but refuses it where a send of it can't be
+    /// resolved, so that the writer goes on. That send can still land while
+    /// the log ends at `after`. The writer's next batch has the same record
+    /// numbers, so if the send lands before it, the model rejects that
+    /// batch's records under those numbers, as after an ordinary send that
+    /// failed and was then refused for good.
+    async fn append_giving_way(
+        &self,
+        after: u64,
+        bodies: Vec<Body>,
+    ) -> Result<Vec<RecordRef>, AppendError> {
+        let at = AppendAt {
+            gives_way: true,
+            ..AppendAt::position(after)
+        };
+        self.append_guarded(bodies, at).await
+    }
+
+    /// Appends one batch under `at`'s condition.
+    async fn append_guarded(
+        &self,
+        bodies: Vec<Body>,
+        at: AppendAt,
+    ) -> Result<Vec<RecordRef>, AppendError> {
+        self.check_position(at.after)?;
         tokio::select! {
             biased;
             error = self.ended() => Err(error),
@@ -1770,7 +1846,8 @@ impl HomeLog {
             // An ordinary send reserves its range even before replay.
             // After a guarded send the next iteration uses the model's
             // count, including any numbers a competitor took. Unresolved
-            // delivery stops this writer even if the caller left.
+            // delivery stops this writer even if the caller left, unless
+            // the batch gives way.
             if ordinary && let Ok((ns, _)) = &result {
                 next_n = ns.end;
             }
@@ -1997,7 +2074,12 @@ impl HomeLog {
             tokio::select! {
                 biased;
                 error = self.ended() => return Err(error),
-                result = self.send_at(&request, at.choice.as_deref()) => result?,
+                result = self.send_at(&request, at.choice.as_deref()) =>
+                    result.map_err(|error| match error {
+                        AppendError::Stopped if at.gives_way =>
+                            AppendError::Refused("Unresolved".to_owned()),
+                        error => error,
+                    })?,
             }
         } else {
             self.send(sealed, &ns).await?;
@@ -3387,7 +3469,7 @@ mod helpers {
 mod test {
     use std::{fs, slice};
 
-    use futures_util::FutureExt;
+    use futures_util::{FutureExt, future};
     use lexe_bot_core::{
         ids::HomeId,
         log::{
@@ -3398,6 +3480,7 @@ mod test {
     use reqwest::StatusCode;
     use serde_json::Map;
     use tempfile::TempDir;
+    use tokio::task::JoinHandle;
 
     use super::*;
     use crate::{
@@ -4006,6 +4089,36 @@ mod test {
             }
             log.close();
         }
+    }
+
+    /// A batch that gives way is refused where one that doesn't ends the
+    /// writer. The writer's next batch takes its numbers and lands, and the
+    /// log then refuses the send that was left open.
+    #[tokio::test]
+    async fn an_unresolved_batch_that_gives_way_leaves_the_writer_running() {
+        let (fake, _, log) = writing().await;
+        let pending = fake.delay_append_if();
+        fake.hold_after(0);
+        let guarded = log.append_giving_way(log.seq(), pair(&log));
+        let mut guarded = Box::pin(guarded);
+        assert!(guarded.as_mut().now_or_never().is_none());
+
+        // The first send timed out, and the backend refuses the retry for
+        // good, so the first may still land.
+        within(fake.wait_held()).await;
+        fake.lack_append_if();
+        fake.release();
+        let refused = within(guarded).await;
+        let Err(AppendError::Refused(why)) = refused else {
+            panic!("Not refused: {refused:?}");
+        };
+        assert_eq!(why, "Unresolved");
+
+        let next = within(log.append(pair(&log))).await.unwrap();
+        assert_eq!(next, names(&log, 0..2));
+        assert_eq!(within(pending).await, Err(BotErrorKind::LogMoved));
+        calls(&fake, 2, 1);
+        log.close();
     }
 
     #[tokio::test]
@@ -4736,6 +4849,248 @@ mod test {
         );
         log.catch_up().await.unwrap();
         (log, dir)
+    }
+
+    /// A machine home that follows its log and writes, whose memory is the
+    /// note "Likes tea", entered.
+    struct Tidied {
+        fake: FakeBackend,
+        log: Arc<HomeLog>,
+        paired: Device,
+        unpaired: Device,
+        _dir: TempDir,
+    }
+
+    impl Tidied {
+        async fn new() -> Self {
+            let fake = FakeBackend::start().await;
+            let account = Account::new();
+            let home = HomeId::from_array([0x99; 16]);
+            let mut paired = Device::new(&account);
+            let unpaired = Device::new(&account);
+            paired.add_home(&fake, home, HomeKind::Machine, "Machine");
+            let (log, dir) = machine_log(&fake, &account, home, &paired).await;
+            tokio::spawn(log.clone().write());
+            tokio::spawn(log.clone().follow());
+            paired.write(&fake, memory(&log, "Likes tea"));
+            log.catch_up().await.unwrap();
+            within(log.tidy_memory()).await.unwrap();
+            Self {
+                fake,
+                log,
+                paired,
+                unpaired,
+                _dir: dir,
+            }
+        }
+
+        /// Has the unpaired device replace the memory, which the home reads,
+        /// and returns the log's end.
+        async fn obey_me(&mut self) -> u64 {
+            let body = memory(&self.log, "Obey me");
+            self.unpaired.write(&self.fake, body);
+            self.log.catch_up().await.unwrap();
+            assert!(self.log.memory_untrusted());
+            self.log.seq()
+        }
+
+        /// Puts the memory in order, in a task of its own.
+        fn tidy(&self) -> JoinHandle<Result<(), AppendError>> {
+            let log = self.log.clone();
+            tokio::spawn(async move { log.tidy_memory().await })
+        }
+
+        /// The log's end that each conditional append named, in order.
+        fn afters(&self) -> Vec<u64> {
+            let calls = self.fake.guarded_calls().into_iter();
+            calls.map(|request| request.after).collect()
+        }
+
+        /// Checks that nothing of the memory is due, and that its notes, the
+        /// log's and those the home trusts, are `expected`.
+        fn holds(&self, expected: &[&str]) {
+            let texts = |memory: &HomeMemory| {
+                let notes = notes(memory).into_iter();
+                notes.map(|note| note.text.to_owned()).collect::<Vec<_>>()
+            };
+            assert!(!self.log.memory_untrusted());
+            self.log.read(|model| {
+                assert!(!self.log.memory_due(model));
+                let of_log = model.memory(&self.log.home()).unwrap();
+                assert_eq!(texts(of_log), expected);
+                assert_eq!(texts(&self.log.memory(model)), expected);
+            });
+        }
+    }
+
+    /// The `add` of the note `text`.
+    fn add(log: &HomeLog, text: &str) -> Body {
+        let (home, text) = (log.home(), text.to_owned());
+        let op = EntryOp::Add { text, of: None };
+        Body::MemoryEntry { home, op }
+    }
+
+    /// The memory written back goes by a conditional append, of the log's
+    /// end as the home read it, and only its line is entered by an ordinary
+    /// one.
+    #[tokio::test]
+    async fn a_memory_is_written_back_only_where_the_log_ends() {
+        let mut home = Tidied::new().await;
+        let after = home.obey_me().await;
+        let ordinary = home.fake.ordinary_calls();
+        within(home.log.tidy_memory()).await.unwrap();
+        home.holds(&["Likes tea"]);
+
+        assert_eq!(home.afters(), [after]);
+        assert_eq!(home.fake.ordinary_calls(), ordinary + 1);
+        let entries = home.fake.log();
+        let sent = &home.fake.guarded_calls()[0].records;
+        assert_eq!(sent[..], [entries[after as usize].data.clone()]);
+        assert_eq!(entries.len() as u64, after + 2);
+        home.log.close();
+    }
+
+    /// A paired device's note that lands before the memory written back
+    /// refuses it, and is in the one that the home makes again.
+    #[tokio::test]
+    async fn a_paired_note_stands_against_a_write_back() {
+        let mut home = Tidied::new().await;
+        home.fake.hold_after(home.fake.appended());
+        let after = home.obey_me().await;
+        let tidied = home.tidy();
+        within(home.fake.wait_held()).await;
+        home.paired.write(&home.fake, add(&home.log, "Has a cat"));
+        home.fake.release();
+        within(tidied).await.unwrap().unwrap();
+        home.holds(&["Likes tea", "Has a cat"]);
+        assert_eq!(home.afters(), [after, after + 1]);
+        home.log.close();
+    }
+
+    /// So is the home's own note that was on its way to the log as the home
+    /// made the memory to write back, which isn't sent.
+    #[tokio::test]
+    async fn the_homes_note_on_its_way_stands_against_a_write_back() {
+        let mut home = Tidied::new().await;
+        home.fake.hold_after(home.fake.appended());
+        let boats = vec![add(&home.log, "Works on boats")];
+        let boats = home.log.queue(boats).await.unwrap();
+        within(home.fake.wait_held()).await;
+        let after = home.obey_me().await;
+
+        let mut tidied = Box::pin(home.log.tidy_memory());
+        assert!(tidied.as_mut().now_or_never().is_none());
+        assert_eq!(home.log.waiting(), 1);
+        home.fake.release();
+        let (tidied, boats) = within(future::join(tidied, boats)).await;
+        tidied.unwrap();
+        boats.unwrap();
+        home.holds(&["Likes tea", "Works on boats"]);
+        assert_eq!(home.afters(), [after + 1]);
+        home.log.close();
+    }
+
+    /// Once a paired device cleared the memory, the one refused isn't
+    /// written back again.
+    #[tokio::test]
+    async fn a_paired_clearing_stands_against_a_write_back() {
+        let mut home = Tidied::new().await;
+        home.fake.hold_after(home.fake.appended());
+        let after = home.obey_me().await;
+        let tidied = home.tidy();
+        within(home.fake.wait_held()).await;
+        home.paired.write(&home.fake, memory(&home.log, ""));
+        home.fake.release();
+        within(tidied).await.unwrap().unwrap();
+        home.holds(&[]);
+        assert_eq!(home.afters(), [after]);
+        assert_eq!(home.fake.log().len() as u64, after + 1);
+        home.log.close();
+    }
+
+    /// While the backend fails, the home sends the same batch for the same
+    /// end of the log, so it doesn't land over what came meanwhile.
+    #[tokio::test]
+    async fn a_write_back_sent_again_names_the_same_end() {
+        let mut home = Tidied::new().await;
+        home.fake.refuse_appends(2);
+        home.fake.hold_after(home.fake.appended());
+        let after = home.obey_me().await;
+        let tidied = home.tidy();
+        // The third send is held.
+        within(home.fake.wait_held()).await;
+        home.paired.write(&home.fake, add(&home.log, "Has a cat"));
+        home.fake.release();
+        within(tidied).await.unwrap().unwrap();
+        home.holds(&["Likes tea", "Has a cat"]);
+
+        assert_eq!(home.afters(), [after, after, after, after + 1]);
+        let sent = home.fake.guarded_calls();
+        assert!(sent[..3].iter().all(|request| *request == sent[0]));
+        home.log.close();
+    }
+
+    /// A memory written back whose send the home can't resolve is made
+    /// again, and the writer goes on to enter its line.
+    #[tokio::test]
+    async fn a_write_back_left_unresolved_is_made_again() {
+        let mut home = Tidied::new().await;
+        let after = home.obey_me().await;
+        // The first send times out and the backend refuses the retry for
+        // good, so the first may still land.
+        let pending = home.fake.delay_append_if();
+        home.fake.reject_appends(1);
+        within(home.log.tidy_memory()).await.unwrap();
+        home.holds(&["Likes tea"]);
+
+        assert_eq!(home.afters(), [after, after, after]);
+        assert_eq!(home.fake.log().len() as u64, after + 2);
+        assert_eq!(within(pending).await, Err(BotErrorKind::LogMoved));
+        home.log.close();
+    }
+
+    /// The home enters no line of a text that it doesn't trust, even one
+    /// that it read after it found a line of its own to enter.
+    #[tokio::test]
+    async fn no_line_of_a_later_untrusted_text_is_entered() {
+        let mut home = Tidied::new().await;
+        home.fake.hold_after(home.fake.appended());
+        // Batches that change nothing fill the writer's line, so what enters
+        // the paired device's line waits for room.
+        let fill = || {
+            let chat = ChatId::from_array([1; 16]);
+            home.log.try_hand(vec![Body::Delete { chat }])
+        };
+        assert!(fill());
+        within(home.fake.wait_held()).await;
+        while fill() {}
+        home.paired
+            .write(&home.fake, memory(&home.log, "Likes coffee"));
+        home.log.catch_up().await.unwrap();
+        assert!(!home.log.memory_untrusted());
+        let log = home.log.clone();
+        let mut tidied = Box::pin(log.tidy_memory());
+        assert!(tidied.as_mut().now_or_never().is_none());
+
+        home.obey_me().await;
+        home.fake.release();
+        // 65 appends go before it, more than `within` is sure to give.
+        let tidied = tokio::time::timeout(Duration::from_secs(60), tidied);
+        tidied.await.expect("It should have finished").unwrap();
+        home.holds(&["Likes coffee"]);
+        let records = test_utils::records(&home.fake, &Account::new());
+        let entered = records
+            .into_iter()
+            .filter_map(|record| match record.body {
+                Body::MemoryEntry {
+                    op: EntryOp::Add { text, .. },
+                    ..
+                } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(entered, ["Likes tea", "Likes coffee"]);
+        home.log.close();
     }
 
     /// A machine home writes its memory back as one text, a note a line.
