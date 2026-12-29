@@ -234,7 +234,7 @@ impl AccountState {
         if !cloud || !self.has_had_no_chat() {
             return Some(false);
         }
-        if !self.caught_up || self.first_sync {
+        if !self.read_to_end() {
             return None;
         }
         // Keep the plain page usable if the first read never arrives.

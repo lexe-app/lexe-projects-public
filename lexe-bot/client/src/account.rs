@@ -74,21 +74,21 @@ use crate::{
     verification::{EnclaveCheckView, EnclaveChecks, Verification},
     view::{
         AboutView, AllowanceView, AppleOfferView, ApplePackView, AppleRenewal,
-        ApprovalMode, AttachState, AttachmentView, BotView, BotsView, CanView,
-        CardView, ChangeAuthor, ChangeView, ChatSummary, ChatView,
-        ComebackView, ComputerSpentView, ComputerView, ConnectBy, ConnectState,
-        ConnectView, CreditEntryView, CreditHistoryView, CreditKind,
-        CreditsChange, CreditsView, DeletionState, DeletionView, DepositView,
-        DiskView, DrawnFrom, DueView, EarlierDepositView, ErrorKind, ErrorView,
-        FreeView, GhostColor, GhostShape, GhostView, HaltView, HomeKind,
-        HomeState, HomeUpdate, HomeView, MemoryView, MethodsView, MissedView,
-        ModelView, NextComputer, NotKeptReason, OfferView, PayMethod, PayWith,
-        PaymentPurpose, PaymentState, PaymentView, PeriodView, PlanFailureView,
-        PlanStanding, PlanView, PortalView, PrivacyLevelView, RoutineRef,
-        RoutineView, RunView, SandboxView, ScheduleView, SearchView, SendMode,
-        SendView, SettingsView, SyncState, SyncView, TimedWords, ToolTitle,
-        TurnOutcome, WaitingView, WalletKind, WalletStanding, WalletView,
-        WhyOut,
+        ApprovalMode, AskedEffortView, AttachState, AttachmentView, BotView,
+        BotsView, CanView, CardView, ChangeAuthor, ChangeView, ChatSummary,
+        ChatView, ComebackView, ComputerSpentView, ComputerView, ConnectBy,
+        ConnectState, ConnectView, CreditEntryView, CreditHistoryView,
+        CreditKind, CreditsChange, CreditsView, DeletionState, DeletionView,
+        DepositView, DiskView, DrawnFrom, DueView, EarlierDepositView,
+        ErrorKind, ErrorView, FreeView, GhostColor, GhostShape, GhostView,
+        HaltView, HomeKind, HomeState, HomeUpdate, HomeView, MemoryView,
+        MethodsView, MissedView, ModelView, NextComputer, NotKeptReason,
+        OfferView, PayMethod, PayWith, PaymentPurpose, PaymentState,
+        PaymentView, PeriodView, PlanFailureView, PlanStanding, PlanView,
+        PortalView, PrivacyLevelView, RoutineRef, RoutineView, RunView,
+        SandboxView, ScheduleView, SearchView, SendMode, SendView,
+        SettingsView, SyncState, SyncView, TimedWords, ToolTitle, TurnOutcome,
+        WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 #[cfg(feature = "tape")]
@@ -212,6 +212,9 @@ pub(crate) struct AccountState {
     /// [`Config::shows_connectors`](crate::config::Config::shows_connectors):
     /// elsewhere an offer of one shows as any other gated call.
     pub shows_connectors: bool,
+    /// Whether this client's composer shows a new chat's effort, as
+    /// [`Config::shows_effort`](crate::config::Config::shows_effort).
+    pub shows_effort: bool,
     /// Whether this client may start a cloud home without its computer, as
     /// [`Config::without_computer`](crate::config::Config::without_computer),
     /// which a wake on the free tier's day's credits needs.
@@ -731,6 +734,10 @@ pub(crate) enum SettingChange {
     Model(Option<ModelId>),
     ModelFixed(bool),
     Effort(Option<Effort>),
+    EffortFixed(bool),
+    /// The effort picked for a new chat, which is the settings' only while
+    /// `effort_fixed` is unset where the pick is applied.
+    PickedEffort(Option<Effort>),
     Mode(Mode),
     Send(LogSendMode),
     Memory(bool),
@@ -744,6 +751,9 @@ impl SettingChange {
             Self::Model(model) => settings.model = model.clone(),
             Self::ModelFixed(fixed) => settings.model_fixed = *fixed,
             Self::Effort(effort) => settings.effort = effort.clone(),
+            Self::EffortFixed(fixed) => settings.effort_fixed = *fixed,
+            Self::PickedEffort(_) if settings.effort_fixed => (),
+            Self::PickedEffort(effort) => settings.effort = effort.clone(),
             Self::Mode(mode) => {
                 let show = helpers::approval_mode;
                 settings.mode = helpers::rewritten(&settings.mode, *mode, show);
@@ -927,6 +937,7 @@ impl AccountState {
             pays: Pays::Here,
             bots: false,
             shows_connectors: false,
+            shows_effort: false,
             without_computer: false,
             model,
             outbox: Vec::new(),
@@ -2945,6 +2956,7 @@ impl AccountState {
                     chat.model.as_ref(),
                     chat.effort.as_ref(),
                 ),
+                asked_effort: self.asked_effort(id),
                 run,
                 waiting_since,
                 model_quiet,
@@ -2968,11 +2980,15 @@ impl AccountState {
                         attachments,
                         model,
                         effort,
+                        names_effort,
                         ..
                     } if *chat == id => {
                         let title = helpers::pending_title(text, attachments);
                         // As its home will record it.
-                        let effort = effort.as_ref().or(setting);
+                        let effort = match *names_effort {
+                            true => effort.as_ref(),
+                            false => effort.as_ref().or(setting),
+                        };
                         Some((title, model.as_ref(), effort, level()))
                     }
                     Request::Fork { chat, .. } if *chat == id =>
@@ -2988,6 +3004,7 @@ impl AccountState {
             title,
             model: self.turn_model(model),
             effort: self.chat_effort(&home, model, effort),
+            asked_effort: self.asked_effort(id),
             run,
             waiting_since,
             model_quiet,
@@ -2997,6 +3014,22 @@ impl AccountState {
             browser: false,
             bot,
             level: level.map(PrivacyLevelView::of),
+        })
+    }
+
+    /// This device's `set_effort` about `chat` that its home hasn't
+    /// answered yet: the last one's effort.
+    fn asked_effort(&self, chat: ChatId) -> Option<AskedEffortView> {
+        let device = self.device.writer;
+        let mine = self.unanswered().filter(|asked| {
+            asked.chat == Some(chat) && asked.re.writer == device
+        });
+        let efforts = mine.filter_map(|asked| match asked.request {
+            Request::SetEffort { effort } => Some(effort),
+            _ => None,
+        });
+        efforts.last().map(|effort| AskedEffortView {
+            effort: effort.as_ref().map(|effort| effort.0.clone()),
         })
     }
 
@@ -3204,6 +3237,32 @@ impl AccountState {
             true => latest.map(Cow::Borrowed),
             false => Some(Cow::Owned(helpers::changed(latest, changes))),
         }
+    }
+
+    /// Whether the log lacks a change of this device's to the settings: one
+    /// kept until its copy of the log is up to date, or a record that the
+    /// log doesn't have yet.
+    fn settings_pending(&self) -> bool {
+        let written =
+            |mine: &Outgoing| matches!(mine.record.body, Body::Settings(_));
+        !self.setting_changes.changes.is_empty()
+            || self.outbox.iter().any(written)
+    }
+
+    /// Whether a sync of this device has reached the log's end since it
+    /// unlocked. Until then its copy may be older than the account's: it
+    /// may lack a chat that another device made, or a setting it changed.
+    pub fn read_to_end(&self) -> bool {
+        self.caught_up && !self.first_sync
+    }
+
+    /// Whether a new chat that this device asks for names its effort
+    /// outright (`names_effort`), so that none is its model's own default:
+    /// on a client whose composer shows the effort, once the settings it
+    /// shows are the account's. Before that it shows none, and a new chat
+    /// that names none gets the settings', as its home has them.
+    pub fn names_effort(&self) -> bool {
+        self.shows_effort && self.read_to_end()
     }
 
     /// The pinned bots in the person's order, with this device's change that
@@ -4205,10 +4264,13 @@ impl AccountState {
             model_fixed: settings.is_some_and(|s| s.model_fixed),
             new_chat_model: self.turn_model(None),
             effort: effort.map(|effort| effort.0.clone()),
+            effort_fixed: settings.is_some_and(|s| s.effort_fixed),
             new_chat_effort: self.turn_effort(None, effort),
             mode,
             send: SendView::new(helpers::send_mode(send), mode),
             memory: settings.is_none_or(|s| s.memory),
+            loading: !self.read_to_end(),
+            pending: self.settings_pending(),
             about: self.about_view(),
             deposit,
             earlier_deposits,
@@ -5985,7 +6047,9 @@ mod test {
 
     use super::*;
     use crate::{
-        blocks::test::{Log, asks, chat, home, keys, other_device, started},
+        blocks::test::{
+            Log, asks, chat, device, home, keys, other_device, started,
+        },
         files::FileSaveState,
         verification::router_report,
         view::{
@@ -6456,18 +6520,21 @@ mod test {
     }
 
     /// A chat its home hasn't made yet shows the effort its request names,
-    /// else the settings', where its model takes it.
+    /// else the settings', where its model takes it. One whose request
+    /// names its effort outright shows that, and none for none.
     #[test]
     fn a_chat_being_made_shows_its_requests_effort_or_the_settings() {
         let cases = [
-            // (model, request's, settings', shown)
-            ("glm-5.3", Some("low"), Some("max"), Some("low")),
-            ("glm-5.3", None, Some("max"), Some("max")),
-            ("glm-5.3", None, None, None),
-            ("gpt", None, Some("max"), None),
-            ("gpt", Some("max"), Some("low"), None),
+            // (model, request's, outright, settings', shown)
+            ("glm-5.3", Some("low"), false, Some("max"), Some("low")),
+            ("glm-5.3", None, false, Some("max"), Some("max")),
+            ("glm-5.3", None, false, None, None),
+            ("gpt", None, false, Some("max"), None),
+            ("gpt", Some("max"), false, Some("low"), None),
+            ("glm-5.3", Some("low"), true, Some("max"), Some("low")),
+            ("glm-5.3", None, true, Some("max"), None),
         ];
-        for (model, asked, setting, shown) in cases {
+        for (model, asked, names_effort, setting, shown) in cases {
             let mut log = Log::new();
             log.state.models = vec![
                 model_taking("glm-5.3", &["low", "max"]),
@@ -6480,14 +6547,14 @@ mod test {
                 attachments: Vec::new(),
                 model: Some(ModelId::from(model)),
                 effort: asked.map(Effort::from),
-                names_effort: false,
+                names_effort,
                 tz: None,
                 opening: None,
             };
             log.write(other_device(), asks(None, new_chat));
             let view = log.state.chat_view().unwrap();
             assert!(!view.held);
-            let case = format!("{model} {asked:?} {setting:?}");
+            let case = format!("{model} {asked:?} {names_effort} {setting:?}");
             assert_eq!(view.effort.as_deref(), shown, "{case}");
         }
     }
@@ -6709,6 +6776,187 @@ mod test {
         );
         let changes = state.page_changes(None, false, ask, send, true);
         assert_eq!(changes, [SettingChange::Model(None)]);
+    }
+
+    /// An effort picked for a new chat is the settings' only while their
+    /// `effort_fixed` is unset. Settings fix an effort, which a pick then
+    /// leaves as it is, and "Last used" unfixes it and leaves the effort.
+    /// Each shows at once, and is written if it changes anything.
+    #[test]
+    fn an_effort_picked_is_the_settings_only_while_unfixed() {
+        let mut log = started();
+        let keys = keys();
+        let _ = log.state.set_sync(SyncState::Live);
+        let effort = |effort: &str| Some(Effort::from(effort));
+        let pick = |e: &str| vec![SettingChange::PickedEffort(effort(e))];
+        let fix = |e: &str| {
+            vec![
+                SettingChange::Effort(effort(e)),
+                SettingChange::EffortFixed(true),
+            ]
+        };
+        let unfix = || vec![SettingChange::EffortFixed(false)];
+        // What the settings show, and the records written so far.
+        let change = |log: &mut Log, changes: Vec<SettingChange>| {
+            log.state.change_settings(changes, 0, &keys).unwrap();
+            let view = log.state.settings_view();
+            let written = settings_written(log);
+            let latest = written.last().expect("Written");
+            assert_eq!(
+                view.effort,
+                latest.effort.as_ref().map(|e| e.0.clone())
+            );
+            assert_eq!(view.effort_fixed, latest.effort_fixed);
+            (view.effort, view.effort_fixed, written.len())
+        };
+        let (low, high) = (Some("low".to_owned()), Some("high".to_owned()));
+
+        assert_eq!(change(&mut log, pick("low")), (low, false, 1));
+        assert_eq!(change(&mut log, fix("high")), (high.clone(), true, 2));
+        assert_eq!(change(&mut log, pick("low")), (high.clone(), true, 2));
+        assert_eq!(change(&mut log, unfix()), (high, false, 3));
+        let max = Some("max".to_owned());
+        assert_eq!(change(&mut log, pick("max")), (max, false, 4));
+    }
+
+    /// An effort picked for a new chat on a device behind the log shows at
+    /// once, by the settings the device holds. If another device has fixed
+    /// the effort meanwhile, the pick is dropped once this one has caught
+    /// up: the settings stay as the other device wrote them, and nothing is
+    /// written.
+    #[test]
+    fn an_effort_picked_behind_the_log_yields_to_one_fixed_since() {
+        let mut log = started();
+        let keys = keys();
+        let shown = |log: &Log| {
+            let view = log.state.settings_view();
+            (view.effort, view.effort_fixed, view.pending)
+        };
+        let effort = |effort: &str| Some(Effort::from(effort));
+        let (low, max) = (Some("low".to_owned()), Some("max".to_owned()));
+
+        let picked = vec![SettingChange::PickedEffort(effort("max"))];
+        log.state.change_settings(picked, 0, &keys).unwrap();
+        assert_eq!(shown(&log), (max, false, true));
+
+        let fixed = [
+            SettingChange::Effort(effort("low")),
+            SettingChange::EffortFixed(true),
+        ];
+        let theirs = log.state.settings_with(&fixed);
+        log.write(other_device(), Body::Settings(theirs));
+        assert_eq!(shown(&log), (low.clone(), true, true));
+        let _ = log.state.set_sync(SyncState::Live);
+        log.state.write_settings(0, &keys).unwrap();
+        assert!(settings_written(&log).is_empty());
+        assert_eq!(shown(&log), (low, true, false));
+    }
+
+    /// The settings are `pending` while this device keeps a change of
+    /// theirs, and then while the log lacks the record it wrote of them.
+    #[test]
+    fn the_settings_are_pending_until_the_log_has_a_change() {
+        let mut log = started();
+        let keys = keys();
+        let pending = |log: &Log| log.state.settings_view().pending;
+        assert!(!pending(&log));
+
+        let high = vec![SettingChange::Effort(Some(Effort::from("high")))];
+        log.state.change_settings(high, 0, &keys).unwrap();
+        assert!(log.state.outbox.is_empty());
+        assert!(pending(&log));
+
+        let _ = log.state.set_sync(SyncState::Live);
+        log.state.write_settings(0, &keys).unwrap();
+        assert!(log.state.setting_changes.changes.is_empty());
+        assert!(pending(&log));
+
+        let written = log.state.outbox[0].record.clone();
+        log.append(written);
+        assert!(log.state.outbox.is_empty());
+        assert!(!pending(&log));
+    }
+
+    /// The settings are `loading` until a sync of this device has reached
+    /// the log's end since it unlocked, and not again once it has, offline
+    /// or not.
+    #[test]
+    fn the_settings_load_until_the_log_is_read_to_its_end() {
+        let mut log = started();
+        let loading = |log: &Log| log.state.settings_view().loading;
+        assert!(!loading(&log));
+        log.state.caught_up = false;
+        assert!(loading(&log));
+        log.state.caught_up = true;
+        log.state.first_sync = true;
+        assert!(loading(&log));
+
+        let _ = log.state.set_sync(SyncState::Live);
+        assert!(!loading(&log));
+        let error = ErrorView::unreachable_retrying("lexe.bot");
+        let _ = log.state.set_sync(SyncState::Offline { error });
+        assert!(!loading(&log));
+    }
+
+    /// A chat shows the effort that this device's `set_effort` asked its
+    /// home for, the last of them, until the home has answered each, taken
+    /// or refused. Another device's shows nothing, nor does one for
+    /// another chat. A chat that its home hasn't made yet shows it too.
+    #[test]
+    fn a_chat_shows_the_effort_this_device_asked_for() {
+        let mut log = started();
+        let asked = |log: &Log| log.state.chat_view().unwrap().asked_effort;
+        let ask_of = |chat: ChatId, effort: Option<&str>| {
+            let effort = effort.map(Effort::from);
+            asks(Some(chat), Request::SetEffort { effort })
+        };
+        let ask = |effort: Option<&str>| ask_of(chat(), effort);
+        let new_chat = |chat: ChatId| Request::NewChat {
+            chat,
+            text: "Hi".to_owned(),
+            attachments: Vec::new(),
+            model: None,
+            effort: None,
+            names_effort: false,
+            tz: None,
+            opening: None,
+        };
+        let view = |effort: Option<&str>| {
+            let effort = effort.map(str::to_owned);
+            Some(AskedEffortView { effort })
+        };
+        let ack = |re: RecordRef, outcome: Outcome| Body::Ack {
+            re,
+            outcome,
+            cut: false,
+        };
+        assert_eq!(asked(&log), None);
+        log.write(other_device(), ask(Some("low")));
+        assert_eq!(asked(&log), None);
+        let other = ChatId::from_array([0xc2; 16]);
+        log.write(device(), asks(None, new_chat(other)));
+        log.write(device(), ask_of(other, Some("low")));
+        assert_eq!(asked(&log), None);
+
+        let high = log.write(device(), ask(Some("high")));
+        assert_eq!(asked(&log), view(Some("high")));
+        // One that the log doesn't have yet, for the model's default.
+        let default = log.state.write(0, ask(None), &keys()).unwrap();
+        assert_eq!(asked(&log), view(None));
+        log.write(home().into(), ack(high, Outcome::Done));
+        assert_eq!(asked(&log), view(None));
+
+        let default = log.append(default);
+        assert_eq!(asked(&log), view(None));
+        let message = "This model doesn't take that effort.".to_owned();
+        log.write(home().into(), ack(default, Outcome::Failed { message }));
+        assert_eq!(asked(&log), None);
+
+        let mut log = Log::new();
+        log.write(device(), asks(None, new_chat(chat())));
+        assert_eq!(asked(&log), None);
+        log.write(device(), ask(Some("high")));
+        assert_eq!(asked(&log), view(Some("high")));
     }
 
     /// A home lacks efforts once a status of its comes without

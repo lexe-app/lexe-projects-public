@@ -567,6 +567,14 @@ pub struct SettingsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub effort: Option<String>,
+    /// Whether `effort` stays as it is when the user picks another effort
+    /// for a new chat, as `model_fixed` says of `model`. While `false`, as
+    /// an account starts, `set_new_chat_effort` writes that pick as
+    /// `effort`, so that new chats start with the effort last picked for
+    /// one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub effort_fixed: bool,
     /// The effort a new chat runs with unless it picks a model or an effort:
     /// `effort` if `new_chat_model` takes it, else `None`, its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -578,6 +586,21 @@ pub struct SettingsView {
     /// change it. Off, each home's memory stays as it is, and the user may
     /// still edit or clear it.
     pub memory: bool,
+    /// No sync of this device has reached the account's log's end since it
+    /// unlocked, so these settings may be older than the account's, or
+    /// none. A UI shows no effort for a new chat until then, and lets
+    /// nobody pick one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub loading: bool,
+    /// This device changed a setting, and the log doesn't have the change
+    /// yet, as this device reads it: the change is kept until the device's
+    /// copy of the log is up to date, or its record is on its way. The
+    /// settings show it already. A UI lets nobody pick a new chat's effort
+    /// meanwhile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub pending: bool,
     /// What the user set about themselves, which every home's agent goes
     /// by.
     pub about: AboutView,
@@ -1342,6 +1365,13 @@ pub struct ChatView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub effort: Option<String>,
+    /// This device's `set_effort` that the chat's home hasn't answered yet,
+    /// the last if several; `None` once the home answers, with the chat's
+    /// new `effort` or a refusal. A UI lets nobody pick the chat's effort
+    /// meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub asked_effort: Option<AskedEffortView>,
     pub run: RunView,
     /// When the wait that the chat's run shows began, in milliseconds by
     /// this device's clock; none while no turn runs. While its home wakes,
@@ -1369,6 +1399,15 @@ pub struct ChatView {
     pub bot: Option<BotView>,
     /// Who can read it, as [`ChatSummary::level`] says.
     pub level: Option<PrivacyLevelView>,
+}
+
+/// A `set_effort` not yet answered, and what it asks for.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct AskedEffortView {
+    /// The effort asked for; `None` for the model's default.
+    pub effort: Option<String>,
 }
 
 /// What a request cost, as the client works it out from its chat's log: its

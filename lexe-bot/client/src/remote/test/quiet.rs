@@ -229,8 +229,8 @@ mod fake {
     /// turn as usual.
     #[tokio::test(start_paused = true)]
     async fn fakes_a_quiet_model() {
-        let client =
-            Client::fake(device(), Scenario::ModelQuiet, Pays::Here, false);
+        let scenario = Scenario::ModelQuiet;
+        let client = Client::fake(device(), scenario, Pays::Here, false, false);
         let mut watch = Watch::new(&client);
         watch.until("ready", Watch::ready).await;
         let sent = Instant::now();

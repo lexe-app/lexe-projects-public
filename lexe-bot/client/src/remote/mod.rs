@@ -1131,6 +1131,7 @@ impl Ctx {
         state.pays = self.config.pays;
         state.bots = self.config.bots;
         state.shows_connectors = self.config.shows_connectors;
+        state.shows_effort = self.config.shows_effort;
         state.without_computer = self.config.without_computer;
         state.verification = Verification::new(&self.config);
         Ok(Box::new(Account {

@@ -7674,6 +7674,43 @@ async fn sets_and_clears_the_effort_for_new_chats() {
     assert_eq!(platform.servers().wakes, 0);
 }
 
+/// A new chat names its effort outright on a client whose config says its
+/// composer shows the effort, and on no other.
+#[tokio::test(start_paused = true)]
+async fn names_a_new_chats_effort_outright_where_shown() {
+    for shows_effort in [false, true] {
+        let config = Config {
+            shows_effort,
+            ..config()
+        };
+        let (client, platform) = client_with(config);
+        let (client, platform, mut watch) =
+            sign_up_shown(client, platform).await;
+        let home = cloud_home(&platform).await;
+        let read = |w: &Watch| w.settings.as_ref().is_some_and(|s| !s.loading);
+        watch.until("the settings, read", read).await;
+
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Hi".to_owned(),
+            model: None,
+            effort: None,
+            attachments: Vec::new(),
+            bot: None,
+        });
+        let writer = Writer::of(&client);
+        let named = |s: &Servers| {
+            let model = writer.read(s);
+            model.pending(&home).find_map(|asked| match asked.request {
+                Request::NewChat { names_effort, .. } => Some(names_effort),
+                _ => None,
+            })
+        };
+        servers_hold(&platform, "the request", |s| named(s).is_some()).await;
+        assert_eq!(named(&platform.servers()), Some(shows_effort));
+    }
+}
+
 // --- About you --- //
 
 /// What the user set about themselves holds at once, while the log holds

@@ -483,23 +483,35 @@ async fn kept_changes(device: &TestPlatform) -> Option<Vec<u8>> {
     device.native.load("outbox/settings".into()).await.unwrap()
 }
 
+/// Whether `watch` shows the settings as loading, and as pending.
+fn waits(watch: &Watch) -> (bool, bool) {
+    let settings = watch.settings.as_ref().expect("Shown once ready");
+    (settings.loading, settings.pending)
+}
+
 /// Sets the effort for new chats on a device whose first sync has read
 /// `older` as the account's settings, or none, and not the latest: the
 /// effort shows at once and nothing is written, and once the sync has ended
-/// the latest settings stand, with that effort.
+/// the latest settings stand, with that effort. The settings show as
+/// loading until the sync has ended, and as pending from the change until
+/// the log has it.
 async fn sets_the_effort_alone(older: Option<Value>) {
     let filled = Filled::new(2).await;
     if let Some(older) = older {
         write_settings(&filled, older);
     }
     let (client, mut watch) = their_settings_unread(&filled).await;
+    assert_eq!(waits(&watch), (true, false));
 
     client.dispatch(set_effort("high"));
     watch.until("the effort, shown", shows_effort("high")).await;
+    assert_eq!(waits(&watch), (true, true));
     assert_eq!(written(&filled), their_settings());
 
     read_on(&filled.platform, 1000);
     theirs_but(&filled, &mut watch, "effort", "high").await;
+    let settled = |w: &Watch| waits(w) == (false, false);
+    watch.until("the settings, read and written", settled).await;
 }
 
 /// A device whose first sync has read no settings yet sets the effort for
@@ -601,6 +613,32 @@ async fn a_device_behind_the_log_sets_the_model_alone() {
         .await;
     filled.platform.servers().hold_log_reads = false;
     theirs_but(&filled, &mut watch, "model", "kimi-k3").await;
+}
+
+/// An effort picked for a new chat on a device behind the log, where
+/// another device has fixed the effort meanwhile, is dropped once the device
+/// has caught up: the settings stand as the other device wrote them.
+#[tokio::test(start_paused = true)]
+async fn an_effort_picked_behind_the_log_yields_to_one_fixed_since() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = behind_their_settings(&filled).await;
+    let mut fixed = their_settings();
+    fixed["effort"] = json!("low");
+    fixed["effort_fixed"] = json!(true);
+    write_settings(&filled, fixed.clone());
+
+    client.dispatch(set_effort("high"));
+    watch.until("the effort, shown", shows_effort("high")).await;
+    filled.platform.servers().hold_log_reads = false;
+    let theirs = |w: &Watch| {
+        let settings = w.settings.as_ref().expect("Shown once ready");
+        settings.effort_fixed && !settings.pending
+    };
+    watch.until("their effort, fixed", theirs).await;
+    assert!(shows_effort("low")(&watch));
+    assert_eq!(written(&filled), fixed);
+    watch.apply_sent();
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
 }
 
 /// A setting changed behind the log is kept on the device, as the outbox

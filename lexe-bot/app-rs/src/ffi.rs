@@ -76,6 +76,11 @@ use crate::{logger, secret_store};
 /// one, which each session tells the home.
 const SHOWS_CONNECTORS: bool = true;
 
+/// Whether the app's composer shows a new chat's reasoning effort, and
+/// sends the one it shows: a new chat then names its effort outright.
+// TODO(ai): Set it once the app's composer sends the effort it shows.
+const SHOWS_EFFORT: bool = false;
+
 /// The runtime that every client's tasks run on, with the timer, and the IO
 /// that a real client's sockets need.
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
@@ -189,6 +194,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_effort: SHOWS_EFFORT,
             ..Config::dev(backend_url, cloud_url, device_name, app())
         };
         Self::open(config, "dev", &data_dir, &cache_dir, false)
@@ -209,6 +215,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_effort: SHOWS_EFFORT,
             ..Config::deployed(Deployment::Staging, device_name, app())
         };
         Self::open(config, "staging", &data_dir, &cache_dir, mac_keychain)
@@ -228,6 +235,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_effort: SHOWS_EFFORT,
             ..Config::deployed(Deployment::Prod, device_name, app())
         };
         Self::open(config, "prod", &data_dir, &cache_dir, true)
@@ -240,9 +248,14 @@ impl AppClient {
     #[uniffi::constructor]
     pub fn fake(scenario: String, pays: Pays) -> Result<Arc<Self>, OpenError> {
         let scenario = scenario.parse::<Scenario>().map_err(failed)?;
-        let platform = NativePlatform::new(RUNTIME.handle().clone());
-        let client =
-            Client::fake(Arc::new(platform), scenario, pays, SHOWS_CONNECTORS);
+        let platform = Arc::new(NativePlatform::new(RUNTIME.handle().clone()));
+        let client = Client::fake(
+            platform,
+            scenario,
+            pays,
+            SHOWS_CONNECTORS,
+            SHOWS_EFFORT,
+        );
         info!(?scenario, "Started the fake");
         Ok(Self::with_client(client, None))
     }
@@ -853,6 +866,7 @@ mod test {
             Arc::new(platform),
             Scenario::SignedIn,
             Pays::Here,
+            false,
             false,
         );
         let mut watcher = client.subscribe();

@@ -106,7 +106,11 @@
 //! - A chat's reasoning effort follows the rules a home's does. Every model but
 //!   "Qwen 3.5 Coder" takes some; [`Scenario::ModelQuiet`] starts on that one,
 //!   so its chats have no effort to pick. "Work laptop" is older than efforts
-//!   while it has an update ready, as in [`Scenario::UpdateReady`].
+//!   while it has an update ready, as in [`Scenario::UpdateReady`]. A
+//!   `set_effort` is answered at once, so a chat's wait for it shows in
+//!   [`Scenario::SyncSlow`], as does a changed setting's on its way to the log,
+//!   and a refusal in [`Scenario::EffortRefused`]. The settings are read from
+//!   the start, but in [`Scenario::SyncConnecting`].
 //! - A file saved lands a little under a second later, and only if it is still
 //!   the save's base. "Cloud" refuses a save in `notes/locked`, a folder that
 //!   the agent may not change. "Work laptop" doesn't check, so its files can't
@@ -343,6 +347,15 @@ pub enum Scenario {
     /// Signed in, with the server's log refused for good: what the user
     /// writes stays pending.
     SyncRefused,
+    /// Signed in, with the cloud home awake, and the server not yet reached
+    /// since the client started, and reached a few seconds later: until
+    /// then the settings aren't read (`settings.loading`), and what the user
+    /// writes stays pending. The settings' effort for new chats is `high`.
+    SyncConnecting,
+    /// Signed in, with the cloud home awake, where the server takes a few
+    /// seconds to take each record this device writes: a setting it changed
+    /// stays `pending`, and a request reaches its home, for that long.
+    SyncSlow,
     /// Signed in, with the cloud home's start failed, as each wake's does:
     /// it waits for a new host, which never starts.
     CloudStartFailed,
@@ -592,6 +605,14 @@ pub enum Scenario {
     /// `model_quiet` for the last 5 s. The settings name a model that takes
     /// no effort, "Qwen 3.5 Coder".
     ModelQuiet,
+    /// Signed in, with the effort for new chats set to `high` in Settings
+    /// (`effort_fixed`), so that an effort picked for a new chat leaves it
+    /// as it is.
+    EffortFixed,
+    /// Signed in, with the cloud home awake, which refuses each
+    /// `set_effort` a few seconds after it is asked, as it would an effort
+    /// that the chat's model doesn't take.
+    EffortRefused,
     /// Signed in, with the cloud home asleep and keeping three secrets, so
     /// that a change of them wakes it, and a chat whose agent typed one
     /// into a page.
@@ -705,13 +726,15 @@ impl FromStr for Scenario {
 
 impl Client {
     /// A client of the fake account on `platform`, starting as `scenario`
-    /// says, for a client whose user `pays` there, and which shows
-    /// connectors if it `shows_connectors`. See the [module docs](self).
+    /// says, for a client whose user `pays` there, which shows connectors
+    /// if it `shows_connectors`, and whose composer shows a new chat's
+    /// effort if it `shows_effort`. See the [module docs](self).
     pub fn fake(
         platform: Arc<dyn Platform>,
         scenario: Scenario,
         pays: Pays,
         shows_connectors: bool,
+        shows_effort: bool,
     ) -> Self {
         if scenario == Scenario::Demo {
             return Self::demo_from(
@@ -728,6 +751,7 @@ impl Client {
         };
         world.pays = pays;
         world.shows_connectors = shows_connectors;
+        world.shows_effort = shows_effort;
         let day = 24 * 60 * 60;
         let plan = world.plan.as_mut().expect("Seeded");
         let mut kept = files::Kept::default();
@@ -886,13 +910,21 @@ impl Client {
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::FilesChange
-            | Scenario::FilesFallAsleep => {
+            | Scenario::FilesFallAsleep
+            | Scenario::SyncSlow
+            | Scenario::EffortRefused => {
                 world.wake_cloud();
             }
             Scenario::ModelQuiet => {
                 world.wake_cloud();
                 world.choose_model(script::EFFORTLESS_MODEL, now);
             }
+            Scenario::SyncConnecting => {
+                world.wake_cloud();
+                world.connecting = true;
+                world.choose_effort("high", false, now);
+            }
+            Scenario::EffortFixed => world.choose_effort("high", true, now),
             Scenario::FilesAsleep => kept = world.files_opened(now),
             Scenario::MailConnected | Scenario::SendAuto => {
                 let cloud = world.wake_cloud();
@@ -1105,6 +1137,9 @@ struct World {
     homes: BTreeMap<HomeId, FakeHome>,
     /// The client's records, in order, on their way to the log.
     uploads: Vec<Record>,
+    /// The server isn't reached yet, in [`Scenario::SyncConnecting`], so
+    /// `uploads` wait.
+    connecting: bool,
     /// This device.
     device: Device,
     /// Where this device's user pays, as
@@ -1116,6 +1151,9 @@ struct World {
     /// Whether this device's client shows connectors, as
     /// [`Config::shows_connectors`](crate::config::Config::shows_connectors).
     shows_connectors: bool,
+    /// Whether this device's client shows a new chat's effort, as
+    /// [`Config::shows_effort`](crate::config::Config::shows_effort).
+    shows_effort: bool,
     /// The account's seed.
     seed: [u8; 32],
     /// Signs the devices' records: the seed's account key.
@@ -1354,7 +1392,11 @@ impl Backend for FakeBackend {
             }),
             Effect::Append(records) => Box::pin(async move {
                 ctx.lock().uploads.extend(records);
-                ctx.platform.sleep(Ctx::LATENCY).await;
+                let latency = match ctx.scenario {
+                    Scenario::SyncSlow => Ctx::SLOW,
+                    _ => Ctx::LATENCY,
+                };
+                ctx.platform.sleep(latency).await;
                 ctx.upload();
             }),
             // Held until the home's session takes it, as with a home.
@@ -1599,6 +1641,12 @@ impl FakeBackend {
 impl Ctx {
     /// How long the fake server takes to answer.
     const LATENCY: Duration = Duration::from_millis(250);
+    /// How long it takes to take a record in [`Scenario::SyncSlow`], and the
+    /// cloud home to refuse a `set_effort` in [`Scenario::EffortRefused`].
+    const SLOW: Duration = Duration::from_secs(3);
+    /// How long after it starts the sync goes live, in
+    /// [`Scenario::SyncConnecting`].
+    const LIVE_AFTER: Duration = Duration::from_secs(5);
     /// How the fake marks the offset of the credit history's next page.
     const PAGE_PREFIX: &str = "fake-";
     /// How often the agent streams a piece.
@@ -2473,6 +2521,10 @@ impl Ctx {
             | Scenario::FirstChatFree
             | Scenario::SyncOffline
             | Scenario::SyncRefused
+            | Scenario::SyncConnecting
+            | Scenario::SyncSlow
+            | Scenario::EffortFixed
+            | Scenario::EffortRefused
             | Scenario::CloudStartFailed
             | Scenario::CloudNoHost
             | Scenario::DeleteFails
@@ -2614,6 +2666,31 @@ impl Ctx {
                 ctx.gone(notice);
             }));
         }
+        if self.scenario == Scenario::SyncConnecting {
+            let ctx = self.clone();
+            self.platform.spawn(Box::pin(async move {
+                ctx.platform.sleep(Self::LIVE_AFTER).await;
+                ctx.go_live();
+            }));
+        }
+    }
+
+    /// Ends the wait of [`Scenario::SyncConnecting`]: the sync goes live, as
+    /// a device's does, which writes the settings it changed meanwhile, and
+    /// the log takes what the client wrote.
+    fn go_live(&self) {
+        self.lock().connecting = false;
+        let now = self.platform.now_ms();
+        if let Some(client) = self.client.upgrade() {
+            let effects = client.update_account(|account| {
+                let mut effects = account.state.set_sync(SyncState::Live);
+                let written = account.state.write_settings(now, &account.keys);
+                effects.extend(written.unwrap_or_default());
+                effects
+            });
+            client.run(effects.unwrap_or_default());
+        }
+        self.upload();
     }
 
     /// How each wake of the cloud home fails in the scenario, if it does.
@@ -2641,6 +2718,13 @@ impl Ctx {
                              chats than this device has.";
                 let error = ErrorView::new(ErrorKind::Other, error);
                 state.sync = SyncState::Refused { error };
+            }
+            Scenario::SyncConnecting => {
+                // Live for good once the wait is over, an unlock included.
+                if world.connecting {
+                    state.sync = SyncState::Connecting;
+                    state.caught_up = false;
+                }
             }
             Scenario::CloudStartFailed | Scenario::CloudNoHost => {
                 let error = self.wake_failure().expect("The scenario's");
@@ -2675,6 +2759,9 @@ impl Ctx {
             | Scenario::SignedIn
             | Scenario::Demo
             | Scenario::FirstChat
+            | Scenario::SyncSlow
+            | Scenario::EffortFixed
+            | Scenario::EffortRefused
             | Scenario::InviteRequired
             | Scenario::SignUpUnfinished
             | Scenario::CodeSignUp
@@ -2848,7 +2935,8 @@ impl Ctx {
 
 impl Ctx {
     /// Appends the client's uploads to the log, and gets its homes working:
-    /// none while the scenario has the server out of reach or refused.
+    /// none while the scenario has the server out of reach, refused, or not
+    /// reached yet.
     fn upload(&self) {
         if matches!(
             self.scenario,
@@ -2857,6 +2945,9 @@ impl Ctx {
             return;
         }
         let mut world = self.lock();
+        if world.connecting {
+            return;
+        }
         let mut uploads = std::mem::take(&mut world.uploads);
         // In the order the client numbered them, which its tasks may not
         // have kept.
@@ -4666,8 +4757,12 @@ impl Ctx {
                 self.set_bot(home, re, chat(), name, ghost, pin),
             Request::RemoveConnector { connector } =>
                 self.remove_connector(home, re, connector),
-            Request::SetEffort { effort } =>
-                self.set_effort(home, re, chat(), effort),
+            Request::SetEffort { effort } => {
+                if self.scenario == Scenario::EffortRefused {
+                    self.platform.sleep(Self::SLOW).await;
+                }
+                self.set_effort(home, re, chat(), effort)
+            }
             Request::SelectModel { .. } => {
                 let why = match self.lock().home(home).kind {
                     HomeKind::Cloud =>
@@ -4738,8 +4833,9 @@ impl Ctx {
 
     /// Answers `set_effort` `re`, as a home does: the chat's record with
     /// `effort`, the rest as it was, then the ack; or a refusal, if the
-    /// model its next turn would run on doesn't take `effort`, or if the
-    /// home is from before efforts.
+    /// model its next turn would run on doesn't take `effort`, as none does
+    /// in [`Scenario::EffortRefused`], or if the home is from before
+    /// efforts.
     fn set_effort(
         &self,
         home: HomeId,
@@ -4751,7 +4847,8 @@ impl Ctx {
         let named = world.home(home).model.chat(&chat);
         let named = named.and_then(|chat| chat.model.clone());
         let model = world.turn_model(home, named);
-        let takes = effort.as_ref().is_none_or(|e| model.efforts.contains(e));
+        let takes = effort.as_ref().is_none_or(|e| model.efforts.contains(e))
+            && self.scenario != Scenario::EffortRefused;
         let fake = world.home(home);
         let refusal = match (fake.sets_effort(), takes) {
             (false, _) => Some(Self::TOO_OLD),
@@ -4859,10 +4956,11 @@ impl Ctx {
                 attachments,
                 model,
                 effort,
+                names_effort,
                 tz,
                 ..
             } => {
-                let effort = self.new_chat_effort(home, effort);
+                let effort = self.new_chat_effort(home, effort, names_effort);
                 // Recorded, so that a later change of the settings' model
                 // leaves the chat where it is.
                 let picked = || self.lock().turn_model(home, None).id;
@@ -4941,20 +5039,24 @@ impl Ctx {
         }
     }
 
-    /// The effort `home` records for a new chat that asks for `effort`: that
-    /// one, else the settings', whether or not the chat's model takes it. A
-    /// home from before efforts records none.
+    /// The effort `home` records for a new chat that asks for `effort`,
+    /// whether or not the chat's model takes it: that one if the request
+    /// names its effort outright (`named`), and otherwise that one, else the
+    /// settings'. A home from before efforts records none.
     fn new_chat_effort(
         &self,
         home: HomeId,
         effort: Option<Effort>,
+        named: bool,
     ) -> Option<Effort> {
         let mut world = self.lock();
         let fake = world.home(home);
         let setting = || fake.model.settings()?.effort.clone();
-        fake.sets_effort()
-            .then(|| effort.or_else(setting))
-            .flatten()
+        let recorded = || match named {
+            true => effort,
+            false => effort.or_else(setting),
+        };
+        fake.sets_effort().then(recorded).flatten()
     }
 
     /// Ends `chat`'s turn: answers the turn requests it took with `outcome`.
@@ -6633,10 +6735,12 @@ impl World {
             counts: BTreeMap::new(),
             homes: BTreeMap::new(),
             uploads: Vec::new(),
+            connecting: false,
             device: Device::with_writer(WriterId::from_array([0xd0; 16])),
             pays: Pays::Here,
             bots: false,
             shows_connectors: false,
+            shows_effort: false,
             seed,
             account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::new(2_345_678_900).expect("10 digits"),
@@ -7535,6 +7639,18 @@ impl World {
         let latest = self.homes.values().find_map(|home| home.model.settings());
         let settings = Settings {
             model: Some(ModelId::from(model)),
+            ..latest.expect("Seeded").clone()
+        };
+        self.write(self.device.writer, at, Body::Settings(settings));
+    }
+
+    /// Has the settings name `effort` for new chats, and stay at it if
+    /// `fixed`, written on this device at `at` in unix milliseconds.
+    fn choose_effort(&mut self, effort: &str, fixed: bool, at: u64) {
+        let latest = self.homes.values().find_map(|home| home.model.settings());
+        let settings = Settings {
+            effort: Some(Effort::from(effort)),
+            effort_fixed: fixed,
             ..latest.expect("Seeded").clone()
         };
         self.write(self.device.writer, at, Body::Settings(settings));
@@ -8794,6 +8910,7 @@ impl World {
         state.pays = self.pays;
         state.bots = self.bots;
         state.shows_connectors = self.shows_connectors;
+        state.shows_effort = self.shows_effort;
         // As a client that asks for a home without its computer, which only
         // the free tier's pools tell apart.
         state.without_computer = true;
@@ -11737,7 +11854,7 @@ mod test {
 
     fn client(scenario: Scenario) -> Client {
         let platform = Arc::new(NativePlatform::new(Handle::current()));
-        Client::fake(platform, scenario, Pays::Here, true)
+        Client::fake(platform, scenario, Pays::Here, true, false)
     }
 
     /// Connects a new wallet, replacing none.
@@ -13604,6 +13721,8 @@ mod test {
             ("email_taken", Scenario::EmailTaken),
             ("sync_offline", Scenario::SyncOffline),
             ("sync_refused", Scenario::SyncRefused),
+            ("sync_connecting", Scenario::SyncConnecting),
+            ("sync_slow", Scenario::SyncSlow),
             ("cloud_start_failed", Scenario::CloudStartFailed),
             ("cloud_no_host", Scenario::CloudNoHost),
             ("delete_fails", Scenario::DeleteFails),
@@ -13680,6 +13799,8 @@ mod test {
             ("files_change", Scenario::FilesChange),
             ("files_fall_asleep", Scenario::FilesFallAsleep),
             ("model_quiet", Scenario::ModelQuiet),
+            ("effort_fixed", Scenario::EffortFixed),
+            ("effort_refused", Scenario::EffortRefused),
             ("secrets_kept", Scenario::SecretsKept),
             ("secrets_full", Scenario::SecretsFull),
             ("browser_hand_over", Scenario::BrowserHandOver),
@@ -16648,10 +16769,14 @@ mod test {
             model_fixed: true,
             new_chat_model: Some("glm-5.3".to_owned()),
             effort: Some("max".to_owned()),
+            effort_fixed: false,
             new_chat_effort: Some("max".to_owned()),
             mode: ApprovalMode::Ask,
             send: SendView::new(SendMode::Ask, ApprovalMode::Ask),
             memory: false,
+            loading: false,
+            // Until the log has them.
+            pending: true,
             about: settings.about,
             deposit: DepositView::NotKept {
                 reason: NotKeptReason::Waiting,

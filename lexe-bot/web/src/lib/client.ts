@@ -55,6 +55,11 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   email_taken: "Awaiting a sign-up's code, for an address taken since",
   sync_offline: "Signed in, with the server out of reach",
   sync_refused: "Signed in, with the server refusing this device's copy",
+  sync_connecting:
+    "Signed in, with the server reached a few seconds later, and the " +
+    "settings not read until then",
+  sync_slow:
+    "Signed in, where the server takes a few seconds to take each change",
   cloud_start_failed: "Signed in, with the cloud home failing to start",
   cloud_no_host: "Signed in, with no host free for the cloud home",
   delete_fails: "Signed in, where deleting a machine home fails",
@@ -153,6 +158,10 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   files_fall_asleep:
     "Signed in, where the cloud home falls asleep after a file is opened",
   model_quiet: "Signed in, where the model says nothing for 25 s each turn",
+  effort_fixed:
+    "Signed in, with the effort for new chats set to High in Settings",
+  effort_refused:
+    "Signed in, where the cloud home refuses each change of a chat's effort",
   secrets_kept:
     "Signed in, with the cloud home asleep, keeping three secrets, one of " +
     "which a chat typed into a page",

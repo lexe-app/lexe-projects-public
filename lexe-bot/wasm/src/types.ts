@@ -214,6 +214,15 @@ signed: boolean, } | { "kind": "answering", allow: boolean, } | { "kind": "answe
 by: string | null, };
 
 /**
+ * A `set_effort` not yet answered, and what it asks for.
+ */
+export type AskedEffortView = { 
+/**
+ * The effort asked for; `None` for the model's default.
+ */
+effort: string | null, };
+
+/**
  * Where adding a computer stands, tagged by its `kind`: from `opening` to
  * `asking`, `waiting`, `adding` and `added`, or to an end that adds
  * nothing.
@@ -688,7 +697,14 @@ model: string | null,
  * else `None`, the model's default. `None` too on a home that
  * `lacks_effort`.
  */
-effort?: string | null, run: RunView, 
+effort?: string | null, 
+/**
+ * This device's `set_effort` that the chat's home hasn't answered yet,
+ * the last if several; `None` once the home answers, with the chat's
+ * new `effort` or a refusal. A UI lets nobody pick the chat's effort
+ * meanwhile.
+ */
+asked_effort?: AskedEffortView | null, run: RunView, 
 /**
  * When the wait that the chat's run shows began, in milliseconds by
  * this device's clock; none while no turn runs. While its home wakes,
@@ -843,7 +859,15 @@ bots: boolean,
  * home, whose agent offers one only where a device shows it. Its
  * embedder says so.
  */
-shows_connectors: boolean, };
+shows_connectors: boolean, 
+/**
+ * Whether this client's composer shows a new chat's reasoning effort,
+ * and sends the one it shows. Then a new chat names its effort
+ * outright once this device has read the account's settings, and none
+ * is its model's own default. Elsewhere, and until then, a new chat
+ * that names none gets the settings'. Its embedder says so.
+ */
+shows_effort: boolean, };
 
 /**
  * What a UI asks before an act that can't be undone.
@@ -1532,7 +1556,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "demo" | "first_chat" | "first_chat_free" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "photos" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "event_add_waiting" | "event_change_silent_waiting" | "event_delete_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "files_fall_asleep" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "cut_thinking" | "cut_answer" | "cut_after_calls" | "continued_thinking" | "continued_answer" | "continued_after_calls" | "continued_cut_again" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent";
+export type FakeScenario = "signed_out" | "signed_in" | "demo" | "first_chat" | "first_chat_free" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "sync_connecting" | "sync_slow" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "photos" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "event_add_waiting" | "event_change_silent_waiting" | "event_delete_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "files_fall_asleep" | "model_quiet" | "effort_fixed" | "effort_refused" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "cut_thinking" | "cut_answer" | "cut_after_calls" | "continued_thinking" | "continued_answer" | "continued_after_calls" | "continued_cut_again" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -2070,9 +2094,13 @@ code: Secret, password: Secret, } | { "kind": "resend_email_code" } | { "kind": 
  */
 model: string | null, 
 /**
- * A new chat's reasoning effort, from its model's `efforts`; none
- * for the settings'. An existing chat keeps its own: `set_effort`
- * changes it.
+ * A new chat's reasoning effort, from its model's `efforts`. On a
+ * client that shows the effort
+ * ([`Config::shows_effort`](crate::config::Config::shows_effort)),
+ * it is the one its composer shows, and none is the model's
+ * default, once `settings.loading` is over; elsewhere, and until
+ * then, none is the settings'. An existing chat keeps its own:
+ * `set_effort` changes it.
  */
 effort?: string | null, 
 /**
@@ -2085,7 +2113,7 @@ attachments?: Array<AttachmentView>,
  * The bot a new chat becomes at once; none for a chat. An existing
  * chat ignores it: `set_bot` makes it a bot.
  */
-bot?: NewBotView | null, } | { "kind": "continue", chat: string, } | { "kind": "send_from_opening", opening: DrawnOpening, text: string, model: string | null, effort?: string | null, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, 
+bot?: NewBotView | null, } | { "kind": "continue", chat: string, } | { "kind": "send_from_opening", opening: DrawnOpening, text: string, model: string | null, effort?: string | null, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "fix_new_chat_effort", effort: string | null, } | { "kind": "unfix_new_chat_effort" } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, 
 /**
  * The opening whose connect line started this flow, if any.
  * Connecting mail starts a first chat only while it still matches.
@@ -2096,7 +2124,8 @@ opening?: DrawnOpening | null,
  */
 first_chat_model?: string | null, 
 /**
- * The reasoning effort picked for that chat alone, if any.
+ * That chat's reasoning effort, as `send`'s `effort` is a new
+ * chat's.
  */
 first_chat_effort?: string | null, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "save_file", home: string, path: string, text: string, base: string, } | { "kind": "open_page", home: string, path: string, } | { "kind": "refresh_page", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
 
@@ -3252,6 +3281,14 @@ new_chat_model: string | null,
  */
 effort?: string | null, 
 /**
+ * Whether `effort` stays as it is when the user picks another effort
+ * for a new chat, as `model_fixed` says of `model`. While `false`, as
+ * an account starts, `set_new_chat_effort` writes that pick as
+ * `effort`, so that new chats start with the effort last picked for
+ * one.
+ */
+effort_fixed?: boolean, 
+/**
  * The effort a new chat runs with unless it picks a model or an effort:
  * `effort` if `new_chat_model` takes it, else `None`, its default.
  */
@@ -3262,6 +3299,21 @@ new_chat_effort?: string | null, mode: ApprovalMode, send: SendView,
  * still edit or clear it.
  */
 memory: boolean, 
+/**
+ * No sync of this device has reached the account's log's end since it
+ * unlocked, so these settings may be older than the account's, or
+ * none. A UI shows no effort for a new chat until then, and lets
+ * nobody pick one.
+ */
+loading?: boolean, 
+/**
+ * This device changed a setting, and the log doesn't have the change
+ * yet, as this device reads it: the change is kept until the device's
+ * copy of the log is up to date, or its record is on its way. The
+ * settings show it already. A UI lets nobody pick a new chat's effort
+ * meanwhile.
+ */
+pending?: boolean, 
 /**
  * What the user set about themselves, which every home's agent goes
  * by.

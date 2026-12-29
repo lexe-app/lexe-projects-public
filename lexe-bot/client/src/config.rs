@@ -57,6 +57,12 @@ pub struct Config {
     /// home, whose agent offers one only where a device shows it. Its
     /// embedder says so.
     pub shows_connectors: bool,
+    /// Whether this client's composer shows a new chat's reasoning effort,
+    /// and sends the one it shows. Then a new chat names its effort
+    /// outright once this device has read the account's settings, and none
+    /// is its model's own default. Elsewhere, and until then, a new chat
+    /// that names none gets the settings'. Its embedder says so.
+    pub shows_effort: bool,
 }
 
 /// A deployment of lexe.bot and the lexe.cloud it uses.
@@ -114,6 +120,7 @@ impl Config {
             without_computer: false,
             bots: false,
             shows_connectors: false,
+            shows_effort: false,
         }
     }
 
@@ -154,6 +161,7 @@ impl Config {
             without_computer: deployment == Deployment::Staging,
             bots: false,
             shows_connectors: false,
+            shows_effort: false,
         }
     }
 }

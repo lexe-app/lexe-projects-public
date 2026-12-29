@@ -1815,7 +1815,7 @@ impl Account {
                     attachments,
                     model: model.map(ModelId),
                     effort: effort.map(Effort),
-                    names_effort: false,
+                    names_effort: state.names_effort(),
                     tz: tz.map(str::to_owned),
                     opening,
                 };
@@ -2265,8 +2265,19 @@ impl Account {
                 return state.change_settings(changes, now, &self.keys);
             }
             Intent::SetNewChatEffort { effort } => {
-                let effort = SettingChange::Effort(effort.map(Effort));
-                return state.change_settings(vec![effort], now, &self.keys);
+                let picked = SettingChange::PickedEffort(effort.map(Effort));
+                return state.change_settings(vec![picked], now, &self.keys);
+            }
+            Intent::FixNewChatEffort { effort } => {
+                let changes = vec![
+                    SettingChange::Effort(effort.map(Effort)),
+                    SettingChange::EffortFixed(true),
+                ];
+                return state.change_settings(changes, now, &self.keys);
+            }
+            Intent::UnfixNewChatEffort => {
+                let unfixed = vec![SettingChange::EffortFixed(false)];
+                return state.change_settings(unfixed, now, &self.keys);
             }
             // A device writes it itself, so that it holds at once, with
             // the home asleep and nothing woken. A machine home uses only a
@@ -3144,7 +3155,12 @@ mod test {
     /// The request that `intent` writes on an account with a chat, and
     /// whether it wakes the home as the user's use, which makes a computer.
     fn asked(intent: Intent) -> (Request, bool) {
-        let mut account = account(started().state);
+        asked_on(started().state, intent)
+    }
+
+    /// As [`asked`], on the account as `state` has it.
+    fn asked_on(state: AccountState, intent: Intent) -> (Request, bool) {
+        let mut account = account(state);
         let effects = account.dispatch(intent, 0, None, &mut Vec::new());
         let effects = effects.unwrap();
         let wakes = effects
@@ -3194,6 +3210,35 @@ mod test {
         assert!(matches!(request, Request::Send { .. }), "{request:?}");
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json.get("effort"), None);
+    }
+
+    /// A new chat names its effort outright, so that none is its model's
+    /// default, only on a client whose composer shows the effort, and only
+    /// once this device has read the account's settings: before that the
+    /// composer shows none, and the home gives the chat the settings'.
+    #[test]
+    fn a_new_chat_names_its_effort_outright_once_the_settings_are_read() {
+        let named = |shows_effort: bool, caught_up: bool| {
+            let mut state = started().state;
+            state.shows_effort = shows_effort;
+            state.caught_up = caught_up;
+            let send = Intent::Send {
+                chat: None,
+                text: "Hi".to_owned(),
+                model: None,
+                effort: None,
+                attachments: Vec::new(),
+                bot: None,
+            };
+            let (request, _) = asked_on(state, send);
+            let Request::NewChat { names_effort, .. } = request else {
+                panic!("A new chat: {request:?}");
+            };
+            names_effort
+        };
+        assert!(named(true, true));
+        assert!(!named(true, false));
+        assert!(!named(false, true));
     }
 
     /// Writes the message of turn `re` as node `n` and its reply as the next,
@@ -3366,6 +3411,39 @@ mod test {
             "memory": false,
         }));
         assert_eq!(changed, (max(), false));
+    }
+
+    /// Settings fix the effort for new chats, which an effort picked for a
+    /// new chat then leaves as it is, until "Last used" unfixes it, which
+    /// leaves the effort too.
+    #[test]
+    fn a_fixed_effort_stays_under_a_pick_for_a_new_chat() {
+        let mut account = account(started().state);
+        let mut dispatch = |intent: serde_json::Value| {
+            let intent = serde_json::from_value::<Intent>(intent).unwrap();
+            account.dispatch(intent, 0, None, &mut Vec::new()).unwrap();
+            let settings = account.state.settings_view();
+            (settings.effort, settings.effort_fixed)
+        };
+        let pick = |effort: Option<&str>| {
+            serde_json::json!({
+                "kind": "set_new_chat_effort",
+                "effort": effort,
+            })
+        };
+        let high = || Some("high".to_owned());
+
+        let max = Some("max".to_owned());
+        assert_eq!(dispatch(pick(Some("max"))), (max, false));
+        let fix = serde_json::json!({
+            "kind": "fix_new_chat_effort",
+            "effort": "high",
+        });
+        assert_eq!(dispatch(fix), (high(), true));
+        assert_eq!(dispatch(pick(Some("max"))), (high(), true));
+        let unfix = serde_json::json!({ "kind": "unfix_new_chat_effort" });
+        assert_eq!(dispatch(unfix), (high(), false));
+        assert_eq!(dispatch(pick(None)), (None, false));
     }
 
     #[test]

@@ -3095,6 +3095,57 @@ class FfiConverterApplePackView {
   }
 }
 
+class AskedEffortView {
+  final String? effort;
+  const AskedEffortView({this.effort});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is AskedEffortView && effort == other.effort;
+  @override
+  get hashCode => effort.hashCode;
+}
+
+class FfiConverterAskedEffortView {
+  static AskedEffortView lift(RustBuffer buf) {
+    return FfiConverterAskedEffortView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<AskedEffortView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final effort_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final effort = effort_lifted.value;
+    new_offset += effort_lifted.bytesRead;
+    return LiftRetVal(
+      AskedEffortView(effort: effort),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(AskedEffortView value) {
+    final total_length =
+        FfiConverterOptionalString.allocationSize(value.effort) + 0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(AskedEffortView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterOptionalString.write(
+      value.effort,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(AskedEffortView value) {
+    return FfiConverterOptionalString.allocationSize(value.effort) + 0;
+  }
+}
+
 class AttachmentView {
   final String hash;
   final String? name;
@@ -4002,6 +4053,7 @@ class ChatView {
   final String title;
   final String? model;
   final String? effort;
+  final AskedEffortView? askedEffort;
   final RunView run;
   final int? waitingSince;
   final bool modelQuiet;
@@ -4017,6 +4069,7 @@ class ChatView {
     required this.title,
     this.model,
     this.effort = null,
+    this.askedEffort = null,
     required this.run,
     this.waitingSince,
     required this.modelQuiet,
@@ -4036,6 +4089,7 @@ class ChatView {
           title == other.title &&
           model == other.model &&
           effort == other.effort &&
+          askedEffort == other.askedEffort &&
           run == other.run &&
           waitingSince == other.waitingSince &&
           modelQuiet == other.modelQuiet &&
@@ -4052,6 +4106,7 @@ class ChatView {
     title,
     model,
     effort,
+    askedEffort,
     run,
     waitingSince,
     modelQuiet,
@@ -4096,6 +4151,11 @@ class FfiConverterChatView {
     );
     final effort = effort_lifted.value;
     new_offset += effort_lifted.bytesRead;
+    final askedEffort_lifted = FfiConverterOptionalAskedEffortView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final askedEffort = askedEffort_lifted.value;
+    new_offset += askedEffort_lifted.bytesRead;
     final run_lifted = FfiConverterRunView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -4148,6 +4208,7 @@ class FfiConverterChatView {
         title: title,
         model: model,
         effort: effort,
+        askedEffort: askedEffort,
         run: run,
         waitingSince: waitingSince,
         modelQuiet: modelQuiet,
@@ -4169,6 +4230,7 @@ class FfiConverterChatView {
         FfiConverterString.allocationSize(value.title) +
         FfiConverterOptionalString.allocationSize(value.model) +
         FfiConverterOptionalString.allocationSize(value.effort) +
+        FfiConverterOptionalAskedEffortView.allocationSize(value.askedEffort) +
         FfiConverterRunView.allocationSize(value.run) +
         FfiConverterOptionalUInt64.allocationSize(value.waitingSince) +
         FfiConverterBool.allocationSize(value.modelQuiet) +
@@ -4204,6 +4266,10 @@ class FfiConverterChatView {
     );
     new_offset += FfiConverterOptionalString.write(
       value.effort,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalAskedEffortView.write(
+      value.askedEffort,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterRunView.write(
@@ -4251,6 +4317,7 @@ class FfiConverterChatView {
         FfiConverterString.allocationSize(value.title) +
         FfiConverterOptionalString.allocationSize(value.model) +
         FfiConverterOptionalString.allocationSize(value.effort) +
+        FfiConverterOptionalAskedEffortView.allocationSize(value.askedEffort) +
         FfiConverterRunView.allocationSize(value.run) +
         FfiConverterOptionalUInt64.allocationSize(value.waitingSince) +
         FfiConverterBool.allocationSize(value.modelQuiet) +
@@ -10623,10 +10690,13 @@ class SettingsView {
   final bool modelFixed;
   final String? newChatModel;
   final String? effort;
+  final bool effortFixed;
   final String? newChatEffort;
   final ApprovalMode mode;
   final SendView send;
   final bool memory;
+  final bool loading;
+  final bool pending;
   final AboutView about;
   final DepositView deposit;
   final List<EarlierDepositView> earlierDeposits;
@@ -10637,10 +10707,13 @@ class SettingsView {
     required this.modelFixed,
     this.newChatModel,
     this.effort = null,
+    this.effortFixed = false,
     this.newChatEffort = null,
     required this.mode,
     required this.send,
     required this.memory,
+    this.loading = false,
+    this.pending = false,
     required this.about,
     required this.deposit,
     required this.earlierDeposits,
@@ -10655,10 +10728,13 @@ class SettingsView {
           modelFixed == other.modelFixed &&
           newChatModel == other.newChatModel &&
           effort == other.effort &&
+          effortFixed == other.effortFixed &&
           newChatEffort == other.newChatEffort &&
           mode == other.mode &&
           send == other.send &&
           memory == other.memory &&
+          loading == other.loading &&
+          pending == other.pending &&
           about == other.about &&
           deposit == other.deposit &&
           _uniffiDeepEquals(earlierDeposits, other.earlierDeposits) &&
@@ -10670,10 +10746,13 @@ class SettingsView {
     modelFixed,
     newChatModel,
     effort,
+    effortFixed,
     newChatEffort,
     mode,
     send,
     memory,
+    loading,
+    pending,
     about,
     deposit,
     _uniffiDeepHash(earlierDeposits),
@@ -10709,6 +10788,11 @@ class FfiConverterSettingsView {
     );
     final effort = effort_lifted.value;
     new_offset += effort_lifted.bytesRead;
+    final effortFixed_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final effortFixed = effortFixed_lifted.value;
+    new_offset += effortFixed_lifted.bytesRead;
     final newChatEffort_lifted = FfiConverterOptionalString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -10729,6 +10813,16 @@ class FfiConverterSettingsView {
     );
     final memory = memory_lifted.value;
     new_offset += memory_lifted.bytesRead;
+    final loading_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final loading = loading_lifted.value;
+    new_offset += loading_lifted.bytesRead;
+    final pending_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final pending = pending_lifted.value;
+    new_offset += pending_lifted.bytesRead;
     final about_lifted = FfiConverterAboutView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -10760,10 +10854,13 @@ class FfiConverterSettingsView {
         modelFixed: modelFixed,
         newChatModel: newChatModel,
         effort: effort,
+        effortFixed: effortFixed,
         newChatEffort: newChatEffort,
         mode: mode,
         send: send,
         memory: memory,
+        loading: loading,
+        pending: pending,
         about: about,
         deposit: deposit,
         earlierDeposits: earlierDeposits,
@@ -10780,10 +10877,13 @@ class FfiConverterSettingsView {
         FfiConverterBool.allocationSize(value.modelFixed) +
         FfiConverterOptionalString.allocationSize(value.newChatModel) +
         FfiConverterOptionalString.allocationSize(value.effort) +
+        FfiConverterBool.allocationSize(value.effortFixed) +
         FfiConverterOptionalString.allocationSize(value.newChatEffort) +
         FfiConverterApprovalMode.allocationSize(value.mode) +
         FfiConverterSendView.allocationSize(value.send) +
         FfiConverterBool.allocationSize(value.memory) +
+        FfiConverterBool.allocationSize(value.loading) +
+        FfiConverterBool.allocationSize(value.pending) +
         FfiConverterAboutView.allocationSize(value.about) +
         FfiConverterDepositView.allocationSize(value.deposit) +
         FfiConverterSequenceEarlierDepositView.allocationSize(
@@ -10815,6 +10915,10 @@ class FfiConverterSettingsView {
       value.effort,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.effortFixed,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterOptionalString.write(
       value.newChatEffort,
       Uint8List.view(buf.buffer, new_offset),
@@ -10829,6 +10933,14 @@ class FfiConverterSettingsView {
     );
     new_offset += FfiConverterBool.write(
       value.memory,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.loading,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.pending,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterAboutView.write(
@@ -10859,10 +10971,13 @@ class FfiConverterSettingsView {
         FfiConverterBool.allocationSize(value.modelFixed) +
         FfiConverterOptionalString.allocationSize(value.newChatModel) +
         FfiConverterOptionalString.allocationSize(value.effort) +
+        FfiConverterBool.allocationSize(value.effortFixed) +
         FfiConverterOptionalString.allocationSize(value.newChatEffort) +
         FfiConverterApprovalMode.allocationSize(value.mode) +
         FfiConverterSendView.allocationSize(value.send) +
         FfiConverterBool.allocationSize(value.memory) +
+        FfiConverterBool.allocationSize(value.loading) +
+        FfiConverterBool.allocationSize(value.pending) +
         FfiConverterAboutView.allocationSize(value.about) +
         FfiConverterDepositView.allocationSize(value.deposit) +
         FfiConverterSequenceEarlierDepositView.allocationSize(
@@ -13820,138 +13935,150 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 80:
-        final lifted = SetMemoryIntent.read(subview);
+        final lifted = FixNewChatEffortIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 81:
-        final lifted = SetAboutIntent.read(subview);
+        final lifted = UnfixNewChatEffortIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 82:
-        final lifted = SaveRoutineIntent.read(subview);
+        final lifted = SetMemoryIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 83:
-        final lifted = DeleteRoutineIntent.read(subview);
+        final lifted = SetAboutIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 84:
-        final lifted = RunRoutineIntent.read(subview);
+        final lifted = SaveRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 85:
-        final lifted = ConnectIntent.read(subview);
+        final lifted = DeleteRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 86:
-        final lifted = DismissConnectionIntent.read(subview);
+        final lifted = RunRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 87:
-        final lifted = DisconnectIntent.read(subview);
+        final lifted = ConnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 88:
-        final lifted = ConnectConnectorIntent.read(subview);
+        final lifted = DismissConnectionIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 89:
-        final lifted = RemoveConnectorIntent.read(subview);
+        final lifted = DisconnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 90:
-        final lifted = AskAgainIntent.read(subview);
+        final lifted = ConnectConnectorIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 91:
-        final lifted = ListFilesIntent.read(subview);
+        final lifted = RemoveConnectorIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 92:
-        final lifted = ReadFileIntent.read(subview);
+        final lifted = AskAgainIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 93:
-        final lifted = SaveFileIntent.read(subview);
+        final lifted = ListFilesIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 94:
-        final lifted = OpenPageIntent.read(subview);
+        final lifted = ReadFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 95:
-        final lifted = RefreshPageIntent.read(subview);
+        final lifted = SaveFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 96:
-        final lifted = CloseFileIntent.read(subview);
+        final lifted = OpenPageIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 97:
-        final lifted = ListTrashIntent.read(subview);
+        final lifted = RefreshPageIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 98:
-        final lifted = PutSecretIntent.read(subview);
+        final lifted = CloseFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 99:
-        final lifted = SetSecretUsesIntent.read(subview);
+        final lifted = ListTrashIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 100:
-        final lifted = DeleteSecretIntent.read(subview);
+        final lifted = PutSecretIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 101:
-        final lifted = DismissSecretChangeIntent.read(subview);
+        final lifted = SetSecretUsesIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 102:
+        final lifted = DeleteSecretIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 103:
+        final lifted = DismissSecretChangeIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 104:
         final lifted = ShowOpeningIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -17922,6 +18049,85 @@ class SetNewChatEffortIntent extends Intent {
   get hashCode => effort.hashCode;
 }
 
+class FixNewChatEffortIntent extends Intent {
+  final String? effort;
+  const FixNewChatEffortIntent({this.effort});
+  FixNewChatEffortIntent._(String? this.effort);
+  static LiftRetVal<FixNewChatEffortIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final effort_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final effort = effort_lifted.value;
+    new_offset += effort_lifted.bytesRead;
+    return LiftRetVal(FixNewChatEffortIntent._(effort), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterOptionalString.allocationSize(effort) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 80);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterOptionalString.write(
+      effort,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FixNewChatEffortIntent && effort == other.effort;
+  @override
+  get hashCode => effort.hashCode;
+}
+
+class UnfixNewChatEffortIntent extends Intent {
+  const UnfixNewChatEffortIntent();
+  UnfixNewChatEffortIntent._();
+  static LiftRetVal<UnfixNewChatEffortIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(UnfixNewChatEffortIntent._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 81);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is UnfixNewChatEffortIntent;
+  @override
+  get hashCode => 0;
+}
+
 class SetMemoryIntent extends Intent {
   final String home;
   final String text;
@@ -17958,7 +18164,7 @@ class SetMemoryIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 80);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 82);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18007,7 +18213,7 @@ class SetAboutIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 81);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterAboutField.write(
       field,
@@ -18131,7 +18337,7 @@ class SaveRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 82);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       id,
@@ -18213,7 +18419,7 @@ class DeleteRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       id,
@@ -18257,7 +18463,7 @@ class RunRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       id,
@@ -18361,7 +18567,7 @@ class ConnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 87);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18439,7 +18645,7 @@ class DismissConnectionIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 88);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18492,7 +18698,7 @@ class DisconnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 87);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 89);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18569,7 +18775,7 @@ class ConnectConnectorIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 88);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 90);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18633,7 +18839,7 @@ class RemoveConnectorIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 89);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 91);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18703,7 +18909,7 @@ class AskAgainIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 90);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 92);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18767,7 +18973,7 @@ class ListFilesIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 91);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 93);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18824,7 +19030,7 @@ class ReadFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 92);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 94);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18905,7 +19111,7 @@ class SaveFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 93);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 95);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -18974,7 +19180,7 @@ class OpenPageIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 94);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 96);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19031,7 +19237,7 @@ class RefreshPageIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 95);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 97);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19080,7 +19286,7 @@ class CloseFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 96);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 98);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19124,7 +19330,7 @@ class ListTrashIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 97);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 99);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19212,7 +19418,7 @@ class PutSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 98);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 100);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19313,7 +19519,7 @@ class SetSecretUsesIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 99);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 101);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19382,7 +19588,7 @@ class DeleteSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 100);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 102);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19431,7 +19637,7 @@ class DismissSecretChangeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 101);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 103);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -19476,7 +19682,7 @@ class ShowOpeningIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 102);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 104);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterBool.write(
       free,
@@ -36240,6 +36446,52 @@ class FfiConverterOptionalAppleRenewal {
     }
     buf[0] = 1;
     return FfiConverterAppleRenewal.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalAskedEffortView {
+  static AskedEffortView? lift(RustBuffer buf) {
+    return FfiConverterOptionalAskedEffortView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<AskedEffortView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterAskedEffortView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<AskedEffortView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([AskedEffortView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterAskedEffortView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(AskedEffortView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalAskedEffortView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalAskedEffortView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(AskedEffortView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterAskedEffortView.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

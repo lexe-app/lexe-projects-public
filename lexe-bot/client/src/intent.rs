@@ -181,9 +181,13 @@ pub enum Intent {
         /// A new chat's model, from `models`; none for the default. An
         /// existing chat keeps its own: `set_model` changes it.
         model: Option<String>,
-        /// A new chat's reasoning effort, from its model's `efforts`; none
-        /// for the settings'. An existing chat keeps its own: `set_effort`
-        /// changes it.
+        /// A new chat's reasoning effort, from its model's `efforts`. On a
+        /// client that shows the effort
+        /// ([`Config::shows_effort`](crate::config::Config::shows_effort)),
+        /// it is the one its composer shows, and none is the model's
+        /// default, once `settings.loading` is over; elsewhere, and until
+        /// then, none is the settings'. An existing chat keeps its own:
+        /// `set_effort` changes it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         effort: Option<String>,
@@ -479,7 +483,8 @@ pub enum Intent {
     /// Writes the account's settings. A UI asks before it turns `send` on,
     /// as `settings.send.confirm` words it. While `model_fixed` is `false`,
     /// a UI writes a model picked for a new chat as `model` too. The effort
-    /// for new chats stays as it is: `set_new_chat_effort` changes it.
+    /// for new chats stays as it is: `set_new_chat_effort`,
+    /// `fix_new_chat_effort` and `unfix_new_chat_effort` change it.
     /// It changes the settings in which it differs from those the views
     /// show, and no other. The change shows at once; a device whose copy of
     /// the log is behind writes it once the copy is up to date.
@@ -490,13 +495,29 @@ pub enum Intent {
         send: SendMode,
         memory: bool,
     },
-    /// Sets the reasoning effort that new chats start with, whichever model
-    /// they run on, or with none clears it, for each model's default. The
-    /// other settings stay as they are. It shows and is written as
-    /// `set_settings` is.
+    /// The reasoning effort picked for a new chat, or none for its model's
+    /// default: the one that new chats start with from then on, whichever
+    /// model they run on, unless the settings' `effort_fixed` is set. That
+    /// is judged where the pick is written, so a pick made on a device
+    /// whose copy of the log is behind changes nothing if the effort was
+    /// fixed meanwhile. The other settings stay as they are. It shows and
+    /// is written as `set_settings` is.
     SetNewChatEffort {
         effort: Option<String>,
     },
+    /// Sets the reasoning effort that new chats start with, or with none
+    /// each model's default, and sets the settings' `effort_fixed`, so that
+    /// an effort picked for a new chat leaves it as it is: what Settings
+    /// writes. The other settings stay as they are. It shows and is written
+    /// as `set_settings` is.
+    FixNewChatEffort {
+        effort: Option<String>,
+    },
+    /// Unsets the settings' `effort_fixed` and leaves their `effort` as it
+    /// is, so that new chats start with the effort last picked for one
+    /// again: Settings' "Last used". It shows and is written as
+    /// `set_settings` is.
+    UnfixNewChatEffort,
     /// Sets `home`'s memory to `text`; the empty text clears it. It holds at
     /// once, wakes nothing, and starts the home's next new chats. A text over
     /// `memory.max_len` bytes is refused.
@@ -553,7 +574,8 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         first_chat_model: Option<String>,
-        /// The reasoning effort picked for that chat alone, if any.
+        /// That chat's reasoning effort, as `send`'s `effort` is a new
+        /// chat's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         first_chat_effort: Option<String>,

@@ -1598,7 +1598,7 @@ pub(crate) mod test {
 
         /// Appends `record`, signed by its writer's key. This device's own
         /// are taken as written earlier, or as next in the outbox.
-        fn append(&mut self, record: Record) -> RecordRef {
+        pub(crate) fn append(&mut self, record: Record) -> RecordRef {
             let re = record.as_ref();
             let key = match HomeId::from_array(record.writer.to_array()) {
                 h if h == home() => home_key(),

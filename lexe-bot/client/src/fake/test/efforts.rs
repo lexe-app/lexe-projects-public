@@ -2,6 +2,19 @@
 //! effort. What a turn asks its model for, no client sees.
 
 use super::*;
+use crate::view::AskedEffortView;
+
+/// A client that starts as `scenario` says, whose composer shows a new
+/// chat's effort.
+fn showing_effort(scenario: Scenario) -> Client {
+    let platform = Arc::new(NativePlatform::new(Handle::current()));
+    Client::fake(platform, scenario, Pays::Here, true, true)
+}
+
+/// The settings `mirror` shows.
+fn settings(mirror: &Mirror) -> &SettingsView {
+    mirror.settings.as_ref().expect("Shown once ready")
+}
 
 /// The cloud home's first chat opened, on a client whose cloud home is
 /// awake.
@@ -250,6 +263,158 @@ async fn a_new_chat_takes_its_requests_effort_or_the_settings() {
     let moved = effort_on(&mut ui, script::MODEL).await;
     assert_eq!(moved.as_deref(), Some("xhigh"));
     assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+}
+
+/// On a client whose composer shows the effort, a new chat names its effort
+/// outright: with none it runs on its model's default, whatever the settings
+/// name.
+#[tokio::test(start_paused = true)]
+async fn a_new_chat_that_names_its_effort_outright_skips_the_settings() {
+    let client = showing_effort(Scenario::ConnectionsNone);
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+    let effort = |ui: &Ui| shown(&ui.mirror).unwrap().effort.clone();
+
+    choose_effort(&client, &mut ui, Some("xhigh")).await;
+    new_chat(&client, &mut ui, None, None).await;
+    assert_eq!(effort(&ui), None);
+    new_chat(&client, &mut ui, None, Some("low")).await;
+    assert_eq!(effort(&ui).as_deref(), Some("low"));
+    assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+}
+
+/// In `sync_connecting` the sync connects and the settings load for a few
+/// seconds, in which the log takes nothing. An effort picked meanwhile
+/// shows at once and is pending, and one asked of a chat stays asked for;
+/// each is written once the sync is live.
+#[tokio::test(start_paused = true)]
+async fn a_scenario_reads_the_settings_a_few_seconds_late() {
+    let client = client(Scenario::SyncConnecting);
+    let start = Instant::now();
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+    let first = settings(&ui.mirror);
+    assert!(first.loading && !first.pending);
+    assert_eq!(first.effort.as_deref(), Some("high"));
+    assert_eq!(sync_state(&ui.mirror), Some(SyncState::Connecting));
+    let chat = open(&client, &mut ui, "Three days in Lisbon").await;
+
+    client.dispatch(Intent::SetNewChatEffort {
+        effort: Some("low".to_owned()),
+    });
+    let low = |m: &Mirror| settings(m).effort.as_deref() == Some("low");
+    ui.until("the pick", |m| low(m) && settings(m).pending)
+        .await;
+    assert!(settings(&ui.mirror).loading);
+    client.dispatch(set_effort(&chat, Some("high")));
+    let asked = |m: &Mirror| shown(m).is_some_and(|c| c.asked_effort.is_some());
+    ui.until("the effort, asked for", asked).await;
+
+    ui.until("the settings, read", |m| !settings(m).loading)
+        .await;
+    assert!(start.elapsed() >= Ctx::LIVE_AFTER);
+    assert_eq!(sync_state(&ui.mirror), Some(SyncState::Live));
+    assert!(asked(&ui.mirror));
+    let written = |m: &Mirror| !settings(m).pending && !asked(m);
+    ui.until("the pick written, and the answer", written).await;
+    assert!(low(&ui.mirror));
+    assert_eq!(shown(&ui.mirror).unwrap().effort.as_deref(), Some("high"));
+}
+
+/// In `sync_slow` the log takes a few seconds to take what this device
+/// writes: a setting changed is pending for as long, and a chat shows the
+/// effort asked for until its home answers.
+#[tokio::test(start_paused = true)]
+async fn a_scenario_takes_a_few_seconds_to_take_a_change() {
+    let client = client(Scenario::SyncSlow);
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+    let chat = open(&client, &mut ui, "Three days in Lisbon").await;
+
+    let changed = Instant::now();
+    client.dispatch(Intent::FixNewChatEffort {
+        effort: Some("high".to_owned()),
+    });
+    ui.until("the change, pending", |m| settings(m).pending)
+        .await;
+    let fixed = settings(&ui.mirror);
+    assert_eq!(fixed.effort.as_deref(), Some("high"));
+    assert!(fixed.effort_fixed);
+    ui.until("the change, written", |m| !settings(m).pending)
+        .await;
+    assert!(changed.elapsed() >= Ctx::SLOW);
+
+    let asked = Instant::now();
+    client.dispatch(set_effort(&chat, Some("low")));
+    let low = Some(AskedEffortView {
+        effort: Some("low".to_owned()),
+    });
+    let waits = |m: &Mirror| shown(m).is_some_and(|c| c.asked_effort == low);
+    ui.until("the effort, asked for", waits).await;
+    assert_ne!(shown(&ui.mirror).unwrap().effort.as_deref(), Some("low"));
+    let answered =
+        |m: &Mirror| shown(m).is_some_and(|c| c.asked_effort.is_none());
+    ui.until("the answer", answered).await;
+    assert!(asked.elapsed() >= Ctx::SLOW);
+    assert_eq!(shown(&ui.mirror).unwrap().effort.as_deref(), Some("low"));
+}
+
+/// In `effort_fixed` the settings fix the effort for new chats: one picked
+/// for a new chat leaves it as it is, until it is unfixed.
+#[tokio::test(start_paused = true)]
+async fn a_scenario_fixes_the_effort_for_new_chats() {
+    let client = client(Scenario::EffortFixed);
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+    let fixed = |m: &Mirror| {
+        let settings = settings(m);
+        (settings.effort.clone(), settings.effort_fixed)
+    };
+    let high = Some("high".to_owned());
+    assert_eq!(fixed(&ui.mirror), (high.clone(), true));
+
+    let pick = || Intent::SetNewChatEffort {
+        effort: Some("low".to_owned()),
+    };
+    client.dispatch(pick());
+    client.dispatch(Intent::UnfixNewChatEffort);
+    let unfixed =
+        |m: &Mirror| !settings(m).effort_fixed && !settings(m).pending;
+    ui.until("unfixed", unfixed).await;
+    assert_eq!(fixed(&ui.mirror), (high, false));
+
+    client.dispatch(pick());
+    let low = |m: &Mirror| settings(m).effort.as_deref() == Some("low");
+    ui.until("the pick", low).await;
+}
+
+/// In `effort_refused` the cloud home refuses each `set_effort` a few
+/// seconds after it is asked: the chat shows the effort asked for until
+/// then, and keeps its own.
+#[tokio::test(start_paused = true)]
+async fn a_scenario_refuses_each_effort_asked_for() {
+    let client = client(Scenario::EffortRefused);
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+    let chat = open(&client, &mut ui, "Three days in Lisbon").await;
+    let before = shown(&ui.mirror).unwrap().effort.clone();
+
+    let asked = Instant::now();
+    client.dispatch(set_effort(&chat, Some("high")));
+    let high = Some(AskedEffortView {
+        effort: Some("high".to_owned()),
+    });
+    let waits = |m: &Mirror| shown(m).is_some_and(|c| c.asked_effort == high);
+    ui.until("the effort, asked for", waits).await;
+
+    let words = refusal(&mut ui).await;
+    let why = "This model doesn't take that effort.";
+    assert!(words.ends_with(why), "{words}");
+    assert!(asked.elapsed() >= Ctx::SLOW);
+    let answered =
+        |m: &Mirror| shown(m).is_some_and(|c| c.asked_effort.is_none());
+    ui.until("the answer", answered).await;
+    assert_eq!(shown(&ui.mirror).unwrap().effort, before);
 }
 
 /// `set_effort` is taken if the model of the chat's next turn takes the
