@@ -30,6 +30,7 @@ fn status(disk: Option<DiskUse>, halted: Option<&str>) -> ToClient {
         sets_secret_uses: false,
         stops_through: false,
         sets_effort: false,
+        selects_model: false,
         no_computer: false,
         enclaves: None,
     }
@@ -106,6 +107,7 @@ async fn shows_no_disk_for_a_machine_home() {
         sets_secret_uses: false,
         stops_through: false,
         sets_effort: false,
+        selects_model: false,
         no_computer: false,
         enclaves: None,
     });

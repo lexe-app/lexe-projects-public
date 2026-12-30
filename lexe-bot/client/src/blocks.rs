@@ -5486,6 +5486,7 @@ pub(crate) mod test {
             sets_secret_uses: false,
             stops_through: false,
             sets_effort: false,
+            selects_model: false,
             no_computer: false,
             enclaves: None,
         };

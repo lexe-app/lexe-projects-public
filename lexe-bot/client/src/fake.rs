@@ -9277,6 +9277,7 @@ impl FakeHome {
             sets_secret_uses: self.kind == HomeKind::Cloud,
             stops_through: true,
             sets_effort: self.sets_effort(),
+            selects_model: false,
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.

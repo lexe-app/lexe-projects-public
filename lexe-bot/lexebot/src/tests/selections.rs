@@ -12,7 +12,7 @@ use lexe_bot_core::{
 };
 use reqwest::StatusCode;
 
-use super::{paired::refused, refusals::ack, *};
+use super::{paired::refused, refusals::ack, rollback::status, *};
 use crate::{
     backend::Backend,
     log::{self, HomeLog, Reader, Replica},
@@ -106,6 +106,29 @@ pub(super) async fn start_accepting(
     Running::start_with_choices(world.start_config().await, &wiring, true)
         .await
         .unwrap()
+}
+
+/// Only an open gate with a conditional writer advertises model choices.
+#[tokio::test]
+async fn status_advertises_a_conditional_choice_writer() {
+    for (gate, backend) in [(false, true), (true, false), (true, true)] {
+        let world = World::without_computer().await;
+        if !backend {
+            world.backend.lack_append_if();
+        }
+        let running = if gate {
+            let harness = Arc::new(ScriptedHarness::new(Vec::new()));
+            start_accepting(&world, harness).await
+        } else {
+            world.start(Vec::new()).await.0
+        };
+        let (status, _) = status(&running);
+        let ToClient::Status { selects_model, .. } = status else {
+            panic!("Expected a status");
+        };
+        assert_eq!(selects_model, gate && backend);
+        running.stop().await;
+    }
 }
 
 /// A device can write ahead of a closed gate's ordinary refusal.

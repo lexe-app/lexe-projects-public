@@ -438,6 +438,11 @@ pub enum ToClient {
         // one and ignores the other.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sets_effort: bool,
+        /// The home takes `select_model` with its conditional writer. Absent
+        /// when false.
+        // compat: Absent from an older home, which refuses the request.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        selects_model: bool,
         /// The home started without its computer, as on a plan with none:
         /// `computer` stays `absent`, and it takes no file, Trash or desktop
         /// message. Absent when false.
@@ -2481,6 +2486,7 @@ mod test {
             sets_secret_uses: true,
             stops_through: true,
             sets_effort: true,
+            selects_model: true,
             no_computer: false,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
@@ -3233,6 +3239,7 @@ mod test {
                     sets_secret_uses: false,
                     stops_through: false,
                     sets_effort: false,
+                    selects_model: false,
                     no_computer: false,
                     enclaves: None,
                 }),
@@ -3306,6 +3313,7 @@ mod test {
             sets_secret_uses: false,
             stops_through: false,
             sets_effort: false,
+            selects_model: false,
             no_computer: false,
             enclaves: None,
         };
@@ -4036,6 +4044,7 @@ mod test {
                     "sets_secret_uses": true,
                     "stops_through": true,
                     "sets_effort": true,
+                    "selects_model": true,
                     "enclaves": {
                         "models": { "state": "checking" },
                         "search": { "state": "failed" },
@@ -4058,6 +4067,7 @@ mod test {
                     sets_secret_uses: false,
                     stops_through: false,
                     sets_effort: false,
+                    selects_model: false,
                     no_computer: false,
                     enclaves: None,
                 },
@@ -4088,6 +4098,7 @@ mod test {
                     sets_secret_uses: false,
                     stops_through: false,
                     sets_effort: false,
+                    selects_model: false,
                     no_computer: false,
                     enclaves: None,
                 },

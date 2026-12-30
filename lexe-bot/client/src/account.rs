@@ -412,6 +412,8 @@ pub(crate) struct AccountState {
     /// The homes whose last status came without `sets_effort`, kept while
     /// their session is closed.
     pub lacks_effort: BTreeSet<HomeId>,
+    /// The homes whose last status advertised `select_model`.
+    pub selects_model: BTreeSet<HomeId>,
     /// The cloud homes whose last status said they started without their
     /// computer. Their models spend the other pool, as machine homes' do.
     pub homes_without_computer: BTreeSet<HomeId>,
@@ -1031,6 +1033,7 @@ impl AccountState {
             lexebots: BTreeMap::new(),
             charged_homes: BTreeSet::new(),
             lacks_effort: BTreeSet::new(),
+            selects_model: BTreeSet::new(),
             homes_without_computer: BTreeSet::new(),
             deletions: BTreeMap::new(),
             deleted: BTreeSet::new(),
@@ -1608,6 +1611,7 @@ impl AccountState {
                 sets_secret_uses,
                 stops_through: _,
                 sets_effort,
+                selects_model,
                 no_computer,
                 enclaves,
             } => {
@@ -1627,6 +1631,11 @@ impl AccountState {
                     true => self.lacks_effort.remove(&home),
                     false => self.lacks_effort.insert(home),
                 };
+                if selects_model {
+                    self.selects_model.insert(home);
+                } else {
+                    self.selects_model.remove(&home);
+                }
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
                     None => self.sandboxes.remove(&home),
@@ -7360,6 +7369,7 @@ mod test {
             sets_secret_uses: false,
             stops_through: true,
             sets_effort,
+            selects_model: false,
             no_computer: false,
             enclaves: None,
         };
@@ -7541,6 +7551,7 @@ mod test {
             sets_secret_uses: false,
             stops_through: true,
             sets_effort: false,
+            selects_model: false,
             no_computer: false,
             enclaves: models.map(|models| Enclaves {
                 models,

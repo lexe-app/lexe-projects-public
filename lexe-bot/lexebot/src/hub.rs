@@ -95,6 +95,8 @@ struct HubState {
     disk: Option<DiskUse>,
     sandbox: Option<SandboxState>,
     kind: HubKind,
+    /// The release gate is open and the conditional writer is running.
+    selects_model: bool,
     /// What the home's checkers last verified.
     enclaves: Enclaves,
     /// Why the log is unavailable now, which every run's error says.
@@ -164,6 +166,7 @@ impl Hub {
         enclaves: Enclaves,
         sandbox: Option<SandboxState>,
         kind: HubKind,
+        selects_model: bool,
     ) -> Self {
         let state = HubState {
             clients: BTreeMap::new(),
@@ -173,6 +176,7 @@ impl Hub {
             disk: None,
             sandbox,
             kind,
+            selects_model,
             enclaves,
             log: None,
             halted: None,
@@ -536,6 +540,7 @@ impl HubState {
             sets_secret_uses: self.kind != HubKind::Machine,
             stops_through: true,
             sets_effort: true,
+            selects_model: self.selects_model,
             no_computer: self.kind == HubKind::ChatOnly,
             enclaves: Some(self.enclaves.clone()),
         }
@@ -634,8 +639,13 @@ mod test {
     #[test]
     fn a_late_watcher_catches_up() {
         let sandbox = Some(SandboxState::InForce);
-        let hub =
-            Hub::new(ComputerState::Ready, DIRECT, sandbox, HubKind::Machine);
+        let hub = Hub::new(
+            ComputerState::Ready,
+            DIRECT,
+            sandbox,
+            HubKind::Machine,
+            false,
+        );
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -677,6 +687,7 @@ mod test {
             sets_secret_uses: false,
             stops_through: true,
             sets_effort: true,
+            selects_model: false,
             no_computer: false,
             enclaves: Some(DIRECT),
         };
@@ -701,8 +712,13 @@ mod test {
     /// so far.
     #[test]
     fn a_late_watcher_learns_a_calls_name() {
-        let hub =
-            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
+        let hub = Hub::new(
+            ComputerState::Ready,
+            DIRECT,
+            None,
+            HubKind::Machine,
+            false,
+        );
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -735,8 +751,13 @@ mod test {
     #[test]
     fn a_disk_measure_says_only_what_matters() {
         const GIB: u64 = 1 << 30;
-        let hub =
-            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
+        let hub = Hub::new(
+            ComputerState::Ready,
+            DIRECT,
+            None,
+            HubKind::Machine,
+            false,
+        );
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);
         recv_all(&mut rx);
@@ -772,8 +793,13 @@ mod test {
     /// looked.
     #[test]
     fn a_connect_is_kept_until_seen() {
-        let hub =
-            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
+        let hub = Hub::new(
+            ComputerState::Ready,
+            DIRECT,
+            None,
+            HubKind::Machine,
+            false,
+        );
         let connects = hub.connects();
         assert!(!connects.has_changed().unwrap());
         let (tx, _rx) = mpsc::channel(Hub::CLIENT_QUEUE);
@@ -784,8 +810,13 @@ mod test {
     /// A late watcher gets the tail of a long item, marked as cut.
     #[test]
     fn a_long_item_is_cut() {
-        let hub =
-            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
+        let hub = Hub::new(
+            ComputerState::Ready,
+            DIRECT,
+            None,
+            HubKind::Machine,
+            false,
+        );
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -812,8 +843,13 @@ mod test {
     /// no turn will finish, so a late watcher isn't sent it.
     #[test]
     fn a_run_waiting_for_approval_drops_what_was_left_open() {
-        let hub =
-            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
+        let hub = Hub::new(
+            ComputerState::Ready,
+            DIRECT,
+            None,
+            HubKind::Machine,
+            false,
+        );
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -838,8 +874,13 @@ mod test {
     /// item's text whole.
     #[test]
     fn a_client_that_falls_behind_gets_the_text_whole() {
-        let hub =
-            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
+        let hub = Hub::new(
+            ComputerState::Ready,
+            DIRECT,
+            None,
+            HubKind::Machine,
+            false,
+        );
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);

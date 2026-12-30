@@ -606,6 +606,7 @@ mod test {
             checkers.enclaves(),
             None,
             HubKind::Machine,
+            false,
         ));
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);
@@ -668,6 +669,7 @@ mod test {
             checkers.enclaves(),
             None,
             HubKind::Machine,
+            false,
         ));
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);

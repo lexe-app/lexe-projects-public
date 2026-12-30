@@ -972,8 +972,18 @@ impl Running {
             true => helpers::computer_shown(&log, &*computer),
             false => ComputerState::Absent,
         };
-        let hub =
-            Hub::new(shown, checkers.enclaves(), sandbox, HubKind::of(&place));
+        let writer = if conditional {
+            tasks.spawn(log.clone().write_choices())
+        } else {
+            tasks.spawn(log.clone().write())
+        };
+        let hub = Hub::new(
+            shown,
+            checkers.enclaves(),
+            sandbox,
+            HubKind::of(&place),
+            log.accepts_choices(),
+        );
         let home = Arc::new(Home {
             psk: session_psk,
             config,
@@ -1009,11 +1019,6 @@ impl Running {
             updating: watch::channel(false).0,
         });
 
-        let writer = if conditional {
-            tasks.spawn(home.log.clone().write_choices())
-        } else {
-            tasks.spawn(home.log.clone().write())
-        };
         let mut serving = vec![
             tasks.spawn(home.log.clone().follow()),
             writer,
