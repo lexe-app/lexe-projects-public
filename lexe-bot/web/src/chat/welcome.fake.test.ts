@@ -6,6 +6,7 @@ import type {
   PrivacyChangeView,
 } from "../../wasm/lexe_bot_wasm.js";
 import type { Route } from "../lib/router.svelte";
+import { BOX, boxText, fillBox } from "../test/box";
 import { startFake } from "../test/fake";
 
 const until = (check: () => void, timeout = 10_000) =>
@@ -141,7 +142,7 @@ describe("a new chat's page, on the fake", () => {
       "You need a plan to start a chat.",
     );
     expect(control("See plan")?.getAttribute("href")).toBe("/credits");
-    expect(page().querySelector("textarea")).toBeNull();
+    expect(page().querySelector(BOX)).toBeNull();
     expect(page().querySelector(".suggestions")).toBeNull();
     expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
   });
@@ -154,7 +155,7 @@ describe("a new chat's page, on the fake", () => {
     expect(words(page().querySelector(".credit-limit p"))).toBe(
       "Your plan has ended.",
     );
-    expect(page().querySelector("textarea")).toBeNull();
+    expect(page().querySelector(BOX)).toBeNull();
     expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
 
     show({ page: "credits" });
@@ -232,7 +233,7 @@ describe("a new chat's page, on the fake", () => {
     expect(said()).toEqual([
       expect.stringMatching(/^Paid\. The plan is paid until \w+ \d+/),
     ]);
-    expect(page().querySelector("textarea")).not.toBeNull();
+    expect(page().querySelector(BOX)).not.toBeNull();
     expect(words(cloud())).not.toContain("No plan");
   });
 
@@ -246,7 +247,7 @@ describe("a new chat's page, on the fake", () => {
     expect(control("Buy credits")?.getAttribute("href")).toBe(
       "/credits#buy-credits",
     );
-    expect(page().querySelector("textarea")).toBeNull();
+    expect(page().querySelector(BOX)).toBeNull();
     expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
   });
 
@@ -257,7 +258,7 @@ describe("a new chat's page, on the fake", () => {
     expect(words(page().querySelector(".welcome p"))).toBe(
       "Ask about anything. Only you can read your chats and files.",
     );
-    expect(page().querySelector("textarea")).not.toBeNull();
+    expect(page().querySelector(BOX)).not.toBeNull();
   });
 
   it("suggests what to ask, and sends one as it reads", {
@@ -300,7 +301,7 @@ describe("a new chat's page, on the fake", () => {
     const { waitsForCredit } = await import("../main/homes");
     dispatch({ kind: "send", chat: null, text: "A quick fact", model: null });
     await until(() => expect(views.chat?.pending).toBe(true));
-    expect(page().querySelector("textarea")).toBeNull();
+    expect(page().querySelector(BOX)).toBeNull();
     expect(page().querySelector(".credit-limit")).not.toBeNull();
     const cloud = views.homes.find((h) => h.id === views.chat?.home);
     expect(cloud?.state.kind).toBe("asleep");
@@ -326,7 +327,7 @@ describe("a new chat's page, on the fake", () => {
     await until(() => expect(views.chats.length).toBeGreaterThan(0));
     dispatch({ kind: "open_chat", chat: views.chats[0].id });
     await until(() => expect(views.chat?.id).toBe(views.chats[0].id));
-    expect(page().querySelector("textarea")).toBeNull();
+    expect(page().querySelector(BOX)).toBeNull();
     expect(words(page().querySelector(".credit-limit p"))).toBe(
       "You need a plan to start a chat.",
     );
@@ -424,9 +425,8 @@ describe("an account's first chat, on the fake", () => {
     ]);
     expect(tasks(page())[0]).toBe("Plan a long weekend in Lisbon for two");
     const [greeting, ...paragraphs] = opening(page());
-    const box = page().querySelector("textarea")!;
-    box.value = "Help me plan";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = page().querySelector(BOX)!;
+    fillBox(box, "Help me plan");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
@@ -529,10 +529,8 @@ describe("a model picked on a new chat's page, on the fake", () => {
       { change: { kind: "unlocked_model", value: first } },
     ]);
 
-    const box =
-      page().querySelector<HTMLTextAreaElement>(".composer textarea")!;
-    box.value = "Hi";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = page().querySelector<HTMLElement>(BOX)!;
+    fillBox(box, "Hi");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
@@ -555,10 +553,8 @@ describe("a model picked on a new chat's page, on the fake", () => {
     expect(sent("set_settings")).toHaveLength(1);
 
     // Its first message names it.
-    const box =
-      page().querySelector<HTMLTextAreaElement>(".composer textarea")!;
-    box.value = "Hi";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = page().querySelector<HTMLElement>(BOX)!;
+    fillBox(box, "Hi");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
@@ -596,18 +592,17 @@ describe("an open chat's model choice, on the fake", () => {
       expect(views.chat?.id).toBe(chat);
       expect(views.chat?.run).toBe("idle");
       expect(views.models.some((m) => m.id === "glm-5.3")).toBe(true);
-      expect(page().querySelector(".composer textarea")).not.toBeNull();
+      expect(page().querySelector(BOX)).not.toBeNull();
     });
     const composer = () => page().querySelector(".composer")!;
-    const box = () => composer().querySelector("textarea")!;
+    const box = () => composer().querySelector(BOX)!;
     const send = () =>
       composer().querySelector<HTMLButtonElement>('[aria-label="Send"]')!;
     const enter = () =>
       box().dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
       );
-    box().value = "My draft";
-    box().dispatchEvent(new Event("input", { bubbles: true }));
+    fillBox(box(), "My draft");
     flushSync();
     expect(send().disabled).toBe(false);
     return { ...app, chat, composer, box, send, enter };
@@ -672,7 +667,7 @@ describe("an open chat's model choice, on the fake", () => {
     expect(outcome()).toBe("pending");
     expect(words(app.composer())).toContain("Switching model…");
     expect(app.waits("Model")).toBe(true);
-    expect(app.box().value).toBe("My draft");
+    expect(boxText(app.box())).toBe("My draft");
     expect(app.send().disabled).toBe(true);
     app.enter();
     expect(app.sent("send")).toEqual([]);
@@ -729,7 +724,7 @@ describe("an open chat's model choice, on the fake", () => {
       enter();
       flushSync();
       expect(sent("send")).toEqual([]);
-      expect(box().value).toBe("My draft");
+      expect(boxText(box())).toBe("My draft");
 
       if (outcome === "changed") {
         dispatch({ kind: "rename", chat, title: "A new title" });
@@ -746,7 +741,7 @@ describe("an open chat's model choice, on the fake", () => {
       expect(sent("select_model")).toEqual([]);
       expect(sent("set_model")).toEqual([]);
       expect(sent("send")).toEqual([]);
-      expect(box().value).toBe("My draft");
+      expect(boxText(box())).toBe("My draft");
       expect(send().disabled).toBe(false);
       if (outcome === "done") {
         expect(views.chat?.model).toBe("glm-5.3");
@@ -788,7 +783,7 @@ describe("an open chat's model choice, on the fake", () => {
           expect(result()?.kind).toBe(outcome);
         });
         const noNotice = () => {
-          expect(box().value).toBe("My draft");
+          expect(boxText(box())).toBe("My draft");
           expect(composer().querySelector('[role="alert"]')).toBeNull();
           expect(words(composer())).not.toContain("Choose again.");
         };
@@ -831,7 +826,7 @@ describe("an open chat's model choice, on the fake", () => {
       control("Cancel")!.click();
       flushSync();
       expect(sent("choose_model")).toEqual([]);
-      expect(box().value).toBe("My draft");
+      expect(boxText(box())).toBe("My draft");
       expect(views.chat?.level).toBe("tee");
 
       await choose("Bay Pro");
@@ -858,7 +853,7 @@ describe("an open chat's model choice, on the fake", () => {
       });
       app.enter();
       expect(sent("send")).toEqual([]);
-      expect(box().value).toBe("My draft");
+      expect(boxText(box())).toBe("My draft");
 
       await until(() => {
         flushSync();
@@ -874,7 +869,7 @@ describe("an open chat's model choice, on the fake", () => {
       });
       expect(sent("send")).toEqual([]);
       expect(views.blocks.items).toEqual(blocks);
-      expect(box().value).toBe("My draft");
+      expect(boxText(box())).toBe("My draft");
       const lock =
         page().querySelector<HTMLButtonElement>(".chat-head .level")!;
       expect(words(lock)).toBe("Outside a TEE");
@@ -916,7 +911,7 @@ describe("an open chat's model choice, on the fake", () => {
     });
     confirm.click();
     expect(sent("choose_model")).toEqual([]);
-    expect(box().value).toBe("My draft");
+    expect(boxText(box())).toBe("My draft");
   });
 });
 
@@ -926,9 +921,8 @@ describe("an effort picked in the composer, on the fake", () => {
 
   /** Sends "Hi" from the composer of `page`. */
   function sendHi(page: Element) {
-    const box = page.querySelector<HTMLTextAreaElement>(".composer textarea")!;
-    box.value = "Hi";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = page.querySelector<HTMLElement>(BOX)!;
+    fillBox(box, "Hi");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
@@ -1113,12 +1107,11 @@ describe("account privacy, on the fake", () => {
   const memory = () =>
     document.querySelectorAll<HTMLInputElement>(".privacy [role=switch]")[1];
   const draft = () => {
-    const box = document.querySelector<HTMLTextAreaElement>("#composer-text")!;
-    box.value = "My draft";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = document.querySelector<HTMLElement>(BOX)!;
+    fillBox(box, "My draft");
     return box;
   };
-  const enter = (box: HTMLTextAreaElement) =>
+  const enter = (box: HTMLElement) =>
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
@@ -1275,7 +1268,7 @@ describe("account privacy, on the fake", () => {
     expect(send().disabled).toBe(true);
     enter(box);
     expect(sent("send")).toEqual([]);
-    expect(box.value).toBe("My draft");
+    expect(boxText(box)).toBe("My draft");
     page().querySelector<HTMLButtonElement>('[aria-label^="Model:"]')!.click();
     await until(() => {
       const models = [...document.querySelectorAll('[role="menuitemradio"]')];
@@ -1317,7 +1310,7 @@ describe("account privacy, on the fake", () => {
     enter(box);
     flushSync();
     expect(sent("send")).toEqual([]);
-    expect(box.value).toBe("My draft");
+    expect(boxText(box)).toBe("My draft");
     return { ...app, chat, send };
   }
 
@@ -1358,8 +1351,8 @@ describe("account privacy, on the fake", () => {
       expect(send().disabled).toBe(false);
     });
     expect(sent("send")).toEqual([]);
-    const box = document.querySelector<HTMLTextAreaElement>("#composer-text")!;
-    expect(box.value).toBe("My draft");
+    const box = document.querySelector<HTMLElement>(BOX)!;
+    expect(boxText(box)).toBe("My draft");
     enter(box);
     expect(sent("send")).toMatchObject([{ chat, text: "My draft" }]);
   });
@@ -1383,6 +1376,6 @@ describe("account privacy, on the fake", () => {
     const box = draft();
     enter(box);
     expect(sent("send")).toEqual([]);
-    expect(box.value).toBe("My draft");
+    expect(boxText(box)).toBe("My draft");
   });
 });

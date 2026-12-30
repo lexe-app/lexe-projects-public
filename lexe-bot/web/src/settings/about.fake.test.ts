@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CountryView, Intent } from "../../wasm/lexe_bot_wasm.js";
 import { LOCAL_TZ } from "../lib/format";
 import { startApp, until } from "../test/app";
+import { BOX, fillBox } from "../test/box";
 import { sizeMessageList } from "../test/list";
 import { city } from "./about";
 
@@ -379,10 +380,8 @@ describe("About you, in Settings on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { target, shows, flushSync, about } = await start("/");
-    const box =
-      target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
-    box.value = "Call me Robert, time zone Asia/Tokyo";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = target.querySelector<HTMLElement>(BOX)!;
+    fillBox(box, "Call me Robert, time zone Asia/Tokyo");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );

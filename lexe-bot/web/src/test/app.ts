@@ -7,6 +7,7 @@
 
 import { afterEach, expect, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
+import { fillField } from "./box";
 import { startFake } from "./fake";
 import { inShown, shownText } from "./shown";
 
@@ -38,13 +39,9 @@ export async function startApp(scenario: FakeScenario, path = "/") {
     });
   /** Types `value` in each field `selector` names. */
   const fill = (selector: string, value: string) => {
-    const all = target.querySelectorAll<HTMLInputElement>(selector);
-    const fields = [...all].filter(inShown);
+    const fields = [...target.querySelectorAll(selector)].filter(inShown);
     expect(fields.length).toBeGreaterThan(0);
-    for (const field of fields) {
-      field.value = value;
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    for (const field of fields) fillField(field, value);
     flushSync();
   };
   const submit = () => {

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
+import { BOX, boxText, fillBox } from "../test/box";
 import { startFake } from "../test/fake";
 import { sizeMessageList } from "../test/list";
 
@@ -64,7 +65,7 @@ async function start(scenario: FakeScenario = "connections_none") {
 
   const page = () => target.querySelector(".chat-page")!;
   const composer = () => page().querySelector(".composer")!;
-  const box = () => composer().querySelector("textarea")!;
+  const box = () => composer().querySelector(BOX)!;
   const control = (name: string, within: Element = target) =>
     [...within.querySelectorAll<HTMLButtonElement>("button")].find(
       (e) => (e.getAttribute("aria-label") ?? words(e)) === name,
@@ -84,8 +85,7 @@ async function start(scenario: FakeScenario = "connections_none") {
     flushSync();
   };
   const type = (text: string) => {
-    box().value = text;
-    box().dispatchEvent(new Event("input", { bubbles: true }));
+    fillBox(box(), text);
     flushSync();
   };
   /** Pastes `text` into the box. */
@@ -167,10 +167,11 @@ describe("attaching files, on the fake", () => {
       "paste",
       [file("cells.png")],
       ["Files", "text/plain"],
+      "A1 B1",
     );
     box().dispatchEvent(text);
     flushSync();
-    expect(text.defaultPrevented).toBe(false);
+    expect(boxText(box())).toBe("A1 B1");
     expect(chips()).toHaveLength(3);
   });
 
@@ -187,10 +188,11 @@ describe("attaching files, on the fake", () => {
       "Pasted text.txt 100 KB",
       "Pasted text 2.txt 100 KB",
     ]);
-    expect(box().value).toBe("Here:");
+    expect(boxText(box())).toBe("Here:");
 
     // Under the cap, a paste is text.
-    expect(paste("a".repeat(99_000)).defaultPrevented).toBe(false);
+    paste("a".repeat(99_000));
+    expect(boxText(box())).toBe(`Here:${"a".repeat(99_000)}`);
     expect(chips()).toHaveLength(2);
   });
 
@@ -209,7 +211,7 @@ describe("attaching files, on the fake", () => {
       expect(lines()).toEqual(["Pasted text.txt is over 33 MB."]),
     );
     expect(chips()).toEqual([]);
-    expect(box().value).toBe("Here:");
+    expect(boxText(box())).toBe("Here:");
 
     // With the most files a message carries.
     pick(...Array.from({ length: 10 }, (_, i) => file(`${i + 1}.txt`)));
@@ -222,7 +224,7 @@ describe("attaching files, on the fake", () => {
       ]),
     );
     expect(chips()).toHaveLength(10);
-    expect(box().value).toBe("Here:");
+    expect(boxText(box())).toBe("Here:");
   });
 
   it("refuses a file over the limit and an eleventh, by name", {
@@ -389,7 +391,9 @@ describe("attaching files, on the fake", () => {
     control("More for this message", sent())!.click();
     flushSync();
     control("Go back to before this message", sent())!.click();
-    await until(() => expect(box().value).toBe("A quick fact about the first"));
+    await until(() =>
+      expect(boxText(box())).toBe("A quick fact about the first"),
+    );
     expect(chips()).toEqual(["notes.txt 5 bytes"]);
     expect(send().disabled).toBe(false);
   });
@@ -405,15 +409,15 @@ describe("attaching files, on the fake", () => {
     dispatch({ kind: "open_chat", chat: other });
     await until(() => expect(views.chat?.id).toBe(other));
     await until(() => expect(chips()).toEqual([]));
-    expect(box().value).toBe("");
+    expect(boxText(box())).toBe("");
     type("For this one");
 
     dispatch({ kind: "open_chat", chat: null });
     await until(() => expect(views.chat).toBeNull());
     await until(() => expect(chips()).toEqual(["notes.txt 5 bytes"]));
-    expect(box().value).toBe("For a new chat");
+    expect(boxText(box())).toBe("For a new chat");
 
     dispatch({ kind: "open_chat", chat: other });
-    await until(() => expect(box().value).toBe("For this one"));
+    await until(() => expect(boxText(box())).toBe("For this one"));
   });
 });

@@ -18,6 +18,7 @@ import type {
 import { NO_BLOCKS } from "../lib/blocks";
 import { chatPath, navigate } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
+import { BOX } from "../test/box";
 import { creditsView } from "../test/credits";
 import { render } from "../test/mount.svelte";
 import ChatPage from "./ChatPage.svelte";
@@ -322,7 +323,7 @@ describe("a message the user sends", () => {
       await settle();
       expect(fromEnd(scroller)).toBeGreaterThan(0);
 
-      shown.fill("textarea", "And another");
+      shown.fill(BOX, "And another");
       shown.submit();
       // The core puts the message in the chat as the send goes out.
       views.blocks = { chat: chat.id, items: [...replies, sent] };
@@ -344,13 +345,13 @@ describe("a message the user sends", () => {
     const shown = render(ChatPage, {});
     const title = () => shown.target.querySelector("h1")?.textContent;
     expect(title()).toBe("New chat");
-    const box = shown.target.querySelector("textarea");
+    const box = shown.target.querySelector(BOX);
 
     // The core answers the page's ask for none.
     views.chat = null;
     views.blocks = NO_BLOCKS;
     flushSync();
-    shown.fill("textarea", "And another");
+    shown.fill(BOX, "And another");
     shown.submit();
     // The core opens the chat the send makes.
     const made = { ...chat, id: "made", title: "And another", pending: true };
@@ -359,7 +360,7 @@ describe("a message the user sends", () => {
     flushSync();
     expect(title()).toBe("And another");
     expect(shown.target.querySelector(".welcome")).toBeNull();
-    expect(shown.target.querySelector("textarea")).toBe(box);
+    expect(shown.target.querySelector(BOX)).toBe(box);
     const scroller = shown.target.querySelector<HTMLElement>(".scroller")!;
     await vi.waitFor(() =>
       expect(scroller.textContent).toContain("And another"),

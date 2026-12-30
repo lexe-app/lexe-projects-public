@@ -106,7 +106,7 @@ export default defineConfig(({ command, mode }) => {
     resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
     test: {
       include: ["src/**/*.test.ts", "scripts/demo.test.ts"],
-      setupFiles: ["src/test/language.ts"],
+      setupFiles: ["src/test/language.ts", "src/test/selection.ts"],
     },
   };
 });

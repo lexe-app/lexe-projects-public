@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { startApp, until } from "../test/app";
+import { BOX, fillBox } from "../test/box";
 import { sizeMessageList } from "../test/list";
 
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -21,10 +22,8 @@ describe("a memory tool's call, on the fake", () => {
     const cloud = views.homes.find((h) => h.name === "Cloud")!.id;
 
     // The fake's agent keeps a message with "remember" in it.
-    const box =
-      target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
-    box.value = "Please remember I like tea";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = target.querySelector<HTMLElement>(BOX)!;
+    fillBox(box, "Please remember I like tea");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );

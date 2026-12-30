@@ -106,7 +106,9 @@ function onkeydown(e: KeyboardEvent) {
 /** Keeps out a paste that would take the text past the cap. */
 function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
   const text = e.clipboardData?.getData("text/plain");
-  if (!text || !pastesPastCap(e.currentTarget, text)) return;
+  const { value, selectionStart, selectionEnd } = e.currentTarget;
+  const replaced = selectionEnd - selectionStart;
+  if (!text || !pastesPastCap(value.length, replaced, text)) return;
   e.preventDefault();
   pasteRefused = true;
 }

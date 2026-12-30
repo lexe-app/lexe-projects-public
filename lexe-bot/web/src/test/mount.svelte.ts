@@ -5,6 +5,7 @@
 
 import { type Component, flushSync, mount, unmount } from "svelte";
 import { afterEach } from "vitest";
+import { fillField } from "./box";
 import { inShown, shownText } from "./shown";
 
 const mounted: Record<string, unknown>[] = [];
@@ -51,11 +52,9 @@ export function render<Props extends Record<string, unknown>>(
   };
   /** Types `value` into the field `selector` names, as a person would. */
   const fill = (selector: string, value: string) => {
-    const fields = target.querySelectorAll<HTMLInputElement>(selector);
-    const field = [...fields].find(inShown);
+    const field = [...target.querySelectorAll(selector)].find(inShown);
     if (!field) throw new Error(`No field ${selector}: ${text()}`);
-    field.value = value;
-    field.dispatchEvent(new Event("input", { bubbles: true }));
+    fillField(field, value);
     flushSync();
   };
   /** Sends the form that shows. */

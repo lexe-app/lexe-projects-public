@@ -39,15 +39,15 @@ export function placeholder(inChat: boolean, bot: string | null): string {
 }
 
 /**
- * Whether pasting `text` over `field`'s selection would take its text past
- * `MAX_MESSAGE`.
+ * Whether pasting `text` over a selection `replaced` units long, in a text
+ * `length` units long, would take the text past `MAX_MESSAGE`.
  */
 export function pastesPastCap(
-  field: HTMLTextAreaElement,
+  length: number,
+  replaced: number,
   text: string,
 ): boolean {
-  const replaced = field.selectionEnd - field.selectionStart;
-  return field.value.length - replaced + text.length > MAX_MESSAGE;
+  return length - replaced + text.length > MAX_MESSAGE;
 }
 
 /**

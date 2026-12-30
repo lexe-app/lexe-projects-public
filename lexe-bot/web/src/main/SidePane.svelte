@@ -73,7 +73,7 @@ $effect(() => {
 /** Steps out one level: full size to the pane, the pane to the composer. */
 function leave() {
   if (pane) {
-    const box = document.querySelector<HTMLElement>(".composer textarea");
+    const box = document.querySelector<HTMLElement>(".composer [role=textbox]");
     if (box) box.focus();
     else history.back();
   } else if (beside) {

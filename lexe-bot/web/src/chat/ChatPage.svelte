@@ -424,7 +424,7 @@ function ondrop(e: DragEvent) {
 $effect(() => {
   const lost = document.activeElement === document.body;
   if (haltShown && !halt && lost && !matchMedia("(pointer: coarse)").matches) {
-    composer?.querySelector("textarea")?.focus();
+    composer?.querySelector<HTMLElement>("[role=textbox]")?.focus();
   }
   haltShown = !!halt;
 });
@@ -440,7 +440,7 @@ $effect(() => {
     lost &&
     !matchMedia("(pointer: coarse)").matches
   ) {
-    composer?.querySelector("textarea")?.focus();
+    composer?.querySelector<HTMLElement>("[role=textbox]")?.focus();
   }
   composed = composes;
   outShown = !!creditOut;

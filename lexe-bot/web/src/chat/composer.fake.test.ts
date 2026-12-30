@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BOX, boxText, fillBox } from "../test/box";
 import { startFake } from "../test/fake";
 
 const until = (check: () => void) =>
@@ -8,7 +9,6 @@ const until = (check: () => void) =>
 let unmountComposer = () => {};
 afterEach(() => {
   unmountComposer();
-  vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
 
@@ -25,91 +25,13 @@ async function mountComposer() {
   const shown = mount(Composer, { target, props: { chat: null } });
   unmountComposer = () => unmount(shown);
   flushSync();
-  const box = target.querySelector("textarea")!;
+  const box = target.querySelector(BOX)!;
   const type = (value: string) => {
-    box.value = value;
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    fillBox(box, value);
     flushSync();
   };
   return { views, flushSync, box, type };
 }
-
-describe("the composer's box, on the fake", () => {
-  it("measures a rewrapped draft again even after reaching the height cap", {
-    timeout: 30_000,
-  }, async () => {
-    let resized: (entries: { target: Element }[]) => void;
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(tell: typeof resized) {
-          resized = tell;
-        }
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    const { box, type, flushSync } = await mountComposer();
-    let width = 600;
-    const measure = vi.fn(() => (width === 600 ? 120 : 260));
-    Object.defineProperties(box, {
-      offsetWidth: { get: () => width },
-      scrollHeight: { get: measure },
-      clientHeight: { get: () => Math.min(parseFloat(box.style.height), 200) },
-    });
-    function resize(to: number) {
-      width = to;
-      resized([{ target: box }]);
-      flushSync();
-    }
-    type("A draft that wraps. ".repeat(20));
-    box.focus();
-    box.setSelectionRange(12, 32);
-    resize(300);
-    expect(box.style.height).toBe("260px");
-    resize(600);
-    expect(box.style.height).toBe("120px");
-    measure.mockClear();
-    resize(600);
-    expect(measure).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(box);
-    expect([box.selectionStart, box.selectionEnd]).toEqual([12, 32]);
-  });
-
-  it("grows to its tallest, then measures longer text no more", {
-    timeout: 30_000,
-  }, async () => {
-    const { box, type } = await mountComposer();
-    // A line is 20px, and the CSS max-height 200px.
-    let measured = 0;
-    Object.defineProperties(box, {
-      scrollHeight: {
-        get: () => {
-          measured++;
-          return 20 * box.value.split("\n").length;
-        },
-      },
-      clientHeight: {
-        get: () => Math.min(Number.parseFloat(box.style.height) || 0, 200),
-      },
-    });
-    const lines = (n: number) => Array(n).fill("A line").join("\n");
-
-    type(lines(5));
-    expect(box.style.height).toBe("100px");
-    type(lines(12));
-    expect(box.style.height).toBe("240px");
-    measured = 0;
-    type(lines(100));
-    type(`${lines(100)} and more`);
-    expect(measured).toBe(0);
-
-    // A shorter text, as when it is sent.
-    type(lines(2));
-    expect(box.style.height).toBe("40px");
-  });
-});
 
 describe("a refused send, on the fake", () => {
   it("goes back only to its own composer, and only while empty", {
@@ -124,8 +46,8 @@ describe("a refused send, on the fake", () => {
     const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true });
     box.dispatchEvent(enter);
     flushSync();
-    expect(box.value).toBe("");
-    await until(() => expect(box.value).toBe(text));
+    expect(boxText(box)).toBe("");
+    await until(() => expect(boxText(box)).toBe(text));
 
     // Another chat's waits for that chat's composer.
     type("");
@@ -137,14 +59,14 @@ describe("a refused send, on the fake", () => {
     };
     views.composer = elsewhere;
     flushSync();
-    expect(box.value).toBe("");
+    expect(boxText(box)).toBe("");
     expect(views.composer).toBe(elsewhere);
 
     // Never over what the user has typed since.
     type("Typed since");
     views.composer = { chat: null, text, attachments: [], unsent: true };
     flushSync();
-    expect(box.value).toBe("Typed since");
+    expect(boxText(box)).toBe("Typed since");
     expect(views.composer).toBeNull();
   });
 });

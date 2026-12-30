@@ -129,7 +129,7 @@ function stop(event: Event) {
 function enter(event: KeyboardEvent) {
   const touch = window.matchMedia("(pointer: coarse)").matches;
   if (
-    event.target instanceof HTMLTextAreaElement &&
+    event.target instanceof HTMLElement &&
     event.target.id === "composer-text" &&
     composerKey(event, { touch }) === "send"
   ) {

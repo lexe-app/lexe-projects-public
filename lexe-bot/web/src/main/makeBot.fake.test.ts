@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startApp, until } from "../test/app";
+import { BOX, boxPlaceholder, boxText, fillBox } from "../test/box";
 
 // The fake, which the test starts itself, rather than the app's own.
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -143,12 +144,10 @@ describe("a new bot, on the fake", () => {
 
     // The new chat is the bot's, before its first message.
     await startBot(app);
-    const box =
-      target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
-    expect(box.placeholder).toBe("Ask Plants to do something");
+    const box = target.querySelector<HTMLElement>(BOX)!;
+    expect(boxPlaceholder(box)).toBe("Ask Plants to do something");
 
-    box.value = "Water the plants each morning";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    fillBox(box, "Water the plants each morning");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
@@ -163,10 +162,7 @@ describe("a new bot, on the fake", () => {
       const link = target.querySelector(".chat-head a.bot");
       expect(link?.getAttribute("href")).toMatch(/^\/bot\/[0-9a-f]+$/);
     });
-    expect(
-      target.querySelector<HTMLTextAreaElement>(".composer textarea")
-        ?.placeholder,
-    ).toBe("Reply to Plants");
+    expect(boxPlaceholder(target.querySelector(BOX)!)).toBe("Reply to Plants");
     // It renames as a bot.
     const rename = target.querySelector<HTMLElement>(".rename-chat")!;
     expect(rename.getAttribute("aria-label")).toBe("Rename bot");
@@ -210,10 +206,8 @@ describe("a new bot, on the fake", () => {
     const { views, target } = app;
     await app.shows("Shopper");
     await startBot(app);
-    const box = () =>
-      target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
-    box().value = "Water the plants each morning";
-    box().dispatchEvent(new Event("input", { bubbles: true }));
+    const box = () => target.querySelector<HTMLElement>(BOX)!;
+    fillBox(box(), "Water the plants each morning");
 
     target.querySelector<HTMLElement>("button[aria-label='Account']")!.click();
     app.flushSync();
@@ -226,7 +220,7 @@ describe("a new bot, on the fake", () => {
     await until(() => {
       app.flushSync();
       expect(header(app)).toBe("New bot: Plants");
-      expect(box().value).toBe("Water the plants each morning");
+      expect(boxText(box())).toBe("Water the plants each morning");
     });
     box().dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),

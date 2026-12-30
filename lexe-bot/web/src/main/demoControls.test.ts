@@ -9,6 +9,7 @@ import type {
   Update,
 } from "../../wasm/lexe_bot_wasm.js";
 import type { DemoAction, DemoPlayback } from "../lib/demo";
+import { BOX, boxText, fillBox } from "../test/box";
 import { creditsView } from "../test/credits";
 
 const makeClient = vi.hoisted(() => vi.fn<() => Promise<Client>>());
@@ -137,11 +138,8 @@ async function start(clientKind: string, initial: DemoPlayback, path = "/") {
       flushSync(() => navigate(path));
     },
     type(text: string) {
-      const box = target.querySelector(
-        "textarea#composer-text",
-      ) as HTMLTextAreaElement;
-      box.value = text;
-      flushSync(() => box.dispatchEvent(new Event("input", { bubbles: true })));
+      const box = target.querySelector(BOX)!;
+      flushSync(() => fillBox(box, text));
       return box;
     },
   };
@@ -254,10 +252,10 @@ describe("recorded demo", () => {
     type("Carry this draft");
     await tick();
     go("/settings");
-    expect(target.querySelector("textarea#composer-text")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
     go("/");
-    const box = target.querySelector<HTMLTextAreaElement>("#composer-text")!;
-    expect(box.value).toBe("Carry this draft");
+    const box = target.querySelector<HTMLElement>(BOX)!;
+    expect(boxText(box)).toBe("Carry this draft");
     expect(
       target.querySelector('button[aria-label="Attach files"]'),
     ).toBeNull();
@@ -270,7 +268,7 @@ describe("recorded demo", () => {
         cancelable: true,
       }),
     );
-    await vi.waitFor(() => expect(box.value).toBe(""));
+    await vi.waitFor(() => expect(boxText(box)).toBe(""));
     const reply = target.querySelector(".demo-reply");
     expect(reply?.textContent).toContain(REPLY);
     expect(reply?.querySelector("a")?.getAttribute("href")).toBe(SIGN_UP);

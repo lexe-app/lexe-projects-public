@@ -18,6 +18,7 @@ import { newBot } from "../bots/newBot.svelte";
 import { forgetSignIns } from "../connections/signInTabs";
 import { connect, views } from "../lib/views.svelte";
 import { computerDeleted } from "../main/homes";
+import { BOX, boxText, fillBox } from "../test/box";
 import {
   activePlan,
   creditSummary,
@@ -74,13 +75,13 @@ describe("a chat's page, until the credit is read", () => {
     expect(target.querySelector("h1")?.textContent).toBe("New chat");
     expect(busy(target)).toBe("Loading");
     expect(text()).not.toContain("What should we do?");
-    expect(target.querySelector("textarea")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
 
     views.credits = creditsView(null);
     flushSync();
     expect(busy(target)).toBeUndefined();
     expect(text()).toContain(LEAD);
-    expect(target.querySelector("textarea")).not.toBeNull();
+    expect(target.querySelector(BOX)).not.toBeNull();
   });
 
   it("shows the plan once the read finds none", () => {
@@ -88,14 +89,14 @@ describe("a chat's page, until the credit is read", () => {
     views.credits = null;
     const { target, text } = render(ChatPage, {});
     expect(text()).not.toContain("See plan");
-    expect(target.querySelector("textarea")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
 
     views.credits = creditsView("no_plan");
     flushSync();
     expect(text()).toContain("You need a plan to start a chat.");
     expect(text()).toContain("See plan");
     expect(text()).not.toContain("What should we do?");
-    expect(target.querySelector("textarea")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
   });
 
   it("says why while lexe.bot can't be reached, in the core's words", () => {
@@ -109,7 +110,7 @@ describe("a chat's page, until the credit is read", () => {
     views.credits = null;
     const { target } = render(ChatPage, {});
     expect(busy(target)).toBe("Out of reach.");
-    expect(target.querySelector("textarea")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
   });
 
   it("shows an open chat's messages, and its composer once read", () => {
@@ -134,11 +135,11 @@ describe("a chat's page, until the credit is read", () => {
     const { target } = render(ChatPage, { routed: chat.id });
     expect(target.querySelector("h1")?.textContent).toBe("Notes");
     expect(target.querySelector("[aria-label=Messages]")).not.toBeNull();
-    expect(target.querySelector("textarea")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
 
     views.credits = creditsView(null);
     flushSync();
-    expect(target.querySelector("textarea")).not.toBeNull();
+    expect(target.querySelector(BOX)).not.toBeNull();
   });
 });
 
@@ -197,10 +198,9 @@ describe("the free tier's limit, in the composer's place", () => {
     views.chat = chat;
     views.credits = left;
     const { target } = render(ChatPage, { routed: chat.id });
-    const draft = target.querySelector("textarea")!;
+    const draft = target.querySelector<HTMLElement>(BOX)!;
     draft.focus();
-    draft.value = "Go on";
-    draft.dispatchEvent(new Event("input", { bubbles: true }));
+    fillBox(draft, "Go on");
     views.credits = creditsView(null, {
       summary: creditSummary({ left: 8, standing: { kind: "low" } }),
     });
@@ -208,12 +208,12 @@ describe("the free tier's limit, in the composer's place", () => {
     const warning = () => target.querySelector(".foot .low");
     expect(warning()?.textContent).toBe("Only 8 credits left");
     expect(document.activeElement).toBe(draft);
-    expect(draft.value).toBe("Go on");
+    expect(boxText(draft)).toBe("Go on");
 
     views.credits = left;
     flushSync();
     expect(warning()).toBeNull();
-    expect(target.querySelector("textarea")).toBe(draft);
+    expect(target.querySelector(BOX)).toBe(draft);
   });
 
   it("stands in a new chat's welcome, with nothing in the foot", () => {
@@ -255,12 +255,12 @@ describe("the free tier's limit, in the composer's place", () => {
     views.chat = chat;
     views.credits = left;
     const { target, fill } = render(ChatPage, { routed: chat.id });
-    fill(".composer textarea", "Plan a trip");
-    target.querySelector<HTMLElement>(".composer textarea")!.focus();
+    fill(BOX, "Plan a trip");
+    target.querySelector<HTMLElement>(BOX)!.focus();
 
     views.credits = out("day_spent", "see_plan");
     flushSync();
-    expect(target.querySelector("textarea")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
     const foot = target.querySelector(".foot.out");
     expect(foot?.querySelector("p")?.getAttribute("role")).toBe("status");
     expect(document.activeElement).toBe(foot?.querySelector("p"));
@@ -269,8 +269,8 @@ describe("the free tier's limit, in the composer's place", () => {
 
     views.credits = left;
     flushSync();
-    const box = target.querySelector<HTMLTextAreaElement>(".composer textarea");
-    expect(box?.value).toBe("Plan a trip");
+    const box = target.querySelector<HTMLElement>(BOX);
+    expect(boxText(box!)).toBe("Plan a trip");
     expect(document.activeElement).toBe(box);
   });
 
@@ -353,7 +353,7 @@ describe("the free tier's limit, in the composer's place", () => {
         reason,
       );
       expect(controls(target)).toEqual(label ? [label] : []);
-      expect(target.querySelector("textarea")).toBeNull();
+      expect(target.querySelector(BOX)).toBeNull();
     },
   );
 
@@ -361,7 +361,7 @@ describe("the free tier's limit, in the composer's place", () => {
     views.credits = creditsView(null, { summary: undefined });
     const { target } = render(ChatPage, {});
     expect(limit(target)).toBeNull();
-    expect(target.querySelector(".composer textarea")).not.toBeNull();
+    expect(target.querySelector(BOX)).not.toBeNull();
   });
 
   it("leaves a halted home's notice alone in a new chat", () => {
@@ -421,8 +421,7 @@ describe("Cloud's computer, its credits spent", () => {
       a.textContent?.trim(),
       a.classList.contains("secondary"),
     ]);
-  const box = (target: HTMLElement) =>
-    target.querySelector(".composer textarea");
+  const box = (target: HTMLElement) => target.querySelector(BOX);
 
   beforeEach(() => {
     connect({ subscribe() {}, dispatch() {} } as unknown as Client);
@@ -624,9 +623,8 @@ describe("a new chat's words, as its home's view gives them", () => {
     const busy = () => target.querySelector("[aria-busy=true]");
     expect(busy()?.textContent?.trim()).toBe("Loading");
     expect(target.querySelector("h2")).toBeNull();
-    const box = target.querySelector("textarea")!;
-    box.value = "Hi";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = target.querySelector(BOX)!;
+    fillBox(box, "Hi");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
@@ -748,7 +746,7 @@ describe("a new chat's words, as its home's view gives them", () => {
     const cancel = control("Cancel");
     cancel.focus();
     cancel.click();
-    const box = target.querySelector("textarea")!;
+    const box = target.querySelector<HTMLElement>(BOX)!;
     box.focus();
     views.homes = [calendar(null)];
     flushSync();
@@ -797,7 +795,7 @@ describe("a new chat's words, as its home's view gives them", () => {
     views.homes = [{ ...cloud, new_chat: opening }];
     const { target, click } = render(ChatPage, {});
     click("Or connect your mail.");
-    const box = target.querySelector("textarea")!;
+    const box = target.querySelector<HTMLElement>(BOX)!;
     box.focus();
     views.homes = [calendar(null)];
     flushSync();
@@ -939,7 +937,7 @@ describe("a plan Lexe gave", () => {
     expect(text()).not.toContain("What should we do?");
     expect(text()).not.toContain("is free for you");
     // A message can be typed meanwhile.
-    expect(target.querySelector("textarea")).not.toBeNull();
+    expect(target.querySelector(BOX)).not.toBeNull();
 
     views.session = session(false, "live");
     flushSync();
@@ -1091,7 +1089,7 @@ describe("a model or an effort picked in the composer", () => {
       const { target, fill, submit } = render(ChatPage, {});
       await pick(target, FLASH.name);
       expect(sent("send")).toEqual([]);
-      fill(".composer textarea", "Hi");
+      fill(BOX, "Hi");
       submit();
       expect(sent("send")).toEqual([
         {
@@ -1145,7 +1143,7 @@ describe("a model or an effort picked in the composer", () => {
   it("does not pick the displayed Free model automatically", () => {
     free();
     const { fill, submit } = render(ChatPage, {});
-    fill(".composer textarea", "Hi");
+    fill(BOX, "Hi");
     submit();
     expect(sent("send")).toMatchObject([{ model: null }]);
     expect(sent("set_settings")).toEqual([]);
@@ -1184,7 +1182,7 @@ describe("a model or an effort picked in the composer", () => {
     expect(picker(target).getAttribute("aria-label")).toBe("Model: GLM 5.3");
 
     // Its first message names it.
-    fill(".composer textarea", "Hi");
+    fill(BOX, "Hi");
     target.querySelector<HTMLFormElement>(".composer")!.requestSubmit();
     expect(sent("send")).toEqual([
       {
@@ -1220,7 +1218,7 @@ describe("a model or an effort picked in the composer", () => {
     pick(target, name, effortPicker(target)!);
   /** Sends "Hi" from the composer. */
   function sendHi({ target, fill }: ReturnType<typeof render>) {
-    fill(".composer textarea", "Hi");
+    fill(BOX, "Hi");
     target.querySelector<HTMLFormElement>(".composer")!.requestSubmit();
   }
 

@@ -5,6 +5,7 @@ import type { ModelChoiceOption, ModelView } from "../../wasm/lexe_bot_wasm.js";
 import { forgetDrafts } from "../chat/drafts.svelte";
 import { navigate } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
+import { BOX, boxText } from "../test/box";
 import { creditsView, freeView } from "../test/credits";
 import { sizeMessageList } from "../test/list";
 import { render } from "../test/mount.svelte";
@@ -412,22 +413,21 @@ describe("Offline Settings and chat", () => {
         )!,
       );
     const draft = "Can we go by train?";
-    const box =
-      page.target.querySelector<HTMLTextAreaElement>("#composer-text")!;
-    page.fill("#composer-text", draft);
+    const box = page.target.querySelector<HTMLElement>(BOX)!;
+    page.fill(BOX, draft);
     await tick();
     send();
     expect(page.text()).toContain("Message not sent");
     page.click("Dismiss");
     expect(views.chat?.model).toBe(bay.id);
-    expect(box.value).toBe(draft);
+    expect(boxText(box)).toBe(draft);
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
     flushSync();
     page.click("Turn off TEE models only");
     expect(views.chat?.model).toBe(bay.id);
-    expect(box.value).toBe(draft);
+    expect(boxText(box)).toBe(draft);
 
     go("/settings/agent");
     click(switches()[0]);
@@ -442,8 +442,6 @@ describe("Offline Settings and chat", () => {
     expect(views.chat?.model).toBe(pine.id);
     expect(views.chat?.id).toBe("a1");
     expect(views.blocks.items).toHaveLength(2);
-    expect(
-      page.target.querySelector<HTMLTextAreaElement>("#composer-text")?.value,
-    ).toBe(draft);
+    expect(boxText(page.target.querySelector(BOX)!)).toBe(draft);
   });
 });

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
 import { startApp, until } from "../test/app";
+import { BOX } from "../test/box";
 
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
 vi.mock("../lib/client", async (actual) => ({
@@ -123,10 +124,9 @@ describe("the Debug page, on the fake", () => {
       expect(target.querySelector(".opening")).not.toBeNull();
     });
     expect(newBot.bot).toBeNull();
-    const box = ".composer textarea";
-    fill(box, "A quick fact");
+    fill(BOX, "A quick fact");
     target
-      .querySelector(box)!
+      .querySelector(BOX)!
       .dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
       );

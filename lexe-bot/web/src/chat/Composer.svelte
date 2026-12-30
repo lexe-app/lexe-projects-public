@@ -1,4 +1,22 @@
 <script lang="ts">
+import {
+  history,
+  historyKeymap,
+  insertNewline,
+  standardKeymap,
+} from "@codemirror/commands";
+import {
+  Compartment,
+  EditorSelection,
+  EditorState,
+  type Extension,
+  Prec,
+} from "@codemirror/state";
+import {
+  EditorView,
+  placeholder as emptyText,
+  keymap,
+} from "@codemirror/view";
 import { untrack } from "svelte";
 import type { ChatView, DrawnOpening } from "../../wasm/lexe_bot_wasm.js";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
@@ -25,7 +43,12 @@ import {
   pastesPastCap,
   placeholder,
 } from "./composer";
-import { type ComposerFile, draftOf, isImage } from "./drafts.svelte";
+import {
+  type ComposerFile,
+  type Draft,
+  draftOf,
+  isImage,
+} from "./drafts.svelte";
 import EffortPicker from "./EffortPicker.svelte";
 import FileChip from "./FileChip.svelte";
 import ModelPicker from "./ModelPicker.svelte";
@@ -37,6 +60,8 @@ import StopButton from "./StopButton.svelte";
  * Shift+Enter breaks the line; while a turn runs and the box is empty, Stop
  * takes Send's place. It tells the core of focus, each keystroke and each
  * click in the box, for the core to wake the chat's home and warm its model.
+ * The box is a CodeMirror editor that behaves as a text area: see
+ * `editorState`.
  *
  * Files come in by its button, by a paste of files or of text that would take
  * the message past the core's cap, and by a drop on the chat (`attach`). Each
@@ -55,7 +80,8 @@ let {
   onsend?: () => void;
 } = $props();
 
-let textarea: HTMLTextAreaElement;
+/** The box's editor, while it shows. */
+let editor: EditorView | undefined;
 let picker = $state<HTMLInputElement>();
 /** Why each file of the last attach was refused. */
 let refused = $state<string[]>([]);
@@ -273,43 +299,37 @@ function send() {
   if (!demoBuild) onsend?.();
   // Send's button, if it was clicked, is disabled or gone: back to the box,
   // but for a touch screen, whose keyboard that would open.
-  if (!touch.matches) textarea.focus();
+  if (!touch.matches) editor?.focus();
 }
 
-function onkeydown(e: KeyboardEvent) {
-  if (composerKey(e, { touch: touch.matches }) === "send") {
-    e.preventDefault();
-    send();
-  }
+/** Sends on Enter and breaks the line on Shift+Enter: see `composerKey`. */
+function onkey(view: EditorView, e: KeyboardEvent): boolean {
+  const key = composerKey(e, { touch: touch.matches });
+  if (key === "send") send();
+  else if (key === "newline") insertNewline(view);
+  return key !== null;
 }
 
-function oninput() {
-  if (!demoBuild) dispatch({ kind: "typing", chat: id });
-}
-
-function onfocus() {
-  if (!demoBuild) dispatch({ kind: "focus", chat: id });
-}
-
-function onpointerdown() {
-  if (!demoBuild) dispatch({ kind: "tap", chat: id });
-}
-
-function onpaste(e: ClipboardEvent) {
+/** Attaches a paste of files, or of text past the cap, in its place. */
+function onpaste(e: ClipboardEvent, view: EditorView): boolean {
   const data = e.clipboardData;
-  if (!data) return;
+  if (!data) return false;
   // Text pastes as text, even beside a picture of it, as Office copies it.
   const text = data.types.includes("text/plain");
-  if (demoBuild && text) return;
-  const files = text ? pastedText(data.getData("text/plain")) : [...data.files];
-  if (!files.length) return;
-  e.preventDefault();
+  if (demoBuild && text) return false;
+  const files = text
+    ? pastedText(view, data.getData("text/plain"))
+    : [...data.files];
+  if (!files.length) return false;
   attach(files);
+  return true;
 }
 
 /** A paste of `text` as a file, if it would take the text past the cap. */
-function pastedText(text: string): File[] {
-  if (!pastesPastCap(textarea, text)) return [];
+function pastedText(view: EditorView, text: string): File[] {
+  const { doc, selection } = view.state;
+  const { from, to } = selection.main;
+  if (!pastesPastCap(doc.length, to - from, text)) return [];
   const name = pastedName(draft.files.map((file) => file.name));
   return [new File([text], name, { type: "text/plain" })];
 }
@@ -329,28 +349,116 @@ $effect(() => {
   views.composer = null;
   if (fill.unsent && !untrack(() => draft.empty)) return;
   draft.fill(fill.text, fill.attachments);
-  textarea.focus();
+  editor?.focus();
 });
 
-// The border box keeps its width when the scrollbar appears.
-let width = $state(0);
-let tallest: { draft: typeof draft; length: number; width: number } | null = null;
+const emptyWords = $derived(placeholder(!!chat, bot));
+/** The words the box shows while empty, which change with the chat. */
+const emptyWordsSlot = new Compartment();
+/** The draft the editor shows, and its text as the editor last saw it. */
+let shown: { draft: Draft; text: string } | null = null;
 
-// Grow with the text, up to the CSS max-height. There, a longer text only
-// scrolls, so it isn't measured, which would lay all of it out again.
+/**
+ * The box shows `words` while empty, drawn by CSS: screen readers take the
+ * editor's text for the box's, so it holds none of them, as a text area's
+ * placeholder wouldn't.
+ */
+function showsWhileEmpty(words: string): Extension {
+  const drawn = document.createElement("span");
+  drawn.dataset.words = words;
+  return [
+    emptyText(drawn),
+    EditorView.contentAttributes.of({ "aria-placeholder": words }),
+  ];
+}
+
+/**
+ * The editor's state for `text`, the cursor at its end. It behaves as the
+ * text area it replaced: plain text, wrapped, with the user's own edits to
+ * undo and none from before, the cursor scrolled just into view, and a copy
+ * or cut of nothing copying nothing, where an editor's would take the line.
+ */
+function editorState(text: string): EditorState {
+  return EditorState.create({
+    doc: text,
+    selection: EditorSelection.cursor(text.length),
+    extensions: [
+      Prec.highest(keymap.of([{ any: onkey }])),
+      keymap.of([
+        ...historyKeymap,
+        ...standardKeymap.filter((binding) => binding.key !== "Enter"),
+      ]),
+      history(),
+      emptyWordsSlot.of(showsWhileEmpty(untrack(() => emptyWords))),
+      // A text area's: wrapped, with its tab stops, the cursor scrolled just
+      // into view where the editor would keep it a few pixels from the edge,
+      // and checked and corrected, sentences capitalized, with the browser's
+      // writing suggestions.
+      EditorView.lineWrapping,
+      EditorState.tabSize.of(8),
+      EditorView.cursorScrollMargin.of(0),
+      EditorView.contentAttributes.of({
+        id: "composer-text",
+        "aria-labelledby": "composer-label",
+        autocapitalize: "sentences",
+        autocorrect: "on",
+        spellcheck: "true",
+        writingsuggestions: "true",
+      }),
+      EditorView.domEventHandlers({
+        paste: onpaste,
+        copy: (_, view) => view.state.selection.main.empty,
+        cut: (_, view) => view.state.selection.main.empty,
+        // Files dropped go to the chat, which attaches them, not into the
+        // text, as the editor would put them.
+        drop: (e) => !!e.dataTransfer?.types.includes("Files"),
+      }),
+      EditorView.domEventObservers({
+        focus: () => {
+          if (!demoBuild) dispatch({ kind: "focus", chat: id });
+        },
+        pointerdown: () => {
+          if (!demoBuild) dispatch({ kind: "tap", chat: id });
+        },
+      }),
+      // The draft takes each edit, and the core hears of it. A change from
+      // outside starts the editor afresh instead: see below.
+      EditorView.updateListener.of((update) => {
+        if (!update.docChanged || !shown) return;
+        shown.text = update.state.doc.toString();
+        shown.draft.text = shown.text;
+        if (!demoBuild) dispatch({ kind: "typing", chat: id });
+      }),
+    ],
+  });
+}
+
+/** Shows the editor in `box`, on the draft's text. */
+function showEditor(box: HTMLElement) {
+  const text = untrack(() => draft.text);
+  shown = { draft: untrack(() => draft), text };
+  const view = new EditorView({ parent: box, state: editorState(text) });
+  editor = view;
+  return () => {
+    view.destroy();
+    editor = undefined;
+  };
+}
+
+// Another chat's draft, or a change to the draft from outside the box, as a
+// send or a rewind makes, starts the editor afresh on its text.
 $effect(() => {
-  const length = draft.text.length;
-  if (
-    width === tallest?.width &&
-    tallest.draft === draft &&
-    length >= tallest.length
-  ) {
-    return;
-  }
-  textarea.style.height = "auto";
-  const height = textarea.scrollHeight;
-  textarea.style.height = `${height}px`;
-  tallest = height > textarea.clientHeight ? { draft, length, width } : null;
+  const text = draft.text;
+  if (!editor || (shown?.draft === draft && shown.text === text)) return;
+  shown = { draft, text };
+  editor.setState(editorState(text));
+});
+
+$effect(() => {
+  const words = emptyWords;
+  editor?.dispatch({
+    effects: emptyWordsSlot.reconfigure(showsWhileEmpty(words)),
+  });
 });
 </script>
 
@@ -430,20 +538,12 @@ $effect(() => {
   {#each refused as why}
     <p class="error-text" role="alert">{why}</p>
   {/each}
-  <label for="composer-text" class="sr-only">Message</label>
-  <textarea
-    id="composer-text"
-    bind:this={textarea}
-    bind:offsetWidth={width}
-    bind:value={draft.text}
-    rows="1"
-    placeholder={placeholder(!!chat, bot)}
-    {onkeydown}
-    {oninput}
-    {onfocus}
-    {onpointerdown}
-    {onpaste}
-  ></textarea>
+  <!-- The editor's name. A label names only a form control by itself, so
+  the editor points to it. -->
+  <!-- svelte-ignore a11y_label_has_associated_control -->
+  <!-- biome-ignore lint/a11y/noLabelWithoutControl: as above. -->
+  <label id="composer-label" class="sr-only">Message</label>
+  <div class="box" {@attach showEditor}></div>
   {#if switching}
     <p class="note" role="status">Switching model…</p>
   {:else if answer?.kind === "refused"}
@@ -554,24 +654,48 @@ $effect(() => {
     border-color: color-mix(in srgb, var(--focus) 60%, transparent);
   }
 
-  textarea {
-    display: block;
+  /* The editor, drawn as the text area it replaced: the page's font, no
+   * padding, wrapped as a text area wraps, growing with its text up to a
+   * height, then scrolling within the text area's rounded corners. Where a
+   * browser can, it rounds the text's height to whole pixels, as the text
+   * area's height was. */
+  .box :global(.cm-editor) {
     min-height: 1.6rem;
+    height: calc-size(auto, round(size, 1px));
     max-height: 14rem;
-    padding: 0;
-    border: 0;
-    background: none;
     color: var(--text-strong);
     line-height: var(--lh-body);
-    resize: none;
   }
 
-  textarea:focus-visible {
+  .box :global(.cm-editor.cm-focused) {
     outline: none;
   }
 
-  textarea::placeholder {
+  .box :global(.cm-scroller) {
+    overflow-y: auto;
+    border-radius: var(--radius);
+    font-family: inherit;
+    line-height: inherit;
+  }
+
+  .box :global(.cm-content) {
+    padding: 0;
+    caret-color: var(--text-strong);
+    white-space: pre-wrap;
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+
+  .box :global(.cm-line) {
+    padding: 0;
+  }
+
+  .box :global(.cm-placeholder) {
     color: var(--text-muted);
+  }
+
+  .box :global(.cm-placeholder [data-words]::before) {
+    content: attr(data-words);
   }
 
   .files {
@@ -668,7 +792,7 @@ $effect(() => {
   }
 
   @media (max-width: 639px) {
-    textarea {
+    .box :global(.cm-editor) {
       max-height: calc(6lh);
     }
   }

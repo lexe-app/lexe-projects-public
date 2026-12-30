@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Route } from "../lib/router.svelte";
+import { BOX } from "../test/box";
 import { startFake } from "../test/fake";
 import { sizeMessageList } from "../test/list";
 
@@ -95,13 +96,16 @@ describe("a halted home, on the fake", () => {
     // The send it holds isn't under way.
     const held = page().querySelector(".pending");
     expect(words(held)).toBe("And a quick one for shoes?");
-    expect(page().querySelector("textarea")).toBeNull();
+    expect(page().querySelector(BOX)).toBeNull();
     const foot = page().querySelector(".foot")!;
     expect(words(foot.querySelector("p"))).toMatch(BODY);
 
     // Confirmed, the home starts over. It shows connecting, with the notice
-    // gone, then online, and the send it held runs.
-    control("Restart Cloud", foot)?.click();
+    // gone, then online, and the send it held runs. Focus goes from the
+    // notice to the box.
+    const restart = control("Restart Cloud", foot)!;
+    restart.focus();
+    restart.click();
     expect(confirmDialog).toHaveBeenCalledWith({
       title: TITLE,
       body:
@@ -115,7 +119,7 @@ describe("a halted home, on the fake", () => {
     expect(words(page().querySelector(".run"))).not.toBe(TITLE);
     await until(() => expect(pill()).toBe("Online"));
     await until(() => expect(packing()?.run).toBe("idle"));
-    expect(page().querySelector("textarea")).not.toBeNull();
+    expect(document.activeElement).toBe(page().querySelector(BOX));
     expect(control("Restart Cloud")).toBeUndefined();
     expect(views.homes.map((h) => h.state.kind)).not.toContain("halted");
   });
@@ -131,11 +135,11 @@ describe("a halted home, on the fake", () => {
     expect(words(page().querySelector(".welcome p"))).toMatch(BODY);
     expect(control("Restart Cloud", page())).toBeDefined();
     // Nothing takes a message that the home would refuse.
-    expect(page().querySelector("textarea")).toBeNull();
+    expect(page().querySelector(BOX)).toBeNull();
     expect(page().querySelector(".suggestions")).toBeNull();
 
     home("Work laptop").querySelector<HTMLElement>(".home-row")?.click();
-    await until(() => expect(page().querySelector("textarea")).not.toBeNull());
+    await until(() => expect(page().querySelector(BOX)).not.toBeNull());
     expect(words(page().querySelector("h2"))).toBe("What should we do?");
   });
 

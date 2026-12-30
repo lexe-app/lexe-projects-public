@@ -15,6 +15,7 @@ import { navigate, router, takeFragment } from "../lib/router.svelte";
 import * as client from "../lib/views.svelte";
 import { views } from "../lib/views.svelte";
 import SidePane from "../main/SidePane.svelte";
+import { standInBox } from "../test/box";
 import { render } from "../test/mount.svelte";
 import { openPage } from "./openPage";
 import PageView from "./PageView.svelte";
@@ -649,7 +650,7 @@ describe("a page beside its chat", () => {
       const { target, control } = show();
       const composer = target.appendChild(document.createElement("div"));
       composer.className = "composer";
-      const box = composer.appendChild(document.createElement("textarea"));
+      const box = composer.appendChild(standInBox());
       const home = views.homes[0];
       const file = home.files.file!;
       if (file.state.kind !== "text") throw Error("Expected text");
@@ -706,7 +707,7 @@ describe("a page beside its chat", () => {
     const { post } = standIn(frame);
     const composer = document.createElement("div");
     composer.className = "composer";
-    const box = composer.appendChild(document.createElement("textarea"));
+    const box = composer.appendChild(standInBox());
     document.body.append(composer);
     box.focus();
     post({ kind: "ready" });

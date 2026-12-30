@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { startApp, until } from "../test/app";
+import { BOX, fillBox } from "../test/box";
 import { sizeMessageList } from "../test/list";
 
 // The fake, which the test starts itself, rather than the app's own.
@@ -46,10 +47,8 @@ describe("a row the user opened or closed, on the fake", () => {
     flushSync();
     expect(opened()).toEqual(["true", "true", "true"]);
 
-    const box =
-      target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
-    box.value = "Give me a quick fact";
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = target.querySelector<HTMLElement>(BOX)!;
+    fillBox(box, "Give me a quick fact");
     box.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );

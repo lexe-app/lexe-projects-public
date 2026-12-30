@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
+import { BOX, boxEditable } from "../test/box";
 import { startFake } from "../test/fake";
 
 // The fake, which the test starts itself, rather than the app's own.
@@ -138,10 +139,10 @@ describe("a cloud home's disk, on the fake", () => {
     const page = target.querySelector(".chat-page")!;
     await until(() => {
       flushSync();
-      expect(page.querySelector("textarea")).not.toBeNull();
+      expect(page.querySelector(BOX)).not.toBeNull();
     });
     expect(page.textContent).not.toMatch(/disk/i);
-    expect(page.querySelector("textarea")?.disabled).toBe(false);
+    expect(boxEditable(page.querySelector(BOX)!)).toBe(true);
     expect(target.querySelector(".toast")).toBeNull();
 
     // Pressed, it goes to the disk's row in Settings.

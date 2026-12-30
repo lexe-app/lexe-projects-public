@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
 import { chatPath } from "../lib/router.svelte";
 import { startApp, until } from "../test/app";
+import { BOX } from "../test/box";
 import { sizeMessageList } from "../test/list";
 import { refillWhen } from "./simple";
 
@@ -27,7 +28,7 @@ async function start(scenario: FakeScenario, path = "/") {
   await until(() => expect(app.views.credits).not.toBeNull());
   app.flushSync();
   const line = () => app.target.querySelector(".nav.credits");
-  const composer = () => app.target.querySelector(".foot textarea");
+  const composer = () => app.target.querySelector(BOX);
   /** The free tier's limit: in a new chat's welcome, or an open chat's foot. */
   const limit = () => app.target.querySelector(".out");
   const foot = () => app.target.querySelector(".foot.out");

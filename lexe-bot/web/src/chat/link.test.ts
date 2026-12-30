@@ -8,6 +8,7 @@ import type {
   SyncState,
   Update,
 } from "../../wasm/lexe_bot_wasm.js";
+import { BOX, fillBox } from "../test/box";
 import { creditsView } from "../test/credits";
 
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -114,9 +115,8 @@ async function start(session: Update, path = `/chat/${CHAT}`) {
   };
   /** Types `text` in the composer and sends it with Enter. */
   const send = (text: string) => {
-    const box = target.querySelector("textarea")!;
-    box.value = text;
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = target.querySelector(BOX)!;
+    fillBox(box, text);
     const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true });
     box.dispatchEvent(enter);
     flushSync();
@@ -138,7 +138,7 @@ describe("a chat's address, before this device has read the chat", () => {
     // Nothing that would start a new chat in its place.
     expect(target.querySelector(".chat-page h1")?.textContent).toBe("Chat");
     expect(waiting(target)).toBe("Loading chats…");
-    expect(target.querySelector("textarea")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
 
     update({ kind: "chats", chats: [SUMMARY] });
     expect(opened()).toEqual([{ kind: "open_chat", chat: CHAT }]);
@@ -173,7 +173,7 @@ describe("a chat's address, in a first sync", () => {
     expect(target.querySelector(".chat-page h1")?.textContent).toBe("Chat");
     const welcome = target.querySelector(".welcome[aria-busy]");
     expect(welcome?.textContent?.trim()).toBe("Can't reach lexe.bot");
-    expect(target.querySelector("textarea")).toBeNull();
+    expect(target.querySelector(BOX)).toBeNull();
 
     update(ready({ kind: "live" }));
     expect(opened()).toEqual([{ kind: "open_chat", chat: CHAT }]);
