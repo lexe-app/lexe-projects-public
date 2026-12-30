@@ -107,6 +107,13 @@ String formatDayAndTime(int unixMs, {DateTime? now, String? locale}) {
 String formatDayOnOneLine(int unixMs, {DateTime? now, String? locale}) =>
     formatDay(unixMs, now: now, locale: locale).replaceAll(" ", "\u00a0");
 
+/// The day `unixMs` falls on, in local time, always with its year and kept on
+/// one line: "Nov 12, 2026" in `en_US`, its spaces unbreakable.
+String formatDayWithYearOnOneLine(int unixMs, {String? locale}) =>
+    DateFormat.yMMMd(locale)
+        .format(DateTime.fromMillisecondsSinceEpoch(unixMs))
+        .replaceAll(" ", "\u00a0");
+
 /// `formatDayAndTime`, its day and its time each kept on one line:
 /// "Dec 17, 9:00 AM" breaks only after the comma.
 String formatDayAndTimeOnOneLine(int unixMs, {DateTime? now, String? locale}) =>

@@ -105,6 +105,16 @@ void main() {
     );
   });
 
+  test("formatDayWithYearOnOneLine gives the day with its year, this one's "
+      "too, on a line", () {
+    String day(DateTime when, String locale) =>
+        date_format.formatDayWithYearOnOneLine(at(when), locale: locale);
+    final thisYear = DateTime(DateTime.now().year, 3, 2, 9);
+    expect(day(thisYear, "en_US"), "Mar\u00a02,\u00a0${thisYear.year}");
+    expect(day(DateTime(2025, 11, 12, 9), "en_US"), "Nov\u00a012,\u00a02025");
+    expect(day(DateTime(2025, 11, 12, 9), "fr"), "12\u00a0nov.\u00a02025");
+  });
+
   test("formatWaited counts from 5 s: seconds, then minutes, then hours", () {
     String? waited(Duration ago) =>
         date_format.formatWaited(at(now.subtract(ago)), now: now);

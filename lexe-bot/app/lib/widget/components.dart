@@ -938,6 +938,16 @@ ButtonStyle smallFilled() => FilledButton.styleFrom(
   textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
 );
 
+/// A small text button's style, in `color` if not the text's, for an action
+/// beside filled or outlined ones, or one that needs no edge.
+ButtonStyle smallText({Color? color}) => TextButton.styleFrom(
+  foregroundColor: color,
+  minimumSize: _smallSize,
+  padding: _smallPadding,
+  visualDensity: VisualDensity.compact,
+  textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
+);
+
 const _smallSize = Size(56, 32);
 const _smallPadding = EdgeInsets.symmetric(horizontal: Space.s300);
 

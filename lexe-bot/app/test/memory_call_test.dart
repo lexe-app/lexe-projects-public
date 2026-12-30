@@ -15,10 +15,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
+import 'package:lexe_bot/memory.dart' show memoryTools;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/files.dart' show FilesPage;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show BlockActions, ToolCallCard;
 import 'package:lexe_bot/widget/markdown.dart' show OpenFile;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
@@ -99,7 +100,13 @@ String wrote(String path) => '{"path": "$path", "content": "# Summary"}';
 void main() {
   testWidgets("a call that ended, done or refused, links to what it "
       "remembers; a running one, not yet", (tester) async {
-    for (final name in ["remember", "edit_memory"]) {
+    for (final name in [
+      "remember",
+      "edit_memory",
+      "change_memory",
+      "bump_memory",
+      "forget_memory",
+    ]) {
       for (final status in [ToolStatus.done, ToolStatus.failed]) {
         var opened = 0;
         await pumpCall(tester, call(name, status), onMemory: () => opened++);
@@ -108,6 +115,14 @@ void main() {
       }
       await pumpCall(tester, call(name, ToolStatus.running));
       expect(find.text(link), findsNothing);
+    }
+  });
+
+  testWidgets("a memory tool's call shows the memory's icon", (tester) async {
+    for (final name in memoryTools) {
+      await pumpCall(tester, call(name));
+      // The call's own, and its link's.
+      expect(find.byIcon(LxIcons.memory), findsExactly(2), reason: name);
     }
   });
 
@@ -148,7 +163,7 @@ void main() {
     expect(tester.widget<HomeMemory>(block).reveal, isTrue);
     expect(
       find
-          .descendant(of: block, matching: find.byType(TextField))
+          .descendant(of: block, matching: find.text("Add a memory"))
           .hitTestable(),
       findsOne,
     );

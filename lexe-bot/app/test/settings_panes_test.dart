@@ -302,11 +302,16 @@ void main() {
   testWidgets("another section keeps what the user typed, and so does a "
       "window that narrows to one page and widens again", (tester) async {
     await pump(tester);
-    Finder memory() => find.descendant(
-      of: find.byType(HomeMemory).first,
-      matching: find.byType(TextField),
-    );
+    // A new memory's card stands first.
+    Finder memory() => find
+        .descendant(
+          of: find.byType(HomeMemory).first,
+          matching: find.byType(TextField),
+        )
+        .first;
     await choose(tester, "Homes");
+    await tester.tap(find.text("Add a memory").first);
+    await tester.pumpAndSettle();
     await tester.enterText(memory(), "Likes tea");
     await choose(tester, "Account");
     expect(find.byType(HomeMemory), findsNothing);
@@ -374,11 +379,20 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    // Until the field has brought its caret into view, which else scrolls
+    // the next button away again.
+    Future<void> type(Type block, String text) async {
+      await tester.enterText(field(block), text);
+      await tester.pumpAndSettle();
+    }
+
     await press(find.text("Add").first);
-    await tester.enterText(field(HomeConnections), "https://mcp.example.com");
-    await tester.enterText(field(HomeMemory), "Likes tea and coffee");
+    await type(HomeConnections, "https://mcp.example.com");
+    // A new memory's card stands first.
+    await press(find.text("Add a memory").first);
+    await type(HomeMemory, "Likes tea and coffee");
     await press(find.text("Add a secret"));
-    await tester.enterText(field(HomeSecrets), "github");
+    await type(HomeSecrets, "github");
 
     for (final (size, paned) in [
       (const Size(900, 820), false),
