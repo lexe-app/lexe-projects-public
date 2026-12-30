@@ -123,6 +123,24 @@ class ComposerState extends State<Composer> {
   /// wasn't attached, by name.
   List<String> refused = const [];
 
+  // The log keeps the last choice across visits. Show a problem only for
+  // a pick made here, but hold Send for any pending choice.
+  // On a retry the previous refusal can name the same model.
+  ({String model, rs.ModelSelectionView? before})? modelRequest;
+
+  rs.ChatView? get openChat {
+    final chat = this.widget.store.chat.value;
+    return chat?.id == this.widget.chat ? chat : null;
+  }
+
+  String? get pendingModel {
+    final choice = this.openChat?.modelSelection;
+    if (choice == null || choice.outcome is! rs.PendingModelSelectionOutcome) {
+      return null;
+    }
+    return choice.model;
+  }
+
   String get draftKey => this.widget.chat ?? "";
 
   List<ComposerFile> get files => this.widget.store.files(this.draftKey).value;
@@ -139,6 +157,7 @@ class ComposerState extends State<Composer> {
       this.focusNode.requestFocus();
     });
     this.widget.store.files(this.draftKey).addListener(this.onFilesChanged);
+    this.widget.store.chat.addListener(this.onChatChanged);
   }
 
   @override
@@ -149,6 +168,7 @@ class ComposerState extends State<Composer> {
       this.widget.store.files(oldKey).removeListener(this.onFilesChanged);
       this.widget.store.files(this.draftKey).addListener(this.onFilesChanged);
       this.refused = const [];
+      this.modelRequest = null;
       this.setText(this.widget.store.drafts[this.draftKey] ?? "");
       // Focus in one chat is focus in the next.
       this.onFocusChanged();
@@ -158,6 +178,7 @@ class ComposerState extends State<Composer> {
   @override
   void dispose() {
     this.composerTexts.cancel().ignore();
+    this.widget.store.chat.removeListener(this.onChatChanged);
     if (!this.widget.store.isClosed) {
       this.widget.store
           .files(this.draftKey)
@@ -169,6 +190,21 @@ class ComposerState extends State<Composer> {
   }
 
   void onFilesChanged() => this.setState(() {});
+
+  // A rename can turn Done into Changed before the next frame.
+  void onChatChanged() {
+    final chat = this.openChat;
+    final request = this.modelRequest;
+    final choice = chat?.modelSelection;
+    if (chat == null) {
+      this.modelRequest = null;
+    } else if (request != null && choice != request.before) {
+      this.modelRequest = choice?.outcome is rs.DoneModelSelectionOutcome
+          ? null
+          : (model: request.model, before: null);
+    }
+    this.setState(() {});
+  }
 
   /// Sets the text, with the cursor at its end. The field's `onChanged` isn't
   /// called for it, so a restored draft or a rewind's text sends no `typing`.
@@ -204,9 +240,9 @@ class ComposerState extends State<Composer> {
     this.setState(() {});
   }
 
-  /// Whether Send would send: text or a file, and every file attached. So a
-  /// file that failed holds the message until it is removed.
+  /// Send waits for model switches and uploads, including failed files.
   bool get canSend {
+    if (this.pendingModel != null) return false;
     final files = this.files;
     if (files.any((file) => file.state is! AttachedFile)) return false;
     return this.controller.text.trim().isNotEmpty || files.isNotEmpty;
@@ -227,7 +263,10 @@ class ComposerState extends State<Composer> {
       attachments: attachments,
     );
     this.widget.store.clearFiles(this.draftKey);
-    this.setState(() => this.refused = const []);
+    this.setState(() {
+      this.modelRequest = null;
+      this.refused = const [];
+    });
     this.setText("");
     this.widget.onSend?.call();
   }
@@ -308,8 +347,17 @@ class ComposerState extends State<Composer> {
 
   /// The menu delivers a pick after the frame. A Free pick must never
   /// become a saved preference if the plan changes in the meantime.
-  void pickModel(String model, String? chat, {required bool free}) {
-    if (!this.mounted || this.widget.chat != chat) return;
+  void pickModel(
+    String model,
+    String? chat, {
+    required bool free,
+    String? seen,
+  }) {
+    if (!this.mounted ||
+        this.widget.chat != chat ||
+        this.pendingModel != null) {
+      return;
+    }
     final store = this.widget.store;
     final options = store.modelOptions;
     if (free != options.free || !options.offers(model, store.modelOf(chat))) {
@@ -317,7 +365,17 @@ class ComposerState extends State<Composer> {
     }
 
     if (chat != null) {
-      store.dispatch(rs.SetModelIntent(chat: chat, model: model));
+      final target = options.models.firstWhere((m) => m.id == model);
+      if (seen != null && target.level == rs.PrivacyLevelView.tee) {
+        final before = this.openChat?.modelSelection;
+        this.setState(() => this.modelRequest = (model: model, before: before));
+        store.dispatch(
+          rs.SelectModelIntent(chat: chat, model: model, seen: seen),
+        );
+      } else {
+        this.setState(() => this.modelRequest = null);
+        store.dispatch(rs.SetModelIntent(chat: chat, model: model));
+      }
     } else {
       store.newChatModel.value = model;
       final settings = store.settings.value;
@@ -421,6 +479,15 @@ class ComposerState extends State<Composer> {
                     ErrorLine(why),
                   ],
                   this.field(context, hint: hint),
+                  if (this.modelNotice(context) case final notice?)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: Space.s100),
+                      child: Semantics(
+                        container: true,
+                        liveRegion: true,
+                        child: notice,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -429,6 +496,32 @@ class ComposerState extends State<Composer> {
         ),
       ),
     );
+  }
+
+  Widget? modelNotice(BuildContext context) {
+    final choice = this.openChat?.modelSelection;
+    if (choice == null) return null;
+    final request = this.modelRequest;
+    if (choice.outcome is! rs.PendingModelSelectionOutcome &&
+        (choice.model != request?.model || choice == request?.before)) {
+      return null;
+    }
+    final style = Fonts.fontUI.copyWith(
+      color: LxPalette.of(context).fgSecondary,
+      fontSize: Fonts.size100,
+    );
+    return switch (choice.outcome) {
+      rs.PendingModelSelectionOutcome() => Text(
+        "Switching model…",
+        style: style,
+      ),
+      rs.RefusedModelSelectionOutcome(:final message) => ErrorLine(message),
+      rs.ChangedModelSelectionOutcome() => Text(
+        "The chat changed since you chose a model. Choose again.",
+        style: style,
+      ),
+      rs.DoneModelSelectionOutcome() => null,
+    };
   }
 
   /// A file in the composer: a picture's tile, unless it failed to upload
@@ -467,7 +560,6 @@ class ComposerState extends State<Composer> {
   Listenable get modelSources {
     final store = this.widget.store;
     return Listenable.merge([
-      store.chat,
       store.credits,
       store.models,
       store.newChatModel,
@@ -562,12 +654,11 @@ class ComposerState extends State<Composer> {
               builder: (context, _) {
                 final id = this.widget.chat;
                 final model = store.modelOf(id);
-                // The open chat, while it is this composer's.
-                final chat = store.chat.value;
-                final own = chat != null && chat.id == id;
+                final chat = this.openChat;
+                final pending = this.pendingModel;
                 final home = id == null
                     ? store.selectedHome
-                    : own
+                    : chat != null
                     ? store.home(chat.home)
                     : null;
                 final options = store.modelOptions;
@@ -577,13 +668,18 @@ class ComposerState extends State<Composer> {
                     children: [
                       Flexible(
                         child: ModelPicker(
-                          model: model,
-                          name: store.modelName(model),
+                          model: pending ?? model,
+                          name: store.modelName(pending ?? model),
+                          switching: pending != null,
                           options: options,
                           home: home,
-                          chatLevel: own ? chat.level : null,
-                          onSelected: (pick) =>
-                              this.pickModel(pick, id, free: options.free),
+                          chatLevel: chat?.level,
+                          onSelected: (pick) => this.pickModel(
+                            pick,
+                            id,
+                            free: options.free,
+                            seen: chat?.modelSelectionSeen,
+                          ),
                         ),
                       ),
                       ConstrainedBox(

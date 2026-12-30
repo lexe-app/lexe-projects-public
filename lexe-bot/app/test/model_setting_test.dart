@@ -81,8 +81,9 @@ const title = "Model for new chats";
 /// A store over the fake, signed in, once its settings and models are read,
 /// and each intent sent through it, tall enough to build all of Settings.
 Future<({ClientStore store, List<Intent> sent})> startOnFake(
-  WidgetTester tester,
-) async {
+  WidgetTester tester, {
+  String scenario = "signed_in",
+}) async {
   tester.view.physicalSize =
       const Size(800, 3000) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
@@ -90,7 +91,7 @@ Future<({ClientStore store, List<Intent> sent})> startOnFake(
   // The fake starts outside the test's fake clock, which would hold its
   // replies.
   final store = await tester.runAsync(() async {
-    final client = AppClient.fake(scenario: "signed_in", pays: Pays.here);
+    final client = AppClient.fake(scenario: scenario, pays: Pays.here);
     final store = ClientStore(
       dispatch: (intent) {
         sent.add(intent);

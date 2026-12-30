@@ -15,7 +15,7 @@ import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show openPage;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/pick_menu.dart'
-    show PickCaption, PickMenu, PickRow;
+    show PickCaption, PickMenu, PickRow, PickWaits;
 
 /// The item that opens [openModelPrices] from a picker.
 const String pricesItem = "How model prices work";
@@ -29,6 +29,7 @@ class ModelPicker extends StatelessWidget {
     required this.options,
     required this.home,
     this.chatLevel,
+    this.switching = false,
     required this.onSelected,
   });
 
@@ -47,6 +48,7 @@ class ModelPicker extends StatelessWidget {
   /// The level of the chat the picker is for, if it has one; a model's lock
   /// is no more private.
   final PrivacyLevelView? chatLevel;
+  final bool switching;
   final ValueChanged<String> onSelected;
 
   @override
@@ -73,6 +75,7 @@ class ModelPicker extends StatelessWidget {
       picked: this.name,
       caption: closed ? modelsCaption : null,
       enabled: models.isNotEmpty,
+      waits: this.switching ? PickWaits.named : null,
       children: [
         if (available != null)
           Padding(
