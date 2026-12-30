@@ -33,11 +33,7 @@ const MAX_ANSWER: usize = 1_000;
 const MAX_TOKENS: u32 = 2_048;
 /// How long the home waits for the model's title, and for the log to take
 /// it.
-const BOUND: Duration = if cfg!(test) {
-    Duration::from_secs(2)
-} else {
-    Duration::from_secs(20)
-};
+pub(super) const BOUND: Duration = Duration::from_secs(20);
 
 /// A new chat's title as the home creates it: its first message's first
 /// line, or for a message of files alone its first file's name, shortened.

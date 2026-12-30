@@ -157,6 +157,7 @@ async fn a_first_turn_cut_short_gets_no_title() {
         .await;
     running.home.stop(stopped, None);
     world.answered(new).await;
+    assert_eq!(world.outcome(new), Some(Outcome::Stopped));
 
     let waiting = chat_id();
     world.new_chat(waiting, "Clean up");
@@ -167,11 +168,12 @@ async fn a_first_turn_cut_short_gets_no_title() {
     let failed = chat_id();
     let new = world.new_chat(failed, "Fail");
     world.answered(new).await;
+    assert_eq!(world.outcome(new), Some(Outcome::NoCredit));
 
     let done = chat_id();
     let file = helpers::attach(&world, "report.pdf", b"report");
     let long = "a".repeat(2_100);
-    world.request(
+    let new = world.request(
         None,
         Request::NewChat {
             chat: done,
@@ -184,6 +186,8 @@ async fn a_first_turn_cut_short_gets_no_title() {
             opening: None,
         },
     );
+    world.answered(new).await;
+    assert_eq!(world.outcome(new), Some(Outcome::Done));
     titled(&world, done, "Reading the report").await;
 
     let asides = endpoint.asides();
@@ -209,13 +213,18 @@ async fn a_second_turn_gets_no_title() {
     let titles = [Reply::text("Tomatoes"), Reply::text("Peppers")];
     let (running, endpoint) = start(&mut world, scripts, titles).await;
     let chat = chat_id();
-    world.new_chat(chat, "When do I plant tomatoes?");
+    let first = world.new_chat(chat, "When do I plant tomatoes?");
+    world.answered(first).await;
+    assert_eq!(world.outcome(first), Some(Outcome::Done));
     titled(&world, chat, "Tomatoes").await;
     let second = world.send(chat, "And then?");
     world.answered(second).await;
+    assert_eq!(world.outcome(second), Some(Outcome::Done));
 
     let later = chat_id();
-    world.new_chat(later, "When do I plant peppers?");
+    let new = world.new_chat(later, "When do I plant peppers?");
+    world.answered(new).await;
+    assert_eq!(world.outcome(new), Some(Outcome::Done));
     titled(&world, later, "Peppers").await;
     assert_eq!(endpoint.asides().len(), 2);
     assert_eq!(world.model().chat(&chat).unwrap().title, "Tomatoes");
@@ -262,10 +271,17 @@ async fn a_rename_during_the_call_wins() {
     let scripts = vec![answer(), answer()];
     let (running, endpoint) = start(&mut world, scripts, titles).await;
     let chat = chat_id();
-    world.new_chat(chat, "When do I plant tomatoes?");
+    let new = world.new_chat(chat, "When do I plant tomatoes?");
     asked(&world, &endpoint, 1).await;
     rename(&mut world, chat, "Mine").await;
+    world.read_by(&running).await;
     endpoint.release();
+    world
+        .until("the discarded title's usage", |model| {
+            let first = model.user_node(&new)?;
+            model.usage(&first).next().map(|_| ())
+        })
+        .await;
 
     let later = chat_id();
     world.new_chat(later, "When do I plant peppers?");
@@ -298,6 +314,7 @@ async fn a_model_change_during_the_call_is_kept() {
         },
     );
     world.answered(set).await;
+    world.read_by(&running).await;
     endpoint.release();
 
     titled(&world, chat, "Planting tomatoes").await;
@@ -704,7 +721,7 @@ async fn a_chat_deleted_during_the_call_gets_no_record() {
 
 /// A call that fails, an empty answer and a call that outlasts its bound
 /// each leave the first title, and nothing is said.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_title_that_doesnt_come_leaves_the_first() {
     let mut world = World::new(HomeKind::Cloud).await;
     let refused = r#"{"error":{"message":"Bad request"}}"#;
@@ -723,7 +740,13 @@ async fn a_title_that_doesnt_come_leaves_the_first() {
         asked(&world, &endpoint, n + 1).await;
         chats.push((chat, text));
     }
-    endpoint.hangups(1).await;
+    // The endpoint has taken the silent request, so its title timer is live.
+    tokio::time::pause();
+    tokio::time::advance(title::BOUND).await;
+    tokio::time::resume();
+    tokio::time::timeout(PATIENCE, endpoint.hangups(1))
+        .await
+        .unwrap();
 
     let later = chat_id();
     world.new_chat(later, "When do I plant peppers?");

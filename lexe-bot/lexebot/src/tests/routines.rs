@@ -394,40 +394,40 @@ async fn a_run_at_its_bound_goes_on_from_a_message() {
     let replies = calls.chain([Reply::text("Done")]);
     let endpoint = ScriptedEndpoint::start(replies).await;
     let running = world.start_agent(&endpoint).await;
-    let acks = |world: &World| {
-        test_utils::records(&world.backend, &world.account)
-            .into_iter()
-            .filter_map(|record| match record.body {
-                Body::Ack { outcome, .. } => Some(outcome),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
 
     let now = Schedule::At { at: time::now_ms() };
     let routine = routine(home, now, "Tidy up");
     let re = world.request(None, Request::Routine(routine));
     world.answered(re).await;
-    let chat = world
-        .until("the run's chat", |model| chat_starting(model, "Tidy up"))
-        .await;
-    let stopped = Outcome::Steps { steps: MOST as u32 };
-    world
-        .until("the run's end", |_| {
-            (acks(&world) == [stopped.clone()]).then_some(())
+    let (chat, run) = world
+        .until("the run's first user node", |model| {
+            let chat = chat_starting(model, "Tidy up")?;
+            match model.path(&chat).first()?.payload {
+                Payload::User {
+                    from: Some(run), ..
+                } => Some((chat, run)),
+                _ => None,
+            }
         })
         .await;
+    let stopped = Outcome::Steps { steps: MOST as u32 };
+    turn_ended(&running, home, run).await;
+    assert_eq!(world.outcome(run), Some(stopped.clone()));
     let called = ["assistant: ", "call s1", "result s1: ran bash -c ls"];
     let mut path = vec!["user: Tidy up"];
     path.extend(called.repeat(MOST));
     world.path_is(chat, &path).await;
 
-    world.send(chat, "Continue");
-    world
-        .until("the message's answer", |_| {
-            (acks(&world) == [stopped.clone(), Outcome::Done]).then_some(())
+    let send = world.send(chat, "Continue");
+    turn_ended(&running, home, send).await;
+    let acks = test_utils::records(&world.backend, &world.account)
+        .into_iter()
+        .filter_map(|record| match record.body {
+            Body::Ack { re, outcome, .. } => Some((re, outcome)),
+            _ => None,
         })
-        .await;
+        .collect::<Vec<_>>();
+    assert_eq!(acks, [(run, stopped), (send, Outcome::Done)]);
     path.push("user: Continue");
     path.extend(called.repeat(MOST + 1));
     path.push("assistant: Done");
@@ -435,6 +435,27 @@ async fn a_run_at_its_bound_goes_on_from_a_message() {
     assert_eq!(endpoint.requests().len(), 2 * MOST + 2);
     world.assert_clean().await;
     running.stop().await;
+}
+
+/// Waits for the home to read and finish a request that runs many calls.
+async fn turn_ended(running: &Running, home: HomeId, re: RecordRef) {
+    let log = &running.home.log;
+    let mut applied = log.subscribe();
+    let finished = async {
+        loop {
+            let done = log.read(|model| {
+                model.user_node(&re).is_some()
+                    && !model.pending(&home).any(|pending| pending.re == re)
+            });
+            if done {
+                return;
+            }
+            applied.changed().await.expect("The log holds the sender");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), finished)
+        .await
+        .unwrap_or_else(|_| panic!("Timed out waiting for turn {re:?} to end"));
 }
 
 /// A routine's run, which nobody attends, may end on a question, which

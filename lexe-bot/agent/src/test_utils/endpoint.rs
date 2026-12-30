@@ -15,7 +15,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 
 /// An endpoint that answers each request with its script's next reply, and
@@ -237,8 +237,10 @@ impl ScriptedEndpoint {
         let server = tokio::spawn({
             let shared = shared.clone();
             async move {
+                let mut answers = JoinSet::new();
                 while let Ok((stream, _)) = listener.accept().await {
-                    tokio::spawn(answer(stream, shared.clone()));
+                    while answers.try_join_next().is_some() {}
+                    answers.spawn(answer(stream, shared.clone()));
                 }
             }
         });
@@ -324,27 +326,42 @@ impl Drop for ScriptedEndpoint {
     }
 }
 
-/// Reads one request from `stream`, and answers it with the next reply.
+/// Answers requests on `stream` in order until a reply closes it.
 async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
-    let Some((body, key)) = read_request(&mut stream).await else {
-        return;
-    };
-    let reply = match shared.set_aside(&body) {
-        Some(reply) => reply,
-        None => shared.scripted(body, key),
-    };
+    while let Some((body, key)) = read_request(&mut stream).await {
+        let reply = match shared.set_aside(&body) {
+            Some(reply) => reply,
+            None => shared.scripted(body, key),
+        };
+        if !write_reply(&mut stream, &shared, reply).await {
+            break;
+        }
+    }
+}
 
+/// Writes a reply and returns whether the connection can be reused.
+async fn write_reply(
+    stream: &mut TcpStream,
+    shared: &Shared,
+    reply: Reply,
+) -> bool {
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
                 connection: close\r\n\r\n";
     match reply {
         Reply::Stream(chunks) => {
-            let sse = format!("{head}{}data: [DONE]\n\n", events(&chunks));
-            let _ = stream.write_all(sse.as_bytes()).await;
+            // A long turn can reuse one port for all its complete replies.
+            let sse = format!("{}data: [DONE]\n\n", events(&chunks));
+            let len = sse.len();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                 content-length: {len}\r\n\r\n{sse}"
+            );
+            return stream.write_all(reply.as_bytes()).await.is_ok();
         }
         Reply::Stall(chunks) => {
             let sse = format!("{head}{}", events(&chunks));
             if stream.write_all(sse.as_bytes()).await.is_err() {
-                return;
+                return false;
             }
             // Hold on until the client hangs up.
             let mut buf = [0; 64];
@@ -354,7 +371,7 @@ async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
         Reply::Held(first, rest) => {
             let sse = format!("{head}{}", events(&first));
             if stream.write_all(sse.as_bytes()).await.is_err() {
-                return;
+                return false;
             }
             shared.released.acquire().await.unwrap().forget();
             let sse = format!("{}data: [DONE]\n\n", events(&rest));
@@ -376,6 +393,7 @@ async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
             let _ = stream.write_all(body.as_bytes()).await;
         }
     }
+    false
 }
 
 impl Shared {

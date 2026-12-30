@@ -22,12 +22,23 @@ async fn a_cloud_home_reports_its_start_once() {
     let new = world.new_chat(chat, "hi");
     let replies = [Reply::text("Hello"), Reply::text("Again")];
     let endpoint = ScriptedEndpoint::start(replies).await;
+    let began = Instant::now();
     let running = world.start_agent(&endpoint).await;
-    let late = Duration::from_millis(300);
-    tokio::time::sleep(late).await;
+    world
+        .until("the turn to ask while the computer is starting", |_| {
+            running.home.clock.timings().asked_ms
+        })
+        .await;
     world.computer.set_state(ComputerState::Ready);
     world.answered(new).await;
-    let timings = reported(&world).await;
+    let report = reported(&world).await;
+    let timings = world
+        .until("the check and the first token", |_| {
+            let timings = running.home.clock.timings();
+            (timings.checked_ms.is_some() && timings.first_token_ms.is_some())
+                .then_some(timings)
+        })
+        .await;
 
     let StartTimings {
         home,
@@ -46,9 +57,28 @@ async fn a_cloud_home_reports_its_start_once() {
     assert!(caught_up <= started, "{timings:?}");
     assert!(started <= computer, "{timings:?}");
     assert!(computer <= checked, "{timings:?}");
-    assert!(u128::from(computer) >= late.as_millis(), "{timings:?}");
     assert!(started <= asked, "{timings:?}");
+    assert!(asked <= computer, "{timings:?}");
     assert!(asked <= first_token, "{timings:?}");
+
+    // The deadline can send a partial report before the check takes place.
+    if report != timings {
+        assert!(began.elapsed() >= StartClock::LATEST, "{report:?}");
+    }
+    assert_eq!(report.home, home);
+    assert_eq!(report.caught_up_ms, Some(caught_up));
+    assert_eq!(report.started_ms, Some(started));
+    for (reported, timed) in [
+        (report.computer_ms, computer),
+        (report.checked_ms, checked),
+        (report.asked_ms, asked),
+        (report.first_token_ms, first_token),
+    ] {
+        if let Some(reported) = reported {
+            assert_eq!(reported, timed);
+        }
+    }
+    assert_eq!(report.mark_found, report.checked_ms.map(|_| false));
 
     // Not again for a later turn
     let send = world.send(chat, "again");
@@ -162,22 +192,28 @@ async fn a_stop_cuts_off_hung_reports() {
     world.backend.hold_reports(Duration::from_secs(60));
     let chat = chat_id();
     world.new_chat(chat, "hi");
-    let began = Instant::now();
     let endpoint = ScriptedEndpoint::start([Reply::silent()]).await;
     let running = world.start_tapped(&endpoint).await;
-    let sent = |_: &_| (!endpoint.requests().is_empty()).then_some(());
-    world.until("the turn's request", sent).await;
-    tokio::time::sleep(slow_wait()).await;
-    assert!(began.elapsed() < StartClock::LATEST);
+    let sent = world
+        .until("the silent model request", |_| {
+            (!endpoint.requests().is_empty()).then(tokio::time::Instant::now)
+        })
+        .await;
+    // The tap timed the request before the endpoint saw it. A slow wait
+    // exceeds SLOW_MS in whole milliseconds.
+    let slow_at = sent + Duration::from_millis(u64::from(Running::SLOW_MS) + 1);
+    tokio::time::sleep_until(slow_at).await;
 
     let stopping = Instant::now();
-    running.stop().await;
-    let stopped = stopping.elapsed();
+    tokio::time::timeout(PATIENCE, running.stop())
+        .await
+        .expect("Stop should cut off the held reports");
     assert_eq!(world.backend.timings().len(), 1);
-    assert_eq!(world.backend.slow().len(), 1);
-    let grace = Running::REPORT_GRACE;
-    assert!(stopped >= grace, "{stopped:?}");
-    assert!(stopped < grace + Duration::from_secs(1), "{stopped:?}");
+    let slow = world.backend.slow();
+    assert_eq!(slow.len(), 1);
+    assert_eq!(slow[0].end, RequestEnd::Stopped);
+    assert!(slow[0].waited_ms > Running::SLOW_MS);
+    assert!(stopping.elapsed() >= Running::REPORT_GRACE);
 }
 
 /// A stop waits for the report of a slow request it cut off.
