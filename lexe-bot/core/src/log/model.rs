@@ -1273,7 +1273,9 @@ impl Model {
                 if home.is_none_or(|home| home.home != share.home) {
                     return Err(Rejection::NotItsHome);
                 }
-                if share.revision != 1 || self.shares.contains_key(&share.id) {
+                if share.revision != ShareRecord::FIRST_REVISION
+                    || self.shares.contains_key(&share.id)
+                {
                     return Err(Rejection::ShareChanged);
                 }
                 self.shares

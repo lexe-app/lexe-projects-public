@@ -34,9 +34,10 @@ use tokio::sync::Notify;
 use super::{sessions::RelayClient, *};
 use crate::{
     folders::{self, Folders},
-    sandbox::{Machine, Walls},
+    sandbox::Machine,
     share::{
-        self as sharing, NotPublished, PublishError, RevokeFailed, ShareStore,
+        self as sharing, DeliveryFailed, NotPublished, Operation, PublishError,
+        Published, Revision, RevokeFailed, ShareDelivery, ShareStore,
     },
 };
 
@@ -50,6 +51,7 @@ enum StopAt {
     Upload,
     Publish,
     Unknown,
+    LostReply,
 }
 
 struct Store {
@@ -71,6 +73,8 @@ struct Pending {
     hash: BlobHash,
     len: usize,
     sealed: Option<Vec<u8>>,
+    revision: Revision,
+    revoked: bool,
 }
 
 impl Store {
@@ -87,7 +91,7 @@ impl Store {
 impl ShareStore for Store {
     async fn reserve(
         &self,
-        operation: NodeId,
+        operation: Operation,
         len: usize,
         hash: BlobHash,
     ) -> Result<ShareId, NotPublished> {
@@ -97,19 +101,28 @@ impl ShareStore for Store {
             return Err(NotPublished);
         }
         let next = state.calls.len();
-        let id = state.pending.entry(operation).or_insert_with(|| Pending {
-            id: format!("d9c7ae76246f45949bfd{next:012x}").parse().unwrap(),
-            hash,
-            len,
-            sealed: None,
-        });
-        assert_eq!((id.hash, id.len), (hash, len));
+        let id = state
+            .pending
+            .entry(operation.id)
+            .or_insert_with(|| Pending {
+                id: format!("d9c7ae76246f45949bfd{next:012x}").parse().unwrap(),
+                hash,
+                len,
+                sealed: None,
+                revision: operation.revision,
+                revoked: false,
+            });
+        if (id.hash, id.len, id.revision) != (hash, len, operation.revision)
+            || id.revoked
+        {
+            return Err(NotPublished);
+        }
         Ok(id.id.clone())
     }
 
     async fn upload(
         &self,
-        operation: NodeId,
+        operation: Operation,
         sealed: &[u8],
     ) -> Result<(), NotPublished> {
         let mut state = self.state.lock().unwrap();
@@ -117,28 +130,70 @@ impl ShareStore for Store {
         if self.stop_at == StopAt::Upload {
             return Err(NotPublished);
         }
-        let pending = state.pending.get_mut(&operation).unwrap();
-        assert_eq!(pending.len, sealed.len());
-        assert_eq!(pending.hash.as_array(), sha256::digest(sealed).as_array());
+        let pending =
+            state.pending.get_mut(&operation.id).ok_or(NotPublished)?;
+        if pending.revoked
+            || pending.revision != operation.revision
+            || pending.len != sealed.len()
+            || pending.hash.as_array() != sha256::digest(sealed).as_array()
+        {
+            return Err(NotPublished);
+        }
         pending.sealed = Some(sealed.to_vec());
         Ok(())
     }
 
-    async fn publish(&self, operation: NodeId) -> Result<(), PublishError> {
+    async fn publish(&self, operation: Operation) -> Result<u64, PublishError> {
         let mut state = self.state.lock().unwrap();
         state.calls.push("publish");
+        let pending = state
+            .pending
+            .get_mut(&operation.id)
+            .ok_or(PublishError::NotPublished)?;
+        if pending.revoked || pending.revision != operation.revision {
+            return Err(PublishError::NotPublished);
+        }
         if self.stop_at == StopAt::Publish {
+            pending.revoked = true;
             return Err(PublishError::NotPublished);
         }
         if self.stop_at == StopAt::Unknown {
             return Err(PublishError::Unknown);
         }
-        let pending = state.pending.remove(&operation).unwrap();
         let id = pending.id.as_str().to_owned();
-        assert!(state.live.insert(id, pending.sealed.unwrap()).is_none());
-        Ok(())
+        let sealed =
+            pending.sealed.clone().ok_or(PublishError::NotPublished)?;
+        state.live.entry(id).or_insert(sealed);
+        if self.stop_at == StopAt::LostReply {
+            return Err(PublishError::Unknown);
+        }
+        Ok(123)
     }
-    async fn revoke(&self, id: &ShareId) -> Result<(), RevokeFailed> {
+
+    async fn reconcile(
+        &self,
+        operation: Operation,
+    ) -> Result<u64, PublishError> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push("reconcile");
+        let pending = state
+            .pending
+            .get(&operation.id)
+            .ok_or(PublishError::NotPublished)?;
+        if pending.revoked || pending.revision != operation.revision {
+            return Err(PublishError::NotPublished);
+        }
+        if state.live.contains_key(pending.id.as_str()) {
+            return Ok(123);
+        }
+        Err(PublishError::Unknown)
+    }
+
+    async fn revoke(
+        &self,
+        id: &ShareId,
+        revision: Revision,
+    ) -> Result<(), RevokeFailed> {
         let mut state = self.state.lock().unwrap();
         self.revoke_attempted.notify_one();
         if state.fail_revoke {
@@ -146,6 +201,13 @@ impl ShareStore for Store {
             return Err(RevokeFailed);
         }
         state.calls.push("revoke");
+        let pending = state
+            .pending
+            .values_mut()
+            .find(|pending| &pending.id == id)
+            .filter(|pending| pending.revision == revision)
+            .ok_or(RevokeFailed)?;
+        pending.revoked = true;
         state.live.remove(id.as_str());
         Ok(())
     }
@@ -178,8 +240,10 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
     let mut world = World::new(HomeKind::Cloud).await;
     let reads = Arc::new(AtomicUsize::new(0));
     let count = reads.clone();
-    world.computer.on_read(move |_, _| {
-        count.fetch_add(1, Ordering::Relaxed);
+    world.computer.on_read(move |_, data| {
+        if data.as_slice() == CONTENTS {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
     });
     world
         .computer
@@ -501,6 +565,7 @@ async fn a_stop_waits_for_the_creator_and_matches_the_revision() {
         &*world.computer(),
         path,
         &*store,
+        0,
         &mut SysRng::new(),
         || true,
     )
@@ -651,13 +716,18 @@ async fn every_failed_store_step_leaves_no_live_share() {
         (StopAt::Reserve, &["reserve"][..]),
         (StopAt::Upload, &["reserve", "upload"][..]),
         (StopAt::Publish, &["reserve", "upload", "publish"][..]),
-        (StopAt::Unknown, &["reserve", "upload", "publish"][..]),
+        (
+            StopAt::Unknown,
+            &["reserve", "upload", "publish", "reconcile"][..],
+        ),
     ] {
         let store = Store::new(step);
         let why =
-            sharing::publish_file(&computer, path, &store, &mut rng, || true)
-                .await
-                .unwrap_err();
+            sharing::publish_file(&computer, path, &store, 0, &mut rng, || {
+                true
+            })
+            .await
+            .unwrap_err();
         let expected = if step == StopAt::Unknown {
             "Could not confirm whether the copy was shared."
         } else {
@@ -667,6 +737,132 @@ async fn every_failed_store_step_leaves_no_live_share() {
         let state = store.state.lock().unwrap();
         assert_eq!(state.calls, calls);
         assert!(state.live.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_lost_publish_reply_recovers_only_the_exact_live_copy() {
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let path = Path::new("notes.md");
+    computer.write(path, CONTENTS).await.unwrap();
+    let store = Store::new(StopAt::LostReply);
+    let copy = sharing::publish_file(
+        &computer,
+        path,
+        &store,
+        7,
+        &mut SysRng::new(),
+        || true,
+    )
+    .await
+    .unwrap();
+    let (id, revision) = {
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.calls, ["reserve", "upload", "publish", "reconcile"]);
+        assert_eq!(state.live.len(), 1);
+        let sealed = &state.live[copy.link.id.as_str()];
+        let doc = share::open(&copy.link.key, sealed).unwrap();
+        assert_eq!(doc.data, CONTENTS);
+        let (&id, pending) = state.pending.first_key_value().unwrap();
+        (id, pending.revision)
+    };
+
+    let exact = Operation { id, revision };
+    for stale in [
+        Revision {
+            epoch: 6,
+            ..revision
+        },
+        Revision {
+            number: 2,
+            ..revision
+        },
+    ] {
+        let operation = Operation {
+            id,
+            revision: stale,
+        };
+        assert!(store.upload(operation, &[]).await.is_err());
+        assert!(matches!(
+            store.publish(operation).await,
+            Err(PublishError::NotPublished)
+        ));
+        assert!(matches!(
+            store.reconcile(operation).await,
+            Err(PublishError::NotPublished)
+        ));
+        assert!(store.revoke(&copy.link.id, stale).await.is_err());
+    }
+    assert_eq!(store.reconcile(exact).await.ok(), Some(123));
+    assert!(store.revoke(&copy.link.id, revision).await.is_ok());
+    assert!(store.revoke(&copy.link.id, revision).await.is_ok());
+    assert!(matches!(
+        store.publish(exact).await,
+        Err(PublishError::NotPublished)
+    ));
+    assert!(matches!(
+        store.reconcile(exact).await,
+        Err(PublishError::NotPublished)
+    ));
+    assert!(store.state.lock().unwrap().live.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_definite_append_failure_revokes_the_copy() {
+    struct Undelivered {
+        refused: bool,
+    }
+
+    #[async_trait]
+    impl ShareDelivery for Undelivered {
+        fn can_deliver(&self) -> bool {
+            true
+        }
+
+        fn epoch(&self) -> u32 {
+            0
+        }
+
+        fn approved_call(&self, _: ChatId) -> Option<share::ShareCall> {
+            None
+        }
+
+        async fn deliver(
+            &self,
+            _: Published,
+            _: Option<share::ShareCall>,
+        ) -> Result<(), DeliveryFailed> {
+            Err(if self.refused {
+                DeliveryFailed::Refused
+            } else {
+                DeliveryFailed::Unconfirmed
+            })
+        }
+    }
+
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let path = Path::new("notes.md");
+    computer.write(path, CONTENTS).await.unwrap();
+
+    for (refused, count, message) in [
+        (true, 0, "The copy was not shared."),
+        (false, 1, "Could not confirm whether the copy was shared."),
+    ] {
+        let store = Store::new(StopAt::Never);
+        let why = sharing::share_file(
+            &computer,
+            path,
+            &store,
+            &Undelivered { refused },
+            None,
+            &mut SysRng::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(why.to_string(), message);
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.calls.contains(&"revoke"), refused);
+        assert_eq!(state.live.len(), count);
     }
 }
 
@@ -719,6 +915,7 @@ async fn a_share_only_reads_a_regular_readable_file_that_fits() {
             &computer,
             Path::new(path),
             &store,
+            0,
             &mut rng,
             || true,
         )

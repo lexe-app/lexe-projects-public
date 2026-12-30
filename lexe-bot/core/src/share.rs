@@ -130,6 +130,8 @@ pub struct ShareRecord {
 }
 
 impl ShareRecord {
+    pub const FIRST_REVISION: u64 = 1;
+
     pub fn link(&self) -> ShareLink {
         ShareLink {
             id: self.id.clone(),

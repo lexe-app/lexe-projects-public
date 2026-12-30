@@ -30,7 +30,6 @@ use crate::{
     hub::{ClientId, Hub},
     log::{AppendError, HomeLog},
     plan::Answers,
-    time,
 };
 
 const NAME: &str = "share_document";
@@ -52,15 +51,14 @@ pub(crate) fn tool(
     }))
 }
 
-/// Storage scoped to the originating home. Reservations bind an operation
-/// to its ciphertext length and digest, allocate an independent reader ID
-/// and expire if left unpublished. Exact retries reuse the receipt. Changed
-/// inputs or revoked operations must fail.
+/// Storage scoped to the originating home. A reservation binds a fresh
+/// reader ID to the operation, epoch, revision, ciphertext length and digest.
+/// Only exact retries may reuse it. Stale or revoked operations cannot write.
 #[async_trait]
 pub(crate) trait ShareStore: Send + Sync {
     async fn reserve(
         &self,
-        operation: NodeId,
+        operation: Operation,
         len: usize,
         hash: BlobHash,
     ) -> Result<ShareId, NotPublished>;
@@ -68,26 +66,51 @@ pub(crate) trait ShareStore: Send + Sync {
     /// Stage this operation's bytes. They must stay unreadable to the public.
     async fn upload(
         &self,
-        operation: NodeId,
+        operation: Operation,
         sealed: &[u8],
     ) -> Result<(), NotPublished>;
 
     /// Atomically publish the staged copy after rechecking its reservation.
-    /// Return success only once the link is live.
-    async fn publish(&self, operation: NodeId) -> Result<(), PublishError>;
+    /// Return the committed publication time once the link is live.
+    async fn publish(&self, operation: Operation) -> Result<u64, PublishError>;
+
+    /// Resolve an ambiguous publication by its operation. Success attests to
+    /// that reservation's live copy and returns its original publication time.
+    /// A definite failure fences delayed publication of the same operation.
+    async fn reconcile(
+        &self,
+        operation: Operation,
+    ) -> Result<u64, PublishError>;
 
     /// End this copy and fence any late writes. An already stopped copy
-    /// of this home counts as success.
-    async fn revoke(&self, id: &ShareId) -> Result<(), RevokeFailed>;
+    /// of this home and revision counts as success.
+    async fn revoke(
+        &self,
+        id: &ShareId,
+        revision: Revision,
+    ) -> Result<(), RevokeFailed>;
 }
 
-/// The operation has left no public copy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Operation {
+    pub id: NodeId,
+    pub revision: Revision,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Revision {
+    pub epoch: u32,
+    pub number: u64,
+}
+
+/// A reservation or upload failed. Neither step makes a copy public.
 pub(crate) struct NotPublished;
 
 #[cfg_attr(not(test), allow(dead_code))] // TODO(ai): Remove when the store is wired.
 pub(crate) enum PublishError {
+    /// This operation has no public copy and cannot publish later.
     NotPublished,
-    /// The reply was ambiguous even after checking the operation receipt.
+    /// The operation might have reached the store.
     Unknown,
 }
 
@@ -97,6 +120,8 @@ pub(crate) struct RevokeFailed;
 #[async_trait]
 pub(crate) trait ShareDelivery: Send + Sync {
     fn can_deliver(&self) -> bool;
+
+    fn epoch(&self) -> u32;
 
     fn approved_call(&self, chat: ChatId) -> Option<ShareCall>;
 
@@ -126,6 +151,10 @@ impl ShareDelivery for LogDelivery {
             && self.log.is_checked()
             && self.log.halted().is_none()
             && self.log.unavailable().is_none()
+    }
+
+    fn epoch(&self) -> u32 {
+        self.log.epoch()
     }
 
     fn approved_call(&self, chat: ChatId) -> Option<ShareCall> {
@@ -160,6 +189,7 @@ impl ShareDelivery for LogDelivery {
             link,
             file_name,
             at,
+            revision,
         } = published;
         let share = ShareRecord {
             home: self.home,
@@ -167,7 +197,7 @@ impl ShareDelivery for LogDelivery {
             key: link.key,
             file_name,
             published_at: at,
-            revision: 1,
+            revision: revision.number,
             source,
         };
         match self.log.append(vec![Body::Share(share)]).await {
@@ -216,7 +246,11 @@ pub(crate) async fn stop(
             "This home cannot stop sharing now. The link may still be live.",
         );
     };
-    store.revoke(&id).await.ok()?;
+    let stamp = Revision {
+        epoch: home.log.epoch(),
+        number: revision,
+    };
+    store.revoke(&id, stamp).await.ok()?;
     let stopped = Body::ShareStopped {
         home: creator,
         id,
@@ -230,6 +264,7 @@ pub(crate) struct Published {
     pub link: ShareLink,
     file_name: String,
     at: u64,
+    revision: Revision,
 }
 
 struct ShareDocument {
@@ -362,12 +397,16 @@ pub(crate) async fn share_file(
         return Err(failed(NOT_SHARED));
     }
     let published =
-        publish_file(computer, path, store, rng, || delivery.can_deliver())
-            .await?;
+        publish_file(computer, path, store, delivery.epoch(), rng, || {
+            delivery.can_deliver()
+        })
+        .await?;
     let id = published.link.id.clone();
+    let revision = published.revision;
     match delivery.deliver(published, source).await {
         Ok(()) => Ok(id),
-        Err(DeliveryFailed::Refused) if store.revoke(&id).await.is_ok() =>
+        Err(DeliveryFailed::Refused)
+            if store.revoke(&id, revision).await.is_ok() =>
             Err(failed(NOT_SHARED)),
         Err(_) => Err(failed(UNCONFIRMED)),
     }
@@ -379,6 +418,7 @@ pub(crate) async fn publish_file(
     computer: &dyn Computer,
     path: &Path,
     store: &dyn ShareStore,
+    epoch: u32,
     rng: &mut impl Crng,
     can_deliver: impl FnOnce() -> bool + Send,
 ) -> Result<Published, ToolError> {
@@ -386,7 +426,14 @@ pub(crate) async fn publish_file(
     let key = ShareKey::from_rng(rng);
     let sealed = share::seal(rng, &key, &doc)
         .map_err(|_| too_large(doc.data.len() as u64))?;
-    let operation = NodeId::from_rng(rng);
+    let revision = Revision {
+        epoch,
+        number: ShareRecord::FIRST_REVISION,
+    };
+    let operation = Operation {
+        id: NodeId::from_rng(rng),
+        revision,
+    };
     let hash = BlobHash::from_array(sha256::digest(&sealed).to_array());
     let id = store
         .reserve(operation, sealed.len(), hash)
@@ -399,14 +446,19 @@ pub(crate) async fn publish_file(
     if !can_deliver() {
         return Err(failed(NOT_SHARED));
     }
-    store.publish(operation).await.map_err(|err| match err {
+    let published = match store.publish(operation).await {
+        Err(PublishError::Unknown) => store.reconcile(operation).await,
+        outcome => outcome,
+    };
+    let at = published.map_err(|err| match err {
         PublishError::NotPublished => failed(NOT_SHARED),
         PublishError::Unknown => failed(UNCONFIRMED),
     })?;
     Ok(Published {
         link: ShareLink { id, key },
         file_name: doc.metadata.file_name,
-        at: time::now_ms(),
+        at,
+        revision,
     })
 }
 
