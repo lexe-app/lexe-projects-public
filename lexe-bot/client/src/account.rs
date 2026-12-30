@@ -102,6 +102,7 @@ use crate::{
 
 mod privacy;
 mod selection;
+mod shares;
 
 /// A wake refused for want of credit, which stands until a read finds the
 /// account may spend more than the first read after it found.
@@ -418,6 +419,8 @@ pub(crate) struct AccountState {
     pub lacks_effort: BTreeSet<HomeId>,
     /// The homes whose last status advertised `select_model`.
     pub selects_model: BTreeSet<HomeId>,
+    shares_files: BTreeSet<HomeId>,
+    file_shares: BTreeMap<HomeId, shares::FileShare>,
     /// The latest accepted local model choice for each chat.
     model_selections: BTreeMap<ChatId, selection::LoggedSelection>,
     /// The cloud homes whose last status said they started without their
@@ -1044,6 +1047,8 @@ impl AccountState {
             charged_homes: BTreeSet::new(),
             lacks_effort: BTreeSet::new(),
             selects_model: BTreeSet::new(),
+            shares_files: BTreeSet::new(),
+            file_shares: BTreeMap::new(),
             model_selections: BTreeMap::new(),
             homes_without_computer: BTreeSet::new(),
             deletions: BTreeMap::new(),
@@ -1233,7 +1238,11 @@ impl AccountState {
         let chat = helpers::record_chat(&record.body)
             .or_else(|| acked.and_then(|answered| answered.chat));
         #[cfg(feature = "tape")]
-        self.tap_record(&record, chat);
+        if !acked.is_some_and(|asked| {
+            matches!(asked.request, Request::StopShare { .. })
+        }) {
+            self.tap_record(&record, chat);
+        }
         if let Some(chat) = chat {
             let seqs = self.seqs.entry(chat).or_default();
             seqs.newest = seq;
@@ -1626,7 +1635,7 @@ impl AccountState {
                 stops_through: _,
                 sets_effort,
                 selects_model,
-                shares_files: _,
+                shares_files,
                 no_computer,
                 enclaves,
             } => {
@@ -1638,6 +1647,11 @@ impl AccountState {
                     None => self.model_checks.remove(&home),
                 };
                 self.files_status(home, changes_files, has_trash);
+                if shares_files {
+                    self.shares_files.insert(home);
+                } else {
+                    self.shares_files.remove(&home);
+                }
                 let checks_writes = changes_files && checks_writes;
                 self.saves_status(home, checks_writes, no_computer);
                 self.watch_status(home, watches_files);
@@ -1818,6 +1832,8 @@ impl AccountState {
                 self.files_listed(home, request, outcome, now),
             ToClient::File { request, outcome } =>
                 self.file_read(home, request, outcome, now),
+            ToClient::ShareFinished { request, outcome } =>
+                self.file_share_finished(home, request, outcome),
             ToClient::FileRange { request, outcome } =>
                 self.file_range_read(home, request, outcome, now),
             ToClient::FileWritten { request, outcome } =>
@@ -1850,7 +1866,6 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
-            | ToClient::ShareFinished { .. }
             | ToClient::Unknown => (),
             // A live view's answer changes no view.
             ToClient::BrowserFrame { request, outcome } => {
@@ -1991,6 +2006,7 @@ impl AccountState {
     /// home shows connecting in the same update, never online.
     pub fn session_ended(&mut self, home: HomeId, now: u64) {
         self.files_session_ended(home, now);
+        self.file_shares_session_ended(home);
         self.secrets_session_ended(home);
         self.live_calls.session_ended(home);
         self.unheard.remove(&home);
@@ -4918,6 +4934,8 @@ impl AccountState {
                         .models_check(&home.home)
                         .map(EnclaveCheckView::of),
                     lacks_effort: self.lacks_effort.contains(&home.home),
+                    shares_files: self.can_share_files(&home.home),
+                    file_share: self.file_share_view(&home.home),
                 })
             })
             .collect()

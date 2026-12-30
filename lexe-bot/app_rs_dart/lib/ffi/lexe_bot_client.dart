@@ -2536,6 +2536,7 @@ class AccountView {
   final FileCache fileCache;
   final bool modelConsent;
   final bool sendsFeedback;
+  final List<ShareView> shares;
   const AccountView({
     required this.number,
     this.email,
@@ -2553,6 +2554,7 @@ class AccountView {
     required this.fileCache,
     required this.modelConsent,
     required this.sendsFeedback,
+    this.shares = const [],
   });
   @override
   operator ==(other) =>
@@ -2573,7 +2575,8 @@ class AccountView {
           keepUnlocked == other.keepUnlocked &&
           fileCache == other.fileCache &&
           modelConsent == other.modelConsent &&
-          sendsFeedback == other.sendsFeedback;
+          sendsFeedback == other.sendsFeedback &&
+          _uniffiDeepEquals(shares, other.shares);
   @override
   get hashCode => (
     number,
@@ -2592,6 +2595,7 @@ class AccountView {
     fileCache,
     modelConsent,
     sendsFeedback,
+    _uniffiDeepHash(shares),
   ).hashCode;
 }
 
@@ -2682,6 +2686,11 @@ class FfiConverterAccountView {
     );
     final sendsFeedback = sendsFeedback_lifted.value;
     new_offset += sendsFeedback_lifted.bytesRead;
+    final shares_lifted = FfiConverterSequenceShareView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final shares = shares_lifted.value;
+    new_offset += shares_lifted.bytesRead;
     return LiftRetVal(
       AccountView(
         number: number,
@@ -2700,6 +2709,7 @@ class FfiConverterAccountView {
         fileCache: fileCache,
         modelConsent: modelConsent,
         sendsFeedback: sendsFeedback,
+        shares: shares,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -2725,6 +2735,7 @@ class FfiConverterAccountView {
         FfiConverterFileCache.allocationSize(value.fileCache) +
         FfiConverterBool.allocationSize(value.modelConsent) +
         FfiConverterBool.allocationSize(value.sendsFeedback) +
+        FfiConverterSequenceShareView.allocationSize(value.shares) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -2797,6 +2808,10 @@ class FfiConverterAccountView {
       value.sendsFeedback,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterSequenceShareView.write(
+      value.shares,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -2819,6 +2834,7 @@ class FfiConverterAccountView {
         FfiConverterFileCache.allocationSize(value.fileCache) +
         FfiConverterBool.allocationSize(value.modelConsent) +
         FfiConverterBool.allocationSize(value.sendsFeedback) +
+        FfiConverterSequenceShareView.allocationSize(value.shares) +
         0;
   }
 }
@@ -7532,6 +7548,8 @@ class HomeView {
   final PrivacyLevelView? level;
   final EnclaveCheckView? enclave;
   final bool lacksEffort;
+  final bool sharesFiles;
+  final FileShareView? fileShare;
   const HomeView({
     required this.id,
     required this.kind,
@@ -7553,6 +7571,8 @@ class HomeView {
     this.level,
     this.enclave,
     this.lacksEffort = false,
+    this.sharesFiles = false,
+    this.fileShare = null,
   });
   @override
   operator ==(other) =>
@@ -7577,7 +7597,9 @@ class HomeView {
           secrets == other.secrets &&
           level == other.level &&
           enclave == other.enclave &&
-          lacksEffort == other.lacksEffort;
+          lacksEffort == other.lacksEffort &&
+          sharesFiles == other.sharesFiles &&
+          fileShare == other.fileShare;
   @override
   get hashCode => (
     id,
@@ -7600,6 +7622,8 @@ class HomeView {
     level,
     enclave,
     lacksEffort,
+    sharesFiles,
+    fileShare,
   ).hashCode;
 }
 
@@ -7710,6 +7734,16 @@ class FfiConverterHomeView {
     );
     final lacksEffort = lacksEffort_lifted.value;
     new_offset += lacksEffort_lifted.bytesRead;
+    final sharesFiles_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final sharesFiles = sharesFiles_lifted.value;
+    new_offset += sharesFiles_lifted.bytesRead;
+    final fileShare_lifted = FfiConverterOptionalFileShareView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final fileShare = fileShare_lifted.value;
+    new_offset += fileShare_lifted.bytesRead;
     return LiftRetVal(
       HomeView(
         id: id,
@@ -7732,6 +7766,8 @@ class FfiConverterHomeView {
         level: level,
         enclave: enclave,
         lacksEffort: lacksEffort,
+        sharesFiles: sharesFiles,
+        fileShare: fileShare,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -7759,6 +7795,8 @@ class FfiConverterHomeView {
         FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
         FfiConverterOptionalEnclaveCheckView.allocationSize(value.enclave) +
         FfiConverterBool.allocationSize(value.lacksEffort) +
+        FfiConverterBool.allocationSize(value.sharesFiles) +
+        FfiConverterOptionalFileShareView.allocationSize(value.fileShare) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -7847,6 +7885,14 @@ class FfiConverterHomeView {
       value.lacksEffort,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.sharesFiles,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalFileShareView.write(
+      value.fileShare,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -7871,6 +7917,8 @@ class FfiConverterHomeView {
         FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
         FfiConverterOptionalEnclaveCheckView.allocationSize(value.enclave) +
         FfiConverterBool.allocationSize(value.lacksEffort) +
+        FfiConverterBool.allocationSize(value.sharesFiles) +
+        FfiConverterOptionalFileShareView.allocationSize(value.fileShare) +
         0;
   }
 }
@@ -11553,6 +11601,259 @@ class FfiConverterSettingsView {
   }
 }
 
+class ShareSourceView {
+  final String chat;
+  final String call;
+  const ShareSourceView({required this.chat, required this.call});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ShareSourceView && chat == other.chat && call == other.call;
+  @override
+  get hashCode => (chat, call).hashCode;
+}
+
+class FfiConverterShareSourceView {
+  static ShareSourceView lift(RustBuffer buf) {
+    return FfiConverterShareSourceView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ShareSourceView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final chat_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final chat = chat_lifted.value;
+    new_offset += chat_lifted.bytesRead;
+    final call_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final call = call_lifted.value;
+    new_offset += call_lifted.bytesRead;
+    return LiftRetVal(
+      ShareSourceView(chat: chat, call: call),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(ShareSourceView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.chat) +
+        FfiConverterString.allocationSize(value.call) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ShareSourceView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.chat,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.call,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(ShareSourceView value) {
+    return FfiConverterString.allocationSize(value.chat) +
+        FfiConverterString.allocationSize(value.call) +
+        0;
+  }
+}
+
+class ShareView {
+  final Secret id;
+  final String home;
+  final Secret link;
+  final String fileName;
+  final int publishedAt;
+  final int revision;
+  final ShareSourceView? source;
+  final bool stopping;
+  final String? stopNotice;
+  const ShareView({
+    required this.id,
+    required this.home,
+    required this.link,
+    required this.fileName,
+    required this.publishedAt,
+    required this.revision,
+    this.source,
+    required this.stopping,
+    this.stopNotice,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ShareView &&
+          id == other.id &&
+          home == other.home &&
+          link == other.link &&
+          fileName == other.fileName &&
+          publishedAt == other.publishedAt &&
+          revision == other.revision &&
+          source == other.source &&
+          stopping == other.stopping &&
+          stopNotice == other.stopNotice;
+  @override
+  get hashCode => (
+    id,
+    home,
+    link,
+    fileName,
+    publishedAt,
+    revision,
+    source,
+    stopping,
+    stopNotice,
+  ).hashCode;
+}
+
+class FfiConverterShareView {
+  static ShareView lift(RustBuffer buf) {
+    return FfiConverterShareView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ShareView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final id_lifted = FfiConverterSecret.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final link_lifted = FfiConverterSecret.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final link = link_lifted.value;
+    new_offset += link_lifted.bytesRead;
+    final fileName_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final fileName = fileName_lifted.value;
+    new_offset += fileName_lifted.bytesRead;
+    final publishedAt_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final publishedAt = publishedAt_lifted.value;
+    new_offset += publishedAt_lifted.bytesRead;
+    final revision_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final revision = revision_lifted.value;
+    new_offset += revision_lifted.bytesRead;
+    final source_lifted = FfiConverterOptionalShareSourceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final source = source_lifted.value;
+    new_offset += source_lifted.bytesRead;
+    final stopping_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final stopping = stopping_lifted.value;
+    new_offset += stopping_lifted.bytesRead;
+    final stopNotice_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final stopNotice = stopNotice_lifted.value;
+    new_offset += stopNotice_lifted.bytesRead;
+    return LiftRetVal(
+      ShareView(
+        id: id,
+        home: home,
+        link: link,
+        fileName: fileName,
+        publishedAt: publishedAt,
+        revision: revision,
+        source: source,
+        stopping: stopping,
+        stopNotice: stopNotice,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(ShareView value) {
+    final total_length =
+        FfiConverterSecret.allocationSize(value.id) +
+        FfiConverterString.allocationSize(value.home) +
+        FfiConverterSecret.allocationSize(value.link) +
+        FfiConverterString.allocationSize(value.fileName) +
+        FfiConverterUInt64.allocationSize(value.publishedAt) +
+        FfiConverterUInt64.allocationSize(value.revision) +
+        FfiConverterOptionalShareSourceView.allocationSize(value.source) +
+        FfiConverterBool.allocationSize(value.stopping) +
+        FfiConverterOptionalString.allocationSize(value.stopNotice) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ShareView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterSecret.write(
+      value.id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSecret.write(
+      value.link,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.fileName,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.publishedAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.revision,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalShareSourceView.write(
+      value.source,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.stopping,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.stopNotice,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(ShareView value) {
+    return FfiConverterSecret.allocationSize(value.id) +
+        FfiConverterString.allocationSize(value.home) +
+        FfiConverterSecret.allocationSize(value.link) +
+        FfiConverterString.allocationSize(value.fileName) +
+        FfiConverterUInt64.allocationSize(value.publishedAt) +
+        FfiConverterUInt64.allocationSize(value.revision) +
+        FfiConverterOptionalShareSourceView.allocationSize(value.source) +
+        FfiConverterBool.allocationSize(value.stopping) +
+        FfiConverterOptionalString.allocationSize(value.stopNotice) +
+        0;
+  }
+}
+
 class SyncView {
   final SyncState state;
   final bool firstSync;
@@ -14680,6 +14981,18 @@ class FfiConverterIntent {
         );
       case 109:
         final lifted = SetPrivacyIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 110:
+        final lifted = ShareFileIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 111:
+        final lifted = StopShareIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
@@ -20670,6 +20983,120 @@ class SetPrivacyIntent extends Intent {
       other is SetPrivacyIntent && seen == other.seen && change == other.change;
   @override
   get hashCode => (seen, change).hashCode;
+}
+
+class ShareFileIntent extends Intent {
+  final String home;
+  final String path;
+  const ShareFileIntent({required this.home, required this.path});
+  ShareFileIntent._(String this.home, String this.path);
+  static LiftRetVal<ShareFileIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final path_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final path = path_lifted.value;
+    new_offset += path_lifted.bytesRead;
+    return LiftRetVal(ShareFileIntent._(home, path), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(path) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 110);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      path,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ShareFileIntent && home == other.home && path == other.path;
+  @override
+  get hashCode => (home, path).hashCode;
+}
+
+class StopShareIntent extends Intent {
+  final Secret id;
+  final int revision;
+  const StopShareIntent({required this.id, required this.revision});
+  StopShareIntent._(Secret this.id, int this.revision);
+  static LiftRetVal<StopShareIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final id_lifted = FfiConverterSecret.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    final revision_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final revision = revision_lifted.value;
+    new_offset += revision_lifted.bytesRead;
+    return LiftRetVal(StopShareIntent._(id, revision), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterSecret.allocationSize(id) +
+        FfiConverterUInt64.allocationSize(revision) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 111);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterSecret.write(
+      id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      revision,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is StopShareIntent && id == other.id && revision == other.revision;
+  @override
+  get hashCode => (id, revision).hashCode;
 }
 
 sealed class PrivacyChangeView {
@@ -30330,6 +30757,220 @@ class FfiConverterErrorKind {
   }
 }
 
+sealed class FileShareView {
+  const FileShareView();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterFileShareView {
+  static FileShareView lift(RustBuffer buffer) {
+    return FfiConverterFileShareView.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<FileShareView> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = SharingFileShareView.read(subview);
+        return LiftRetVal<FileShareView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = SharedFileShareView.read(subview);
+        return LiftRetVal<FileShareView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = FailedFileShareView.read(subview);
+        return LiftRetVal<FileShareView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(FileShareView value) {
+    return value.lower();
+  }
+
+  static int allocationSize(FileShareView value) {
+    return value.allocationSize();
+  }
+
+  static int write(FileShareView value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class SharingFileShareView extends FileShareView {
+  final String path;
+  const SharingFileShareView({required this.path});
+  SharingFileShareView._(String this.path);
+  static LiftRetVal<SharingFileShareView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final path_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final path = path_lifted.value;
+    new_offset += path_lifted.bytesRead;
+    return LiftRetVal(SharingFileShareView._(path), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(path) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      path,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SharingFileShareView && path == other.path;
+  @override
+  get hashCode => path.hashCode;
+}
+
+class SharedFileShareView extends FileShareView {
+  final String path;
+  final Secret id;
+  const SharedFileShareView({required this.path, required this.id});
+  SharedFileShareView._(String this.path, Secret this.id);
+  static LiftRetVal<SharedFileShareView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final path_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final path = path_lifted.value;
+    new_offset += path_lifted.bytesRead;
+    final id_lifted = FfiConverterSecret.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    return LiftRetVal(SharedFileShareView._(path, id), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(path) +
+        FfiConverterSecret.allocationSize(id) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      path,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSecret.write(
+      id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SharedFileShareView && path == other.path && id == other.id;
+  @override
+  get hashCode => (path, id).hashCode;
+}
+
+class FailedFileShareView extends FileShareView {
+  final String path;
+  final String why;
+  const FailedFileShareView({required this.path, required this.why});
+  FailedFileShareView._(String this.path, String this.why);
+  static LiftRetVal<FailedFileShareView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final path_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final path = path_lifted.value;
+    new_offset += path_lifted.bytesRead;
+    final why_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final why = why_lifted.value;
+    new_offset += why_lifted.bytesRead;
+    return LiftRetVal(FailedFileShareView._(path, why), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(path) +
+        FfiConverterString.allocationSize(why) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      path,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      why,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FailedFileShareView && path == other.path && why == other.why;
+  @override
+  get hashCode => (path, why).hashCode;
+}
+
 sealed class FolderRequestState {
   const FolderRequestState();
   RustBuffer lower();
@@ -39609,6 +40250,52 @@ class FfiConverterOptionalFileSaveState {
   }
 }
 
+class FfiConverterOptionalFileShareView {
+  static FileShareView? lift(RustBuffer buf) {
+    return FfiConverterOptionalFileShareView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<FileShareView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterFileShareView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<FileShareView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([FileShareView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterFileShareView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(FileShareView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalFileShareView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalFileShareView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(FileShareView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterFileShareView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalFileView {
   static FileView? lift(RustBuffer buf) {
     return FfiConverterOptionalFileView.read(buf.asUint8List()).value;
@@ -41594,6 +42281,52 @@ class FfiConverterOptionalSettingsView {
     }
     buf[0] = 1;
     return FfiConverterSettingsView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalShareSourceView {
+  static ShareSourceView? lift(RustBuffer buf) {
+    return FfiConverterOptionalShareSourceView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ShareSourceView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterShareSourceView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<ShareSourceView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([ShareSourceView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterShareSourceView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(ShareSourceView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalShareSourceView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalShareSourceView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ShareSourceView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterShareSourceView.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +
@@ -43846,6 +44579,51 @@ class FfiConverterSequenceSessionStep {
   }
 
   static RustBuffer lower(List<SessionStep> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceShareView {
+  static List<ShareView> lift(RustBuffer buf) {
+    return FfiConverterSequenceShareView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<ShareView>> read(Uint8List buf) {
+    List<ShareView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterShareView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<ShareView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterShareView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<ShareView> value) {
+    return value
+            .map((l) => FfiConverterShareView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<ShareView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

@@ -759,6 +759,17 @@ pub enum Intent {
         seen: String,
         change: PrivacyChangeView,
     },
+    // --- Shared links --- //
+    /// Shares the selected file after the user confirms who can read it.
+    ShareFile {
+        home: String,
+        path: String,
+    },
+    /// Asks the creator to stop the exact copy shown in Shared links.
+    StopShare {
+        id: Secret,
+        revision: u64,
+    },
 }
 
 /// One privacy preference and its new value.

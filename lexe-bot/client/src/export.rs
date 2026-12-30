@@ -626,8 +626,10 @@ mod test {
         ids::{BlobHash, ChatId, NodeId},
         log::{Body, Gate, Memory, Outcome, Prompt, RecordRef, Request},
         session::DeltaField,
+        share::{ShareCall, ShareKey, ShareRecord},
     };
     use lexe_byte_array::ByteArray;
+    use lexe_crypto::rng::SysRng;
     use pulldown_cmark::TagEnd;
     use serde_json::{Map, json};
 
@@ -951,6 +953,34 @@ And Sintra?
 Sintra is a day trip.
 ";
         assert_eq!(export.text, expected);
+    }
+
+    #[test]
+    fn a_chat_export_omits_its_share_record() {
+        let mut log = created("Notes");
+        log.answered(
+            id(1),
+            MONDAY,
+            "The copy was shared and the person has the link.",
+        );
+        let parts = ExportParts::ALL;
+        let before = log.export(parts);
+        let copy = ShareRecord {
+            home: home(),
+            id: "a228a7768efa4aa18966ea119e7c4f76".parse().unwrap(),
+            key: ShareKey::from_rng(&mut SysRng::new()),
+            file_name: "notes.md".to_owned(),
+            published_at: MONDAY,
+            revision: ShareRecord::FIRST_REVISION,
+            source: Some(ShareCall {
+                chat: chat(),
+                call: id(1),
+            }),
+        };
+        let id = copy.id.clone();
+        log.write(home().into(), Body::Share(copy));
+        assert!(log.state.model.share(&id).is_some());
+        assert_eq!(log.export(parts), before);
     }
 
     /// A chat with no message yet; one the device doesn't hold, or that

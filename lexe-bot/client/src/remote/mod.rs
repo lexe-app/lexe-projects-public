@@ -40,6 +40,7 @@ use lexe_bot_core::{
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
     log::{HomeKind, model::Model},
+    session::{ShareOutcome, ToHome},
 };
 use lexe_cloud_core::{api::SiteName, hostd_api::HostdErrorKind};
 use lexe_crypto::{
@@ -536,7 +537,21 @@ impl Backend for Remote {
                         ctx.command(home, Command::Start(flow));
                     }
                     None => {
-                        ctx.command(home, Command::Send(message));
+                        let share = match &message {
+                            ToHome::ShareFile { request, .. } => Some(*request),
+                            _ => None,
+                        };
+                        if !ctx.command(home, Command::Send(message))
+                            && let Some(request) = share
+                        {
+                            ctx.update_account(|account| {
+                                account.state.file_share_finished(
+                                    home,
+                                    request,
+                                    ShareOutcome::Unknown,
+                                )
+                            });
+                        }
                     }
                 }
                 return;

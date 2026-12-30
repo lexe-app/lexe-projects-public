@@ -1624,6 +1624,7 @@ impl State {
                     file_cache: account.state.copies.cache,
                     model_consent: self.model_consent,
                     sends_feedback: self.sends_feedback,
+                    shares: account.state.share_views(),
                 },
             },
             Session::Locked { number, error } => SessionView::Locked {
@@ -1976,6 +1977,14 @@ impl Account {
                 let request =
                     state.select_model(id, home, ModelId(model), &seen)?;
                 (home, Some(id), request)
+            }
+            Intent::ShareFile { home, path } => {
+                let home = state.known_home(&home)?;
+                return Ok(vec![state.share_file(home, path)?]);
+            }
+            Intent::StopShare { id, revision } => {
+                let (home, request) = state.stop_share(&id, revision)?;
+                (home, None, request)
             }
             Intent::SetEffort { chat, effort } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
@@ -2576,7 +2585,9 @@ impl Account {
         // the user's say over what it reaches.
         if !matches!(
             request,
-            Request::Disconnect { .. } | Request::RemoveConnector { .. }
+            Request::Disconnect { .. }
+                | Request::RemoveConnector { .. }
+                | Request::StopShare { .. }
         ) {
             state.refuse_halted(&home)?;
         }
@@ -2608,6 +2619,7 @@ impl Account {
                 Some(Effect::Ready { home, make: true }),
             Request::Disconnect { .. }
             | Request::RemoveConnector { .. }
+            | Request::StopShare { .. }
             | Request::SelectModel { .. } =>
                 Some(Effect::Ready { home, make: false }),
             Request::Routine(routine)

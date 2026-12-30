@@ -18,8 +18,8 @@ use lexe_bot_core::{
     ids::{AccountNumber, ChatId, ConnectFlowId, HomeId},
     log::{Body, HomeKind, RecordRef},
     session::{
-        Abilities, ClientEvent, ClientSession, PairError, RunState, ToClient,
-        ToHome,
+        Abilities, ClientEvent, ClientSession, PairError, RunState,
+        ShareOutcome, ToClient, ToHome,
     },
 };
 use lexe_crypto::rng::SysRng;
@@ -1077,6 +1077,28 @@ impl Ctx {
                 Input::Command(Command::Send(ToHome::ConnectCancel {
                     flow,
                 })) => self.send_held_cancels(home, Some(flow), &mut session),
+                Input::Command(Command::Send(
+                    message @ ToHome::ShareFile { request, .. },
+                )) => {
+                    let waiting = self
+                        .read_account(|account| {
+                            account.state.file_share_waiting(home, request)
+                        })
+                        .unwrap_or(false);
+                    // A command queued as a session closed cannot share on
+                    // its replacement. Closing the session ends that request.
+                    if waiting
+                        && (!share_receiver || session.send(&message).is_err())
+                    {
+                        self.update_account(|account| {
+                            account.state.file_share_finished(
+                                home,
+                                request,
+                                ShareOutcome::Unknown,
+                            )
+                        });
+                    }
+                }
                 // A message the session doesn't take now is dropped: it
                 // matters only to the session it was meant for.
                 Input::Command(Command::Send(message)) => {

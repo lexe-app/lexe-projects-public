@@ -129,7 +129,11 @@ model_consent: boolean,
  * a key to seal it to.
  * Where it can't, a UI offers no "Share feedback".
  */
-sends_feedback: boolean, };
+sends_feedback: boolean, 
+/**
+ * Shared copies from the sealed log, newest first.
+ */
+shares?: Array<ShareView>, };
 
 /**
  * A table column's alignment.
@@ -875,7 +879,11 @@ bots: boolean,
  * home, whose agent offers one only where a device shows it. Its
  * embedder says so.
  */
-shows_connectors: boolean, };
+shows_connectors: boolean, 
+/**
+ * Whether the embedding UI shows links from the account's share records.
+ */
+shows_shared_links: boolean, };
 
 /**
  * What a UI asks before an act that can't be undone.
@@ -1633,6 +1641,11 @@ data: Uint8Array<ArrayBuffer>, };
 export type FileSaveState = { "kind": "saving", waking: boolean, } | { "kind": "changed" } | { "kind": "failed", why: string, };
 
 /**
+ * The last Files share this device asked the home to make.
+ */
+export type FileShareView = { "kind": "sharing", path: string, } | { "kind": "shared", path: string, id: Secret, } | { "kind": "failed", path: string, why: string, };
+
+/**
  * Where a file is, tagged by its `kind`.
  */
 export type FileState = { "kind": "loading" } | { "kind": "text", 
@@ -2038,7 +2051,11 @@ enclave: EnclaveCheckView | null,
  * status. Kept while the home sleeps, and cleared only by a later
  * status that has `sets_effort`.
  */
-lacks_effort?: boolean, };
+lacks_effort?: boolean, 
+/**
+ * This UI shows shared links and the session supports sharing from Files.
+ */
+shares_files?: boolean, file_share?: FileShareView | null, };
 
 /**
  * This device's checks of a host.
@@ -2170,7 +2187,7 @@ model: string,
 /**
  * The snapshot from `ChatView::model_selection_seen`.
  */
-seen: string, } | { "kind": "set_privacy", seen: string, change: PrivacyChangeView, };
+seen: string, } | { "kind": "set_privacy", seen: string, change: PrivacyChangeView, } | { "kind": "share_file", home: string, path: string, } | { "kind": "stop_share", id: Secret, revision: number, };
 
 /**
  * What a mailed link does.
@@ -3470,6 +3487,32 @@ version: string,
  * Confirmed account privacy preferences and this device's latest edit.
  */
 privacy?: PrivacyView | null, };
+
+/**
+ * The approved tool card from which the person can copy its link.
+ */
+export type ShareSourceView = { chat: string, call: string, };
+
+/**
+ * A shared copy the account's device can copy or stop.
+ */
+export type ShareView = { id: Secret, home: string, 
+/**
+ * Expose only for the person's copy action.
+ */
+link: Secret, file_name: string, 
+/**
+ * Unix milliseconds.
+ */
+published_at: number, revision: number, source: ShareSourceView | null, 
+/**
+ * This device asked the creator to revoke and is waiting for replay.
+ */
+stopping: boolean, 
+/**
+ * Why a queued stop hasn't taken effect yet.
+ */
+stop_notice: string | null, };
 
 /**
  * Whether signing up needs an invite.

@@ -59,6 +59,94 @@ fn listings(received: &Mutex<Vec<ToHome>>) -> Vec<(u64, Option<FileAfter>)> {
     asked.collect()
 }
 
+#[tokio::test(start_paused = true)]
+async fn only_a_ui_showing_links_announces_a_share_receiver() {
+    for shows_shared_links in [false, true] {
+        let mut config = config();
+        if shows_shared_links {
+            config.shows_shared_links = true;
+        }
+        let (client, platform) = client_with(config);
+        let (client, platform, mut watch) =
+            sign_up_shown(client, platform).await;
+        let cloud = *platform.servers().homes.keys().next().unwrap();
+        let home = cloud.to_string();
+        let mut greeting = FakeLexebot::greeting();
+        let ToClient::Status {
+            shares_files,
+            changes_files,
+            ..
+        } = &mut greeting[0]
+        else {
+            panic!("Expected a status");
+        };
+        *shares_files = true;
+        *changes_files = true;
+        lexebot_greets(&platform, &client, cloud, greeting);
+        let received = platform.servers().lexebots[&cloud].received.clone();
+
+        watch
+            .until("the home's file abilities", |watch| {
+                watch
+                    .homes
+                    .iter()
+                    .any(|h| h.id == home && h.files.changes_files)
+            })
+            .await;
+        let shown = watch.homes.iter().find(|h| h.id == home).unwrap();
+        assert_eq!(shown.shares_files, shows_shared_links);
+
+        let path = "notes/first.md".to_owned();
+        client.dispatch(Intent::ShareFile {
+            home: home.clone(),
+            path: path.clone(),
+        });
+        if shows_shared_links {
+            poll_until("the Files share request", async || {
+                received
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|message| matches!(message, ToHome::ShareFile { .. }))
+            })
+            .await;
+            let received = received.lock().unwrap();
+            let mut shares = received.iter().filter(|message| {
+                matches!(
+                    message,
+                    ToHome::ShareReceiver | ToHome::ShareFile { .. }
+                )
+            });
+            assert!(matches!(shares.next(), Some(ToHome::ShareReceiver)));
+            assert!(matches!(
+                shares.next(),
+                Some(ToHome::ShareFile { path: asked, .. }) if asked == &path
+            ));
+            assert!(shares.next().is_none());
+        } else {
+            watch
+                .until("the share refusal", |watch| {
+                    watch.errors.iter().any(|error| {
+                        error.message
+                            == "File sharing is unavailable on this home."
+                    })
+                })
+                .await;
+            client.dispatch(Intent::ListFiles {
+                home,
+                path: "notes".to_owned(),
+            });
+            listing_asked(&received).await;
+            assert!(!received.lock().unwrap().iter().any(|message| {
+                matches!(
+                    message,
+                    ToHome::ShareReceiver | ToHome::ShareFile { .. }
+                )
+            }));
+        }
+    }
+}
+
 /// A folder asked of a home out of reach goes once its session opens, and
 /// wakes nothing. An answer to another request changes nothing. A file the
 /// home never answers for fails, as from a home too old to know the

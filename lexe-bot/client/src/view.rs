@@ -250,6 +250,59 @@ pub struct AccountView {
     /// a key to seal it to.
     /// Where it can't, a UI offers no "Share feedback".
     pub sends_feedback: bool,
+    /// Shared copies from the sealed log, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub shares: Vec<ShareView>,
+}
+
+/// A shared copy the account's device can copy or stop.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ShareView {
+    pub id: Secret,
+    pub home: String,
+    /// Expose only for the person's copy action.
+    pub link: Secret,
+    pub file_name: String,
+    /// Unix milliseconds.
+    pub published_at: u64,
+    pub revision: u64,
+    pub source: Option<ShareSourceView>,
+    /// This device asked the creator to revoke and is waiting for replay.
+    pub stopping: bool,
+    /// Why a queued stop hasn't taken effect yet.
+    pub stop_notice: Option<String>,
+}
+
+/// The approved tool card from which the person can copy its link.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ShareSourceView {
+    pub chat: String,
+    pub call: String,
+}
+
+/// The last Files share this device asked the home to make.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileShareView {
+    Sharing {
+        path: String,
+    },
+    /// The copy can now be read from `AccountView::shares`.
+    Shared {
+        path: String,
+        id: Secret,
+    },
+    Failed {
+        path: String,
+        why: String,
+    },
 }
 
 /// Where a `delete_account` is, tagged by its `kind`. Once it is done, the
@@ -2725,6 +2778,13 @@ pub struct HomeView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub lacks_effort: bool,
+    /// This UI shows shared links and the session supports sharing from Files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub shares_files: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub file_share: Option<FileShareView>,
 }
 
 /// The part of an opening the page drew that a first chat quotes.
