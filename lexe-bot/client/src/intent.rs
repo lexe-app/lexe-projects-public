@@ -532,6 +532,11 @@ pub enum Intent {
         home: String,
         text: String,
     },
+    /// Clears `home`'s memory: each of its notes is gone, for good. It holds
+    /// at once, wakes nothing, and starts the home's next new chats.
+    ClearMemory {
+        home: String,
+    },
     /// Adds a note of `text` to `home`'s memory, without the spaces around
     /// it. It holds at once and wakes nothing, as `set_memory` does, and
     /// leaves the other notes as they are. Refused if `text` is blank, or

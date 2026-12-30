@@ -16976,6 +16976,21 @@ mod test {
         assert_eq!(cloud(&ui.mirror).memory.text, "Likes coffee");
     }
 
+    /// The user's clearing of "Cloud"'s memory shows at once, as theirs: it
+    /// has neither notes nor text.
+    #[tokio::test(start_paused = true)]
+    async fn clears_a_memory() {
+        let (client, ui) = started(Scenario::SignedIn).await;
+        let home = ui.mirror.homes.iter().find(|h| h.name == "Cloud");
+        let home = home.expect("Seeded").id.clone();
+        client.dispatch(Intent::ClearMemory { home });
+        let cloud = memory(&Mirror::snapshot(&client), "Cloud");
+        assert_eq!((cloud.text.as_str(), cloud.len), ("", 0));
+        assert!(cloud.entries.is_empty());
+        let by = cloud.changed.map(|change| change.by);
+        assert_eq!(by, Some(ChangeAuthor::User));
+    }
+
     /// The account starts with neither a name nor a time zone set. A
     /// message with "call me" in it sets the name as the agent's, and one
     /// with "time zone" the zone, each keeping the other; the user's change

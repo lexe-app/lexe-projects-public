@@ -2295,6 +2295,18 @@ impl Account {
                     state.write(now, Body::Memory(memory), &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
+            // A device writes it itself, so that it holds at once, with
+            // the home asleep and nothing woken. A machine home uses only a
+            // paired device's. It is a memory of the empty text, which
+            // replaces every note.
+            Intent::ClearMemory { home } => {
+                let home = state.known_home(&home)?;
+                state.refuse_unpaired(&home)?;
+                let memory = state.new_memory(home, String::new())?;
+                let record =
+                    state.write(now, Body::Memory(memory), &self.keys)?;
+                return Ok(vec![Effect::Append(vec![record])]);
+            }
             // One note of a memory, written as the whole of it is.
             Intent::AddMemoryEntry { home, text } => {
                 let home = state.known_home(&home)?;

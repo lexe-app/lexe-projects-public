@@ -7451,6 +7451,74 @@ async fn sets_a_homes_memory_without_waking_it() {
     assert_eq!(platform.servers().wakes, 0);
 }
 
+/// A memory nobody wrote shows no change, and the home's text shows as the
+/// agent's. The user's clearing shows at once, as the user's, and wakes
+/// nothing: it is a `memory` record of the empty text, which keeps what this
+/// version doesn't know of the latest, and leaves neither note nor line.
+#[tokio::test(start_paused = true)]
+async fn clears_a_homes_memory_without_waking_it() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
+    let shown = memory_now(&mut watch, home);
+    assert_eq!((shown.entries.len(), shown.changed), (0, None));
+
+    // The home's text, with a field this version doesn't know, and then a
+    // note of the user's.
+    let rest = Map::from_iter([("later".to_owned(), json!(1))]);
+    let body = Body::Memory(Memory {
+        home,
+        text: "Likes tea\nWorks on boats".to_owned(),
+        rest: rest.clone(),
+    });
+    writer.write(&mut platform.servers(), home.into(), body);
+    let by = |w: &Watch| memory_of(w, home).changed.as_ref().map(|c| c.by);
+    watch
+        .until("the agent's", |w| by(w) == Some(ChangeAuthor::Agent))
+        .await;
+    client.dispatch(add_note(home, "Has a cat"));
+    let add = add_op("Has a cat", None);
+    entry_ops_are(&platform, &writer, slice::from_ref(&add)).await;
+    log_read(&client, &platform, &writer).await;
+    let before = memory_now(&mut watch, home);
+    let texts = ["Has a cat", "Likes tea", "Works on boats"];
+    assert_eq!(note_texts(&before), texts);
+
+    // The home's latest `memory` record, and how many lines and entries its
+    // memory lists.
+    let logged = |s: &Servers| {
+        let model = writer.read(s);
+        let memory = model.memory(&home)?;
+        Some((memory.text()?.memory.clone(), memory.listed().len()))
+    };
+    let cleared_in_log = |s: &Servers| {
+        logged(s).is_some_and(|(memory, _)| memory.text.is_empty())
+    };
+
+    // It shows before the log has it.
+    platform.servers().hold_appends = true;
+    let at = platform.now_ms();
+    client.dispatch(clear_memory(home));
+    let cleared = memory_now(&mut watch, home);
+    assert_eq!((cleared.text.as_str(), cleared.len), ("", 0));
+    assert_eq!(cleared.entries, []);
+    let by = ChangeAuthor::User;
+    assert_eq!(cleared.changed, Some(ChangeView { by, at }));
+    servers_hold(&platform, "an append held", appending).await;
+    assert!(!cleared_in_log(&platform.servers()));
+
+    // The log has it as the empty text.
+    platform.servers().hold_appends = false;
+    servers_hold(&platform, "the cleared memory", cleared_in_log).await;
+    let text = String::new();
+    let memory = Memory { home, text, rest };
+    assert_eq!(logged(&platform.servers()), Some((memory, 0)));
+    log_read(&client, &platform, &writer).await;
+    assert_eq!(memory_now(&mut watch, home), cleared);
+    assert_eq!(watch.errors, []);
+    assert_eq!(platform.servers().wakes, 0);
+}
+
 /// While a home's memory shows as one text, it is the text the user set, as
 /// they typed it, until a record enters a line of it or makes an entry.
 /// Then it is the lines that wait and the entries, each on a line, those
@@ -7554,6 +7622,13 @@ fn set_memory(home: HomeId, text: &str) -> Intent {
     Intent::SetMemory {
         home: home.to_string(),
         text: text.to_owned(),
+    }
+}
+
+/// Clears `home`'s memory.
+fn clear_memory(home: HomeId) -> Intent {
+    Intent::ClearMemory {
+        home: home.to_string(),
     }
 }
 
@@ -8315,7 +8390,7 @@ async fn writes_no_blank_or_unchanged_note() {
 }
 
 /// A change of a note of a home that the account doesn't have is refused as
-/// one of the whole memory is.
+/// one of the whole memory is, and as its clearing is.
 #[tokio::test(start_paused = true)]
 async fn refuses_a_note_of_an_unknown_home() {
     let (client, platform, mut watch) = signed_up().await;
@@ -8324,12 +8399,13 @@ async fn refuses_a_note_of_an_unknown_home() {
     let logged = || platform.servers().logs[&writer.account].len();
     let before = logged();
     client.dispatch(set_memory(home, "Likes tea"));
+    client.dispatch(clear_memory(home));
     client.dispatch(add_note(home, "Likes tea"));
     client.dispatch(change_note(home, "An id", "Likes tea"));
     client.dispatch(remove_note(home, "An id"));
     watch.apply_sent();
     let refused = ErrorView::new(ErrorKind::Other, "That home doesn't exist");
-    assert_eq!(watch.errors, vec![refused; 4]);
+    assert_eq!(watch.errors, vec![refused; 5]);
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(logged(), before);
