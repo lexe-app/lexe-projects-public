@@ -48,6 +48,7 @@ mod secrets;
 mod seen;
 mod selections;
 mod sessions;
+mod share;
 mod skills;
 mod tabs;
 mod timings;

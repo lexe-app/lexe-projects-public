@@ -63,6 +63,7 @@ pub mod sandbox;
 mod schedule;
 mod secrets;
 pub mod service;
+mod share;
 mod skills;
 pub mod start;
 mod tap;

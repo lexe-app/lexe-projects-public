@@ -63,7 +63,7 @@ use crate::{
     proxy::{Proxied, Proxy},
     relay, schedule,
     secrets::Secrets,
-    skills,
+    share, skills,
     start::{self, Credentials, MachineFiles, Place, RunLock, Search, Start},
     tap::{Route, SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
@@ -938,6 +938,8 @@ impl Running {
             .chain(browsing.unwrap_or_default())
             .chain(user_secrets)
             .chain(connecting)
+            // TODO(ai): Remove once the server serves shares.
+            .chain(share::tool(None, None))
             .chain(skills::tools(kit_places))
             .collect();
         let site = match &place {
