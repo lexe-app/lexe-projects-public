@@ -168,21 +168,37 @@ impl Ctx {
         false => Duration::from_secs(2 * 60),
     };
     /// How often the homes' states are read while the account is unlocked.
-    const HOMES_POLL: Duration = match cfg!(test) {
+    pub(super) const HOMES_POLL: Duration = match cfg!(test) {
         true => Duration::from_millis(100),
         false => Duration::from_secs(30),
     };
+    /// Usage listing and the feed take about 70 seconds. Nine reads
+    /// ten seconds apart leave room for a late charge.
+    const CHARGE_READS: u8 = 9;
     /// The longest message a home's session sends: one Noise message.
     const MAX_RELAYED: usize = 65_535;
 
     /// Keeps the homes' states and the account's credit, and a session with
     /// each home that is up, while the account is unlocked.
-    pub(super) async fn watch_homes(&self) {
+    pub(super) async fn watch_homes(&self, mut turns: mpsc::Receiver<()>) {
+        let mut fast_reads = 0u8;
         while self.check_current().is_ok() {
-            // A failed read shows no error, and what the last read said
-            // stands until the next.
+            // A failed read leaves the last balance in place.
             let _ = self.read_homes().await;
-            self.platform.sleep(Self::HOMES_POLL).await;
+            let wait = match fast_reads.checked_sub(1) {
+                Some(left) => {
+                    fast_reads = left;
+                    Self::HOMES_POLL / 3
+                }
+                None => Self::HOMES_POLL,
+            };
+            match future::select(turns.next(), self.platform.sleep(wait)).await
+            {
+                future::Either::Left((None, _)) => return,
+                future::Either::Left((Some(()), _)) =>
+                    fast_reads = Self::CHARGE_READS,
+                future::Either::Right(_) => (),
+            }
         }
     }
 

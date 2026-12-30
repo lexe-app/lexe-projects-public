@@ -71,6 +71,7 @@ export function freeView(
   return {
     line,
     lead: null,
+    low: null,
     offers_plan: false,
     balance: null,
     computer_spent: null,

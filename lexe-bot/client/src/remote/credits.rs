@@ -48,6 +48,9 @@ impl Ctx {
         &self,
     ) -> Result<(BotAccount, SignInRead), TaskError> {
         let token = self.token().await?;
+        let reads = self.lock().account_reads.clone();
+        let _reading = reads.lock().await;
+        self.check_current()?;
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
         let found = found.await?;
         let read = self.update_account(|account| {

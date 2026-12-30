@@ -1770,6 +1770,10 @@ line: string,
  */
 lead: TimedWords | null, 
 /**
+ * By the composer while at most a tenth of the day's credits remain.
+ */
+low: TimedWords | null, 
+/**
  * Whether [`Self::lead`] offers the plan, as the limit, a balance
  * below zero, the wait for an email address and a spent computer do
  * where the user may start it here, so that a button beside it may

@@ -380,8 +380,8 @@ pub(crate) struct AccountState {
     pub secret_changes: SecretChanges,
     /// The credit history read so far, while a UI has it open.
     pub credit_history: Option<CreditHistory>,
-    /// A turn ended for want of credit, so the credit is to be read again.
-    pub credit_spent: bool,
+    /// A turn ended since the last sync batch, outside replay.
+    pub turn_ended: bool,
     /// The homes that wrote the records the log brought since the sync last
     /// took them.
     pub homes_heard: BTreeSet<HomeId>,
@@ -1003,7 +1003,7 @@ impl AccountState {
             live_calls: LiveCalls::default(),
             secret_changes: SecretChanges::default(),
             credit_history: None,
-            credit_spent: false,
+            turn_ended: false,
             homes_heard: BTreeSet::new(),
             deposit_check: DepositCheck::default(),
             verification: Verification::default(),
@@ -1219,6 +1219,9 @@ impl AccountState {
         if let (Body::Ack { outcome, cut, .. }, Some(answered)) =
             (&record.body, answered)
         {
+            self.turn_ended |= self.sync == SyncState::Live
+                && (answered.request.is_turn()
+                    || matches!(outcome, Outcome::NoCredit));
             if let Some(chat) = answered.chat
                 && answered.request.is_turn()
             {
@@ -1435,7 +1438,6 @@ impl AccountState {
                 message: message.clone(),
             },
             Outcome::NoCredit => {
-                self.credit_spent = true;
                 // The log names no credit pool. During replay the current
                 // plan and home status can't tell us which pool ran out.
                 let home = Some(answered.home);
@@ -5511,7 +5513,8 @@ impl Credits {
         let spendable =
             |micro| credit::day_spendable(micro, self.balance_micro);
         let day_left = self.day_left_micro().map(spendable);
-        let daily = credit::count(spendable(free.daily_micro));
+        let daily_micro = spendable(free.daily_micro);
+        let daily = credit::count(daily_micro);
         let at = Some(free.resets_at.saturating_mul(1000));
         let balance = self
             .runs_computer()
@@ -5600,8 +5603,12 @@ impl Credits {
                  later day. There is nothing more to do."
             )
         });
+        let low = why_out.is_none()
+            && day_left
+                .is_some_and(|left| (1..=daily_micro / 10).contains(&left));
         Some(FreeView {
             line,
+            low: if low { lead.clone() } else { None },
             lead,
             offers_plan,
             balance,
@@ -8444,6 +8451,31 @@ mod test {
                 assert_eq!(why_out, why, "{case} {without_computer}");
             }
         }
+    }
+
+    #[test]
+    fn warns_only_in_the_last_tenth_of_a_spendable_day() {
+        let cases = [
+            (89_999, 0, false),
+            (90_000, 0, true),
+            (99_999, 0, true),
+            (100_000, 0, false),
+            (100_000, 1_000, false),
+            (71_999, -20_000, false),
+            (72_000, -20_000, true),
+            (80_000, -20_000, false),
+        ];
+        for (used, balance, warns) in cases {
+            let view = free(used, None, balance).view(Pays::Here, true);
+            let day = view.free.unwrap();
+            assert_eq!(day.low.is_some(), warns, "{used} {balance}");
+            if warns {
+                assert_eq!(day.low, day.lead);
+                assert_eq!(day.low.unwrap().at, Some(1_794_614_400_000));
+            }
+        }
+        let paused = free(95_000, Some(api::FreePause::Door), 0);
+        assert!(paused.view(Pays::Here, true).free.unwrap().low.is_none());
     }
 
     /// The free tier's day in words: the line in the place of the credit's,

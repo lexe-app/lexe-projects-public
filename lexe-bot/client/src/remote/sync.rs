@@ -921,7 +921,7 @@ impl Ctx {
         let mut opened = opened.into_iter();
         let mut verdicts = Vec::with_capacity(entries.len());
         let mut refused = None;
-        let mut credit_spent = false;
+        let mut turn_ended = false;
         let mut went_live = Vec::new();
         let mut first_ended = false;
         let mut heard = BTreeSet::new();
@@ -968,7 +968,7 @@ impl Ctx {
                             }
                         }
                     });
-                credit_spent |= std::mem::take(&mut account.state.credit_spent);
+                turn_ended |= std::mem::take(&mut account.state.turn_ended);
                 heard.append(&mut account.state.homes_heard);
                 if !more && seq >= latest && refused.is_none() {
                     first_ended = account.state.first_sync;
@@ -979,8 +979,9 @@ impl Ctx {
             more == Some(true)
         })
         .await;
-        if credit_spent {
-            self.refresh_credit();
+        if turn_ended && let Some(turns) = &mut self.lock().turns {
+            // A pending wake already covers this batch.
+            let _ = turns.try_send(());
         }
         self.run_effects(went_live);
         // A home that wrote is up, so its session, if it waits to try again,

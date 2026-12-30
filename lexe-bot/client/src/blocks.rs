@@ -1463,7 +1463,7 @@ pub(crate) mod test {
         view::{
             self, ErrorKind, ErrorView, HomeState, OrderStage, PreviewNote,
             PreviewRow, PreviewSubject, PreviewView, RatingView, RoutineRef,
-            RunView, TurnOutcome, WakeStep,
+            RunView, SyncState, TurnOutcome, WakeStep,
         },
     };
 
@@ -1780,6 +1780,16 @@ pub(crate) mod test {
             },
         );
         log
+    }
+
+    #[test]
+    fn only_live_turns_wake_the_credit_poll() {
+        let replay = started_on(Log::new());
+        assert!(!replay.state.turn_ended);
+
+        let mut live = Log::new();
+        live.state.sync = SyncState::Live;
+        assert!(started_on(live).state.turn_ended);
     }
 
     #[test]

@@ -55,6 +55,106 @@ fn send(text: &str) -> Intent {
     }
 }
 
+const FAST_READS: usize = 9;
+
+/// End a turn just after a poll and wait for the next read. Return
+/// its index so the test can check when the following reads came.
+async fn end_turn(
+    client: &Client,
+    platform: &TestPlatform,
+    home: HomeId,
+    no_credit: bool,
+) -> usize {
+    let writer = Writer::of(client);
+    client.dispatch(send("Hi"));
+    servers_hold(platform, "a pending turn", |s| {
+        writer.read(s).pending(&home).count() == 1
+    })
+    .await;
+    homes_polled(platform).await;
+    let first = {
+        let mut servers = platform.servers();
+        if no_credit {
+            servers.free = Some(day(100_000, None));
+            servers.spendable_micro = Some(0);
+            servers.balance_micro = 0;
+        }
+        writer.answer(&mut servers, home);
+        servers.poll_times_ms.len()
+    };
+    servers_hold(platform, "the read after the turn", |s| {
+        s.poll_times_ms.len() > first
+    })
+    .await;
+    let servers = platform.servers();
+    let times = &servers.poll_times_ms;
+    let gap = times[first] - times[first - 1];
+    assert!(gap < (Ctx::HOMES_POLL / 3).as_millis() as u64);
+    first
+}
+
+/// On the paused clock the immediate read is followed by nine short
+/// intervals, then an ordinary one.
+async fn check_charge_reads(platform: &TestPlatform, first: usize) {
+    let last = first + FAST_READS;
+    servers_hold(platform, "the ordinary poll", |s| {
+        s.poll_times_ms.len() > last + 1
+    })
+    .await;
+    let servers = platform.servers();
+    let times = &servers.poll_times_ms;
+    let ordinary = Ctx::HOMES_POLL.as_millis() as u64;
+    for pair in times[first..=last].windows(2) {
+        assert!((ordinary / 3..ordinary).contains(&(pair[1] - pair[0])));
+    }
+    assert!(times[last + 1] - times[last] >= ordinary);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_brings_the_next_charge_to_the_composer() {
+    let (client, platform, mut watch, home) =
+        free_account(without_computer(), day(80_000, None), 1).await;
+    let first = end_turn(&client, &platform, home, false).await;
+    homes_polled(&platform).await;
+    platform.servers().free = Some(day(95_000, None));
+    watch
+        .until("the low credit warning", |w| {
+            w.credits
+                .as_ref()
+                .and_then(|c| c.free.as_ref())
+                .is_some_and(|day| day.low.is_some())
+        })
+        .await;
+    check_charge_reads(&platform, first).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_reply_renews_fast_reads_past_the_first_charge() {
+    let (client, platform, _watch, home) =
+        free_account(without_computer(), day(80_000, None), 1).await;
+    let first = end_turn(&client, &platform, home, false).await;
+    let second = end_turn(&client, &platform, home, false).await;
+    assert!(second <= first + FAST_READS);
+
+    // The first charge arrives while the second is still outstanding.
+    platform.servers().free = Some(day(85_000, None));
+    check_charge_reads(&platform, second).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_credit_interrupts_even_a_short_poll_wait() {
+    let (client, platform, mut watch, home) =
+        free_account(without_computer(), day(80_000, None), 1).await;
+    let first = end_turn(&client, &platform, home, false).await;
+    let refused = end_turn(&client, &platform, home, true).await;
+    assert!(refused <= first + FAST_READS);
+    watch
+        .until("out of credit", |w| {
+            w.credits.as_ref().is_some_and(|c| c.out_of_credit)
+        })
+        .await;
+}
+
 /// With the day's credits left and no balance, a send wakes the cloud home
 /// without its computer, as lexe.bot picks.
 #[tokio::test(start_paused = true)]

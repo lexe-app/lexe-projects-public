@@ -516,6 +516,44 @@ mod test {
         assert_eq!(cost(&log, id(3)), Some(spent(2)));
     }
 
+    /// Two expensive inputs can account for most of a batch of short
+    /// replies. The other thirteen stay below the display threshold.
+    #[test]
+    fn labels_price_each_request_not_the_batch_average() {
+        let mut log = priced(HomeKind::Cloud);
+        log.state.prices.insert(
+            ModelId::from(MODEL),
+            ModelPrice {
+                input_micro: 1_000_000,
+                cached_input_micro: Some(20_000),
+                output_micro: 2_000_000,
+            },
+        );
+        let mut total = 0;
+        for turn in 1..=15 {
+            let message = id(2 * turn + 1);
+            let re = ask(&mut log, message);
+            let (input_tokens, cached_tokens) = match turn {
+                2 => (11_275, 0),
+                6 => (11_276, 0),
+                _ => (12_010, 11_850),
+            };
+            let usage = Usage {
+                input_tokens,
+                cached_tokens,
+                output_tokens: 1,
+            };
+            respond(&mut log, id(2 * turn + 2), Some(usage));
+            end(&mut log, re, Outcome::Done);
+            let cost = cost(&log, message).unwrap();
+            total += cost.model_micro;
+            let label = cost.view().map(|view| view.credits);
+            let expected = matches!(turn, 2 | 6).then_some("12 credits");
+            assert_eq!(label.as_deref(), expected, "turn {turn}");
+        }
+        assert_eq!(total, 27_742);
+    }
+
     /// A request under a credit shows no figure, running or over, and one
     /// that reaches a credit shows it.
     #[test]

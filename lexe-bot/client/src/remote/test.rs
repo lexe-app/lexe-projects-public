@@ -487,11 +487,11 @@ struct Servers {
     /// and counts those answered.
     hold_homes: bool,
     homes_reads: u32,
-    /// The tasks that read the account, and how many reads came from one
-    /// that had read it before. The homes' poll reads from one task, and a
-    /// read of the credit alone, which acts on no homes, from a new one.
+    /// The homes poll reuses its task. A separate credit read starts
+    /// a new task, so only repeat readers count as polls.
     account_readers: HashSet<tokio::task::Id>,
-    repeated_reads: u32,
+    /// When each repeat reader asked for the account.
+    poll_times_ms: Vec<u64>,
     /// Holds the answers to reads of the account, made as each came, until
     /// cleared, as a network that delivers one late does.
     hold_homes_answers: bool,
@@ -4203,7 +4203,7 @@ impl Platform for TestPlatform {
                 && let Some(reader) = tokio::task::try_id()
                 && !servers.account_readers.insert(reader)
             {
-                servers.repeated_reads += 1;
+                servers.poll_times_ms.push(now_ms);
             }
             let response = servers
                 .refusal(url)
@@ -7005,13 +7005,14 @@ async fn a_late_listing_deletes_a_home_once() {
     let (client, platform, _watch, laptop) = laptop_shown().await;
     // A read of the credit alone lists the homes too, but the client acts
     // on none of them, so the listing held is one of the homes' poll.
-    servers_hold(&platform, "a poll", |s| s.repeated_reads > 0).await;
+    servers_hold(&platform, "a poll", |s| !s.poll_times_ms.is_empty()).await;
     let polls = {
         let mut servers = platform.servers();
         servers.hold_homes_answers = true;
-        servers.repeated_reads
+        servers.poll_times_ms.len()
     };
-    servers_hold(&platform, "a held poll", |s| s.repeated_reads > polls).await;
+    servers_hold(&platform, "a held poll", |s| s.poll_times_ms.len() > polls)
+        .await;
     client.dispatch(delete_laptop(laptop));
     servers_hold(&platform, "the deletion", |s| !s.deleted_homes.is_empty())
         .await;
@@ -8600,9 +8601,11 @@ async fn servers_hold(
 /// twice from one task, has acted on a listing made after this call: it
 /// reads again only once it has acted on what it read before.
 async fn homes_polled(platform: &TestPlatform) {
-    let polls = platform.servers().repeated_reads;
-    servers_hold(platform, "later polls", |s| s.repeated_reads > polls + 1)
-        .await;
+    let polls = platform.servers().poll_times_ms.len();
+    servers_hold(platform, "later polls", |s| {
+        s.poll_times_ms.len() > polls + 1
+    })
+    .await;
 }
 
 /// How many tasks have read the account, once the two that read it unasked

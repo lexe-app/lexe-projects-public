@@ -6972,6 +6972,7 @@ class FfiConverterExportParts {
 class FreeView {
   final String line;
   final TimedWords? lead;
+  final TimedWords? low;
   final bool offersPlan;
   final String? balance;
   final ComputerSpentView? computerSpent;
@@ -6981,6 +6982,7 @@ class FreeView {
   const FreeView({
     required this.line,
     this.lead,
+    this.low,
     required this.offersPlan,
     this.balance,
     this.computerSpent,
@@ -6994,6 +6996,7 @@ class FreeView {
       other is FreeView &&
           line == other.line &&
           lead == other.lead &&
+          low == other.low &&
           offersPlan == other.offersPlan &&
           balance == other.balance &&
           computerSpent == other.computerSpent &&
@@ -7004,6 +7007,7 @@ class FreeView {
   get hashCode => (
     line,
     lead,
+    low,
     offersPlan,
     balance,
     computerSpent,
@@ -7030,6 +7034,11 @@ class FfiConverterFreeView {
     );
     final lead = lead_lifted.value;
     new_offset += lead_lifted.bytesRead;
+    final low_lifted = FfiConverterOptionalTimedWords.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final low = low_lifted.value;
+    new_offset += low_lifted.bytesRead;
     final offersPlan_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -7064,6 +7073,7 @@ class FfiConverterFreeView {
       FreeView(
         line: line,
         lead: lead,
+        low: low,
         offersPlan: offersPlan,
         balance: balance,
         computerSpent: computerSpent,
@@ -7079,6 +7089,7 @@ class FfiConverterFreeView {
     final total_length =
         FfiConverterString.allocationSize(value.line) +
         FfiConverterOptionalTimedWords.allocationSize(value.lead) +
+        FfiConverterOptionalTimedWords.allocationSize(value.low) +
         FfiConverterBool.allocationSize(value.offersPlan) +
         FfiConverterOptionalString.allocationSize(value.balance) +
         FfiConverterOptionalComputerSpentView.allocationSize(
@@ -7101,6 +7112,10 @@ class FfiConverterFreeView {
     );
     new_offset += FfiConverterOptionalTimedWords.write(
       value.lead,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalTimedWords.write(
+      value.low,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterBool.write(
@@ -7133,6 +7148,7 @@ class FfiConverterFreeView {
   static int allocationSize(FreeView value) {
     return FfiConverterString.allocationSize(value.line) +
         FfiConverterOptionalTimedWords.allocationSize(value.lead) +
+        FfiConverterOptionalTimedWords.allocationSize(value.low) +
         FfiConverterBool.allocationSize(value.offersPlan) +
         FfiConverterOptionalString.allocationSize(value.balance) +
         FfiConverterOptionalComputerSpentView.allocationSize(

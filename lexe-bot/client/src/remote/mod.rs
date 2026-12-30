@@ -190,6 +190,10 @@ struct Shared {
     copies: Option<UnboundedSender<CopyJob>>,
     /// The account's intents, which one task runs in turn.
     intents: Option<UnboundedSender<Job>>,
+    /// One pending wake for the homes poll, shared by all chats.
+    turns: Option<mpsc::Sender<()>>,
+    /// Serialize account reads, including those outside the homes poll.
+    account_reads: Arc<AsyncMutex<()>>,
     /// Asks the task that reads the last payment started to read it now.
     payment_checks: Option<UnboundedSender<()>>,
     /// This client's hold on what the device keeps, while it has it.
@@ -1204,6 +1208,7 @@ impl Ctx {
         let (sync_retries, retries) = mpsc::unbounded();
         let (uploads, files) = mpsc::unbounded();
         let (copies, copy_jobs) = mpsc::unbounded();
+        let (turns, ended) = mpsc::channel(0);
         let mut shared = self.lock();
         if shared.epoch != me.epoch {
             return;
@@ -1212,6 +1217,7 @@ impl Ctx {
         shared.sync_retries = Some(sync_retries);
         shared.uploads = Some(uploads);
         shared.copies = Some(copies);
+        shared.turns = Some(turns);
         shared.unlocked = Some(me);
         drop(shared);
 
@@ -1227,7 +1233,7 @@ impl Ctx {
         let copies = async move { ctx.keep_copies(copy_jobs).await };
         self.spawn_task(Box::pin(copies));
         let ctx = self.clone();
-        self.spawn_task(Box::pin(async move { ctx.watch_homes().await }));
+        self.spawn_task(Box::pin(async move { ctx.watch_homes(ended).await }));
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move { ctx.watch_deposit().await }));
         let ctx = self.clone();
@@ -1321,6 +1327,7 @@ impl Ctx {
             shared.sync_retries = None;
             shared.uploads = None;
             shared.copies = None;
+            shared.turns = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };
         for task in &tasks {

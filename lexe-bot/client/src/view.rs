@@ -3551,6 +3551,8 @@ pub struct FreeView {
     /// [`CreditsView::why_out_message`] says it. None while they are paused
     /// for a reason this version doesn't know.
     pub lead: Option<TimedWords>,
+    /// By the composer while at most a tenth of the day's credits remain.
+    pub low: Option<TimedWords>,
     /// Whether [`Self::lead`] offers the plan, as the limit, a balance
     /// below zero, the wait for an email address and a spent computer do
     /// where the user may start it here, so that a button beside it may
