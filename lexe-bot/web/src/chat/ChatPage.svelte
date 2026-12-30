@@ -1299,6 +1299,10 @@ $effect.pre(() => {
       height: 2.75rem;
     }
 
+    .level {
+      flex: none;
+    }
+
     /* A 44 px tap, into the gap beside it, at the same drawn size: 7 px
        past each side of the 30 px inside the button's border. */
     .level::after {
