@@ -115,38 +115,59 @@ String textOf(WidgetTester tester, String label) =>
 String? errorOf(WidgetTester tester, String label) =>
     tester.widget<TextField>(field(label)).decoration!.errorText;
 
-/// Types `password` and its confirmation, and waits for the core's verdict.
+/// Types a strong password and its confirmation, and waits for the verdict.
 Future<void> typePasswords(
   WidgetTester tester, {
-  String password = strong,
   String? confirm,
-  String label = "Password",
+  bool recovering = false,
 }) async {
-  await tester.enterText(field(label), password);
-  await tester.enterText(field("Confirm password"), confirm ?? password);
-  await verdict(tester);
+  final label = recovering ? "New password" : "Password";
+  await tester.enterText(field(label), strong);
+  await tester.enterText(field("Confirm password"), confirm ?? strong);
+  await verdict(tester, recovering ? "Recover account" : "Continue");
+}
+
+/// The button labelled `label`, once it is enabled and can be tapped.
+Finder enabledButton(String label) => find
+    .ancestor(
+      of: find.text(label),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ButtonStyleButton && widget.onPressed != null,
+      ),
+    )
+    .hitTestable();
+
+/// Waits for the core to call the password strong and for `label` to be
+/// enabled. The core checks the password again when the email changes.
+Future<void> verdict(WidgetTester tester, String label) async {
+  // Advance the typing debounce on the test clock. The core runs outside it.
+  await tester.pump(const Duration(milliseconds: 250));
+  final button = enabledButton(label);
+  await drawUntil(
+    tester,
+    () =>
+        find.text("Strong password").evaluate().isNotEmpty &&
+        button.evaluate().isNotEmpty,
+    what: "a strong password and an enabled $label button",
+    within: const Duration(seconds: 30),
+  );
+}
+
+/// Taps `label` once it can be tapped, and waits for the form it opens.
+Future<void> openForm(WidgetTester tester, String label) async {
+  final button = enabledButton(label);
+  await untilShown(tester, button);
+  await tester.tap(button);
+  await tester.pumpAndSettle();
 }
 
 /// Opens the form that asks for a reset link, by the recover form.
 Future<void> openReset(WidgetTester tester) async {
-  await tester.tap(find.text("Recover with a recovery code"));
-  await tester.pumpAndSettle();
-  await tester.tap(
-    find.text("Lost the recovery code too? Reset the account by email"),
+  await openForm(tester, "Recover with a recovery code");
+  await openForm(
+    tester,
+    "Lost the recovery code too? Reset the account by email",
   );
-  await tester.pumpAndSettle();
-}
-
-/// Waits for the core's verdict on the password, which waits for typing to
-/// pause, and is asked again as the email changes.
-Future<void> verdict(WidgetTester tester) async {
-  for (var i = 0; i < 2; i++) {
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 500)),
-    );
-    await tester.pump();
-  }
 }
 
 void main() {
@@ -260,7 +281,7 @@ void main() {
       await tester.tap(find.text("Sign up without an email"));
       await tester.pumpAndSettle();
       // Trimming the email had the core judge the password again.
-      await verdict(tester);
+      await verdict(tester, "Create account");
       await tester.tap(find.text("Create account"));
       expect(t.dispatched.last, const SignUpIntent(password: strong));
     });
@@ -703,13 +724,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(field("Recovery code"), findsOneWidget);
     await tester.enterText(field("Recovery code"), "ABCD EFGH");
-    await typePasswords(tester, label: "New password", confirm: "other");
+    await typePasswords(tester, recovering: true, confirm: "other");
     await tester.tap(find.text("Recover account"));
     await tester.pump();
     expect(t.dispatched, isEmpty);
     expect(errorOf(tester, "Confirm password"), "The passwords don't match.");
 
-    await typePasswords(tester, label: "New password");
+    await typePasswords(tester, recovering: true);
     await tester.tap(find.text("Recover account"));
     expect(
       t.dispatched.last,
@@ -1000,27 +1021,21 @@ void main() {
   });
 
   group("on the fake", () {
-    /// The app over the fake in `scenario`, on its first view. The fake runs
-    /// outside the test's clock, which would hold its replies.
-    Future<ClientStore> start(WidgetTester tester, String scenario) async {
-      final store = await tester.runAsync(() async {
-        final store = startFake(scenario);
-        await until(() => store.session.value != null);
-        return store;
-      });
+    /// The fake can send a starting view before the one the test uses.
+    Future<ClientStore> start<T extends SessionView>(
+      WidgetTester tester,
+      String scenario,
+    ) async {
+      final store = await tester.runAsync(() async => startFake(scenario));
       tall(tester);
       await tester.pumpWidget(LexeBotApp(store: store!));
-      await frames(tester);
-      return store;
-    }
-
-    /// Waits until the fake asks for a code, which can come some time after
-    /// its first view.
-    Future<void> codeScreen(WidgetTester tester, ClientStore store) async {
-      await tester.runAsync(
-        () => until(() => store.session.value is AwaitingCodeSessionView),
+      await drawUntil(
+        tester,
+        () => store.session.value is T,
+        what: "$scenario to reach $T",
+        within: const Duration(seconds: 30),
       );
-      await frames(tester);
+      return store;
     }
 
     /// Enters `code`, and waits until `done` holds.
@@ -1031,19 +1046,26 @@ void main() {
     ) async {
       await tester.enterText(field("Code"), code);
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, "Create account"));
+      final button = enabledButton("Create account");
+      await untilShown(tester, button);
+      await tester.tap(button);
       await tester.runAsync(() => until(done));
-      await frames(tester);
+      await tester.pump();
     }
 
     testWidgets("signs up with an email, past a wrong code", (tester) async {
-      final store = await start(tester, "signed_out");
-      await tester.tap(find.text("Create an account"));
-      await tester.pumpAndSettle();
+      final store = await start<SignedOutSessionView>(tester, "signed_out");
+      await openForm(tester, "Create an account");
       await tester.enterText(field("Email"), "new@example.com");
       await typePasswords(tester);
       await tester.tap(find.text("Continue"));
-      await codeScreen(tester, store);
+      await drawUntil(
+        tester,
+        () =>
+            store.session.value is AwaitingCodeSessionView &&
+            field("Code").evaluate().isNotEmpty,
+        what: "the sign-up code field",
+      );
       expect(find.text(signUpSentTo), findsOne);
 
       await enter(tester, "0000-0000", () {
@@ -1063,11 +1085,11 @@ void main() {
 
     testWidgets("lands on the sign-in form, with the notice, once the "
         "account is reset elsewhere", (tester) async {
-      final store = await start(tester, "reset_elsewhere");
-      await tester.runAsync(
-        () => until(() => store.session.value is SignedOutSessionView),
+      final store = await start<SignedOutSessionView>(
+        tester,
+        "reset_elsewhere",
       );
-      await frames(tester);
+      await untilShown(tester, field("Email or account number"));
       final error = (store.session.value! as SignedOutSessionView).error!;
       expect(error.kind, ErrorKind.accountReset);
       expect(find.text(error.message), findsOneWidget);
@@ -1076,7 +1098,7 @@ void main() {
 
     testWidgets("asks for a reset link: a malformed address refused by its "
         "field, any other answered the same", (tester) async {
-      await start(tester, "signed_out");
+      await start<SignedOutSessionView>(tester, "signed_out");
       await openReset(tester);
       await tester.enterText(field("Email"), "not an address");
       await tester.pump();
@@ -1106,10 +1128,9 @@ void main() {
 
     testWidgets("offers the waiting list where an invite is needed, and "
         "joins it", (tester) async {
-      await start(tester, "invite_required");
+      await start<SignedOutSessionView>(tester, "invite_required");
       await untilShown(tester, find.text("lexe.bot is invite-only for now."));
-      await tester.tap(find.text("Join the waiting list"));
-      await frames(tester);
+      await openForm(tester, "Join the waiting list");
       await tester.enterText(field("Email"), "user@example.com");
       await tester.pump();
       await tester.tap(find.widgetWithText(FilledButton, "Join"));
@@ -1122,8 +1143,7 @@ void main() {
     testWidgets("an email taken by the code's time goes back to the form", (
       tester,
     ) async {
-      final store = await start(tester, "email_taken");
-      await codeScreen(tester, store);
+      final store = await start<AwaitingCodeSessionView>(tester, "email_taken");
       await enter(
         tester,
         "1234-5678",
