@@ -25,7 +25,7 @@ use lexe_bot_core::{
     share::{self, ShareId, ShareLink},
 };
 use lexe_byte_array::ByteArray;
-use lexe_crypto::rng::FastRng;
+use lexe_crypto::rng::SysRng;
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
 use serde_json::json;
@@ -444,7 +444,7 @@ async fn every_failed_store_step_leaves_no_live_share() {
     let computer = MemoryComputer::new(ComputerState::Ready);
     let path = Path::new("notes.md");
     computer.write(path, CONTENTS).await.unwrap();
-    let mut rng = FastRng::from_u64(1);
+    let mut rng = SysRng::new();
     for (step, calls) in [
         (StopAt::Reserve, &["reserve"][..]),
         (StopAt::Upload, &["reserve", "upload"][..]),
@@ -500,7 +500,7 @@ async fn a_share_only_reads_a_regular_readable_file_that_fits() {
     };
     let computer = LocalComputer::fenced(home, fence);
     let store = Store::new(StopAt::Never);
-    let mut rng = FastRng::from_u64(1);
+    let mut rng = SysRng::new();
     let unreadable = "The copy was not shared. The file could not be read.";
     let too_large = format!(
         "The copy was not shared. The file is too large ({size} bytes)."
