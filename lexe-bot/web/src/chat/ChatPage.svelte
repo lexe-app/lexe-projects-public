@@ -31,7 +31,7 @@ import {
 } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
 import { demoBuild } from "../lib/demo";
-import { waited } from "../lib/format";
+import { timed, waited } from "../lib/format";
 import {
   botPath,
   followLink,
@@ -941,6 +941,9 @@ $effect.pre(() => {
           {/if}
         </div>
       {/if}
+      {#if credits?.free?.low}
+        <p class="low" role="status">{timed(credits.free.low)}</p>
+      {/if}
       <Composer {chat} opening={drawn} bind:this={composerView} {onsend} />
       {#if demoBuild}
         {#if views.demoReplyPath === router.path}
@@ -1285,6 +1288,14 @@ $effect.pre(() => {
     justify-content: center;
     padding: var(--space-2) 0;
     color: var(--text-2);
+    font-size: var(--fs-sm);
+    text-align: center;
+    text-wrap: pretty;
+  }
+
+  .low {
+    margin-bottom: var(--space-2);
+    color: var(--text-muted);
     font-size: var(--fs-sm);
     text-align: center;
     text-wrap: pretty;

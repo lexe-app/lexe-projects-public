@@ -15,6 +15,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { newBot } from "../bots/newBot.svelte";
 import { forgetSignIns } from "../connections/signInTabs";
+import { timed } from "../lib/format";
 import { connect, views } from "../lib/views.svelte";
 import { computerDeleted } from "../main/homes";
 import { activePlan, creditsView, freeView } from "../test/credits";
@@ -185,6 +186,34 @@ describe("the free tier's limit, in the composer's place", () => {
   });
   afterEach(() => {
     views.settings = null;
+  });
+
+  it("warns near the composer without disturbing a draft", () => {
+    views.chat = chat;
+    views.credits = left;
+    const { target } = render(ChatPage, { routed: chat.id });
+    const draft = target.querySelector("textarea")!;
+    draft.focus();
+    draft.value = "Go on";
+    draft.dispatchEvent(new Event("input", { bubbles: true }));
+    const low = {
+      before: "10 of 100 free credits left today. They go back to 100 at ",
+      at: 1_794_614_400_000,
+      after: ".",
+    };
+    views.credits = creditsView(null, {
+      free: freeView("10 free credits left today", { low }),
+    });
+    flushSync();
+    const warning = () => target.querySelector(".foot .low[role=status]");
+    expect(warning()?.textContent).toBe(timed(low));
+    expect(document.activeElement).toBe(draft);
+    expect(draft.value).toBe("Go on");
+
+    views.credits = left;
+    flushSync();
+    expect(warning()).toBeNull();
+    expect(target.querySelector("textarea")).toBe(draft);
   });
 
   it("stands in a new chat's welcome, with nothing in the foot", () => {
