@@ -215,6 +215,8 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   free_trial: "Signed in on Free, with 2,400 of a trial's credits left",
   free_computer_spent:
     "Signed in on Free, a trial spent, so Cloud runs without its computer",
+  model_choice_slow: "Cloud confirms a model choice after a delay",
+  model_choice_refused: "Cloud refuses a model choice after a delay",
 };
 
 /** `?fake=<name>` named a scenario the fake doesn't have. */

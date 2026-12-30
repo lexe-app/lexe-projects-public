@@ -179,9 +179,9 @@ use lexe_bot_core::{
         About, AllowedTool, BlobRef, Body, Connection, ConnectionProvider,
         ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
         EntryId, EntryOp, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind,
-        KeyHost, Memory, Mode, Node, Outcome, Part, Payload, Record, RecordRef,
-        Request, Routine, RoutineRun, Schedule, SecretUse, SendMode, Settings,
-        SignedRecord, Usage, UserSecret,
+        KeyHost, Memory, Mode, ModelTarget, Node, Outcome, Part, Payload,
+        Record, RecordRef, Request, Routine, RoutineRun, Schedule, SecretUse,
+        SendMode, Settings, SignedRecord, Usage, UserSecret,
         model::{Model, PendingRequest},
     },
     order::Order,
@@ -728,6 +728,11 @@ pub enum Scenario {
     /// a wake starts the cloud home without its computer, as a chat on it
     /// says.
     FreeComputerSpent,
+    /// Cloud confirms a model choice after a delay. The latest chat has
+    /// a cut reply so the user can also try Continue.
+    ModelChoiceSlow,
+    /// Cloud refuses a model choice after a delay.
+    ModelChoiceRefused,
 }
 
 impl FromStr for Scenario {
@@ -930,6 +935,13 @@ impl Client {
             | Scenario::SyncSlow
             | Scenario::EffortRefused => {
                 world.wake_cloud();
+            }
+            Scenario::ModelChoiceSlow | Scenario::ModelChoiceRefused => {
+                let cloud = world.wake_cloud();
+                world.home(cloud).selects_model = true;
+                if scenario == Scenario::ModelChoiceSlow {
+                    world.turn_cut(cloud, now, Scenario::CutAnswer);
+                }
             }
             Scenario::ModelQuiet => {
                 world.wake_cloud();
@@ -1302,6 +1314,7 @@ impl CodeFlow {
 
 /// A fake `lexebot`.
 struct FakeHome {
+    selects_model: bool,
     /// The player answers these chats.
     stories: BTreeSet<ChatId>,
     id: HomeId,
@@ -2577,6 +2590,8 @@ impl Ctx {
             | Scenario::FreeDoor
             | Scenario::FreeTrial
             | Scenario::FreeComputerSpent
+            | Scenario::ModelChoiceSlow
+            | Scenario::ModelChoiceRefused
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2859,6 +2874,8 @@ impl Ctx {
             | Scenario::FreeDoor
             | Scenario::FreeTrial
             | Scenario::FreeComputerSpent
+            | Scenario::ModelChoiceSlow
+            | Scenario::ModelChoiceRefused
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -4826,6 +4843,12 @@ impl Ctx {
                 }
                 self.set_effort(home, re, chat(), effort)
             }
+            Request::SelectModel { .. }
+                if self.lock().home(home).selects_model =>
+            {
+                self.platform.sleep(Self::SLOW).await;
+                self.select_model(home, re, named);
+            }
             Request::SelectModel { .. } => {
                 let why = match self.lock().home(home).kind {
                     HomeKind::Cloud =>
@@ -4885,6 +4908,44 @@ impl Ctx {
             _ => Outcome::Failed {
                 message: "That routine isn't on this home".to_owned(),
             },
+        };
+        bodies.push(Body::Ack {
+            re,
+            outcome,
+            cut: false,
+        });
+        self.write_all_locked(&mut world, home.into(), bodies);
+    }
+
+    /// Recheck after the delay so a concurrent edit can displace the
+    /// choice. A confirmation needs consecutive home records.
+    fn select_model(&self, home: HomeId, re: RecordRef, chat: Option<ChatId>) {
+        let mut world = self.lock();
+        let log = &world.home(home).model;
+        let target = log.selection_candidate(&re).map(|pick| &pick.target);
+        let mut bodies = Vec::new();
+        let outcome = if self.scenario == Scenario::ModelChoiceSlow
+            && let Some(ModelTarget::Tee(model)) = target
+            && script::models()
+                .models
+                .iter()
+                .any(|m| m.id == *model && m.level == PrivacyLevel::Tee)
+            && let Some(chat) = chat.and_then(|id| log.chat(&id))
+        {
+            bodies.push(Body::Chat {
+                chat: chat.id,
+                home,
+                title: chat.title.clone(),
+                model: Some(model.clone()),
+                effort: chat.effort.clone(),
+                level: chat.level,
+                re: None,
+            });
+            Outcome::Done
+        } else {
+            Outcome::Failed {
+                message: "That model isn't available.".to_owned(),
+            }
         };
         bodies.push(Body::Ack {
             re,
@@ -9126,6 +9187,7 @@ impl FakeHome {
                 _ => Some(SandboxState::InForce),
             },
             runs: BTreeMap::new(),
+            selects_model: false,
             stories: BTreeSet::new(),
             streamed: BTreeMap::new(),
             connectable: match kind {
@@ -9277,7 +9339,7 @@ impl FakeHome {
             sets_secret_uses: self.kind == HomeKind::Cloud,
             stops_through: true,
             sets_effort: self.sets_effort(),
-            selects_model: false,
+            selects_model: self.selects_model,
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.
@@ -14055,6 +14117,8 @@ mod test {
             ("free_door", Scenario::FreeDoor),
             ("free_trial", Scenario::FreeTrial),
             ("free_computer_spent", Scenario::FreeComputerSpent),
+            ("model_choice_slow", Scenario::ModelChoiceSlow),
+            ("model_choice_refused", Scenario::ModelChoiceRefused),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
