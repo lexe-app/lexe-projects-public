@@ -65,6 +65,76 @@ async fn a_first_answer_gets_the_models_title() {
     running.stop().await;
 }
 
+/// The person sees the first words while the response making a call is
+/// still streaming. The chat keeps those words before the call. Only the
+/// answering model gets the reminder to write them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_sees_the_opening_but_not_the_reminder() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let opener = "I'll compare kettle prices at a few shops.";
+    let calls = [("c1", "read_skill", r#"{"name":"shopping"}"#)];
+    let Reply::Stream(mut first) = Reply::calls(opener, &calls) else {
+        unreachable!("Streams");
+    };
+    // Hold back the end of the response, so the call can't finish.
+    let rest = first.split_off(first.len() - 2);
+    let replies = [Reply::Held(first, rest), Reply::text("Done")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_tapped(&endpoint).await;
+    endpoint.push_aside([Reply::text("Kettles")]);
+    let chat = chat_id();
+    let mut watcher = Watcher::new(&running, chat);
+    let re = world.new_chat(chat, "Find me a kettle");
+
+    let check = |event: &Outbound| {
+        assert!(!format!("{event:?}").contains(OPENING_REMINDER));
+    };
+    let opening = async {
+        loop {
+            let (_, event) = watcher.0.recv().await.expect("Connected");
+            check(&event);
+            if let Outbound::Session(ToClient::Delta { field, text, .. }) =
+                event
+            {
+                assert_eq!(field, DeltaField::Text);
+                return text;
+            }
+        }
+    };
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, opening).await.unwrap(),
+        opener
+    );
+    endpoint.release();
+    world.answered(re).await;
+    titled(&world, chat, "Kettles").await;
+    running.stop().await;
+    while let Ok((_, event)) = watcher.0.try_recv() {
+        check(&event);
+    }
+
+    let path = path(&world.model(), &chat);
+    assert_eq!(path[1], format!("assistant: {opener}"));
+    assert_eq!(path[2], "call c1");
+    assert!(path[3].starts_with("result c1: "));
+    assert_eq!(path[4], "assistant: Done");
+
+    let requests = endpoint.requests();
+    assert_eq!(requests.len(), 2);
+    let sent = &requests[0]["messages"][1]["content"];
+    assert!(sent.as_str().unwrap().contains(OPENING_REMINDER));
+    assert_eq!(sent, &requests[1]["messages"][1]["content"]);
+    let records = test_utils::records(&world.backend, &world.account);
+    assert!(
+        !serde_json::to_string(&records)
+            .unwrap()
+            .contains(OPENING_REMINDER)
+    );
+    let titles = endpoint.asides();
+    assert_eq!(titles.len(), 1);
+    assert!(!titles[0].to_string().contains(OPENING_REMINDER));
+}
+
 /// A first turn that is stopped, waits at a call for the person, or fails
 /// gets no title; one that runs to its end does. The model reads the names
 /// of a message's files, and the person's text cut short.

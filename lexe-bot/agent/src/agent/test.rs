@@ -42,10 +42,14 @@ const MODEL: &str = "glm-5-3";
 const SEEING: &str = "kimi-k3-1-pro";
 /// The tokens a response may take.
 const MAX_TOKENS: u32 = 4096;
-/// How the model reads the end of the tests' messages, whose nodes are
-/// stored at 0 and keep no zone.
-const SENT: &str = "\n\n[Sent Thursday 1970-01-01 00:00 UTC, the person's \
-                    time zone is not known]";
+/// The time note alone, as the summarizer reads it.
+pub(super) const TIME: &str = "\n\n[Sent Thursday 1970-01-01 00:00 UTC, the \
+    person's time zone is not known]";
+/// The same note with the reminder, as the answering model reads it.
+pub(super) const SENT: &str = "\n\n[Sent Thursday 1970-01-01 00:00 UTC, the \
+    person's time zone is not known]\n[If you need a tool, say what you'll do \
+    first in one short sentence, then call it in the same response. If you \
+    need to ask first, lead with the question.]";
 
 fn harness(endpoint: &ScriptedEndpoint) -> AgentHarness {
     harness_with(endpoint, tools::builtin(), None)
@@ -1921,7 +1925,7 @@ async fn compact_summarizes_a_path() {
     assert_eq!(request["messages"][0]["content"], compact::SYSTEM);
     let asked = request["messages"][1]["content"].as_str().unwrap();
     let conversation =
-        format!("<conversation>\n[User]: Hi{SENT}\n</conversation>");
+        format!("<conversation>\n[User]: Hi{TIME}\n</conversation>");
     assert!(asked.starts_with(&conversation));
     assert!(request.get("tools").is_none());
 
@@ -1945,12 +1949,12 @@ async fn compact_summarizes_a_path() {
 #[tokio::test]
 async fn the_path_is_compacted_when_due() {
     let replies = [
-        Reply::text("Hello").with_usage(990, 20),
+        Reply::text("Hello").with_usage(1_990, 20),
         Reply::text("We said hi").with_usage(1200, 80),
         Reply::text("Fine"),
     ];
     let endpoint = ScriptedEndpoint::start(replies).await;
-    let harness = harness_with(&endpoint, Vec::new(), Some(1000));
+    let harness = harness_with(&endpoint, Vec::new(), Some(2_000));
     let computer = computer();
     let asked = asked("Hi");
     let first = turn(&harness, asked.clone(), Mode::Ask);
@@ -1985,10 +1989,12 @@ async fn the_path_is_compacted_when_due() {
     assert_eq!(summarize["messages"][0]["content"], compact::SYSTEM);
     let after = messages(&endpoint, 2);
     assert_eq!(after.len(), 1);
+    let words = history::FIRST_WORDS;
+    assert!(!summarize.to_string().contains(words.trim()));
     let summary = after[0]["content"].as_str().unwrap();
     assert!(summary.contains(&format!(
         "<summary>\nWe said hi\n\nThe user's latest message, \
-             verbatim:\n\nAnd now?{SENT}\n</summary>"
+             verbatim:\n\nAnd now?{TIME}\n</summary>{words}"
     )));
 }
 
@@ -2193,12 +2199,12 @@ async fn a_turns_effort_goes_in_its_requests() {
 #[tokio::test]
 async fn a_summarys_request_names_no_effort() {
     let replies = [
-        Reply::text("Hello").with_usage(990, 20),
+        Reply::text("Hello").with_usage(1_990, 20),
         Reply::text("We said hi"),
         Reply::text("Fine"),
     ];
     let endpoint = ScriptedEndpoint::start(replies).await;
-    let harness = harness_with(&endpoint, Vec::new(), Some(1000));
+    let harness = harness_with(&endpoint, Vec::new(), Some(2_000));
     let computer = computer();
     let high = |path| Turn {
         effort: Some(Effort::from("high")),
@@ -2228,12 +2234,12 @@ async fn a_summarys_request_names_no_effort() {
 #[tokio::test]
 async fn an_image_that_compacts_the_path_stays_shown() {
     let replies = [
-        Reply::text("Hello").with_usage(990, 20),
+        Reply::text("Hello").with_usage(1_990, 20),
         Reply::text("We said hi"),
         Reply::text("A cat"),
     ];
     let endpoint = ScriptedEndpoint::start(replies).await;
-    let harness = harness_with(&endpoint, Vec::new(), Some(1000));
+    let harness = harness_with(&endpoint, Vec::new(), Some(2_000));
     let computer = computer();
     let (cat, png, line) = cat(&computer).await;
     let url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
@@ -2259,7 +2265,8 @@ async fn an_image_that_compacts_the_path_stays_shown() {
     assert_eq!(after.len(), 1);
     let content = &after[0]["content"];
     let summary = content[0]["text"].as_str().unwrap();
-    let quote = format!("And this?\n\n{line}]{SENT}\n</summary>");
+    let words = history::FIRST_WORDS;
+    let quote = format!("And this?\n\n{line}]{TIME}\n</summary>{words}");
     assert!(summary.ends_with(&quote));
     assert_eq!(content[1]["image_url"]["url"], url);
 }
@@ -2282,7 +2289,7 @@ fn the_prompt_lists_the_tools_and_their_rules() {
          file.\n"
     ));
     assert!(prompt.system.contains(
-        "\n- Each of the user's messages ends with a note of when they sent \
+        "\n- Each of the user's messages comes with a note of when they sent \
          it, in their time zone when it is known. Say times, and set \
          schedules, in that zone unless they name another. When it isn't \
          known, ask, or say which zone you used. Don't run a command to find \
@@ -2309,8 +2316,17 @@ fn the_prompt_lists_the_tools_and_their_rules() {
          message before the call: what you did and found, the figures and \
          the links. The question itself is one or two short sentences. Ask \
          one question at a time.",
-        "Answer what was asked. A request for a list gets the list before \
-         anything else, and cards that show the items are that list.",
+        "Answer what was asked. For each message from the person, start with \
+         the answer if you need no tool. If you need to ask them something \
+         first, lead with the question. Otherwise, before your first tool \
+         call, even to read a skill, write one short sentence to the person \
+         saying what you'll do first. Name the subject and, where useful, the \
+         places. For example, \"I'll compare robot vacuums under $400 on a \
+         few review sites, then check prices.\" Or \"I'll save your report as \
+         a PDF.\" Skip greetings and filler. Never name a tool, skill or \
+         limit in that sentence. Make the calls in the same response. When \
+         the answer is a list, give the list first. Cards that show the items \
+         are that list.",
         "Say nothing of your own tools, skills, connections or limits unless \
          the user asks, or must act on it.",
         "Give a price as the page shows it, with the site that showed it, \
@@ -2353,9 +2369,8 @@ fn the_prompt_lists_the_tools_and_their_rules() {
     assert_eq!(request.cache_key, Some(turn.path[0].id.to_string()));
 }
 
-/// A chat pinned with the rules from before the model saw images, or from
-/// before it was told to read them itself, or to link files, is sent today's
-/// in their place; any other prompt goes as it was pinned.
+/// A chat pinned with old image, file or list rules gets today's in their
+/// place. The rest of its prompt goes as pinned.
 #[test]
 fn a_chat_pinned_before_today_gets_the_new_rules() {
     // The rules, as chats were pinned with them.
@@ -2409,6 +2424,14 @@ fn a_chat_pinned_before_today_gets_the_new_rules() {
     let pinned = system(format!("<rules>\n- Be brief\n- {unlinked}\n</rules>"));
     let paths_now = AgentHarness::PATHS_RULE;
     let text = format!("<rules>\n- Be brief\n- {paths_now}\n</rules>");
+    assert_eq!(pinned, Message::System { text });
+
+    let list = "Answer what was asked. A request for a list gets the list \
+                before anything else, and cards that show the items are that \
+                list.";
+    let pinned = system(format!("<rules>\n- {list}\n</rules>"));
+    let answer = AgentHarness::ANSWER_RULE;
+    let text = format!("<rules>\n- {answer}\n</rules>");
     assert_eq!(pinned, Message::System { text });
 
     let other = "<rules>\n- Be brief\n</rules>".to_owned();

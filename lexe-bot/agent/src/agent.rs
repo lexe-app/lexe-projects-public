@@ -188,7 +188,7 @@ impl AgentHarness {
          for the user. Name the model that runs you only when asked which \
          model it is.",
         Self::HOME_RULE,
-        "Each of the user's messages ends with a note of when they sent it, \
+        "Each of the user's messages comes with a note of when they sent it, \
          in their time zone when it is known. Say times, and set schedules, \
          in that zone unless they name another. When it isn't known, ask, \
          or say which zone you used. Don't run a command to find the time.",
@@ -217,8 +217,7 @@ impl AgentHarness {
          When you have read three pages for a request, write what you have \
          found so far in a short message, with the figures and the sites \
          that showed them, before you read more.",
-        "Answer what was asked. A request for a list gets the list before \
-         anything else, and cards that show the items are that list.",
+        Self::ANSWER_RULE,
         "Say nothing of your own tools, skills, connections or limits unless \
          the user asks, or must act on it.",
         "Be concise in your responses",
@@ -232,6 +231,17 @@ impl AgentHarness {
         Self::IMAGE_RULE,
         Self::PATHS_RULE,
     ];
+    /// How to open a reply, including one that starts work on a request.
+    const ANSWER_RULE: &str = "Answer what was asked. For each message from \
+    the person, start with the answer if you need no tool. If you need to ask \
+    them something first, lead with the question. Otherwise, before your \
+    first tool call, even to read a skill, write one short sentence to the \
+    person saying what you'll do first. Name the subject and, where useful, \
+    the places. For example, \"I'll compare robot vacuums under $400 on a few \
+    review sites, then check prices.\" Or \"I'll save your report as a PDF.\" \
+    Skip greetings and filler. Never name a tool, skill or limit in that \
+    sentence. Make the calls in the same response. When the answer is a list, \
+    give the list first. Cards that show the items are that list.";
     const HOME_RULE: &str = "`~` is the home directory; a relative path is \
     from where commands start. Write a path in the home directory from `~`, \
     such as ~/notes/trip.md. Never guess its absolute path: `echo ~` prints \
@@ -262,11 +272,12 @@ impl AgentHarness {
     /// Rules that a chat's pinned prompt may still say, each with the rule
     /// that a request says in its place. Today's rules hold none of the old
     /// ones' text, which would be replaced inside them.
-    const OLD_RULES: [(&str, &str); 4] = [
+    const OLD_RULES: [(&str, &str); 5] = [
         (Self::BLIND_RULE, Self::IMAGE_RULE),
         (Self::SEEING_RULE, Self::IMAGE_RULE),
         (Self::PROGRAMS_RULE, Self::UPLOADS_RULE),
         (Self::UNLINKED_RULE, Self::PATHS_RULE),
+        (Self::LIST_FIRST_RULE, Self::ANSWER_RULE),
     ];
     /// What the rules said of images before the agent saw them.
     const BLIND_RULE: &str = "You can't see images, but tesseract can read \
@@ -290,6 +301,10 @@ impl AgentHarness {
     /// What the rules said of paths before the agent was told to link them.
     const UNLINKED_RULE: &str =
         "Show file paths clearly when working with files";
+    /// The old list rule put the list before even the opening sentence.
+    const LIST_FIRST_RULE: &str = "Answer what was asked. A request for a \
+    list gets the list before anything else, and cards that show the items \
+    are that list.";
 
     pub fn new(
         provider: Arc<dyn Provider>,

@@ -115,6 +115,11 @@ const CUT_SILENT: &str = "[Your last response was cut off: it reached the \
                           left to do, do one part now, such as one file or one \
                           section, and the next part in your next response.]";
 
+/// A reminder for the answering model alone, after the person's message.
+pub(super) const FIRST_WORDS: &str = "\n[If you need a tool, say what you'll \
+    do first in one short sentence, then call it in the same response. If you \
+    need to ask first, lead with the question.]";
+
 /// Leads a summary, which stands for the conversation before it.
 const SUMMARY_PREFIX: &str = "The conversation history before this point \
                               was compacted into the following \
@@ -259,6 +264,15 @@ impl From<Version> for u8 {
 }
 
 impl Item {
+    /// Only a person is waiting for the first words of a reply.
+    fn opening(&self) -> &'static str {
+        if self.run_of.is_some() {
+            ""
+        } else {
+            FIRST_WORDS
+        }
+    }
+
     /// The note to append to the model's copy of this result.
     fn reminder(&self) -> Option<&'static str> {
         let entry = self.entry.as_ref()?;
@@ -829,8 +843,15 @@ pub(super) fn messages(
     let mut messages = vec![Message::System { text: system }];
     if let Some(summary) = summary(items, shown) {
         let quoted = quoted(items);
+        let mut text = format!("{SUMMARY_PREFIX}{summary}{SUMMARY_SUFFIX}");
+        // A summary can take the place of a message before its first reply.
+        if let Some((quote, _)) = quoted
+            && responses(&items[..helpers::context_start(items)]) == 0
+        {
+            text.push_str(quote.opening());
+        }
         messages.push(Message::User {
-            text: format!("{SUMMARY_PREFIX}{summary}{SUMMARY_SUFFIX}"),
+            text,
             images: quoted
                 .map_or_else(Vec::new, |(quote, _)| shown.images(quote.id)),
         });
@@ -844,8 +865,11 @@ pub(super) fn messages(
             Payload::User {
                 text, attachments, ..
             } => {
+                let mut text =
+                    user_message_text(item, text, attachments, shown);
+                text.push_str(item.opening());
                 let message = Message::User {
-                    text: user_message_text(item, text, attachments, shown),
+                    text,
                     images: shown.images(item.id),
                 };
                 match &mut response {
@@ -920,8 +944,8 @@ fn cut_note(text: &str, reasoning: Option<&str>) -> String {
     format!("{prefix}\n\n{thought}\n\n{suffix}")
 }
 
-/// User message `item`, of `text` and `attachments`, as the model reads it:
-/// [`user_text`], then the note of when it was sent.
+/// The part of a message shared by replies and summaries, including the
+/// note of when it was sent.
 pub(super) fn user_message_text(
     item: &Item,
     text: &str,
@@ -1208,7 +1232,9 @@ mod helpers {
         match &item.payload {
             Payload::User {
                 text, attachments, ..
-            } => user_message_text(item, text, attachments, shown).len(),
+            } =>
+                user_message_text(item, text, attachments, shown).len()
+                    + item.opening().len(),
             Payload::Assistant {
                 text, reasoning, ..
             } => {
@@ -1240,7 +1266,11 @@ mod test {
 
     use super::*;
     use crate::{
-        agent::{compact, images::Prepared},
+        agent::{
+            compact,
+            images::Prepared,
+            test::{SENT, TIME},
+        },
         provider::Image,
     };
 
@@ -1316,11 +1346,6 @@ mod test {
             text: text.to_owned(),
         }
     }
-
-    /// How the model reads the end of the tests' messages, whose nodes are
-    /// stored at 0 and keep no zone.
-    const SENT: &str = "\n\n[Sent Thursday 1970-01-01 00:00 UTC, the \
-                        person's time zone is not known]";
 
     fn user_message(text: &str) -> Message {
         Message::User {
@@ -1692,7 +1717,7 @@ mod test {
                 text: "Fresh".to_owned(),
             },
             Message::User {
-                text: first.clone(),
+                text: format!("{first}{FIRST_WORDS}"),
                 images: shown.images(all[0].id),
             },
             assistant_message(reply, &[]),
@@ -1707,7 +1732,7 @@ mod test {
         assert_eq!(images, shown.images(all[0].id));
         let conversation = format!(
             "<conversation>\n[User]: {first}\n\n[Assistant]: {reply}\n\n\
-             [Assistant]: Partial\n\n[User]: Continue{SENT}\n</conversation>\n\n"
+             [Assistant]: Partial\n\n[User]: Continue{TIME}\n</conversation>\n\n"
         );
         assert!(text.starts_with(&conversation), "{text}");
         assert!(!text.contains("<previous-summary>"));
@@ -2325,7 +2350,7 @@ mod test {
         ];
         let text = format!(
             "{SUMMARY_PREFIX}We looked\n\nThe latest, verbatim:\n\n\
-             Look\n\n{cat}\n\n{dog}{gone}]{SENT}{SUMMARY_SUFFIX}"
+             Look\n\n{cat}\n\n{dog}{gone}]{TIME}{SUMMARY_SUFFIX}"
         );
         let message = Message::User {
             text,
@@ -2404,7 +2429,7 @@ mod test {
         let gone = "; not shown to you: the file is gone";
         assert_eq!(
             summary(&items, &shown).unwrap(),
-            format!("{quote}{line}{gone}]{SENT}")
+            format!("{quote}{line}{gone}]{TIME}")
         );
     }
 
@@ -2424,7 +2449,7 @@ mod test {
     /// A message's note says when the home stored it, in the zone it was
     /// sent from, and in UTC, saying so, where the node keeps no zone.
     #[test]
-    fn a_message_ends_with_when_it_was_sent() {
+    fn a_message_says_when_it_was_sent() {
         let la = sent_from(1, DEC_3, Some("America/Los_Angeles"));
         assert_eq!(
             sent(&la),
@@ -2500,8 +2525,10 @@ mod test {
         };
         assert_eq!(
             text(&[la]),
-            "Hi\n\n[Sent Thursday 2026-12-03 01:03, America/Los_Angeles \
-             (UTC-08:00)]"
+            format!(
+                "Hi\n\n[Sent Thursday 2026-12-03 01:03, America/Los_Angeles \
+                 (UTC-08:00)]{FIRST_WORDS}"
+            )
         );
     }
 
@@ -2522,20 +2549,20 @@ mod test {
         assert_eq!(asked[0], regenerated[0]);
         assert_eq!(
             asked[0],
-            user_message(
+            user_message(&format!(
                 "Hi\n\n[Sent Thursday 2026-12-03 10:03, Europe/Berlin \
-                 (UTC+01:00)]"
-            )
+                 (UTC+01:00)]{FIRST_WORDS}"
+            ))
         );
 
         // The edit, an hour later, from Lisbon.
         let edit = sent_from(3, DEC_3 + 3_600_000, Some("Europe/Lisbon"));
         assert_eq!(
             texts(&[edit]),
-            [user_message(
+            [user_message(&format!(
                 "Hi\n\n[Sent Thursday 2026-12-03 10:03, Europe/Lisbon \
-                 (UTC+00:00)]"
-            )]
+                 (UTC+00:00)]{FIRST_WORDS}"
+            ))]
         );
     }
 

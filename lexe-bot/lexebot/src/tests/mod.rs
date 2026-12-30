@@ -103,6 +103,9 @@ use crate::{
 /// How long a test waits for the home before it fails.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// The start of the reminder on the answering model's copy of a message.
+const OPENING_REMINDER: &str = "[If you need a tool,";
+
 /// A home's world: the backend, the account and one of its devices, and
 /// the home's computer.
 struct World {

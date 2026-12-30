@@ -846,11 +846,14 @@ async fn a_runs_message_names_its_routine() {
     assert!(ran.contains(named), "{ran}");
     let not_written = "; the person didn't write it just now]";
     assert!(ran.ends_with(not_written), "{ran}");
+    assert!(!ran.contains(OPENING_REMINDER));
 
     let none = format!("<bot>\n{is_bot} It has no routines now.\n</bot>");
     assert!(system(&requests[1]).ends_with(&none));
     let ran = requests[1]["messages"][1]["content"].as_str().unwrap();
     let gone = "\n\n[Sent by a routine since deleted, ";
     assert!(ran.contains(gone) && ran.ends_with(not_written), "{ran}");
+    assert!(!ran.contains(OPENING_REMINDER));
+    assert!(last(&requests[1]).contains(OPENING_REMINDER));
     world.assert_clean().await;
 }

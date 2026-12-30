@@ -58,6 +58,8 @@ async fn attachments_are_placed_where_the_model_reads() {
     let (said, sent) =
         asked.as_str().unwrap().split_once("\n\n[Sent ").unwrap();
     assert_eq!(said, text);
+    let (sent, reminder) = sent.split_once('\n').unwrap();
+    assert!(reminder.starts_with(OPENING_REMINDER));
     assert!(
         sent.ends_with("the person's time zone is not known]"),
         "{sent}"
