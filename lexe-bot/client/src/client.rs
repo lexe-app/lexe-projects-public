@@ -2575,6 +2575,11 @@ impl Account {
         ) {
             state.refuse_halted(&home)?;
         }
+        if request.is_turn()
+            && let Some(chat) = chat
+        {
+            state.check_model_choice(&chat)?;
+        }
         once.extend(composer);
         // A request of the user's takes effect only once its home has
         // answered, so it wakes the home, and is the user's use, which makes

@@ -2,6 +2,7 @@
 //! what a Continue gets there.
 
 use super::*;
+use crate::view::ModelSelectionOutcome;
 
 /// What `block` shows, for a test to list a chat's.
 fn kind(block: &Block) -> &'static str {
@@ -202,4 +203,97 @@ async fn a_continuation_cut_again_goes_on() {
     let (client, mut ui, chat) =
         opened(scenario, "Launch plan summary", &shown).await;
     goes_on(&client, &mut ui, chat, &shown, "the kindest answers").await;
+}
+
+/// Try a turn on a chat where even Continue would otherwise be valid.
+async fn held_while_switching(
+    turn: impl FnOnce(String, String) -> Intent,
+) -> Ui {
+    let (client, mut ui, chat) = opened(
+        Scenario::ModelChoiceSlow,
+        "Launch plan summary",
+        &["message", "thought", "reply", "cut"],
+    )
+    .await;
+    let BlockContent::User { node, .. } = &ui.mirror.blocks[0].content else {
+        panic!("Expected a user message");
+    };
+    let intent = turn(chat.clone(), node.clone());
+    let seen = ui
+        .mirror
+        .chat
+        .as_ref()
+        .unwrap()
+        .model_selection_seen
+        .clone()
+        .unwrap();
+    client.dispatch(Intent::SelectModel {
+        chat,
+        model: "glm-5.3".to_owned(),
+        seen,
+    });
+
+    // Dispatch before the view can disable the control.
+    client.dispatch(intent);
+    ui.drain();
+    assert_eq!(ui.errors.len(), 1);
+    assert_eq!(
+        ui.errors[0].message,
+        "Wait for the model to finish switching."
+    );
+    let outcome = |m: &Mirror, expected| {
+        m.chat
+            .as_ref()
+            .and_then(|c| c.model_selection.as_ref())
+            .is_some_and(|choice| choice.outcome == expected)
+    };
+    assert!(outcome(&ui.mirror, ModelSelectionOutcome::Pending));
+    assert!(client.inner().read(|s| {
+        let state = &s.session.account().unwrap().state;
+        !state
+            .unanswered()
+            .any(|r| r.chat == state.open && r.request.is_turn())
+    }));
+    ui.until("confirmed choice", |m| {
+        outcome(m, ModelSelectionOutcome::Done)
+    })
+    .await;
+    assert_eq!(ui.mirror.chat.as_ref().unwrap().run, RunView::Idle);
+    ui
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_choice_returns_an_unsent_message() {
+    let ui = held_while_switching(|chat, _| Intent::Send {
+        chat: Some(chat),
+        text: "My draft".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+        effort: None,
+        names_effort: false,
+        bot: None,
+    })
+    .await;
+    let chat = ui.mirror.chat.unwrap().id;
+    assert_eq!(ui.unsent, Some((Some(chat), "My draft".to_owned(), vec![])));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_choice_blocks_continue() {
+    held_while_switching(|chat, _| Intent::Continue { chat }).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_choice_blocks_edit() {
+    held_while_switching(|chat, node| Intent::Edit {
+        chat,
+        node,
+        text: "Revised".to_owned(),
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_choice_blocks_regenerate() {
+    held_while_switching(|chat, node| Intent::Regenerate { chat, node }).await;
 }

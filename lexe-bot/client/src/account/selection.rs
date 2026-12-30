@@ -103,6 +103,23 @@ impl AccountState {
         Ok(Request::SelectModel { intent })
     }
 
+    /// A turn carries no choice reference. Check this device's choice
+    /// under the same lock that numbers the turn.
+    pub(crate) fn check_model_choice(
+        &self,
+        chat: &ChatId,
+    ) -> Result<(), ErrorView> {
+        if self.model_selection(chat).is_some_and(|choice| {
+            choice.outcome == ModelSelectionOutcome::Pending
+        }) {
+            return Err(ErrorView::new(
+                ErrorKind::Other,
+                "Wait for the model to finish switching.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Observes only accepted log records, including on replay from disk.
     pub(super) fn note_model_selection(
         &mut self,
