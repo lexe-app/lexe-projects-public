@@ -50,7 +50,7 @@ async function added() {
 
 async function clear() {
   if (!(await confirmDialog(clearDialog(home, erasesEntries())))) return;
-  dispatch({ kind: "set_memory", home: home.id, text: "" });
+  dispatch({ kind: "clear_memory", home: home.id });
 }
 </script>
 

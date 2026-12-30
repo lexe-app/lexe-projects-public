@@ -404,14 +404,12 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
       "New chats on Cloud start without the memory.",
     );
     await answer("Cancel");
-    expect(sent("set_memory")).toEqual([]);
+    expect(sent("clear_memory")).toEqual([]);
     expect(texts("Cloud")).toEqual([LISBON, FOOD]);
 
     press(cloud, "Clear");
     await answer("Clear");
-    expect(sent("set_memory")).toEqual([
-      { kind: "set_memory", home, text: "" },
-    ]);
+    expect(sent("clear_memory")).toEqual([{ kind: "clear_memory", home }]);
     await until(() => {
       flushSync();
       expect(cards("Cloud")).toEqual([]);
@@ -444,7 +442,7 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
       expect(words(dialog()?.querySelector("p"))).toBe(body);
       await answer("Cancel");
     }
-    expect(sent("set_memory")).toEqual([]);
+    expect(sent("clear_memory")).toEqual([]);
   });
 
   it("keeps the user's edit as the note changes under it", {
