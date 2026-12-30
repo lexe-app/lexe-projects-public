@@ -1981,10 +1981,9 @@ impl Tool for CreateEvent {
     }
 
     fn description(&self) -> &str {
-        "Create an event in one of the user's calendars, which may repeat. \
-         With attendees besides the user, they are invited, and the user \
-         approves it on their device first, unless they turned that off. \
-         Returns the event."
+        "Create and return a calendar event. Other attendees get invitations, \
+         which require approval on the user's device unless they turned that \
+         off."
     }
 
     fn schema(&self) -> Value {
@@ -1996,28 +1995,26 @@ impl Tool for CreateEvent {
                 "title": { "type": "string" },
                 "start": {
                     "type": "string",
-                    "description": "Its local time in `tz`, without an \
-                                    offset, such as 2026-12-21T09:00; for \
-                                    an all-day event, a date.",
+                    "description": "Local time in `tz` without an offset \
+                                    (2026-12-21T09:00), or the first date if \
+                                    all-day.",
                 },
                 "end": {
                     "type": "string",
-                    "description": "When it ends, given as `start` is, with \
-                                    its date, such as 2026-12-21T10:00; for \
-                                    an all-day event, its last day.",
+                    "description": "Same format as `start`, with date \
+                                    (2026-12-21T10:00), or the last date if \
+                                    all-day.",
                 },
                 "tz": {
                     "type": "string",
-                    "description": "The IANA time zone of `start` and \
-                                    `end`, which the event keeps, such as \
-                                    America/New_York: the user's, from \
-                                    their messages' notes, if omitted. Not \
-                                    for an all-day event.",
+                    "description": "IANA zone the event keeps for its times \
+                                    (America/New_York). Defaults to the user's \
+                                    zone in their message notes. Omit for \
+                                    all-day events.",
                 },
                 "all_day": {
                     "type": "boolean",
-                    "description": "Whether it lasts whole days, given as \
-                                    dates.",
+                    "description": "True for whole days given as dates.",
                 },
                 "location": { "type": "string" },
                 "description": { "type": "string" },
@@ -2317,26 +2314,24 @@ impl Tool for UpdateEvent {
                 "title": { "type": "string" },
                 "start": {
                     "type": "string",
-                    "description": "A local time, such as \
-                                    2026-12-21T21:00, or a time alone, \
-                                    such as 21:00, which keeps the date; \
-                                    for an all-day event, a date. Alone, \
-                                    it keeps the event's length. A series \
-                                    takes a time alone.",
+                    "description": "Local date and time (2026-12-21T21:00), \
+                                    time only (21:00) to keep the date, or a \
+                                    date if all-day. Setting only `start` \
+                                    keeps the duration. Use time only for a \
+                                    series.",
                 },
                 "end": {
                     "type": "string",
-                    "description": "As `start`; alone, the start stays.",
+                    "description": "Same format as `start`. With only `end`, \
+                                    keep the start.",
                 },
                 "tz": {
                     "type": "string",
-                    "description": "The IANA time zone of `start` and \
-                                    `end`, which the event is then kept \
-                                    in; the event's own if omitted. Alone, \
-                                    the event keeps its clock time in it. \
-                                    A user's \"9pm\" may mean the event's \
-                                    zone or the user's: the call says when \
-                                    to ask which.",
+                    "description": "IANA zone to keep for `start` and `end`. \
+                                    Defaults to the event's zone. Changing \
+                                    only `tz` keeps the clock time. A user's \
+                                    time may mean their zone or the event's. \
+                                    The call says when to ask which.",
                 },
                 "repeat": helpers::repeat(
                     "Replaces how a series or a single event repeats, from \
@@ -2349,13 +2344,13 @@ impl Tool for UpdateEvent {
                 "attendees": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Everyone invited besides the user, \
-                                    replacing the event's.",
+                    "description": "Full replacement guest list, excluding the \
+                                    user.",
                 },
                 "response": {
                     "type": "string",
                     "enum": ["accepted", "declined", "tentative"],
-                    "description": "The user's answer to the invitation.",
+                    "description": "Invitation answer.",
                 },
             },
             "required": ["id", "notify"],
@@ -2515,13 +2510,10 @@ impl Tool for DeleteEvent {
     }
 
     fn description(&self) -> &str {
-        "Delete an event from one of the user's calendars. `notify` says \
-         whether its guests are emailed that it is cancelled. An event that \
-         someone else organizes is deleted from the user's own calendar \
-         alone and tells nobody, so with `notify` it is refused. The user \
-         approves the call on their device first, unless they turned that \
-         off. A call the calendar can't carry out as `notify` says is \
-         refused before anything is deleted, and says why."
+        "Delete a calendar event. Deleting someone else's event removes only \
+         the user's copy and requires `notify` false. The user approves on \
+         their device unless they turned that off. If the calendar can't honor \
+         `notify`, the call refuses with a reason before deleting anything."
     }
 
     fn schema(&self) -> Value {
@@ -2819,9 +2811,9 @@ mod helpers {
     pub(super) fn event() -> Value {
         json!({
             "type": "string",
-            "description": "The event's id, from list_events. An \
-                            occurrence's id reaches it alone, and its \
-                            `series` every occurrence, past ones included.",
+            "description": "ID from list_events. An occurrence ID affects it \
+                            alone. Its `series` ID affects all occurrences, \
+                            including past ones.",
         })
     }
 
