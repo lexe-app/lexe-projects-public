@@ -6,7 +6,10 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use futures_util::StreamExt;
+use futures_util::{
+    StreamExt,
+    future::{self, AbortHandle},
+};
 use lexe_bot_client::{
     client, credit,
     desktop_view::{self, DesktopViewEvent},
@@ -48,10 +51,11 @@ fn start() {
 #[wasm_bindgen]
 pub struct Client(client::Client);
 
-/// A callback's [`Client::subscribe`]: `close` it to stop the calls.
+/// A subscription to client updates or demo playback.
 #[wasm_bindgen]
 pub struct Subscription {
     closed: Rc<Cell<bool>>,
+    demo: Option<AbortHandle>,
 }
 
 /// An open live view of a chat's tab, from [`Client::live_view`]: `close`
@@ -111,7 +115,8 @@ impl Client {
     #[cfg(target_arch = "wasm32")]
     pub fn demo(
         base: String,
-        stories: Option<String>,
+        #[wasm_bindgen(js_name = storiesJson)] stories: Option<String>,
+        #[wasm_bindgen(js_name = startIndex)] start_index: Option<f64>,
     ) -> Result<Client, JsError> {
         use std::sync::Arc;
 
@@ -125,10 +130,12 @@ impl Client {
         // versions of Node that lack them.
         #[allow(clippy::arc_with_non_send_sync)]
         let platform = Arc::new(WebPlatform::with_test_lease());
-        Ok(Self(client::Client::demo_from(
+        let start = start_index.filter(|n| n.fract() == 0.0).unwrap_or(0.0);
+        Ok(Self(client::Client::demo_from_at(
             platform,
             demo::Source::Web(base),
             stories,
+            start as usize,
         )))
     }
 
@@ -143,6 +150,55 @@ impl Client {
     ) -> Result<(), JsError> {
         self.0.demo(serde_json::from_value(action.into())?);
         Ok(())
+    }
+
+    /// Ignore controls for a story that has already changed.
+    #[wasm_bindgen(js_name = demoControl)]
+    pub fn demo_control(
+        &self,
+        #[wasm_bindgen(js_name = chatId)] chat: &str,
+        #[wasm_bindgen(
+            unchecked_param_type = r#""pause" | "resume" | "next""#
+        )]
+        action: &str,
+    ) -> Result<(), JsError> {
+        self.0
+            .demo_control(chat, serde_json::from_value(action.into())?);
+        Ok(())
+    }
+
+    /// The demo's initial state and changes, even in another chat.
+    #[wasm_bindgen(js_name = subscribeDemo)]
+    pub fn subscribe_demo(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = r#"(state: {
+            chats: string[], index: number,
+            phase: "empty" | "loading" | "playing"
+                 | "paused" | "ended" | "failed"
+        }) => void"#)]
+        callback: js_sys::Function,
+    ) -> Subscription {
+        let updates = self.0.subscribe_demo();
+        let closed = Rc::new(Cell::new(false));
+        let stop = closed.clone();
+        let (task, demo) = future::abortable(async move {
+            let Some(mut updates) = updates else {
+                return;
+            };
+            while let Some(state) = updates.next().await {
+                if stop.get() {
+                    return;
+                }
+                let _ = callback.call1(&JsValue::NULL, &to_js(&state));
+            }
+        });
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = task.await;
+        });
+        Subscription {
+            closed,
+            demo: Some(demo),
+        }
     }
 
     /// [`Client::fake`] for tests in Node, which has no Web Locks: every
@@ -239,6 +295,7 @@ impl Client {
         let closed = Rc::new(Cell::new(false));
         let subscription = Subscription {
             closed: closed.clone(),
+            demo: None,
         };
         wasm_bindgen_futures::spawn_local(async move {
             while let Some(update) = updates.next().await {
@@ -833,6 +890,17 @@ impl Subscription {
     /// Stops the calls.
     pub fn close(&self) {
         self.closed.set(true);
+        if let Some(demo) = &self.demo {
+            demo.abort();
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if self.demo.is_some() {
+            self.close();
+        }
     }
 }
 

@@ -1383,10 +1383,8 @@ impl Backend for FakeBackend {
         self.world.lock().unwrap().wallet_end = Some(end);
     }
 
-    fn demo(&self, action: demo::DemoAction) {
-        if let Some(demo) = &self.demo {
-            demo.send(demo::Command::Control(action));
-        }
+    fn demo(&self) -> Option<&Arc<demo::Demo>> {
+        self.demo.as_ref()
     }
 
     fn start(&self, inner: &Arc<Inner>) {
@@ -1741,7 +1739,7 @@ impl Ctx {
                 // Asked for it, this client lets it go.
                 let ctx = self.clone();
                 self.platform.spawn(Box::pin(async move {
-                    ctx.platform.lease_asked().await;
+                    ctx.until_demo_closes(ctx.platform.lease_asked()).await;
                     ctx.held().take();
                     let session = Session::OpenElsewhere { error: None };
                     ctx.update(|current| *current = session);

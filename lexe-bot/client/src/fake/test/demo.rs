@@ -1,11 +1,12 @@
 //! Two steps, with a word still streaming across the boundary.
 
+use futures_util::FutureExt;
 use lexe_bot_core::session::{BrowserControlState, BrowserViewState};
 use tokio::time::{self, sleep};
 
 use super::{desktop::NoVnc, *};
 use crate::{
-    fake::demo::{DemoAction, Source, Story},
+    fake::demo::{DemoAction, DemoState, DemoUpdates, Phase, Source, Story},
     live_view::{LiveView, LiveViewEvent},
     rfb::Decoder,
     tape::{
@@ -859,4 +860,240 @@ async fn closed_story_answers_during_the_next_fetch() {
     assert!(!has(&ui.mirror, |b| matches!(b, BlockContent::User { .. })));
     client.demo(DemoAction::Resume);
     ui.until("first piece", |m| streaming(m, "Mor")).await;
+}
+
+fn selected(source: Source, stories: Vec<Story>, index: usize) -> Client {
+    let platform = Arc::new(NativePlatform::new(Handle::current()));
+    Client::demo_from_at(platform, source, stories, index)
+}
+
+async fn state(
+    updates: &mut DemoUpdates,
+    index: usize,
+    phase: Phase,
+) -> DemoState {
+    let state = timeout(Duration::from_secs(60), updates.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((state.index, state.phase), (index, phase));
+    state
+}
+
+#[tokio::test(start_paused = true)]
+async fn starts_at_the_selected_story_in_manifest_order() {
+    let mut files = BTreeMap::new();
+    let stories = ["one", "two", "three"].map(|slug| story(slug, &mut files));
+    // Loading the first story would mark it unavailable.
+    files.remove("one/chat");
+    let client = selected(Source::Memory(files), stories.into(), 1);
+    let mut updates = client.subscribe_demo().unwrap();
+    let initial = state(&mut updates, 1, Phase::Loading).await;
+    let playing = state(&mut updates, 1, Phase::Playing).await;
+    let mut ui = Ui::new(&client);
+    ui.until("selected chat", |m| streaming(m, "Mor")).await;
+    let ids = ["one", "two", "three"].map(|title| {
+        ui.mirror
+            .chats
+            .iter()
+            .find(|c| c.title == title)
+            .unwrap()
+            .id
+            .clone()
+    });
+    assert_eq!(initial.chats, ids);
+    assert_eq!(ui.mirror.chat.as_ref().unwrap().id, ids[1]);
+    assert_eq!(
+        serde_json::to_value(playing).unwrap(),
+        json!({"chats": ids, "index": 1, "phase": "playing"})
+    );
+
+    client.dispatch(Intent::OpenChat {
+        chat: Some(ids[0].clone()),
+    });
+    ui.until("other chat", |m| {
+        m.chat.as_ref().is_some_and(|c| c.id == ids[0])
+    })
+    .await;
+    assert!(ui.mirror.blocks.is_empty());
+    client.demo_control(&ids[0], DemoAction::Next);
+    client.demo_control(&ids[1], DemoAction::Pause);
+    let paused = state(&mut updates, 1, Phase::Paused).await;
+    let mut late = client.subscribe_demo().unwrap();
+    assert_eq!(late.next().await, Some(paused));
+    drop(late);
+    client.demo_control(&ids[1], DemoAction::Resume);
+    state(&mut updates, 1, Phase::Playing).await;
+    state(&mut updates, 1, Phase::Ended).await;
+    ui.drain();
+    assert_eq!(ui.mirror.chat.unwrap().id, ids[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rapid_controls_cannot_skip_the_incoming_story() {
+    let mut files = BTreeMap::new();
+    let stories = ["one", "two", "three"].map(|slug| story(slug, &mut files));
+    let source = Source::Delayed {
+        files,
+        path: "two/chat".into(),
+        delay: Duration::from_secs(5),
+    };
+    let client = selected(source, stories.into(), 3);
+    let mut updates = client.subscribe_demo().unwrap();
+    let ids = state(&mut updates, 0, Phase::Loading).await.chats;
+    state(&mut updates, 0, Phase::Playing).await;
+    for _ in 0..10 {
+        client.demo_control(&ids[0], DemoAction::Pause);
+        client.demo_control(&ids[0], DemoAction::Resume);
+    }
+    client.demo_control(&ids[0], DemoAction::Pause);
+    state(&mut updates, 0, Phase::Paused).await;
+    for _ in 0..10 {
+        client.demo_control(&ids[0], DemoAction::Next);
+        client.demo_control(&ids[0], DemoAction::Resume);
+    }
+    state(&mut updates, 1, Phase::Loading).await;
+    client.demo_control(&ids[0], DemoAction::Pause);
+    client.demo_control(&ids[1], DemoAction::Next);
+    state(&mut updates, 1, Phase::Playing).await;
+    client.demo_control(&ids[0], DemoAction::Next);
+    let mut ui = Ui::new(&client);
+    ui.until("second reply", |m| streaming(m, "Mor")).await;
+    assert_eq!(ui.mirror.chat.as_ref().unwrap().id, ids[1]);
+    state(&mut updates, 1, Phase::Ended).await;
+    client.demo_control(&ids[1], DemoAction::Next);
+    state(&mut updates, 2, Phase::Playing).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn final_next_keeps_the_reply_and_last_picture() {
+    let mut files = BTreeMap::new();
+    let one = story("one", &mut files);
+    rewrite(&mut files, |index, entries| {
+        index.steps.truncate(1);
+        entries.retain(|(_, event)| {
+            !matches!(event, Event::Step(Step { index: 2 }))
+        });
+    });
+    let (client, mut ui) = start(files, vec![one]).await;
+    let mut updates = client.subscribe_demo().unwrap();
+    let id = &ui.mirror.chat.as_ref().unwrap().id;
+    state(&mut updates, 0, Phase::Playing).await;
+    client.demo_control(id, DemoAction::Next);
+    client.demo_control(id, DemoAction::Pause);
+    state(&mut updates, 0, Phase::Paused).await;
+    client.demo_control(id, DemoAction::Resume);
+    state(&mut updates, 0, Phase::Playing).await;
+    state(&mut updates, 0, Phase::Ended).await;
+    for action in [DemoAction::Pause, DemoAction::Resume, DemoAction::Next] {
+        client.demo_control(id, action);
+    }
+    let view = client.live_view(id, 320).unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(5), frame(&view)).await.unwrap(),
+        "3"
+    );
+    drop(view);
+    assert!(updates.next().now_or_never().is_none());
+    ui.drain();
+    assert!(has(&ui.mirror, |b| finished_with(b, "Morning!")));
+    drop(client);
+    assert_eq!(updates.next().now_or_never(), Some(None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unavailable_stories_advance_then_fail_at_the_last_index() {
+    let mut files = BTreeMap::new();
+    let stories = ["one", "two"].map(|slug| story(slug, &mut files));
+    files.remove("one/chat");
+    files.remove("two/later");
+    let source = Source::Delayed {
+        files,
+        path: "two/later".into(),
+        delay: Duration::from_secs(15),
+    };
+    let client = selected(source, stories.into(), 0);
+    let mut updates = client.subscribe_demo().unwrap();
+    let ids = state(&mut updates, 0, Phase::Loading).await.chats;
+    let playing = state(&mut updates, 1, Phase::Playing).await;
+    assert_eq!(playing.chats, ids);
+    // The missing part answers after the clock reaches the end.
+    state(&mut updates, 1, Phase::Loading).await;
+    state(&mut updates, 1, Phase::Failed).await;
+    let mut ui = Ui::new(&client);
+    ui.until("both unavailable", |m| {
+        m.chats
+            .iter()
+            .filter(|c| c.title.contains("can't play"))
+            .count()
+            == 2
+    })
+    .await;
+    assert_eq!(ui.mirror.chat.unwrap().id, ids[1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_and_loading_subscriptions_release_the_client() {
+    let empty = selected(Source::Memory(BTreeMap::new()), vec![], 1);
+    let mut updates = empty.subscribe_demo().unwrap();
+    let snapshot = state(&mut updates, 0, Phase::Empty).await;
+    assert!(snapshot.chats.is_empty());
+    empty.demo_control("", DemoAction::Next);
+    drop(empty);
+    assert_eq!(updates.next().now_or_never(), Some(None));
+
+    let mut files = BTreeMap::new();
+    let one = story("one", &mut files);
+    let source = Source::Delayed {
+        files,
+        path: "one/chat".into(),
+        delay: Duration::from_secs(300),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let open =
+        || NativePlatform::open(Handle::current(), dir.path(), None).unwrap();
+    let client = Client::demo_from(Arc::new(open()), source, vec![one]);
+    let mut ui = Ui::new(&client);
+    ui.until("seeded", |m| !m.chats.is_empty()).await;
+    let mut updates = client.subscribe_demo().unwrap();
+    state(&mut updates, 0, Phase::Loading).await;
+    drop(client);
+    assert_eq!(updates.next().now_or_never(), Some(None));
+
+    let other = Client::demo_from(
+        Arc::new(open()),
+        Source::Memory(BTreeMap::new()),
+        vec![],
+    );
+    let mut ui = Ui::new(&other);
+    ui.until("lease decision", |m| {
+        let busy = matches!(m.session, Some(SessionView::OpenElsewhere { .. }));
+        ready(m) || busy
+    })
+    .await;
+    if !ready(&ui.mirror) {
+        other.dispatch(Intent::UseHere);
+        ui.until("lease taken", ready).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_chat_leaves_a_failed_snapshot_only_in_the_demo() {
+    let ordinary = client(Scenario::SignedIn);
+    assert!(ordinary.subscribe_demo().is_none());
+    ordinary.demo_control("unknown", DemoAction::Next);
+
+    let missing = Story {
+        slug: "missing".into(),
+        title: "Missing".into(),
+        chat: "chat".into(),
+    };
+    let client = selected(Source::Memory(BTreeMap::new()), vec![missing], 0);
+    let mut updates = client.subscribe_demo().unwrap();
+    let initial = state(&mut updates, 0, Phase::Loading).await;
+    let failed = state(&mut updates, 0, Phase::Failed).await;
+    assert_eq!(initial.chats, failed.chats);
+    drop(updates);
+    client.demo_control(&failed.chats[0], DemoAction::Resume);
+    assert_eq!(client.subscribe_demo().unwrap().next().await, Some(failed));
 }

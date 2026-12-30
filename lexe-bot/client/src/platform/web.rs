@@ -908,12 +908,19 @@ impl Platform for WebPlatform {
         let Some(channel) = channel else {
             return Box::pin(future::pending());
         };
+        // A demo may drop the wait without receiving a request.
+        struct Requests(BroadcastChannel);
+        impl Drop for Requests {
+            fn drop(&mut self) {
+                self.0.close();
+            }
+        }
         Box::pin(async move {
+            let requests = Requests(channel);
             let asked = Promise::new(&mut |resolve, _reject| {
-                channel.set_onmessage(Some(&resolve));
+                requests.0.set_onmessage(Some(&resolve));
             });
             let _ = JsFuture::from(asked).await;
-            channel.close();
         })
     }
 }

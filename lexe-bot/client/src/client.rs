@@ -45,6 +45,8 @@ use lexe_cloud_core::admission::DesktopWake;
 use lexe_crypto::rng::{RngExt, SysRng};
 use serde_json::Map;
 
+#[cfg(feature = "fake")]
+use crate::fake::demo;
 #[cfg(feature = "tape")]
 use crate::tape::TapedBody;
 use crate::{
@@ -351,7 +353,9 @@ pub(crate) trait Backend: MaybeSendSync {
     fn end_wallet(&self, _end: crate::fake::WalletEnd) {}
 
     #[cfg(feature = "fake")]
-    fn demo(&self, _action: crate::fake::demo::DemoAction) {}
+    fn demo(&self) -> Option<&Arc<demo::Demo>> {
+        None
+    }
 
     /// Whether it can send feedback: its environment has a key to seal it
     /// to.
@@ -517,10 +521,9 @@ impl Client {
         self.inner.backend.end_wallet(end);
     }
 
-    /// Controls the current story in the fake's demo.
     #[cfg(feature = "fake")]
-    pub fn demo(&self, action: crate::fake::demo::DemoAction) {
-        self.inner.backend.demo(action);
+    pub(crate) fn demo_player(&self) -> Option<&Arc<demo::Demo>> {
+        self.inner.backend.demo()
     }
 
     #[cfg(test)]
