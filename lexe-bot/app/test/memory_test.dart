@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChangeAuthor,
         ChangeMemoryEntryIntent,
         ChangeView,
+        ClearMemoryIntent,
         ErrorView,
         HomeView,
         HomesUpdate,
@@ -20,7 +21,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         MemoryView,
         Pays,
         RemoveMemoryEntryIntent,
-        SetMemoryIntent,
         SetSettingsIntent;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
@@ -686,7 +686,7 @@ void main() {
       }
     }
     expect(t.dispatched.whereType<RemoveMemoryEntryIntent>(), isEmpty);
-    expect(t.dispatched.whereType<SetMemoryIntent>(), isEmpty);
+    expect(t.dispatched.whereType<ClearMemoryIntent>(), isEmpty);
   });
 
   testWidgets("Clear asks first, with the home's name, and then empties it", (
@@ -703,13 +703,13 @@ void main() {
       expect(inside(dialog, find.text(words)), findsOne);
     }
     await answer(tester, "Cancel");
-    expect(sent.whereType<SetMemoryIntent>(), isEmpty);
+    expect(sent.whereType<ClearMemoryIntent>(), isEmpty);
     expect(texts(tester, "Cloud"), [lisbon, food]);
 
     await press(tester, cloud, "Clear");
     await answer(tester, "Clear");
-    expect(sent.whereType<SetMemoryIntent>(), [
-      SetMemoryIntent(home: homeNamed(store, "Cloud").id, text: ""),
+    expect(sent.whereType<ClearMemoryIntent>(), [
+      ClearMemoryIntent(home: homeNamed(store, "Cloud").id),
     ]);
     await waitFor(tester, () => kept(store, "Cloud").entries.isEmpty);
     expect(texts(tester, "Cloud"), isEmpty);

@@ -6,11 +6,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AddMemoryEntryIntent,
         ChangeMemoryEntryIntent,
+        ClearMemoryIntent,
         HomeView,
         Intent,
         MemoryEntryView,
-        RemoveMemoryEntryIntent,
-        SetMemoryIntent;
+        RemoveMemoryEntryIntent;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/memory.dart'
     show changedLine, count, daysOf, memoryIntro;
@@ -95,7 +95,7 @@ class _HomeMemoryState extends State<HomeMemory> {
       action: "Clear",
     );
     if (!sure || !this.mounted) return;
-    this.widget.dispatch(SetMemoryIntent(home: this.widget.home.id, text: ""));
+    this.widget.dispatch(ClearMemoryIntent(home: this.widget.home.id));
   }
 
   @override
