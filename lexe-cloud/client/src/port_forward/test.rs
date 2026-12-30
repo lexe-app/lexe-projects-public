@@ -101,14 +101,17 @@ async fn dials_reach_either_loopback() {
     let port = v4.local_addr().unwrap().port();
     let socket = dial(port).await.unwrap();
     assert!(socket.peer_addr().unwrap().ip().is_ipv4());
+
+    // With its listener gone, the port refuses connections. The accepted
+    // connection still holds it, so that no other process takes it.
+    let (_held, _) = v4.accept().await.unwrap();
     drop(v4);
     assert!(dial(port).await.is_none());
 
     // A machine without IPv6's loopback has no more to show.
-    let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await else {
+    let Ok(_v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await else {
         return;
     };
-    let port = v6.local_addr().unwrap().port();
     let socket = dial(port).await.unwrap();
     assert!(socket.peer_addr().unwrap().ip().is_ipv6());
 }
