@@ -130,6 +130,8 @@ struct Fake {
     ordinary_calls: AtomicUsize,
     guarded_calls: Mutex<Vec<AppendIfRequest>>,
     lack_append_if: AtomicBool,
+    /// How many discovery HEADs reached the router.
+    append_if_probes: AtomicUsize,
     hold_append_if_probe: Mutex<Option<oneshot::Sender<()>>>,
     delay_append_if: Mutex<Option<oneshot::Sender<(AppendRequest, u64)>>>,
     truncate_conflict: AtomicBool,
@@ -370,6 +372,7 @@ impl FakeBackend {
             ordinary_calls: AtomicUsize::new(0),
             guarded_calls: Mutex::default(),
             lack_append_if: AtomicBool::new(false),
+            append_if_probes: AtomicUsize::new(0),
             hold_append_if_probe: Mutex::default(),
             delay_append_if: Mutex::default(),
             truncate_conflict: AtomicBool::new(false),
@@ -732,6 +735,11 @@ impl FakeBackend {
 
     pub fn lack_append_if(&self) {
         self.state.lack_append_if.store(true, Ordering::SeqCst);
+    }
+
+    /// How many times a home probed the conditional append route.
+    pub fn append_if_probes(&self) -> usize {
+        self.state.append_if_probes.load(Ordering::SeqCst)
     }
 
     /// Leaves the next HEAD unanswered and signals when it arrives.
@@ -1529,6 +1537,7 @@ async fn gone(
     if request.method() == Method::HEAD
         && request.uri().path() == "/v1/log/append-if"
     {
+        fake.append_if_probes.fetch_add(1, Ordering::SeqCst);
         let held = fake.hold_append_if_probe.lock().unwrap().take();
         if let Some(held) = held {
             let _ = held.send(());

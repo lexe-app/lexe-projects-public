@@ -234,12 +234,19 @@ async fn select_model_is_refused_even_during_a_turn() {
     running.stop().await;
 }
 
-/// Reserve a lane while the test queues a competing refusal.
-async fn hold_lane(world: &World, running: &Running, key: lanes::LaneKey) {
-    world.prompt_saved(running).await;
+/// Starts the conditional writer and reserves a lane for a competing refusal.
+async fn hold_choice_lane(
+    world: &World,
+    key: lanes::LaneKey,
+    scripts: Vec<Vec<Step>>,
+) -> (Running, Arc<ScriptedHarness>) {
+    let harness = Arc::new(ScriptedHarness::new(scripts));
+    let running = selections::start_accepting(world, harness.clone()).await;
+    world.prompt_saved(&running).await;
     let home = &running.home;
     let (held, _) = mpsc::unbounded_channel();
     assert!(home.lanes.lock().unwrap().insert(key, held).is_none());
+    (running, harness)
 }
 
 /// A refusal already in the queue answers one withheld choice. The same
@@ -247,8 +254,7 @@ async fn hold_lane(world: &World, running: &Running, key: lanes::LaneKey) {
 #[tokio::test]
 async fn a_stale_withheld_batch_replans_its_sibling() {
     let world = World::new(HomeKind::Machine).await;
-    let (running, harness) = world.start(Vec::new()).await;
-    hold_lane(&world, &running, None).await;
+    let (running, harness) = hold_choice_lane(&world, None, Vec::new()).await;
     let home = &running.home;
 
     let mut other = Device::new(&world.account);
@@ -297,8 +303,8 @@ async fn a_stale_panic_cleanup_still_fails_the_turn() {
     let mut world = World::new(HomeKind::Machine).await;
     let chat = chat_id();
     world.write_as_home(vec![models::old_chat(&world, chat, "glm-5.3", None)]);
-    let (running, harness) = world.start(vec![vec![say("Hello")]]).await;
-    hold_lane(&world, &running, Some(chat)).await;
+    let (running, harness) =
+        hold_choice_lane(&world, Some(chat), vec![vec![say("Hello")]]).await;
     let home = &running.home;
     let turn = world.send(chat, "first");
     let choice =

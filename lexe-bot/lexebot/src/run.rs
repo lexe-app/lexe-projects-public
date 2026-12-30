@@ -985,11 +985,12 @@ impl Running {
             updating: watch::channel(false).0,
         });
 
-        let writer = if home.backend.supports_append_if().await {
-            tasks.spawn(home.log.clone().write_choices(accept_choices))
-        } else {
-            tasks.spawn(home.log.clone().write())
-        };
+        let writer =
+            if accept_choices && home.backend.supports_append_if().await {
+                tasks.spawn(home.log.clone().write_choices())
+            } else {
+                tasks.spawn(home.log.clone().write())
+            };
         let mut serving = vec![
             tasks.spawn(home.log.clone().follow()),
             writer,

@@ -134,7 +134,7 @@ pub struct HomeLog {
     /// Batches to the writer, which sends them in order.
     writes: mpsc::Sender<Batch>,
     /// The model selection gate, set only with the conditional writer.
-    decisions: OnceLock<bool>,
+    decisions: OnceLock<()>,
     /// The writer's end, until it runs.
     writer: Mutex<Option<mpsc::Receiver<Batch>>>,
     /// Who waits for each of this home's records on its way, by `n`. An
@@ -979,7 +979,7 @@ impl HomeLog {
 
     /// Whether the release gate and the backend both allow model choice.
     pub(crate) fn accepts_choices(&self) -> bool {
-        self.decisions.get() == Some(&true)
+        self.decisions.get().is_some()
     }
 
     /// Drops expired notes and notes for read requests outside an open turn.
@@ -1881,11 +1881,8 @@ impl HomeLog {
     /// [`Self::write_after_restart`]. A refusal can follow later records,
     /// so any unanswered selection for this home can have a batch in
     /// flight at the startup position.
-    pub(crate) fn write_choices(
-        self: Arc<Self>,
-        accept_choices: bool,
-    ) -> impl Future<Output = ()> {
-        self.decisions.set(accept_choices).expect("One writer");
+    pub(crate) fn write_choices(self: Arc<Self>) -> impl Future<Output = ()> {
+        self.decisions.set(()).expect("One writer");
         self.write_after_restart()
     }
 

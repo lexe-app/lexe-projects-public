@@ -98,7 +98,7 @@ async fn checked_start(world: &World, running: &Running) {
 }
 
 /// Starts the real dispatch and writer with the model choice gate open.
-async fn start_accepting(
+pub(super) async fn start_accepting(
     world: &World,
     harness: Arc<ScriptedHarness>,
 ) -> Running {
@@ -108,37 +108,58 @@ async fn start_accepting(
         .unwrap()
 }
 
-/// A running home keeps the old refusal on either backend.
+/// A device can write ahead of a closed gate's ordinary refusal.
 #[tokio::test]
-async fn startup_uses_the_guard_only_when_the_backend_serves_it() {
-    for supported in [false, true] {
-        let mut world = World::without_computer().await;
-        if !supported {
-            world.backend.lack_append_if();
-        }
-        let chat = chat_id();
-        world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
-        let (running, harness) = world.start(Vec::new()).await;
-        checked_start(&world, &running).await;
-        tokio::time::pause();
-        let ordinary = world.backend.ordinary_calls();
-        let body = selection(&world, chat, ModelTarget::Tee("b".into()));
-        let re = world.device.write(&world.backend, body);
-        let seq = world.model().seq();
-        replayed(&running, seq + 1).await;
+async fn a_closed_gate_refuses_without_probing_or_guarding() {
+    let mut world = World::without_computer().await;
+    world.backend.set_provider(offered());
+    let chat = chat_id();
+    world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+    let (running, harness) = world.start(Vec::new()).await;
+    checked_start(&world, &running).await;
 
-        assert_eq!(ack(&world, re), refused(running.home.too_old()));
-        assert_eq!(world.chat_records(chat).len(), 1);
-        assert!(harness.turns().is_empty());
-        assert_eq!(world.backend.guarded_calls().len(), usize::from(supported));
-        assert_eq!(
-            world.backend.ordinary_calls() - ordinary,
-            usize::from(!supported)
-        );
-        world.assert_clean().await;
-        running.stop().await;
-        tokio::time::resume();
-    }
+    let fake = &world.backend;
+    let ordinary = fake.ordinary_calls();
+    fake.hold_after(fake.appended());
+    let re = choose_b(&mut world, chat);
+    let seq = world.model().seq();
+    tokio::time::timeout(PATIENCE, world.backend.wait_held())
+        .await
+        .unwrap();
+
+    let mut prompt = running.home.prompt.clone();
+    prompt.system.push_str("Queued behind the refusal.");
+    let queued = running
+        .home
+        .log
+        .queue(vec![Body::Prompt(prompt.clone())])
+        .await
+        .unwrap();
+    assert_eq!(running.home.log.waiting(), 1);
+    world.device.write(
+        &world.backend,
+        Body::Privacy(Privacy::V1 {
+            after: None,
+            change: PrivacyChange::TeeOnly(false),
+        }),
+    );
+    replayed(&running, seq + 1).await;
+    world.backend.release();
+
+    tokio::time::timeout(PATIENCE, queued)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ack(&world, re), refused(running.home.too_old()));
+    assert_eq!(world.model().prompt(&world.home), Some(&prompt));
+    assert_eq!(world.chat_records(chat).len(), 1);
+    assert!(harness.turns().is_empty());
+    assert!(running.home.log.halted().is_none());
+    assert_eq!(world.backend.append_if_probes(), 0);
+    assert!(world.backend.guarded_calls().is_empty());
+    assert_eq!(world.backend.ordinary_calls(), ordinary + 2);
+    world.assert_clean().await;
+    running.stop().await;
 }
 
 /// The idle lane commits and replays a pair without starting a turn.
@@ -863,7 +884,7 @@ mod recovery {
     ) -> (Arc<HomeLog>, impl Future<Output = ()> + use<>) {
         let log = open(world);
         within(log.catch_up()).await.unwrap();
-        let writer = log.clone().write_choices(true);
+        let writer = log.clone().write_choices();
         log.vouch(None);
         (log, writer)
     }
