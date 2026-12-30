@@ -22,9 +22,8 @@
 let
   source = lib.importJSON ./source.json;
 
-  # tinfoil-go 0.17.0, which it builds in, needs Go 1.27.4 or later. This
-  # nixpkgs has 1.27.4, and the proxy keeps 1.27.5, the point release
-  # since, built by nixpkgs' own expression.
+  # The proxy and tinfoil-go 0.18.3 need Go 1.27.5. The pinned nixpkgs
+  # has 1.27.4, so build 1.27.5 with the same expression.
   go = go_1_27.overrideAttrs {
     version = "1.27.5";
     src = fetchurl {

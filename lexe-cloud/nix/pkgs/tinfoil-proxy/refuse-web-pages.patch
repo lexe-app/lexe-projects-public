@@ -21,7 +21,7 @@ answers a Host it doesn't know with the same. Programs send neither header.
  	rootCmd.Flags().BoolVarP(&trace, "trace", "t", false, "Trace output")
 --- a/proxy.go
 +++ b/proxy.go
-@@ -761,14 +761,24 @@
+@@ -767,14 +767,24 @@
  	return ip != nil && ip.IsUnspecified()
  }
  

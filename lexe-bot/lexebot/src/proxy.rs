@@ -109,7 +109,7 @@ impl Proxy {
     /// lexe.cloud's image pins in
     /// `public/lexe-cloud/nix/pkgs/tinfoil-proxy/source.json`, so that a
     /// cloud home and a machine home check the enclave alike.
-    pub const VERSION: &str = "0.3.0";
+    pub const VERSION: &str = "0.4.1";
     /// The program's name, beside `lexebot`'s.
     pub const PROGRAM: &str = "tinfoil-proxy";
     /// Names the program, in place of the one beside `lexebot`.
@@ -615,7 +615,7 @@ mod helpers {
     }
 
     /// The version in `output`, which `--version` prints as
-    /// `tinfoil-proxy version 0.3.0` and a newline.
+    /// `tinfoil-proxy version 0.4.1` and a newline.
     pub(super) fn said_version(output: &[u8]) -> Option<String> {
         let output = str::from_utf8(output).ok()?.strip_suffix('\n')?;
         let version = output.strip_prefix("tinfoil-proxy version ")?;
@@ -666,8 +666,8 @@ mod helpers {
         }
     }
 
-    /// Tells the proxy to serve, then closes its stdin, which 0.3.0 reads
-    /// no more. Fails if the proxy closed it, as by exiting.
+    /// Tells the proxy to serve, then closes its stdin. Fails if the
+    /// proxy already closed it.
     pub(super) async fn go(mut stdin: ChildStdin) -> io::Result<()> {
         stdin.write_all(b"go\n").await
     }
@@ -909,14 +909,14 @@ mod test {
     #[test]
     fn the_version_line_says_the_version() {
         let said = helpers::said_version;
-        assert_eq!(said(b"tinfoil-proxy version 0.3.0\n").unwrap(), "0.3.0");
+        assert_eq!(said(b"tinfoil-proxy version 0.4.1\n").unwrap(), "0.4.1");
         assert_eq!(said(b"tinfoil-proxy version devel\n").unwrap(), "devel");
         let others: [&[u8]; 6] = [
-            b"tinfoil-proxy version 0.3.0",
+            b"tinfoil-proxy version 0.4.1",
             b"tinfoil-proxy version \n",
-            b"tinfoil-proxy version 0.3.0 extra\n",
-            b"tinfoil-proxy version 0.3.0\nmore\n",
-            b"other version 0.3.0\n",
+            b"tinfoil-proxy version 0.4.1 extra\n",
+            b"tinfoil-proxy version 0.4.1\nmore\n",
+            b"other version 0.4.1\n",
             b"tinfoil-proxy version \xff\n",
         ];
         for output in others {
@@ -959,6 +959,7 @@ mod test {
     async fn another_version_never_starts() {
         let cases = [
             ("0.2.3", "is 0.2.3"),
+            ("0.3.0", "is 0.3.0"),
             ("devel", "was built without a version"),
         ];
         for (version, is) in cases {
@@ -967,8 +968,8 @@ mod test {
             let error = fake.proxy().once(&state).await.unwrap_err();
             let shown = fake.program.display();
             let said = format!(
-                "tinfoil-proxy {is}, and lexebot runs 0.3.0; put \
-                 tinfoil-proxy 0.3.0 at {shown}, or name one in \
+                "tinfoil-proxy {is}, and lexebot runs 0.4.1; put \
+                 tinfoil-proxy 0.4.1 at {shown}, or name one in \
                  LEXEBOT_TINFOIL_PROXY, as lexebot's README says"
             );
             assert_eq!(error, said);

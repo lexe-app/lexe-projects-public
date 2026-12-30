@@ -9,7 +9,7 @@ REPO="tinfoil-proxy"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_FILE="$SCRIPT_DIR/source.json"
 
-# Latest release tag, e.g. "v0.3.0".
+# Latest release tag.
 tag="$(curl -fsSL \
   "https://api.github.com/repos/$OWNER/$REPO/releases/latest" \
   | jq -r '.tag_name')"
