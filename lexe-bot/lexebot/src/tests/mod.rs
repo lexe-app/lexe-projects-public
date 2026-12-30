@@ -60,6 +60,7 @@ mod user_secrets;
 mod versions;
 
 use std::{
+    collections::BTreeMap,
     pin::Pin,
     sync::{Arc, Mutex},
     thread,
@@ -328,14 +329,18 @@ impl World {
                 return found;
             }
             if tokio::time::Instant::now() > deadline {
-                let chats = model
-                    .chats()
-                    .map(|chat| (chat.title.clone(), path(&model, &chat.id)))
-                    .collect::<Vec<_>>();
-                let pending = model.pending(&self.home).collect::<Vec<_>>();
+                let mut pending = BTreeMap::<_, usize>::new();
+                for request in
+                    model.pending(&self.home).chain(model.withheld(&self.home))
+                {
+                    *pending
+                        .entry(request_kind(&request.request))
+                        .or_default() += 1;
+                }
                 panic!(
-                    "Timed out waiting for {what}.\nChats: {chats:#?}\n\
-                     Pending: {pending:#?}\nRejected: {:?}",
+                    "Timed out waiting for {what}.\nLog sequence: {}\n\
+                     Pending by kind: {pending:?}\nRejected: {:?}",
+                    model.seq(),
                     model.rejected(),
                 );
             }
@@ -372,7 +377,7 @@ impl World {
     /// Waits until request `re` is answered.
     async fn answered(&self, re: RecordRef) {
         let home = self.home;
-        self.until("an answer", |model| {
+        self.until(&format!("an answer to {re:?}"), |model| {
             let pending = model.pending(&home).any(|p| p.re == re);
             (!pending).then_some(())
         })
@@ -451,6 +456,29 @@ impl World {
                 sig: None,
             },
         )
+    }
+}
+
+/// The request's kind for diagnostics.
+fn request_kind(request: &Request) -> &'static str {
+    match request {
+        Request::NewChat { .. } => "new_chat",
+        Request::Send { .. } => "send",
+        Request::SetHead { .. } => "set_head",
+        Request::Edit { .. } => "edit",
+        Request::Regenerate { .. } => "regenerate",
+        Request::Fork { .. } => "fork",
+        Request::Rename { .. } => "rename",
+        Request::SetModel { .. } => "set_model",
+        Request::Approve { .. } => "approve",
+        Request::Routine(_) => "routine",
+        Request::RunRoutine { .. } => "run_routine",
+        Request::SetBot { .. } => "set_bot",
+        Request::SetEffort { .. } => "set_effort",
+        Request::Disconnect { .. } => "disconnect",
+        Request::RemoveConnector { .. } => "remove_connector",
+        Request::SelectModel { .. } => "select_model",
+        Request::Unknown => "unknown",
     }
 }
 
