@@ -479,6 +479,7 @@ fn request_kind(request: &Request) -> &'static str {
         Request::Disconnect { .. } => "disconnect",
         Request::RemoveConnector { .. } => "remove_connector",
         Request::SelectModel { .. } => "select_model",
+        Request::StopShare { .. } => "stop_share",
         Request::Unknown => "unknown",
     }
 }

@@ -14,14 +14,13 @@ use lexe_bot_agent::{
         reach::{self, Place, PlaceKind, Whitelist},
     },
     test_utils::endpoint::Reply,
-    tools::Tool,
 };
 use lexe_bot_core::{
     ids::{BlobHash, ConnectorId},
     log::{
-        AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, Mode,
-        ToolAllow,
+        AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, ToolAllow,
     },
+    session::{ToClient, ToHome},
     share::{self, ShareId, ShareLink},
 };
 use lexe_byte_array::ByteArray;
@@ -30,16 +29,13 @@ use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
 use serde_json::json;
 
-use super::*;
+use super::{sessions::RelayClient, *};
 use crate::{
-    agent::{Site, Watch, Wiring},
     folders::{self, Folders},
     sandbox::{Machine, Walls},
     share::{
-        self as sharing, DeliveryFailed, NotPublished, PublishError,
-        ShareDelivery, ShareStore,
+        self as sharing, NotPublished, PublishError, RevokeFailed, ShareStore,
     },
-    tap::{Connect, Tap},
 };
 
 const NAME: &str = "share_document";
@@ -137,56 +133,11 @@ impl ShareStore for Store {
         assert!(state.live.insert(id, pending.sealed.unwrap()).is_none());
         Ok(())
     }
-}
-
-#[derive(Default)]
-struct Delivery(Mutex<Vec<(ChatId, ShareLink)>>);
-
-#[async_trait]
-impl ShareDelivery for Delivery {
-    async fn deliver(
-        &self,
-        chat: ChatId,
-        link: ShareLink,
-    ) -> Result<(), DeliveryFailed> {
-        self.0.lock().unwrap().push((chat, link));
+    async fn revoke(&self, id: &ShareId) -> Result<(), RevokeFailed> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push("revoke");
+        state.live.remove(id.as_str());
         Ok(())
-    }
-}
-
-struct WiringWithShare {
-    tap: TapWiring,
-    tool: Arc<dyn Tool>,
-}
-
-#[async_trait]
-impl Wiring for WiringWithShare {
-    fn connect(&self, url: &str) -> Connect {
-        self.tap.connect(url)
-    }
-
-    async fn walls(
-        &self,
-        dir: &Path,
-        proxy: Option<&Path>,
-    ) -> anyhow::Result<Walls> {
-        self.tap.walls(dir, proxy).await
-    }
-
-    fn harness(
-        &self,
-        tap: Arc<Tap>,
-        mut tools: Vec<Arc<dyn Tool>>,
-        site: &Site,
-        bots: bool,
-    ) -> Arc<dyn Agent> {
-        assert!(!tools.iter().any(|tool| tool.name() == NAME));
-        tools.push(self.tool.clone());
-        self.tap.harness(tap, tools, site, bots)
-    }
-
-    fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
-        self.tap.computer(site)
     }
 }
 
@@ -214,15 +165,6 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
     let _trace = tracing::subscriber::set_default(subscriber);
 
     let store = Arc::new(Store::new(StopAt::Never));
-    let delivery = Arc::new(Delivery::default());
-    let tool =
-        sharing::tool(Some(store.clone()), Some(delivery.clone())).unwrap();
-    for mode in [Mode::Auto, Mode::Ask, Mode::Unknown] {
-        assert_eq!(
-            tool.gate(mode, &json!({"path": "~/notes.md"})),
-            Some(Gate::Approval)
-        );
-    }
     let mut world = World::new(HomeKind::Cloud).await;
     let reads = Arc::new(AtomicUsize::new(0));
     let count = reads.clone();
@@ -232,6 +174,11 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
     world
         .computer
         .write(Path::new("notes.md"), CONTENTS)
+        .await
+        .unwrap();
+    world
+        .computer
+        .write(Path::new("heading.md"), b"Public heading")
         .await
         .unwrap();
     world.device.write_json(
@@ -244,12 +191,21 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
 
     let input = r#"{"path":"~/notes.md"}"#;
     let reply = || Reply::calls("Sharing a copy.", &[("c1", NAME, input)]);
+    let two_calls = Reply::calls(
+        "Checking the heading and sharing a copy.",
+        &[
+            ("read", "read", r#"{"path":"~/heading.md"}"#),
+            ("share", NAME, input),
+        ],
+    );
     let endpoint = ScriptedEndpoint::start([
         reply(),
         Reply::text("Denied."),
         reply(),
-        Reply::text("Shared."),
+        Reply::text("No reader."),
         reply(),
+        Reply::text("Shared."),
+        two_calls,
         Reply::text("Shared again."),
     ])
     .await;
@@ -277,28 +233,51 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
         },
         re: None,
     }]);
-    let wiring = WiringWithShare {
-        tap: TapWiring {
-            computer: world.computer(),
-            sites: Reach::Public,
-        },
-        tool,
+    let wiring = TapWiring {
+        computer: world.computer(),
+        sites: Reach::Public,
     };
-    let running = Running::start(world.start_config().await, &wiring)
-        .await
-        .unwrap();
+    let running = Running::start_with(
+        world.start_config().await,
+        &wiring,
+        false,
+        Some(store.clone()),
+    )
+    .await
+    .unwrap();
     world.prompt_saved(&running).await;
+    let mut client = RelayClient::admitted(&world).await;
+    client
+        .message(|message| {
+            matches!(message, ToClient::Status { .. }).then_some(())
+        })
+        .await;
+    assert!(!running.home.hub.has_share_receiver());
 
+    let chat = ChatId::from_array([1; 16]);
+    let mut delivered = Vec::new();
     for (index, (allow, said)) in [
         (false, "Denied."),
+        (true, "No reader."),
         (true, "Shared."),
         (true, "Shared again."),
     ]
     .into_iter()
     .enumerate()
     {
-        let chat = ChatId::from_array([index as u8; 16]);
-        let new = world.new_chat(chat, "Share my notes.");
+        if index == 2 {
+            client.send(ToHome::ShareReceiver).await;
+            world
+                .until("the share receiver", |_| {
+                    running.home.hub.has_share_receiver().then_some(())
+                })
+                .await;
+        }
+        let new = if index == 0 {
+            world.new_chat(chat, "Share my notes.")
+        } else {
+            world.send(chat, "Share my notes.")
+        };
         let call = world
             .until("the share approval card", |model| {
                 let call = model.node(&head(model, &chat)?)?;
@@ -362,78 +341,141 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
                 .is_none()
             );
             assert!(store.state.lock().unwrap().calls.is_empty());
-            assert!(delivery.0.lock().unwrap().is_empty());
             assert_eq!(reads.load(Ordering::Relaxed), 0);
+        }
+
+        if index == 3 {
+            let model = world.model();
+            let parent = model.node(&call).unwrap().node.parent.unwrap();
+            let read = model.node(&parent).unwrap();
+            assert!(matches!(
+                &read.node.payload,
+                Payload::ToolResult { call, is_error: false, .. }
+                    if call == "read"
+            ));
         }
 
         let approved = world.approve(chat, call, allow);
         world.answered(approved).await;
         world.answered(new).await;
-        let result = if allow {
-            "result c1: The copy was shared and the person has the link."
-        } else {
-            "error c1: Denied by the user."
-        };
-        let assistant = format!("assistant: {said}");
-        world
-            .path_is(
-                chat,
-                &[
-                    "user: Share my notes.",
-                    "assistant: Sharing a copy.",
-                    "call c1 (gated)",
-                    if allow { "allowed" } else { "denied" },
-                    result,
-                    &assistant,
-                ],
-            )
-            .await;
-        if !allow {
+        if index < 2 {
             assert!(store.state.lock().unwrap().calls.is_empty());
-            assert!(delivery.0.lock().unwrap().is_empty());
+            assert!(world.model().shares().next().is_none());
             assert_eq!(reads.load(Ordering::Relaxed), 0);
+        } else {
+            let model = world.model();
+            let share = model
+                .shares()
+                .find(|share| {
+                    share.source.is_some_and(|source| {
+                        source.chat == chat && source.call == call
+                    })
+                })
+                .expect("The committed approval's share");
+            delivered.push((share.id.clone(), share.link().to_url()));
         }
+        world
+            .until("the turn's final reply", |model| {
+                let entry = model.node(&head(model, &chat)?)?;
+                let Payload::Assistant { text, .. } = &entry.node.payload
+                else {
+                    return None;
+                };
+                (text == said).then_some(())
+            })
+            .await;
     }
 
     world.assert_clean().await;
     let timing = serde_json::to_string(&running.home.clock.timings()).unwrap();
     running.stop().await;
 
-    let received = delivery.0.lock().unwrap();
-    let store = store.state.lock().unwrap();
-    assert_eq!(store.live.len(), 2);
-    assert_eq!(received.len(), 2);
-    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    let model = world.model();
+    let other = HomeId::from_rng(&mut SysRng::new());
+    world
+        .device
+        .add_home(&world.backend, other, HomeKind::Cloud, "Other");
+    world.home = other;
+    world.account.write_credentials(
+        world.dir.path(),
+        &world.backend.url,
+        other,
+    );
+    let second = ScriptedEndpoint::start([Reply::text("Here.")]).await;
+    second.set_aside(test_utils::is_title);
+    world.account.provider_url = second.url().to_owned();
+    let running = Running::start_with(
+        world.start_config().await,
+        &wiring,
+        false,
+        Some(store.clone()),
+    )
+    .await
+    .unwrap();
+    let other_chat = ChatId::from_array([2; 16]);
+    let new = world.new_chat(other_chat, "What can you see?");
+    world.answered(new).await;
+    world
+        .path_is(other_chat, &["user: What can you see?", "assistant: Here."])
+        .await;
+    assert_eq!(running.home.log.read(|m| m.shares().count()), 2);
+    running.stop().await;
 
-    let records = serde_json::to_string(&test_utils::records(
-        &world.backend,
-        &world.account,
-    ))
+    let store = store.state.lock().unwrap();
+    assert_eq!(
+        store.calls,
+        [
+            "reserve", "upload", "publish", "reserve", "upload", "publish"
+        ]
+    );
+    assert_eq!(store.live.len(), 2);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert_eq!(model.shares().count(), 2);
+    assert_ne!(delivered[0].0, delivered[1].0);
+
+    let records = test_utils::records(&world.backend, &world.account);
+    let debug_records = format!("{records:?}");
+    let records = serde_json::to_string(
+        &records
+            .iter()
+            .filter(|record| !matches!(record.body, Body::Share(_)))
+            .collect::<Vec<_>>(),
+    )
     .unwrap();
     let requests = serde_json::to_string(&endpoint.requests()).unwrap();
+    let replay_requests = serde_json::to_string(&second.requests()).unwrap();
+    assert!(
+        requests.contains("The copy was shared and the person has the link.")
+    );
+    assert!(requests.contains("The copy was not shared."));
     let trace = trace.0.lock().unwrap();
     let trace = str::from_utf8(&trace).unwrap();
     assert!(trace.contains("Timed a model request"));
-    let urls = received
-        .iter()
-        .map(|(_, link)| link.to_url())
-        .collect::<Vec<_>>();
     let key = |url: &str| url.split_once("#k=").unwrap().1.to_owned();
-    assert!(key(urls[0].expose_secret()) != key(urls[1].expose_secret()));
-    for (index, ((chat, link), url)) in received.iter().zip(&urls).enumerate() {
-        assert_eq!(*chat, ChatId::from_array([index as u8 + 1; 16]));
+    assert_ne!(
+        key(delivered[0].1.expose_secret()),
+        key(delivered[1].1.expose_secret())
+    );
+    for (id, url) in &delivered {
         let url = url.expose_secret();
         let parsed = url.parse::<ShareLink>().unwrap();
-        let doc =
-            share::open(&parsed.key, &store.live[link.id.as_str()]).unwrap();
+        let doc = share::open(&parsed.key, &store.live[id.as_str()]).unwrap();
         assert!(doc.data == CONTENTS);
         assert_eq!(doc.metadata.file_name, "notes.md");
         assert_eq!(doc.metadata.title, "notes.md");
         assert_eq!(doc.metadata.media_type, "text/markdown");
-        for output in [&*records, &*requests, trace, &*timing] {
+        for output in [
+            &*records,
+            &*debug_records,
+            &*requests,
+            &*replay_requests,
+            trace,
+            &*timing,
+        ] {
             assert!(!output.contains(url));
             assert!(!output.contains(&key(url)));
-            assert!(!output.contains(link.id.as_str()));
+            assert!(!output.contains(id.as_str()));
             assert!(!output.contains(str::from_utf8(CONTENTS).unwrap()));
         }
     }
@@ -452,9 +494,10 @@ async fn every_failed_store_step_leaves_no_live_share() {
         (StopAt::Unknown, &["reserve", "upload", "publish"][..]),
     ] {
         let store = Store::new(step);
-        let why = sharing::publish_file(&computer, path, &store, &mut rng)
-            .await
-            .unwrap_err();
+        let why =
+            sharing::publish_file(&computer, path, &store, &mut rng, || true)
+                .await
+                .unwrap_err();
         let expected = if step == StopAt::Unknown {
             "Could not confirm whether the copy was shared."
         } else {
@@ -512,10 +555,15 @@ async fn a_share_only_reads_a_regular_readable_file_that_fits() {
         ("~/shared", unreadable),
         ("~/shared/large.txt", too_large.as_str()),
     ] {
-        let why =
-            sharing::publish_file(&computer, Path::new(path), &store, &mut rng)
-                .await
-                .unwrap_err();
+        let why = sharing::publish_file(
+            &computer,
+            Path::new(path),
+            &store,
+            &mut rng,
+            || true,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(why.to_string(), expected, "{path}");
     }
     assert!(store.state.lock().unwrap().calls.is_empty());
@@ -524,8 +572,6 @@ async fn a_share_only_reads_a_regular_readable_file_that_fits() {
 #[tokio::test]
 async fn a_share_needs_both_services_to_be_offered() {
     let store = Arc::new(Store::new(StopAt::Never));
-    let delivery = Arc::new(Delivery::default());
-    assert!(sharing::tool(None, Some(delivery)).is_none());
     assert!(sharing::tool(Some(store), None).is_none());
 
     let world = World::new(HomeKind::Cloud).await;

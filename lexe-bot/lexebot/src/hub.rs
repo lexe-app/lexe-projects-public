@@ -121,6 +121,7 @@ struct Client {
     tx: mpsc::Sender<(ClientId, Outbound)>,
     watching: Option<ChatId>,
     submitted: BTreeSet<RecordRef>,
+    reads_shares: bool,
 }
 
 /// An item still being made: each field's text so far.
@@ -216,6 +217,7 @@ impl Hub {
             tx,
             watching: None,
             submitted: BTreeSet::new(),
+            reads_shares: false,
         };
         let fine = [state.status(), connections]
             .into_iter()
@@ -230,6 +232,24 @@ impl Hub {
 
     pub fn disconnect(&self, client: ClientId) {
         self.state.lock().unwrap().clients.remove(&client);
+    }
+
+    /// Marks an admitted relay session as a reader of shared links.
+    pub(crate) fn share_receiver(&self, client: ClientId) {
+        if let Some(client) =
+            self.state.lock().unwrap().clients.get_mut(&client)
+        {
+            client.reads_shares = true;
+        }
+    }
+
+    pub(crate) fn has_share_receiver(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .clients
+            .values()
+            .any(|client| client.reads_shares && !client.tx.is_closed())
     }
 
     /// Streams `chat`'s run to `client`, starting with its state and each

@@ -21,7 +21,7 @@ use std::{
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{RelayEvent, RelayMessage},
-    session::{HomeEvent, HomeSession, HomeSessionConfig},
+    session::{HomeEvent, HomeSession, HomeSessionConfig, ToHome},
 };
 use lexe_crypto::rng::SysRng;
 use tokio::{sync::mpsc, task::JoinSet};
@@ -331,6 +331,11 @@ impl Session {
             HomeEvent::Authenticated {
                 admitted: false, ..
             } => tracing::info!("An unpaired device connected"),
+            HomeEvent::Message(ToHome::ShareReceiver) => {
+                if let Some((client, _)) = &self.client {
+                    self.home.hub.share_receiver(*client);
+                }
+            }
             HomeEvent::Message(message) =>
                 if let Some((client, _)) = &self.client {
                     self.home.take(*client, message);

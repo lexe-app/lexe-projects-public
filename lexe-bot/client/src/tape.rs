@@ -32,7 +32,7 @@
 )]
 
 use lexe_bot_core::{
-    log::{Body, RecordRef},
+    log::{Body, RecordRef, Request},
     session::{BrowserViewState, ToClient},
 };
 use serde::{Deserialize, Serialize};
@@ -220,6 +220,15 @@ impl Record {
     /// Whether a tape holds `body`: only the kinds of the log's records
     /// that a chat's turns are made of.
     pub(crate) fn takes_body(body: &Body) -> bool {
+        if matches!(
+            body,
+            Body::Request {
+                request: Request::StopShare { .. },
+                ..
+            }
+        ) {
+            return false;
+        }
         matches!(
             body,
             Body::Request { .. }

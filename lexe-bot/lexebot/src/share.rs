@@ -1,5 +1,4 @@
-//! Publish an approved copy of a file, then deliver its secret reader link
-//! to a device. Both services must be present for the model to have the tool.
+//! Publish an approved copy and deliver its link in the sealed account log.
 
 use std::{
     path::{Component, Path},
@@ -12,9 +11,12 @@ use lexe_bot_agent::{
     tools::{Bound, Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::{
-    ids::{BlobHash, ChatId, NodeId},
-    log::{Gate, Mode},
-    share::{self, Document, Metadata, ShareId, ShareKey, ShareLink},
+    ids::{BlobHash, ChatId, HomeId, NodeId},
+    log::{Body, Gate, Mode, Payload},
+    share::{
+        self, Document, Metadata, ShareCall, ShareId, ShareKey, ShareLink,
+        ShareRecord,
+    },
     text,
 };
 use lexe_byte_array::ByteArray;
@@ -23,10 +25,17 @@ use lexe_sha256::sha256;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::{
+    hub::Hub,
+    log::{AppendError, HomeLog},
+    time,
+};
+
 const NAME: &str = "share_document";
 const WARNING: &str = "Anyone with the link can read the shared copy.";
 const SHARED: &str = "The copy was shared and the person has the link.";
 const NOT_SHARED: &str = "The copy was not shared.";
+const UNCONFIRMED: &str = "Could not confirm whether the copy was shared.";
 const UNREADABLE: &str = "The copy was not shared. The file could not be read.";
 const INVALID_PATH: &str = "Give one file's absolute or ~/ path, without \
     parent traversal or hidden control characters.";
@@ -64,6 +73,10 @@ pub(crate) trait ShareStore: Send + Sync {
     /// Atomically publish the staged copy after rechecking its reservation.
     /// Return success only once the link is live.
     async fn publish(&self, operation: NodeId) -> Result<(), PublishError>;
+
+    /// End this copy and fence any late writes. An already stopped copy
+    /// of this home counts as success.
+    async fn revoke(&self, id: &ShareId) -> Result<(), RevokeFailed>;
 }
 
 /// The operation has left no public copy.
@@ -76,18 +89,99 @@ pub(crate) enum PublishError {
     Unknown,
 }
 
-/// Sends the link privately to the authorized device for this chat. Success
-/// means the device received it. A delivery must never write a tool result.
+pub(crate) struct RevokeFailed;
+
+/// Delivers a link by confirming its sealed record in the account log.
 #[async_trait]
 pub(crate) trait ShareDelivery: Send + Sync {
+    fn can_deliver(&self) -> bool;
+
+    fn approved_call(&self, chat: ChatId) -> Option<ShareCall>;
+
     async fn deliver(
         &self,
-        chat: ChatId,
-        link: ShareLink,
+        published: Published,
+        source: Option<ShareCall>,
     ) -> Result<(), DeliveryFailed>;
 }
 
-pub(crate) struct DeliveryFailed;
+pub(crate) enum DeliveryFailed {
+    Refused,
+    Unconfirmed,
+}
+
+pub(crate) struct LogDelivery {
+    pub home: HomeId,
+    pub hub: Arc<Hub>,
+    pub log: Arc<HomeLog>,
+}
+
+#[async_trait]
+impl ShareDelivery for LogDelivery {
+    fn can_deliver(&self) -> bool {
+        self.hub.has_share_receiver()
+            && self.log.is_checked()
+            && self.log.halted().is_none()
+            && self.log.unavailable().is_none()
+    }
+
+    fn approved_call(&self, chat: ChatId) -> Option<ShareCall> {
+        self.log.read(|model| {
+            let shown = model.chat(&chat)?;
+            if shown.home != self.home {
+                return None;
+            }
+            let approval = &model.node(&shown.head?)?.node;
+            let Payload::Approval {
+                call, allow: true, ..
+            } = &approval.payload
+            else {
+                return None;
+            };
+            let tool = &model.node(call)?.node;
+            match &tool.payload {
+                Payload::ToolCall { name, .. }
+                    if name == NAME && approval.parent == Some(*call) =>
+                    Some(ShareCall { chat, call: *call }),
+                _ => None,
+            }
+        })
+    }
+
+    async fn deliver(
+        &self,
+        published: Published,
+        source: Option<ShareCall>,
+    ) -> Result<(), DeliveryFailed> {
+        let Published {
+            link,
+            file_name,
+            at,
+        } = published;
+        let share = ShareRecord {
+            home: self.home,
+            id: link.id,
+            key: link.key,
+            file_name,
+            published_at: at,
+            revision: 1,
+            source,
+        };
+        match self.log.append(vec![Body::Share(share)]).await {
+            Ok(_) => Ok(()),
+            Err(AppendError::TooLong(_) | AppendError::Rejected(_)) =>
+                Err(DeliveryFailed::Refused),
+            Err(_) => Err(DeliveryFailed::Unconfirmed),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Published {
+    pub link: ShareLink,
+    file_name: String,
+    at: u64,
+}
 
 struct ShareDocument {
     store: Arc<dyn ShareStore>,
@@ -187,18 +281,44 @@ impl Tool for ShareDocument {
             return Err(failed("The copy needs the user's approval."));
         }
         let chat = cx.chat_id().ok_or_else(|| failed(NOT_SHARED))?;
+        let source = self
+            .delivery
+            .approved_call(chat)
+            .ok_or_else(|| failed(NOT_SHARED))?;
         let computer = cx.computer().await.map_err(|_| failed(UNREADABLE))?;
-        let link = publish_file(
+        share_file(
             computer,
             Path::new(input.path),
             &*self.store,
+            &*self.delivery,
+            Some(source),
             &mut SysRng::new(),
         )
         .await?;
-        self.delivery.deliver(chat, link).await.map_err(|_| {
-            failed("The copy was shared, but the link could not be delivered.")
-        })?;
         Ok(SHARED.to_owned())
+    }
+}
+
+async fn share_file(
+    computer: &dyn Computer,
+    path: &Path,
+    store: &dyn ShareStore,
+    delivery: &dyn ShareDelivery,
+    source: Option<ShareCall>,
+    rng: &mut impl Crng,
+) -> Result<ShareId, ToolError> {
+    if !delivery.can_deliver() {
+        return Err(failed(NOT_SHARED));
+    }
+    let published =
+        publish_file(computer, path, store, rng, || delivery.can_deliver())
+            .await?;
+    let id = published.link.id.clone();
+    match delivery.deliver(published, source).await {
+        Ok(()) => Ok(id),
+        Err(DeliveryFailed::Refused) if store.revoke(&id).await.is_ok() =>
+            Err(failed(NOT_SHARED)),
+        Err(_) => Err(failed(UNCONFIRMED)),
     }
 }
 
@@ -209,7 +329,8 @@ pub(crate) async fn publish_file(
     path: &Path,
     store: &dyn ShareStore,
     rng: &mut impl Crng,
-) -> Result<ShareLink, ToolError> {
+    can_deliver: impl FnOnce() -> bool + Send,
+) -> Result<Published, ToolError> {
     let doc = read_file(computer, path).await?;
     let key = ShareKey::from_rng(rng);
     let sealed = share::seal(rng, &key, &doc)
@@ -224,12 +345,18 @@ pub(crate) async fn publish_file(
         .upload(operation, &sealed)
         .await
         .map_err(|_| failed(NOT_SHARED))?;
+    if !can_deliver() {
+        return Err(failed(NOT_SHARED));
+    }
     store.publish(operation).await.map_err(|err| match err {
         PublishError::NotPublished => failed(NOT_SHARED),
-        PublishError::Unknown =>
-            failed("Could not confirm whether the copy was shared."),
+        PublishError::Unknown => failed(UNCONFIRMED),
     })?;
-    Ok(ShareLink { id, key })
+    Ok(Published {
+        link: ShareLink { id, key },
+        file_name: doc.metadata.file_name,
+        at: time::now_ms(),
+    })
 }
 
 async fn read_file(

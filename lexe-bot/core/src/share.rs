@@ -129,6 +129,15 @@ pub struct ShareRecord {
     pub source: Option<ShareCall>,
 }
 
+impl ShareRecord {
+    pub fn link(&self) -> ShareLink {
+        ShareLink {
+            id: self.id.clone(),
+            key: self.key.clone(),
+        }
+    }
+}
+
 /// The call that obtained approval for this copy.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ShareCall {

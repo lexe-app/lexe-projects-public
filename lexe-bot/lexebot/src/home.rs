@@ -61,7 +61,7 @@ pub struct Home {
     pub bots: bool,
     pub backend: Arc<Backend>,
     pub log: Arc<HomeLog>,
-    pub hub: Hub,
+    pub hub: Arc<Hub>,
     pub harness: Arc<dyn Agent>,
     pub computer: Arc<dyn Computer>,
     /// A cloud home's browser for the agent; `None` on a machine, and on a

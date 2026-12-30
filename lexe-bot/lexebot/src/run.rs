@@ -523,6 +523,15 @@ impl Running {
         wiring: &dyn Wiring,
         accept_choices: bool,
     ) -> anyhow::Result<Self> {
+        Self::start_with(start, wiring, accept_choices, None).await
+    }
+
+    pub(crate) async fn start_with(
+        start: Start,
+        wiring: &dyn Wiring,
+        accept_choices: bool,
+        share_store: Option<Arc<dyn share::ShareStore>>,
+    ) -> anyhow::Result<Self> {
         let began = Instant::now();
         let Start {
             credentials,
@@ -940,8 +949,7 @@ impl Running {
             .chain(connecting)
             // TODO(ai): Remove once the server serves shares.
             .chain(share::tool(None, None))
-            .chain(skills::tools(kit_places))
-            .collect();
+            .chain(skills::tools(kit_places));
         let site = match &place {
             Place::Machine { state_dir, .. } => {
                 let walls = wiring.walls(state_dir, proxy_program.as_deref());
@@ -949,8 +957,6 @@ impl Running {
             }
             Place::Cloud { computer } => Site::Cloud(*computer),
         };
-        let harness = wiring.harness(tap.clone(), tools, &site, started.bots);
-        let prompt = site.prompt(&*harness);
         let (computer, watching) = wiring.computer(&site);
         let watching = watching.map(|watch| tasks.spawn(watch));
         let (sandbox_off, sandbox, folders) = match &site {
@@ -977,13 +983,27 @@ impl Running {
         } else {
             tasks.spawn(log.clone().write())
         };
-        let hub = Hub::new(
+        let hub = Arc::new(Hub::new(
             shown,
             checkers.enclaves(),
             sandbox,
             HubKind::of(&place),
             log.accepts_choices(),
-        );
+        ));
+        let tool =
+            share_store
+                .filter(|_| place.has_computer())
+                .and_then(|store| {
+                    let delivery = share::LogDelivery {
+                        home: id,
+                        hub: hub.clone(),
+                        log: log.clone(),
+                    };
+                    share::tool(Some(store), Some(Arc::new(delivery)))
+                });
+        let tools = tools.chain(tool).collect();
+        let harness = wiring.harness(tap.clone(), tools, &site, started.bots);
+        let prompt = site.prompt(&*harness);
         let home = Arc::new(Home {
             psk: session_psk,
             config,
