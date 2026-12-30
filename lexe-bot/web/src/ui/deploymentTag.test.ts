@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+import { version } from "../../package.json";
 import type { AccountView, Client } from "../../wasm/lexe_bot_wasm.js";
 import type { ClientKind } from "../lib/client";
 import { appName } from "../lib/deployment";
@@ -43,6 +44,19 @@ describe("the wordmark's tag", () => {
     }
   });
 
+  it("comes with the release on staging alone", () => {
+    const kinds: ClientKind[] = ["fake", "demo", "dev", "staging", "prod"];
+    for (const kind of kinds) {
+      build.kind = kind;
+      const { target } = render(DeploymentTag, {});
+      expect(words(target.querySelector(".release")) ?? null).toBe(
+        kind === "staging" ? version : null,
+      );
+      if (kind === "prod") expect(words(target)).toBe("");
+      target.remove();
+    }
+  });
+
   it("follows the name at the sidebar's head", () => {
     build.kind = "staging";
     views.homes = [];
@@ -61,7 +75,7 @@ describe("the wordmark's tag", () => {
       onnavigate: () => {},
     });
     expect(words(target.querySelector(".head .wordmark"))).toBe(
-      "lexe.bot Staging",
+      `lexe.bot Staging ${version}`,
     );
   });
 
@@ -74,7 +88,7 @@ describe("the wordmark's tag", () => {
       working: null,
     });
     expect(words(target.querySelector(".brand .wordmark"))).toBe(
-      "lexe.bot Staging",
+      `lexe.bot Staging ${version}`,
     );
   });
 });

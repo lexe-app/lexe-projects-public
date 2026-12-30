@@ -772,6 +772,17 @@ function wake(home: HomeView, button: HTMLElement) {
     --wordmark-width: 75cqi;
   }
 
+  /* Staging's release adds a line under the name, which stays in place. */
+  .head:has(:global(.release)) {
+    align-items: flex-start;
+    height: auto;
+    padding-bottom: var(--space-1);
+  }
+
+  .head .wordmark:has(:global(.release)) {
+    margin-top: 0.3125rem;
+  }
+
   .nav {
     display: flex;
     gap: var(--space-2);
