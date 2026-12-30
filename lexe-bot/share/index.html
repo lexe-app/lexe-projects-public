@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="%SHARE_CSP%" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="data:," />
+    <title>Shared document · lexe.bot</title>
+  </head>
+  <body>
+    <main>
+      <p id="status" role="status">Opening shared document…</p>
+      <noscript>Enable JavaScript to open this shared document.</noscript>
+      <div id="opened" hidden>
+        <header>
+          <h1 id="title" dir="auto">Shared document</h1>
+          <p id="filename" dir="auto"></p>
+          <div class="actions" id="file-actions"></div>
+        </header>
+        <article id="preview" aria-label="Document preview"></article>
+        <footer>
+          <p>Lexe stores this page encrypted and has no key to it. The key is in the link.</p>
+          <button id="report" type="button">Report this page</button>
+          <p id="report-status" role="status"></p>
+        </footer>
+      </div>
+      <p class="credit">
+        <a href="https://lexe.bot" target="_blank" rel="noopener noreferrer">Made with lexe.bot</a>
+      </p>
+    </main>
+    <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-description">
+      <h2 id="confirm-title">Report this page?</h2>
+      <p id="confirm-description">Sending a report gives Lexe the link, so Lexe can read this document.</p>
+      <div class="actions">
+        <button id="cancel" type="button">Cancel</button>
+        <button id="send" type="button">Send report</button>
+      </div>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

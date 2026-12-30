@@ -167,3 +167,32 @@ web-test: web-install web-wasm
 # Fix the web client's formatting.
 web-fmt: web-install
     cd web && npm run fmt
+
+# --- Shared document viewer --- #
+
+share-install:
+    cd share && npm ci --no-fund --no-audit
+
+share-lint: share-install
+    cd share && npm run lint
+
+share-fmt-check: share-install
+    cd share && npm run fmt:check
+
+share-typecheck: share-install
+    cd share && npm run typecheck
+
+share-test: share-install
+    cd share && npm test
+
+[doc("Build the shared document viewer into share/out/")]
+share-build: share-install
+    cd share && npm run build
+
+share-ci: share-lint share-fmt-check share-typecheck share-test share-build
+
+share-browser-install *args: share-install
+    cd share && /usr/bin/env PLAYWRIGHT_SKIP_BROWSER_GC=1 npm exec -- playwright install chromium webkit {{ args }}
+
+share-browser-test: share-build
+    cd share && npm run test:browser 9>&-

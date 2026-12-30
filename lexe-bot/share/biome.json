@@ -1,0 +1,6 @@
+{
+  "extends": ["../web/biome.json"],
+  "files": {
+    "includes": ["**", "!!out", "!!test-results", "!package-lock.json"]
+  }
+}
