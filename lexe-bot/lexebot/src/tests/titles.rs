@@ -326,8 +326,14 @@ async fn a_title_waits_for_a_selection_in_its_chat() {
         recorded_title(&world, other, "glm-5.3", "Peppers?");
         let chat = chat_id();
         let high = Some(Effort::from("high"));
-        let (running, endpoint, first, task) =
-            held_title(&mut world, chat, PrivacyLevel::Tee, high.clone()).await;
+        let (running, endpoint, first, task) = held_title(
+            &mut world,
+            chat,
+            PrivacyLevel::Tee,
+            high.clone(),
+            false,
+        )
+        .await;
         world.prompt_saved(&running).await;
 
         // Hold the refusal until the title has made its queue decision.
@@ -368,6 +374,107 @@ async fn a_title_waits_for_a_selection_in_its_chat() {
     }
 }
 
+/// A queued title wins ahead of a choice. Behind it, only the title's use
+/// lands.
+#[tokio::test]
+async fn the_choice_and_title_share_the_writer_in_both_orders() {
+    for title_first in [false, true] {
+        let mut world = World::new(HomeKind::Cloud).await;
+        let old = ModelId::from("glm-5.3");
+        let new = ModelId::from("kimi-k3");
+        let mut listing = with_efforts();
+        listing.levels.insert(old.clone(), PrivacyLevel::Tee);
+        listing.levels.insert(new.clone(), PrivacyLevel::Tee);
+        world.backend.set_provider(listing);
+        let chat = chat_id();
+        let (running, endpoint, first, task) =
+            held_title(&mut world, chat, PrivacyLevel::Tee, None, true).await;
+        world.prompt_saved(&running).await;
+        tokio::time::pause();
+
+        if title_first {
+            world.backend.hold_after(world.backend.appended());
+            endpoint.release();
+            tokio::time::timeout(PATIENCE, world.backend.wait_held())
+                .await
+                .unwrap();
+        } else {
+            world.backend.hold_append_replies();
+        }
+        let re = request_selection(&mut world, chat, &new.0);
+        let seq = world.model().seq();
+        if !title_first {
+            tokio::time::timeout(PATIENCE, world.backend.wait_held())
+                .await
+                .unwrap();
+            world.read_by(&running).await;
+            endpoint.release();
+        }
+        world
+            .until("the second writer batch", |_| {
+                (running.home.log.waiting() == 1).then_some(())
+            })
+            .await;
+        if !title_first {
+            world.backend.lose_responses(1);
+        }
+        world.backend.release();
+        tokio::time::timeout(PATIENCE, task).await.unwrap().unwrap();
+        world.answered(re).await;
+        world
+            .until("the title call's usage", |model| {
+                model.usage(&first).next().map(|_| ())
+            })
+            .await;
+        world.read_by(&running).await;
+
+        let records = test_utils::records(&world.backend, &world.account);
+        let [change, first_after, second_after] = &records[seq as usize..]
+        else {
+            panic!("Expected exactly three records after the request");
+        };
+        let model = world.model();
+        let chosen = model.chat(&chat).unwrap();
+        assert!(matches!(change.body, Body::Chat { .. }));
+        if title_first {
+            assert!(matches!(first_after.body, Body::Usage { .. }));
+            assert!(
+                matches!(second_after.body, Body::Ack { re: acked, outcome: Outcome::Failed { .. }, .. } if acked == re)
+            );
+            assert_eq!(chosen.model.as_ref(), Some(&old));
+            assert_eq!(chosen.title, "Planting tomatoes");
+            assert!(
+                world
+                    .backend
+                    .guarded_calls()
+                    .iter()
+                    .all(|p| p.records.len() == 1)
+            );
+        } else {
+            assert!(
+                matches!(first_after.body, Body::Ack { re: acked, outcome: Outcome::Done, .. } if acked == re)
+            );
+            assert!(matches!(second_after.body, Body::Usage { .. }));
+            assert_eq!(chosen.model.as_ref(), Some(&new));
+            assert_eq!(chosen.title, "Tomatoes?");
+            assert_eq!(
+                running.home.log.read(|m| m
+                    .selection_result(&chat, &change.as_ref())
+                    .map(|(request, _)| request)),
+                Some(re)
+            );
+            let posts = world.backend.guarded_calls();
+            assert_eq!((posts[0].after, posts[0].records.len()), (seq, 2));
+            assert!(posts.iter().all(|post| *post == posts[0]));
+        }
+        title_usage(&world, chat, first);
+        assert!(running.home.log.halted().is_none());
+        world.assert_clean().await;
+        running.stop().await;
+        tokio::time::resume();
+    }
+}
+
 /// A late title would invalidate the confirmed revision even if the
 /// person picked the model the chat already had.
 #[tokio::test]
@@ -384,7 +491,7 @@ async fn a_late_title_preserves_a_confirmed_selection() {
         // Until a device vouches, the home can read the synthetic pair
         // but cannot race it with a refusal.
         let (running, endpoint, first, task) =
-            held_title(&mut world, chat, PrivacyLevel::Zdr, None).await;
+            held_title(&mut world, chat, PrivacyLevel::Zdr, None, false).await;
         assert!(!running.home.log.is_checked());
         let re = request_selection(&mut world, selected, target);
         recorded_title(&world, selected, target, "Tomatoes?");
@@ -708,6 +815,7 @@ async fn held_title(
     chat: ChatId,
     level: PrivacyLevel,
     effort: Option<Effort>,
+    accept_choices: bool,
 ) -> (Running, ScriptedEndpoint, NodeId, JoinHandle<()>) {
     let text = "Tomatoes?";
     let new = world.new_chat(chat, text);
@@ -737,7 +845,13 @@ async fn held_title(
     }]);
 
     let titles = [Reply::held("Planting", " tomatoes")];
-    let (running, endpoint) = start(world, Vec::new(), titles).await;
+    let endpoint = title_endpoint(world, titles).await;
+    let harness = Arc::new(ScriptedHarness::new(vec![]));
+    let wiring = Tapped(world.wiring(harness));
+    let config = world.start_config().await;
+    let running = Running::start_with_choices(config, &wiring, accept_choices)
+        .await
+        .unwrap();
     world.read_by(&running).await;
     let first = running
         .home
@@ -902,6 +1016,15 @@ async fn start(
     scripts: Vec<Vec<Step>>,
     titles: impl IntoIterator<Item = Reply>,
 ) -> (Running, ScriptedEndpoint) {
+    let endpoint = title_endpoint(world, titles).await;
+    (start_home(world, scripts).await, endpoint)
+}
+
+/// Gives this home a loopback provider with separate scripts for titles.
+async fn title_endpoint(
+    world: &mut World,
+    titles: impl IntoIterator<Item = Reply>,
+) -> ScriptedEndpoint {
     let endpoint = ScriptedEndpoint::start([]).await;
     endpoint.set_aside(test_utils::is_title);
     endpoint.push_aside(titles);
@@ -913,7 +1036,7 @@ async fn start(
             world.home,
         );
     }
-    (start_home(world, scripts).await, endpoint)
+    endpoint
 }
 
 async fn start_home(world: &World, scripts: Vec<Vec<Step>>) -> Running {

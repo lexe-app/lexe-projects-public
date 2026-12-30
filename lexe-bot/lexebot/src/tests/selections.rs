@@ -6,7 +6,9 @@ use lexe_bot_core::{
     api::{BotErrorKind, Provider},
     enclave::PrivacyLevel,
     ids::RoutineId,
-    log::{Gate, ModelSelection, ModelTarget, RoutineRun},
+    log::{
+        Gate, ModelSelection, ModelTarget, Privacy, PrivacyChange, RoutineRun,
+    },
 };
 use reqwest::StatusCode;
 
@@ -167,8 +169,266 @@ async fn a_running_home_applies_the_exact_tee_choice() {
         assert_eq!(intent.target, ModelTarget::Tee("b".into()));
     });
     assert!(harness.turns().is_empty());
+    let send = world.send(chat, "Continue");
+    world.answered(send).await;
+    assert_eq!(ack(&world, send), Some(Outcome::Done));
+    let turns = harness.turns();
+    let [turn] = turns.as_slice() else {
+        panic!("Expected only the requested turn");
+    };
+    assert_eq!(turn.model, ModelId::from("b"));
     world.assert_clean().await;
     running.stop().await;
+}
+
+/// Two home versions keep their refusals across either backend version.
+#[tokio::test]
+async fn older_writers_and_backends_keep_the_refusal() {
+    for capable in [false, true] {
+        let mut world = World::without_computer().await;
+        if !capable {
+            world.backend.lack_append_if();
+        }
+        world.backend.set_provider(offered());
+        let chat = chat_id();
+        world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+        let re = choose_b(&mut world, chat);
+        let log = open(&world);
+        log.catch_up().await.unwrap();
+        let task = tokio::spawn(log.clone().write());
+        log.vouch(None);
+        tokio::time::pause();
+        let acked = Body::Ack {
+            re,
+            outcome: Outcome::Failed {
+                message: "Update lexebot".into(),
+            },
+            cut: false,
+        };
+        let written = log.queue(vec![acked]).await.unwrap();
+        world.answered(re).await;
+        tokio::time::resume();
+        log.catch_up().await.unwrap();
+        tokio::time::timeout(PATIENCE, written)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack(&world, re), refused("Update lexebot"));
+        log.close();
+        task.await.unwrap();
+        assert_eq!(world.backend.ordinary_calls(), 1);
+        assert!(world.backend.guarded_calls().is_empty());
+
+        if !capable {
+            let harness = Arc::new(ScriptedHarness::new(vec![]));
+            let running = start_accepting(&world, harness.clone()).await;
+            checked_start(&world, &running).await;
+            tokio::time::pause();
+            let ordinary = world.backend.ordinary_calls();
+            let re = choose_b(&mut world, chat);
+            replayed(&running, world.model().seq() + 1).await;
+            assert_eq!(ack(&world, re), refused(running.home.too_old()));
+            assert_eq!(world.backend.ordinary_calls(), ordinary + 1);
+            assert!(world.backend.guarded_calls().is_empty());
+            assert!(harness.turns().is_empty());
+            running.stop().await;
+            tokio::time::resume();
+        }
+        assert_eq!(world.chat_records(chat).len(), 1);
+        world.assert_clean().await;
+    }
+}
+
+/// A signed privacy edit can win while the guarded POST is in flight.
+#[tokio::test]
+async fn a_device_privacy_edit_displaces_an_in_flight_choice() {
+    let mut world = World::without_computer().await;
+    world.backend.set_provider(offered());
+    let chat = chat_id();
+    world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+    let harness = Arc::new(ScriptedHarness::new(vec![]));
+    let running = start_accepting(&world, harness.clone()).await;
+    checked_start(&world, &running).await;
+    tokio::time::pause();
+    let body = selection(&world, chat, ModelTarget::Tee("b".into()));
+    let fake = &world.backend;
+    fake.hold_after(fake.appended());
+    let re = world.device.write(fake, body);
+    let seq = world.model().seq();
+    tokio::time::timeout(PATIENCE, fake.wait_held())
+        .await
+        .unwrap();
+    world.device.write(
+        fake,
+        Body::Privacy(Privacy::V1 {
+            after: None,
+            change: PrivacyChange::TeeOnly(false),
+        }),
+    );
+    replayed(&running, seq + 1).await;
+    fake.release();
+    replayed(&running, seq + 2).await;
+
+    let posts = fake.guarded_calls();
+    assert_eq!(posts.len(), 2);
+    assert_eq!((posts[0].after, posts[0].records.len()), (seq, 2));
+    assert_eq!((posts[1].after, posts[1].records.len()), (seq + 1, 1));
+    assert_eq!(
+        ack(&world, re),
+        refused("This model choice is unavailable. Choose a model again.")
+    );
+    assert_eq!(world.chat_records(chat).len(), 1);
+    assert!(running.home.log.halted().is_none());
+    assert!(harness.turns().is_empty());
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// The open gate still refuses a chat with an unread Stop or a live turn.
+#[tokio::test]
+async fn a_stop_or_pending_turn_blocks_the_running_choice_lane() {
+    for active in [false, true] {
+        let mut world = World::without_computer().await;
+        let mut listing = offered();
+        listing.levels.insert(ModelId::from("a"), PrivacyLevel::Tee);
+        world.backend.set_provider(listing);
+        let chat = chat_id();
+        world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+        let harness = Arc::new(ScriptedHarness::new(vec![vec![Step::Wait]]));
+        let running = start_accepting(&world, harness.clone()).await;
+        checked_start(&world, &running).await;
+        tokio::time::pause();
+        let send = if active {
+            let send = world.send(chat, "Keep going");
+            world
+                .until(
+                    "the home to open the turn and call the model",
+                    |model| {
+                        let open =
+                            model.open_turn(&chat).any(|turn| turn.re == send);
+                        (open && harness.turns().len() == 1).then_some(())
+                    },
+                )
+                .await;
+            world.read_by(&running).await;
+            Some(send)
+        } else {
+            let through = RecordRef {
+                writer: world.device.writer,
+                n: 1_000,
+            };
+            running.home.stop(chat, Some(through));
+            assert!(running.home.log.stop_pending(chat));
+            None
+        };
+        let re = choose_b(&mut world, chat);
+        world.answered(re).await;
+        assert!(matches!(ack(&world, re), Some(Outcome::Failed { .. })));
+        assert_eq!(harness.turns().len(), usize::from(active));
+        assert!(
+            world
+                .backend
+                .guarded_calls()
+                .iter()
+                .all(|p| p.records.len() == 1)
+        );
+        assert_eq!(
+            world.model().chat(&chat).unwrap().model,
+            Some(ModelId::from("a"))
+        );
+        if let Some(send) = send {
+            assert_eq!(ack(&world, send), None);
+            running.home.stop(chat, Some(send));
+            world.answered(send).await;
+            assert_eq!(ack(&world, send), Some(Outcome::Stopped));
+        }
+        world.assert_clean().await;
+        running.stop().await;
+        tokio::time::resume();
+    }
+}
+
+/// A late POST can win after its home stops. Restart waits for both records.
+#[tokio::test]
+async fn a_replacement_checks_the_pair_after_interrupted_replay() {
+    let mut world = World::without_computer().await;
+    world.backend.set_provider(offered());
+    let chat = chat_id();
+    world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+    let harness = Arc::new(ScriptedHarness::new(vec![]));
+    let first = start_accepting(&world, harness.clone()).await;
+    checked_start(&world, &first).await;
+    tokio::time::pause();
+    let body = selection(&world, chat, ModelTarget::Tee("b".into()));
+    let fake = &world.backend;
+    let late = fake.delay_append_if();
+    fake.hold_after(fake.appended());
+    let re = world.device.write(fake, body);
+    let seq = world.model().seq();
+    tokio::time::timeout(PATIENCE, fake.wait_held())
+        .await
+        .unwrap();
+    let posted = fake.guarded_calls();
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted[0], posted[1]);
+    assert_eq!(ack(&world, re), None);
+    first.stop().await;
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, late).await.unwrap().unwrap(),
+        seq + 1
+    );
+    fake.drop_held();
+    tokio::time::resume();
+    let committed = fake.log();
+    assert_eq!(
+        [
+            &committed[seq as usize].data,
+            &committed[seq as usize + 1].data
+        ],
+        [&posted[0].records[0], &posted[0].records[1]],
+    );
+
+    fake.page_reads(usize::try_from(seq + 1).unwrap());
+    fake.refuse_reads(
+        seq,
+        StatusCode::SERVICE_UNAVAILABLE,
+        BotErrorKind::Server,
+    );
+    {
+        let start = start_accepting(&world, harness.clone());
+        tokio::pin!(start);
+        tokio::select! {
+            biased;
+            _ = &mut start => panic!("Started without reading the Done Ack"),
+            seen = tokio::time::timeout(PATIENCE, fake.wait_refused_reads(1)) => seen.unwrap(),
+        }
+    }
+    fake.let_reads_through();
+    let reads_before = fake.answered_reads().len();
+    let second = start_accepting(&world, harness.clone()).await;
+    assert!(fake.answered_reads()[reads_before..].contains(&seq));
+    checked_start(&world, &second).await;
+    replayed(&second, seq + 2).await;
+    let revision = world.chat_records(chat).last().unwrap().as_ref();
+    assert_eq!(
+        second.home.log.read(|model| {
+            model
+                .selection_result(&chat, &revision)
+                .map(|(request, _)| request)
+        }),
+        Some(re)
+    );
+    assert_eq!(ack(&world, re), Some(Outcome::Done));
+    assert_eq!(fake.guarded_calls(), posted);
+    assert!(harness.turns().is_empty());
+    world.assert_clean().await;
+    second.stop().await;
+}
+
+/// Asks for the listed TEE model using the device's checked revisions.
+fn choose_b(world: &mut World, chat: ChatId) -> RecordRef {
+    let body = selection(world, chat, ModelTarget::Tee(ModelId::from("b")));
+    world.device.write(&world.backend, body)
 }
 
 fn send_from_another_device(world: &World, chat: ChatId) -> RecordRef {
@@ -493,11 +753,7 @@ mod recovery {
 
     use async_trait::async_trait;
     use futures_util::FutureExt;
-    use lexe_bot_core::{
-        api::Provider,
-        ids::Effort,
-        log::{Privacy, PrivacyChange, model::Rejection},
-    };
+    use lexe_bot_core::{api::Provider, ids::Effort, log::model::Rejection};
     use tokio::sync::Notify;
 
     use super::*;
@@ -599,11 +855,6 @@ mod recovery {
         let model = world.model();
         assert!(model.rejected().is_empty());
         assert!(model.skips().is_empty());
-    }
-
-    fn choose_b(world: &mut World, chat: ChatId) -> RecordRef {
-        let body = selection(world, chat, ModelTarget::Tee(ModelId::from("b")));
-        world.device.write(&world.backend, body)
     }
 
     // Keep the writer unpolled until the competitors are in FIFO order.
