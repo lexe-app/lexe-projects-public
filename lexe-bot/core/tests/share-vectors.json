@@ -1,0 +1,32 @@
+[
+  {
+    "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "document": {
+      "file_name": "sample.md",
+      "title": "A résumé",
+      "media_type": "text/markdown",
+      "data": "IyBTYW1wbGUK"
+    },
+    "sealed": "AQD__v38-_r5-Pf29fTz8vHw7-7t7Ovq6ejn5uXk4-Lh4PnI0_HtHV8TOO99P2A9yUtTxu7WkAg5kaJhVBfcFqx_8nuad2dyV0aEWWDAFVzxn5GYqfZ7QokLIMfKVT6FYaniSCsexQ"
+  },
+  {
+    "key": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "document": {
+      "file_name": "blank.txt",
+      "title": "Blank",
+      "media_type": "text/plain",
+      "data": ""
+    },
+    "sealed": "AQDf3t3c29rZ2NfW1dTT0tHQz87NzMvKycjHxsXEw8LBwHHibXyZvq-mEjpu5FNB-5jGi1t0XKplZiOimIbMGcsvOdYRM47gAKDPuHkIKWQTSQ8aDwE"
+  },
+  {
+    "key": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+    "document": {
+      "file_name": "sample.bin",
+      "title": "Bytes",
+      "media_type": "application/octet-stream",
+      "data": "AP-ACg"
+    },
+    "sealed": "AQC_vr28u7q5uLe2tbSzsrGwr66trKuqqainpqWko6KhoBwWxbZJfWHnT_UvNHJZXjnKYvvm5MSgWx67FJoIiNEGfpzPSFQi-a2jtaVhah1xxQH-2UdzJouIF24klkbJdHfm6EZSyXlj"
+  }
+]

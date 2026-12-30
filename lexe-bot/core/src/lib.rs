@@ -27,6 +27,7 @@
 //! - [`secret`]: the rules of the user's secrets that a cloud home keeps.
 //! - [`session`]: the end-to-end encrypted agent session between a client and a
 //!   home, and pairing.
+//! - [`share`]: encrypted document copies and their reader links.
 //! - [`skills`]: the names of the agent's built-in skills.
 //! - [`text`]: the characters that can make a label read as other than it is.
 //! - [`vault`]: the secrets of a home's connections and the user's, sealed for
@@ -59,6 +60,7 @@ pub mod release;
 pub mod seal;
 pub mod secret;
 pub mod session;
+pub mod share;
 pub mod skills;
 pub mod text;
 pub mod vault;
