@@ -113,6 +113,12 @@ impl Epochs {
     }
 }
 
+/// Signals that the append arrived and waits for the test to release it.
+struct AppendHold {
+    arrived: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
 /// What the routes share.
 struct Fake {
     inner: Mutex<Inner>,
@@ -127,6 +133,8 @@ struct Fake {
     read_hold: watch::Sender<Option<usize>>,
     /// How many times the live sockets open so far were stalled.
     stalls: watch::Sender<u64>,
+    /// A one-shot barrier just before the next append can commit.
+    next_append: Mutex<Option<AppendHold>>,
     ordinary_calls: AtomicUsize,
     guarded_calls: Mutex<Vec<AppendIfRequest>>,
     lack_append_if: AtomicBool,
@@ -369,6 +377,7 @@ impl FakeBackend {
             held: watch::channel(0).0,
             read_hold: watch::channel(None).0,
             stalls: watch::channel(0).0,
+            next_append: Mutex::default(),
             ordinary_calls: AtomicUsize::new(0),
             guarded_calls: Mutex::default(),
             lack_append_if: AtomicBool::new(false),
@@ -913,6 +922,21 @@ impl FakeBackend {
         self.state
             .gate
             .send_modify(|gate| gate.hold_after = Some(records));
+    }
+
+    /// Holds the next append before commit. Wait for arrival, then release it.
+    pub fn hold_next_append(
+        &self,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (arrived, arrival) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        let mut next = self.state.next_append.lock().unwrap();
+        assert!(next.is_none());
+        *next = Some(AppendHold {
+            arrived,
+            release: released,
+        });
+        (arrival, release)
     }
 
     /// How many records came through the append route so far.
@@ -1660,6 +1684,11 @@ async fn append_batch(
     }
     if after.is_none() && request.epoch != fake.epochs.lock().unwrap().append {
         return error(StatusCode::CONFLICT, BotErrorKind::WrongEpoch);
+    }
+    let next = fake.next_append.lock().unwrap().take();
+    if let Some(hold) = next {
+        let _ = hold.arrived.send(());
+        let _ = hold.release.await;
     }
     let mut gate = fake.gate.subscribe();
     let epoch = gate.borrow().epoch;

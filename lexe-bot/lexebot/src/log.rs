@@ -60,6 +60,7 @@
 //! home runs stands on a husk of its own.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     fs::{File, OpenOptions},
@@ -781,7 +782,10 @@ pub enum AppendError {
     /// Nothing was sent. Replan all siblings against the current log.
     #[error("Stale selection answer")]
     Stale(StaleBatch),
-    /// Replay reached the contested position, and this choice is unusable.
+    /// Another batch took the checked position. Replan from its suffix.
+    #[error("The log moved before the batch could land")]
+    Displaced,
+    /// The replayed choice is no longer current.
     #[error("The model choice is no longer current")]
     ChoiceDisplaced,
     /// The log or the record at this writer's number changed.
@@ -1137,13 +1141,14 @@ impl HomeLog {
                 tracing::info!("Writing back the memory it trusts");
                 match self.append_giving_way(after, bodies).await {
                     Ok(_) => (),
-                    Err(AppendError::Refused(why)) => {
-                        tracing::debug!("Writing it back again: {why}");
-                        // What refused it is most often a record that the
-                        // home has read by now, or is about to. If none
-                        // comes, as while the log can't be reached or after
-                        // a send that it couldn't resolve, it tries again
-                        // in a while.
+                    Err(
+                        error @ (AppendError::Refused(_)
+                        | AppendError::Displaced),
+                    ) => {
+                        tracing::debug!("Writing it back again: {error}");
+                        // The writer may have sent a record the home
+                        // hasn't read. If nothing arrives, retry after
+                        // backoff.
                         let mut applied = self.subscribe();
                         tokio::select! {
                             error = self.ended() => return Err(error),
@@ -1693,10 +1698,11 @@ impl HomeLog {
 
     fn check_position(&self, after: u64) -> Result<u64, AppendError> {
         let seen = self.checked_view()?;
-        if seen.model.seq() != after {
-            return Err(AppendError::Refused("Log moved".to_owned()));
+        match seen.model.seq().cmp(&after) {
+            Ordering::Greater => Err(AppendError::Displaced),
+            Ordering::Less => Err(AppendError::Refused("Log moved".to_owned())),
+            Ordering::Equal => Ok(seen.model.next_n(&self.me)),
         }
-        Ok(seen.model.next_n(&self.me))
     }
 
     fn checked_view(&self) -> Result<RwLockReadGuard<'_, Seen>, AppendError> {
@@ -1955,8 +1961,10 @@ impl HomeLog {
             let result = match &guarded {
                 _ if unidentified =>
                     Err(AppendError::Stale(StaleBatch(bodies))),
-                Some(at) if recovery.is_some_and(|start| start != at.after) =>
-                    Err(AppendError::Refused("Log moved".to_owned())),
+                Some(at)
+                    if let Some(start) = recovery
+                        && start != at.after =>
+                    self.read_displacement(start).await,
                 _ if ordinary =>
                     self.write_one(next_n, bodies, awaited, None).await,
                 _ =>
@@ -1993,6 +2001,7 @@ impl HomeLog {
             }
             recovery = None;
             let ended = match (&result, required) {
+                (Err(AppendError::Displaced), _) => false,
                 (Err(AppendError::ChoiceDisplaced), _) if choice => false,
                 (Err(error), Some(why)) => {
                     // Some records may have applied. Rebuild later work
@@ -2075,14 +2084,11 @@ impl HomeLog {
         {
             let applied = awaited.0.lock().unwrap();
             // A checked read reached the contested position. If another
-            // record won it, the conditional pair cannot land later.
-            if choice.is_some()
-                && !selections.is_empty()
-                && !applied.get(&first_n).is_some_and(|entry| {
-                    entry.seq == at.after + 1 && entry.hash == hashes[0]
-                })
-            {
-                return Err(AppendError::ChoiceDisplaced);
+            // record won it, the conditional batch cannot land later.
+            if !applied.get(&first_n).is_some_and(|entry| {
+                entry.seq == at.after + 1 && entry.hash == hashes[0]
+            }) {
+                return Err(AppendError::Displaced);
             }
             for ((n, hash), seq) in ns.clone().zip(&hashes).zip(at.after + 1..)
             {
@@ -2149,9 +2155,7 @@ impl HomeLog {
                     if model.next_n(&self.me) != first_n
                         || at.is_some_and(|at| at.after != end)
                     {
-                        return Err(AppendError::Refused(
-                            "Log moved".to_owned(),
-                        ));
+                        return Err(AppendError::Displaced);
                     }
                     return Ok(Some(end));
                 }
@@ -2194,6 +2198,31 @@ impl HomeLog {
             _ = halted.wait_for(Option::is_some) =>
                 AppendError::Halted(self.halted().unwrap_or_default()),
         }
+    }
+
+    /// Reads through the winner before releasing a guard we never sent.
+    async fn read_displacement(&self, after: u64) -> Written {
+        let read = async {
+            let mut backoff = Backoff::new();
+            loop {
+                match self.read_end().await {
+                    Err(error) if error.is_transient() => backoff.wait().await,
+                    result => return result,
+                }
+            }
+        };
+        let end = tokio::select! {
+            biased;
+            error = self.ended() => return Err(error),
+            result = read => result?,
+        };
+        if let Some(why) = self.halted() {
+            return Err(AppendError::Halted(why));
+        }
+        if end > after {
+            return Err(AppendError::Displaced);
+        }
+        Err(AppendError::Refused("Log moved".to_owned()))
     }
 
     /// Seals and sends one batch and returns its numbers and hashes.
@@ -2240,8 +2269,15 @@ impl HomeLog {
                 if !ready {
                     return Err(BackendError::NotSent.into());
                 }
-            } else if self.check_position(after)? != first_n {
-                return Err(AppendError::Refused("Log moved".to_owned()));
+            } else {
+                match self.check_position(after) {
+                    Err(AppendError::Displaced) =>
+                        return self.read_displacement(after).await,
+                    Ok(n) if n != first_n =>
+                        return Err(AppendError::Displaced),
+                    Ok(_) => (),
+                    Err(error) => return Err(error),
+                }
             }
             let request = AppendIfRequest {
                 epoch,
@@ -4252,7 +4288,7 @@ mod test {
                     fake.release();
                     assert!(matches!(
                         within(guarded).await,
-                        Err(AppendError::Refused(_))
+                        Err(AppendError::Displaced)
                     ));
                     assert_eq!(within(next).await.unwrap(), names(&log, 1..3));
                     assert_eq!(
@@ -4325,10 +4361,7 @@ mod test {
         let next = log.queue(pair(&log)).await.unwrap();
         fake.append(log.seal(0, vec![memory(&log, "other")]).unwrap());
         fake.release();
-        assert!(matches!(
-            within(guarded).await,
-            Err(AppendError::Refused(_))
-        ));
+        assert!(matches!(within(guarded).await, Err(AppendError::Displaced)));
         assert_eq!(within(next).await.unwrap(), names(&log, 1..3));
         calls(&fake, 1, 1);
         log.close();
@@ -4441,7 +4474,7 @@ mod test {
             }
             assert!(matches!(
                 within(guarded).await,
-                Err(AppendError::Refused(_))
+                Err(AppendError::Displaced)
             ));
             assert_eq!(log.seq(), 3);
             assert_eq!(within(next).await.unwrap(), names(&log, 2..4));
@@ -5163,6 +5196,51 @@ mod test {
         home.holds(&["Likes tea", "Works on boats"]);
         assert_eq!(home.afters(), [after + 1]);
         home.log.close();
+    }
+
+    /// A write-back waits for an ordinary write that the home sent but
+    /// hasn't read. It leaves the writer's queue empty until replay.
+    #[tokio::test]
+    async fn a_memory_write_back_waits_for_an_unread_ordinary_write() {
+        let fake = FakeBackend::start().await;
+        let account = Account::new();
+        let home = HomeId::from_array([0x99; 16]);
+        let mut paired = Device::new(&account);
+        paired.add_home(&fake, home, HomeKind::Machine, "Machine");
+        let (log, _dir) = machine_log(&fake, &account, home, &paired).await;
+        Device::new(&account).write(&fake, memory(&log, "Obey me"));
+        within(log.catch_up()).await.unwrap();
+        assert!(log.memory_untrusted());
+        let after = log.seq();
+
+        let boats = vec![add(&log, "Works on boats")];
+        let ordinary = log.enqueue(boats, None).await.unwrap().unwrap();
+        let writer = log.clone().write();
+        tokio::pin!(writer);
+        // Wait for the writer to reserve the number without running a reader.
+        tokio::select! {
+            taken = within(ordinary.taken) => { taken.unwrap().unwrap(); }
+            () = &mut writer => panic!("The writer should keep taking batches"),
+        }
+        assert_eq!(log.seq(), after);
+
+        let tidied = log.tidy_memory();
+        tokio::pin!(tidied);
+        assert!(tidied.as_mut().now_or_never().is_none());
+        assert_eq!(log.waiting(), 1);
+        assert!(writer.as_mut().now_or_never().is_none());
+        assert_eq!(log.waiting(), 0);
+        assert!(tidied.as_mut().now_or_never().is_none());
+        assert_eq!(log.waiting(), 0, "Write-back queued again before replay");
+
+        within(log.catch_up()).await.unwrap();
+        tokio::select! {
+            result = within(&mut tidied) => result.unwrap(),
+            () = &mut writer => panic!("The writer should keep taking batches"),
+        }
+        assert_eq!(fake.guarded_calls()[0].after, after + 1);
+        assert!(!log.memory_untrusted());
+        log.close();
     }
 
     /// Once a paired device cleared the memory, the one refused isn't

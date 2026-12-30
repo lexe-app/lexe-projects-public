@@ -78,11 +78,26 @@ pub async fn dispatch(home: Arc<Home>) {
         return;
     };
     let mut tasks = JoinSet::new();
+    let prompt_home = home.clone();
     tasks.spawn(async move {
-        match saving.await {
-            Ok(_) | Err(AppendError::Halted(_) | AppendError::Stopped) => (),
-            Err(error) =>
-                tracing::warn!("Failed to save the opening prompt: {error}"),
+        let mut saving = saving;
+        loop {
+            match saving.await {
+                Ok(_) | Err(AppendError::Halted(_) | AppendError::Stopped) =>
+                    return,
+                Err(AppendError::Displaced) => {
+                    let Ok(replanned) = prompt_home.save_prompt().await else {
+                        return;
+                    };
+                    saving = replanned;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "Failed to save the opening prompt: {error}"
+                    );
+                    return;
+                }
+            }
         }
     });
     let mut applied = home.log.subscribe();
@@ -208,21 +223,24 @@ pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
 }
 
 /// Refuses requests whose records the log rejected for good. The writer
-/// sent nothing for a stale batch, so the lane plans again from the log.
+/// applied nothing for a stale or displaced batch. The lane plans again.
 async fn settle(
     home: &Home,
     requests: Vec<RecordRef>,
     result: Result<(), AppendError>,
 ) -> Result<(), AppendError> {
     match result {
-        Ok(()) | Err(AppendError::Stale(_)) => Ok(()),
+        Ok(()) | Err(AppendError::Stale(_) | AppendError::Displaced) => Ok(()),
         // A halted or stopping home answers nothing.
         Err(error @ (AppendError::Halted(_) | AppendError::Stopped)) =>
             Err(error),
         Err(error) => {
             tracing::warn!("Refusing {requests:?}: {error}");
             let refusal = Answers::refused(requests, &error.to_string());
-            home.answer(refusal).await
+            match home.answer(refusal).await {
+                Err(AppendError::Stale(_) | AppendError::Displaced) => Ok(()),
+                result => result,
+            }
         }
     }
 }
@@ -314,7 +332,11 @@ impl ChatLane {
                 return Ok(());
             }
             Ok(None)
-            | Err(AppendError::Stale(_) | AppendError::ChoiceDisplaced)
+            | Err(
+                AppendError::Stale(_)
+                | AppendError::Displaced
+                | AppendError::ChoiceDisplaced,
+            )
             | Err(AppendError::Backend(BackendError::NotSent)) => (),
             Err(error) => return Err(error),
         }
@@ -461,13 +483,13 @@ impl ChatLane {
                     end = &mut run => break end,
                     (requests, result) = helpers::poll(&mut answering) => {
                         answering = None;
-                        if let Err(error) = result
-                            && !matches!(error, AppendError::Stale(_))
-                        {
-                            tracing::warn!("Answering {requests:?}: {error}");
-                            refused.extend(requests);
+                        match result {
+                            Ok(()) | Err(AppendError::Stale(_) | AppendError::Displaced) => (),
+                            Err(error) => {
+                                tracing::warn!("Answering {requests:?}: {error}");
+                                refused.extend(requests);
+                            }
                         }
-                        // Replan even if the last answer was stale.
                         self.applied.mark_changed();
                     }
                     passed = home.log.checked(), if !checked => {
@@ -558,7 +580,10 @@ impl ChatLane {
         if let Some(answering) = answering {
             let (requests, result) = answering.await;
             if let Err(error) = result
-                && !matches!(error, AppendError::Stale(_))
+                && !matches!(
+                    error,
+                    AppendError::Stale(_) | AppendError::Displaced
+                )
             {
                 tracing::warn!("Answering {requests:?}: {error}");
             }
@@ -1070,9 +1095,11 @@ mod helpers {
             home.log.checked().await?;
             let answers = Answers::refused_each(held.iter().copied());
             let result = home.answer(answers).await;
-            if !matches!(result, Err(AppendError::Stale(_))) {
-                return result;
-            }
+            let displaced = match result {
+                Err(AppendError::Displaced) => true,
+                Err(AppendError::Stale(_)) => false,
+                _ => return result,
+            };
             if home.stopping() {
                 return Err(AppendError::Stopped);
             }
@@ -1089,7 +1116,7 @@ mod helpers {
                     .collect::<BTreeSet<_>>();
                 held.retain(|(re, _)| pending.contains(re));
             });
-            if held.len() == before {
+            if held.len() == before && !displaced {
                 return result;
             }
             if held.is_empty() {

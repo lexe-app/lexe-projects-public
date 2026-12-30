@@ -260,9 +260,9 @@ async fn older_writers_and_backends_keep_the_refusal() {
     }
 }
 
-/// A signed privacy edit can win while the guarded POST is in flight.
+/// A device can win both a choice's position and its refusal's position.
 #[tokio::test]
-async fn a_device_privacy_edit_displaces_an_in_flight_choice() {
+async fn a_running_home_replans_after_two_displacements() {
     let mut world = World::without_computer().await;
     world.backend.set_provider(offered());
     let chat = chat_id();
@@ -270,34 +270,60 @@ async fn a_device_privacy_edit_displaces_an_in_flight_choice() {
     let harness = Arc::new(ScriptedHarness::new(vec![]));
     let running = start_accepting(&world, harness.clone()).await;
     checked_start(&world, &running).await;
-    tokio::time::pause();
-    let body = selection(&world, chat, ModelTarget::Tee("b".into()));
-    let fake = &world.backend;
-    fake.hold_after(fake.appended());
-    let re = world.device.write(fake, body);
+
+    let (choice, release_choice) = world.backend.hold_next_append();
+    let re = choose_b(&mut world, chat);
     let seq = world.model().seq();
-    tokio::time::timeout(PATIENCE, fake.wait_held())
+    tokio::time::timeout(PATIENCE, choice)
         .await
+        .unwrap()
         .unwrap();
     world.device.write(
-        fake,
+        &world.backend,
         Body::Privacy(Privacy::V1 {
             after: None,
             change: PrivacyChange::TeeOnly(false),
         }),
     );
     replayed(&running, seq + 1).await;
-    fake.release();
-    replayed(&running, seq + 2).await;
 
-    let posts = fake.guarded_calls();
-    assert_eq!(posts.len(), 2);
+    let (refusal, release_refusal) = world.backend.hold_next_append();
+    release_choice.send(()).unwrap();
+    tokio::time::timeout(PATIENCE, refusal)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut prompt = running.home.prompt.clone();
+    prompt
+        .system
+        .push_str("Queued behind the displaced refusal.");
+    let queued = running
+        .home
+        .log
+        .queue(vec![Body::Prompt(prompt.clone())])
+        .await
+        .unwrap();
+    assert_eq!(running.home.log.waiting(), 1);
+
+    world.device.write(&world.backend, models::settings(None));
+    replayed(&running, seq + 2).await;
+    release_refusal.send(()).unwrap();
+    tokio::time::timeout(PATIENCE, queued)
+        .await
+        .unwrap()
+        .unwrap();
+    replayed(&running, seq + 4).await;
+
+    let posts = world.backend.guarded_calls();
+    assert_eq!(posts.len(), 3);
     assert_eq!((posts[0].after, posts[0].records.len()), (seq, 2));
     assert_eq!((posts[1].after, posts[1].records.len()), (seq + 1, 1));
+    assert_eq!((posts[2].after, posts[2].records.len()), (seq + 3, 1));
     assert_eq!(
         ack(&world, re),
         refused("This model choice is unavailable. Choose a model again.")
     );
+    assert_eq!(world.model().prompt(&world.home), Some(&prompt));
     assert_eq!(world.chat_records(chat).len(), 1);
     assert!(running.home.log.halted().is_none());
     assert!(harness.turns().is_empty());
@@ -342,7 +368,17 @@ async fn a_stop_or_pending_turn_blocks_the_running_choice_lane() {
             assert!(running.home.log.stop_pending(chat));
             None
         };
+        let held = active.then(|| world.backend.hold_next_append());
         let re = choose_b(&mut world, chat);
+        if let Some((arrival, release)) = held {
+            tokio::time::timeout(PATIENCE, arrival)
+                .await
+                .unwrap()
+                .unwrap();
+            world.device.write(&world.backend, models::settings(None));
+            replayed(&running, world.model().seq()).await;
+            release.send(()).unwrap();
+        }
         world.answered(re).await;
         assert!(matches!(ack(&world, re), Some(Outcome::Failed { .. })));
         assert_eq!(harness.turns().len(), usize::from(active));
@@ -1030,6 +1066,7 @@ mod recovery {
         log.close();
     }
 
+    /// Losing the whole batch leaves its writer numbers free for later work.
     #[tokio::test]
     async fn a_device_can_displace_an_older_refusal_and_its_sibling() {
         let mut world = World::without_computer().await;
@@ -1052,17 +1089,15 @@ mod recovery {
         // would still create the other chat with an Ack that answers nothing.
         world.device.write(fake, Body::Delete { chat });
         fake.release();
-        assert!(matches!(within(mixed).await, Err(AppendError::Refused(_))));
-        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
-        assert!(log.halted().is_some());
-        assert_eq!(log.read(Model::seq), 5);
-        assert_eq!(log.read(|m| m.next_n(&world.home.into())), 1);
-        assert_eq!(fake.appended(), 0);
-        assert_eq!(fake.log().len(), 5);
-        assert!(world.chat_records(other).is_empty());
+        assert!(matches!(within(mixed).await, Err(AppendError::Displaced)));
+        assert_eq!(within(next).await.unwrap(), [name(&world, 1)]);
+        assert!(log.halted().is_none());
+        assert_eq!(log.read(Model::seq), 6);
+        assert_eq!(world.chat_records(other).len(), 1);
         assert_eq!(ack(&world, re), None);
-        calls_at(&world, &[(4, 2)], 0);
+        calls_at(&world, &[(4, 2)], 1);
         world.assert_clean().await;
+        log.close();
     }
 
     async fn delay_refusal(
@@ -1092,6 +1127,7 @@ mod recovery {
         old
     }
 
+    /// A known loss reads the whole winning batch before the queue advances.
     #[tokio::test]
     async fn an_older_refusal_wins_after_only_its_sibling_arrives_live() {
         let mut world = World::without_computer().await;
@@ -1118,9 +1154,9 @@ mod recovery {
         });
         fake.release();
 
-        assert!(matches!(within(first).await, Err(AppendError::Refused(_))));
-        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
-        assert!(log.halted().is_some());
+        assert!(matches!(within(first).await, Err(AppendError::Displaced)));
+        stale(within(next).await, &[refusal(re)]);
+        assert!(log.halted().is_none());
         log.read(|model| {
             assert_eq!(model.seq(), 6);
             assert_eq!(model.next_n(&world.home.into()), 3);
@@ -1128,11 +1164,8 @@ mod recovery {
         });
         assert_eq!(ack(&world, re), refused("Unavailable"));
 
-        fake.lack_append_if();
-        let (fresh, writer) = decisions(&world).await;
-        tokio::spawn(writer);
         assert_eq!(
-            within(fresh.append(vec![other.clone()])).await.unwrap(),
+            within(log.append(vec![other.clone()])).await.unwrap(),
             [name(&world, 3)]
         );
         let records = test_utils::records(fake, &world.account);
@@ -1144,7 +1177,7 @@ mod recovery {
         }
         calls_at(&world, &[(4, 2), (4, 1)], 1);
         world.assert_clean().await;
-        fresh.close();
+        log.close();
     }
 
     #[tokio::test]
@@ -1194,6 +1227,7 @@ mod recovery {
         third.close();
     }
 
+    /// A live Ack alone cannot release the startup guard.
     #[tokio::test]
     async fn a_live_refusal_before_first_poll_cannot_erase_the_guard() {
         let mut world = World::without_computer().await;
@@ -1211,15 +1245,17 @@ mod recovery {
         tokio::spawn(writer);
         assert!(matches!(
             within(log.append(vec![other])).await,
-            Err(AppendError::Refused(_))
+            Err(AppendError::Displaced)
         ));
-        assert!(log.halted().is_some());
-        assert_eq!(log.read(|m| m.next_n(&world.home.into())), 1);
+        assert!(log.halted().is_none());
+        assert_eq!(log.read(|m| m.next_n(&world.home.into())), 2);
         assert_eq!(world.model().next_n(&world.home.into()), 2);
         calls(&world, &[2], 0);
         world.assert_clean().await;
+        log.close();
     }
 
+    /// A queued refusal reads through the Ack of the batch that beat it.
     #[tokio::test]
     async fn a_queued_refusal_reads_past_the_winning_chat() {
         let mut world = World::without_computer().await;
@@ -1258,19 +1294,17 @@ mod recovery {
         let other = models::old_chat(&world, chat_id(), "a", None);
         assert!(matches!(
             within(log.append(vec![other.clone()])).await,
-            Err(AppendError::Refused(_))
+            Err(AppendError::Displaced)
         ));
-        assert!(log.halted().is_some());
+        assert!(log.halted().is_none());
         calls(&world, &[2], 0);
-        let (fresh, writer) = decisions(&world).await;
-        tokio::spawn(writer);
         assert_eq!(
-            within(fresh.append(vec![other])).await.unwrap(),
+            within(log.append(vec![other])).await.unwrap(),
             [name(&world, 3)]
         );
         calls(&world, &[2], 1);
         world.assert_clean().await;
-        fresh.close();
+        log.close();
     }
 
     #[tokio::test]
@@ -2002,6 +2036,7 @@ mod recovery {
         }
     }
 
+    /// The next write counts both records of the winning pair.
     #[tokio::test]
     async fn old_pair_wins_after_only_its_chat_arrived_live() {
         let mut world = World::without_computer().await;
@@ -2014,33 +2049,24 @@ mod recovery {
         fake.hold_after(0);
         let first = log.queue(vec![refusal(re)]).await.unwrap();
         within(fake.wait_held()).await;
-        let stale = models::old_chat(&world, chat, "a", None);
-        let next = log.queue(vec![stale]).await.unwrap();
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        let next = log.queue(vec![other]).await.unwrap();
         assert_eq!(within(old).await.unwrap(), 4);
         log.apply_live(4, &fake.log()[3].data);
         assert_eq!(log.read(Model::seq), 4);
         fake.release();
-        assert!(matches!(within(first).await, Err(AppendError::Refused(_))));
-        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
-        assert!(log.halted().is_some());
+        assert!(matches!(within(first).await, Err(AppendError::Displaced)));
+        assert_eq!(within(next).await.unwrap(), [name(&world, 3)]);
+        assert!(log.halted().is_none());
         log.read(|model| {
-            assert_eq!(model.seq(), 5);
-            assert_eq!(model.next_n(&world.home.into()), 3);
+            assert_eq!(model.seq(), 6);
+            assert_eq!(model.next_n(&world.home.into()), 4);
             let result = model.selection_result(&chat, &name(&world, 1));
             assert_eq!(result.map(|(request, _)| request), Some(re));
         });
         assert_eq!(ack(&world, re), Some(Outcome::Done));
-        calls(&world, &[2, 1], 0);
-
-        let fresh = restart(&world).await;
-        let body = models::old_chat(&world, chat_id(), "a", None);
-        assert_eq!(
-            within(fresh.append(vec![body])).await.unwrap(),
-            [name(&world, 3)]
-        );
-        assert_eq!(fresh.read(Model::seq), 6);
         calls(&world, &[2, 1], 1);
-        fresh.close();
+        log.close();
     }
 
     #[tokio::test]
@@ -2086,6 +2112,7 @@ mod recovery {
         }
     }
 
+    /// A third writer reads the exact earlier winner before sending later work.
     #[tokio::test]
     async fn third_start_fences_an_interrupted_recovery_at_the_same_end() {
         let mut world = World::without_computer().await;
@@ -2104,24 +2131,27 @@ mod recovery {
         fake.hold_after(0);
         log.hand(batch()).await.unwrap();
         within(fake.wait_held()).await;
-        let next = log.queue(vec![refusal(re)]).await.unwrap();
+        let other = models::old_chat(&world, chat_id(), "a", None);
+        let next = log.queue(vec![other]).await.unwrap();
         assert_eq!(within(second).await.unwrap(), 4);
         fake.release();
-        assert!(matches!(within(next).await, Err(AppendError::Stopped)));
-        assert!(log.halted().is_some());
+        assert_eq!(within(next).await.unwrap(), [name(&world, 3)]);
+        assert!(log.halted().is_none());
         assert_eq!(within(old).await, Err(BotErrorKind::LogMoved));
         let sent = fake.guarded_calls();
         let entries = fake.log();
         assert_eq!(sent[1].records[0], entries[3].data);
         assert_eq!(sent[1].records[1], entries[4].data);
-        assert_eq!(log.read(Model::seq), 5);
-        assert_eq!(log.read(|m| m.next_n(&world.home.into())), 3);
+        assert_eq!(log.read(Model::seq), 6);
+        assert_eq!(log.read(|m| m.next_n(&world.home.into())), 4);
         assert_eq!(ack(&world, re), refused("Unavailable"));
-        calls(&world, &[2, 2, 2], 0);
+        calls(&world, &[2, 2, 2], 1);
+        log.close();
     }
 
+    /// After a known loss the same writer can replan the pending refusal.
     #[tokio::test]
-    async fn device_wins_and_a_fresh_start_can_answer_normally() {
+    async fn device_wins_and_the_same_writer_can_answer() {
         let mut world = World::without_computer().await;
         let (chat, re) = choice(&mut world);
         let fake = &world.backend;
@@ -2133,22 +2163,21 @@ mod recovery {
         within(fake.wait_held()).await;
         Device::new(&world.account).write(fake, models::settings(None));
         fake.release();
-        assert!(matches!(within(first).await, Err(AppendError::Refused(_))));
-        assert!(log.halted().is_some());
+        assert!(matches!(within(first).await, Err(AppendError::Displaced)));
+        assert!(log.halted().is_none());
         assert_eq!(within(old).await, Err(BotErrorKind::LogMoved));
         assert_eq!(log.read(Model::seq), 4);
         assert_eq!(ack(&world, re), None);
         calls(&world, &[2, 1], 0);
 
         fake.lack_append_if();
-        let fresh = restart(&world).await;
         assert_eq!(
-            within(fresh.append(vec![refusal(re)])).await.unwrap(),
+            within(log.append(vec![refusal(re)])).await.unwrap(),
             [name(&world, 1)]
         );
         assert_eq!(ack(&world, re), refused("Unavailable"));
         calls(&world, &[2, 1], 1);
-        fresh.close();
+        log.close();
     }
 
     #[tokio::test]
@@ -2224,6 +2253,7 @@ mod recovery {
         calls(&world, &[], 0);
     }
 
+    /// A partial live pair cannot clear the startup guard before readback.
     #[tokio::test]
     async fn live_chat_before_the_writer_runs_cannot_erase_the_guard() {
         let mut world = World::without_computer().await;
@@ -2240,10 +2270,13 @@ mod recovery {
         tokio::spawn(writer);
         assert!(matches!(
             within(log.append(vec![refusal(re)])).await,
-            Err(AppendError::Refused(_))
+            Err(AppendError::Displaced)
         ));
-        assert!(log.halted().is_some());
+        assert!(log.halted().is_none());
+        assert_eq!(log.read(Model::seq), 5);
+        assert_eq!(ack(&world, re), Some(Outcome::Done));
         calls(&world, &[2], 0);
+        log.close();
     }
 
     #[tokio::test]
