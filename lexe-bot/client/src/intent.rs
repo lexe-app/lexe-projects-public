@@ -14,7 +14,8 @@ use crate::{
     view::{
         ApprovalMode, AttachmentView, CodeTask, ConnectTarget,
         ConnectionProvider, DrawnOpening, GhostColor, GhostShape, Grant,
-        NewBotView, NwcWallet, PayWith, ScheduleView, SendMode,
+        ModelChoiceView, NewBotView, NwcWallet, PayWith, ScheduleView,
+        SendMode,
     },
 };
 
@@ -753,6 +754,23 @@ pub enum Intent {
         /// The snapshot from `ChatView::model_selection_seen`.
         seen: String,
     },
+    /// Edits one account privacy preference.
+    SetPrivacy {
+        seen: String,
+        change: PrivacyChangeView,
+    },
+}
+
+/// One privacy preference and its new value.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PrivacyChangeView {
+    TeeOnly { value: bool },
+    NonTeeMemory { value: bool },
+    WarnOnSwitch { value: bool },
+    UnlockedModel { value: ModelChoiceView },
 }
 
 /// How `connect_wallet` connects a wallet, tagged by its `kind`.

@@ -2533,6 +2533,11 @@ impl Account {
                     state.write(now, Body::ToolAllow(allow), &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
+            Intent::SetPrivacy { seen, change } => {
+                let record =
+                    state.set_privacy(now, &seen, change, &self.keys)?;
+                return Ok(vec![Effect::Append(vec![record])]);
+            }
             Intent::SignUp { .. }
             | Intent::DiscardSignUp
             | Intent::UseHere

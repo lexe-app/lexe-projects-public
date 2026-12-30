@@ -177,6 +177,7 @@ mod methods;
 mod opened;
 mod paired;
 mod passwords;
+mod privacy;
 mod quiet;
 mod reads;
 mod refused;

@@ -180,8 +180,9 @@ use lexe_bot_core::{
         ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
         EntryId, EntryOp, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind,
         KeyHost, Memory, Mode, ModelTarget, Node, Outcome, Part, Payload,
-        Record, RecordRef, Request, Routine, RoutineRun, Schedule, SecretUse,
-        SendMode, Settings, SignedRecord, Usage, UserSecret,
+        Privacy, PrivacyChange, Record, RecordRef, Request, Routine,
+        RoutineRun, Schedule, SecretUse, SendMode, Settings, SignedRecord,
+        Usage, UserSecret,
         model::{Model, PendingRequest},
     },
     order::Order,
@@ -733,6 +734,9 @@ pub enum Scenario {
     ModelChoiceSlow,
     /// Cloud refuses a model choice after a delay.
     ModelChoiceRefused,
+    /// Another device restores the lock before the first unlock reaches
+    /// the log.
+    PrivacyRace,
 }
 
 impl FromStr for Scenario {
@@ -942,6 +946,9 @@ impl Client {
                 if scenario == Scenario::ModelChoiceSlow {
                     world.turn_cut(cloud, now, Scenario::CutAnswer);
                 }
+            }
+            Scenario::PrivacyRace => {
+                world.privacy_racer = Some(world.next_id());
             }
             Scenario::ModelQuiet => {
                 world.wake_cloud();
@@ -1234,6 +1241,8 @@ struct World {
     apple_applied: BTreeSet<String>,
     /// How many feedback were sent, up to [`FEEDBACK_PER_DAY`].
     feedback_sent: u32,
+    /// The other device in [`Scenario::PrivacyRace`], until it relocks.
+    privacy_racer: Option<WriterId>,
 }
 
 /// A sign-up or a sign-in by email, awaiting the code mailed to `email`.
@@ -2592,6 +2601,7 @@ impl Ctx {
             | Scenario::FreeComputerSpent
             | Scenario::ModelChoiceSlow
             | Scenario::ModelChoiceRefused
+            | Scenario::PrivacyRace
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2876,6 +2886,7 @@ impl Ctx {
             | Scenario::FreeComputerSpent
             | Scenario::ModelChoiceSlow
             | Scenario::ModelChoiceRefused
+            | Scenario::PrivacyRace
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -6745,6 +6756,21 @@ impl Ctx {
     /// Appends `record` to the log, for the homes and the client.
     fn append(&self, world: &mut World, record: Record) {
         let from = world.log.len();
+        if let Body::Privacy(Privacy::V1 {
+            after,
+            change: PrivacyChange::TeeOnly(false),
+        }) = &record.body
+            && let Some(writer) = world.privacy_racer.take()
+        {
+            world.write(
+                writer,
+                self.platform.now_ms(),
+                Body::Privacy(Privacy::V1 {
+                    after: *after,
+                    change: PrivacyChange::TeeOnly(true),
+                }),
+            );
+        }
         world.append(record);
         self.read_at_once(from, world.log[from..].to_vec());
     }
@@ -6912,6 +6938,7 @@ impl World {
             blobs: BTreeMap::new(),
             apple_applied: BTreeSet::new(),
             feedback_sent: 0,
+            privacy_racer: None,
         }
     }
 
@@ -11907,6 +11934,7 @@ mod test {
     mod files;
     mod first_chat;
     mod methods;
+    mod privacy;
     mod render_cost;
     mod searches;
     #[cfg(feature = "tape")]
@@ -14119,6 +14147,7 @@ mod test {
             ("free_computer_spent", Scenario::FreeComputerSpent),
             ("model_choice_slow", Scenario::ModelChoiceSlow),
             ("model_choice_refused", Scenario::ModelChoiceRefused),
+            ("privacy_race", Scenario::PrivacyRace),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -17270,6 +17299,7 @@ mod test {
             earlier_deposits: Vec::new(),
             verification: settings.verification,
             version: settings.version,
+            privacy: settings.privacy,
         };
         let set = |settings: &SettingsView| Intent::SetSettings {
             model: settings.model.clone(),

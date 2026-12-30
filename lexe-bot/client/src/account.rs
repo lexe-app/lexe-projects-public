@@ -87,10 +87,11 @@ use crate::{
         MemoryView, MethodsView, MissedView, ModelView, NextComputer,
         NotKeptReason, OfferView, PayMethod, PayWith, PaymentPurpose,
         PaymentState, PaymentView, PeriodView, PlanFailureView, PlanStanding,
-        PlanView, PortalView, PrivacyLevelView, RoutineRef, RoutineView,
-        RunView, SandboxView, ScheduleView, SearchView, SendMode, SendView,
-        SettingsView, SyncState, SyncView, TimedWords, ToolTitle, TurnOutcome,
-        WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
+        PlanView, PortalView, PrivacyEditView, PrivacyLevelView, RoutineRef,
+        RoutineView, RunView, SandboxView, ScheduleView, SearchView, SendMode,
+        SendView, SettingsView, SyncState, SyncView, TimedWords, ToolTitle,
+        TurnOutcome, WaitingView, WalletKind, WalletStanding, WalletView,
+        WhyOut,
     },
 };
 #[cfg(feature = "tape")]
@@ -99,6 +100,7 @@ use crate::{
     tape::{self, Role, TapedBody},
 };
 
+mod privacy;
 mod selection;
 
 /// A wake refused for want of credit, which stands until a read finds the
@@ -498,6 +500,7 @@ pub(crate) struct AccountState {
     /// Where [`Client::tap`](crate::client::Client::tap) streams.
     #[cfg(feature = "tape")]
     pub tap: Option<UnboundedSender<Tapped>>,
+    last_privacy_edit: Option<PrivacyEditView>,
 }
 
 /// An entry of the log, as a reader checks that the server still holds it:
@@ -876,6 +879,7 @@ pub(crate) fn describe(body: &Body) -> String {
         },
         Body::Delete { .. } => "the deletion",
         Body::Settings(_) => "the settings",
+        Body::Privacy(_) => "the privacy change",
         Body::About(_) => "your name and time zone",
         Body::Home(_) => "the home",
         _ => "the change",
@@ -1059,6 +1063,7 @@ impl AccountState {
             once: Vec::new(),
             #[cfg(feature = "tape")]
             tap: None,
+            last_privacy_edit: None,
         }
     }
 
@@ -1167,6 +1172,7 @@ impl AccountState {
     fn accepted(&mut self, seq: u64, accepted: Accepted) {
         let Accepted { record, answered } = accepted;
         self.note_model_selection(seq, &record, answered.as_ref());
+        self.note_privacy_edit(seq, &record);
         let home = HomeId::from_array(record.writer.to_array());
         if self.model.home(&home).is_some() {
             self.homes_heard.insert(home);
@@ -4525,6 +4531,7 @@ impl AccountState {
             earlier_deposits,
             verification: self.verification_view(),
             version: format!("lexe.bot {build}"),
+            privacy: self.privacy_view(),
         }
     }
 

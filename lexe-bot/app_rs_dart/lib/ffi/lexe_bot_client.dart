@@ -10200,6 +10200,261 @@ class FfiConverterPriceView {
   }
 }
 
+class PrivacyEditView {
+  final PrivacyChangeView change;
+  final PrivacyEditOutcome outcome;
+  const PrivacyEditView({required this.change, required this.outcome});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PrivacyEditView &&
+          change == other.change &&
+          outcome == other.outcome;
+  @override
+  get hashCode => (change, outcome).hashCode;
+}
+
+class FfiConverterPrivacyEditView {
+  static PrivacyEditView lift(RustBuffer buf) {
+    return FfiConverterPrivacyEditView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PrivacyEditView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final change_lifted = FfiConverterPrivacyChangeView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final change = change_lifted.value;
+    new_offset += change_lifted.bytesRead;
+    final outcome_lifted = FfiConverterPrivacyEditOutcome.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final outcome = outcome_lifted.value;
+    new_offset += outcome_lifted.bytesRead;
+    return LiftRetVal(
+      PrivacyEditView(change: change, outcome: outcome),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PrivacyEditView value) {
+    final total_length =
+        FfiConverterPrivacyChangeView.allocationSize(value.change) +
+        FfiConverterPrivacyEditOutcome.allocationSize(value.outcome) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PrivacyEditView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterPrivacyChangeView.write(
+      value.change,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterPrivacyEditOutcome.write(
+      value.outcome,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PrivacyEditView value) {
+    return FfiConverterPrivacyChangeView.allocationSize(value.change) +
+        FfiConverterPrivacyEditOutcome.allocationSize(value.outcome) +
+        0;
+  }
+}
+
+class PrivacyView {
+  final bool teeOnly;
+  final bool nonTeeMemory;
+  final bool warnOnSwitch;
+  final ModelChoiceView unlockedModel;
+  final String? lockedModel;
+  final bool lockedModelFixed;
+  final bool nonTeeMemoryAllowed;
+  final String seen;
+  final PrivacyEditView? lastEdit;
+  const PrivacyView({
+    required this.teeOnly,
+    required this.nonTeeMemory,
+    required this.warnOnSwitch,
+    required this.unlockedModel,
+    this.lockedModel,
+    required this.lockedModelFixed,
+    required this.nonTeeMemoryAllowed,
+    required this.seen,
+    this.lastEdit,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PrivacyView &&
+          teeOnly == other.teeOnly &&
+          nonTeeMemory == other.nonTeeMemory &&
+          warnOnSwitch == other.warnOnSwitch &&
+          unlockedModel == other.unlockedModel &&
+          lockedModel == other.lockedModel &&
+          lockedModelFixed == other.lockedModelFixed &&
+          nonTeeMemoryAllowed == other.nonTeeMemoryAllowed &&
+          seen == other.seen &&
+          lastEdit == other.lastEdit;
+  @override
+  get hashCode => (
+    teeOnly,
+    nonTeeMemory,
+    warnOnSwitch,
+    unlockedModel,
+    lockedModel,
+    lockedModelFixed,
+    nonTeeMemoryAllowed,
+    seen,
+    lastEdit,
+  ).hashCode;
+}
+
+class FfiConverterPrivacyView {
+  static PrivacyView lift(RustBuffer buf) {
+    return FfiConverterPrivacyView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PrivacyView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final teeOnly_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final teeOnly = teeOnly_lifted.value;
+    new_offset += teeOnly_lifted.bytesRead;
+    final nonTeeMemory_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final nonTeeMemory = nonTeeMemory_lifted.value;
+    new_offset += nonTeeMemory_lifted.bytesRead;
+    final warnOnSwitch_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final warnOnSwitch = warnOnSwitch_lifted.value;
+    new_offset += warnOnSwitch_lifted.bytesRead;
+    final unlockedModel_lifted = FfiConverterModelChoiceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final unlockedModel = unlockedModel_lifted.value;
+    new_offset += unlockedModel_lifted.bytesRead;
+    final lockedModel_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final lockedModel = lockedModel_lifted.value;
+    new_offset += lockedModel_lifted.bytesRead;
+    final lockedModelFixed_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final lockedModelFixed = lockedModelFixed_lifted.value;
+    new_offset += lockedModelFixed_lifted.bytesRead;
+    final nonTeeMemoryAllowed_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final nonTeeMemoryAllowed = nonTeeMemoryAllowed_lifted.value;
+    new_offset += nonTeeMemoryAllowed_lifted.bytesRead;
+    final seen_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final seen = seen_lifted.value;
+    new_offset += seen_lifted.bytesRead;
+    final lastEdit_lifted = FfiConverterOptionalPrivacyEditView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final lastEdit = lastEdit_lifted.value;
+    new_offset += lastEdit_lifted.bytesRead;
+    return LiftRetVal(
+      PrivacyView(
+        teeOnly: teeOnly,
+        nonTeeMemory: nonTeeMemory,
+        warnOnSwitch: warnOnSwitch,
+        unlockedModel: unlockedModel,
+        lockedModel: lockedModel,
+        lockedModelFixed: lockedModelFixed,
+        nonTeeMemoryAllowed: nonTeeMemoryAllowed,
+        seen: seen,
+        lastEdit: lastEdit,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PrivacyView value) {
+    final total_length =
+        FfiConverterBool.allocationSize(value.teeOnly) +
+        FfiConverterBool.allocationSize(value.nonTeeMemory) +
+        FfiConverterBool.allocationSize(value.warnOnSwitch) +
+        FfiConverterModelChoiceView.allocationSize(value.unlockedModel) +
+        FfiConverterOptionalString.allocationSize(value.lockedModel) +
+        FfiConverterBool.allocationSize(value.lockedModelFixed) +
+        FfiConverterBool.allocationSize(value.nonTeeMemoryAllowed) +
+        FfiConverterString.allocationSize(value.seen) +
+        FfiConverterOptionalPrivacyEditView.allocationSize(value.lastEdit) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PrivacyView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterBool.write(
+      value.teeOnly,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.nonTeeMemory,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.warnOnSwitch,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterModelChoiceView.write(
+      value.unlockedModel,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.lockedModel,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.lockedModelFixed,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.nonTeeMemoryAllowed,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.seen,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalPrivacyEditView.write(
+      value.lastEdit,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PrivacyView value) {
+    return FfiConverterBool.allocationSize(value.teeOnly) +
+        FfiConverterBool.allocationSize(value.nonTeeMemory) +
+        FfiConverterBool.allocationSize(value.warnOnSwitch) +
+        FfiConverterModelChoiceView.allocationSize(value.unlockedModel) +
+        FfiConverterOptionalString.allocationSize(value.lockedModel) +
+        FfiConverterBool.allocationSize(value.lockedModelFixed) +
+        FfiConverterBool.allocationSize(value.nonTeeMemoryAllowed) +
+        FfiConverterString.allocationSize(value.seen) +
+        FfiConverterOptionalPrivacyEditView.allocationSize(value.lastEdit) +
+        0;
+  }
+}
+
 class ProductView {
   final String name;
   final String link;
@@ -10995,6 +11250,7 @@ class SettingsView {
   final List<EarlierDepositView> earlierDeposits;
   final VerificationView verification;
   final String version;
+  final PrivacyView? privacy;
   const SettingsView({
     this.model,
     required this.modelFixed,
@@ -11012,6 +11268,7 @@ class SettingsView {
     required this.earlierDeposits,
     required this.verification,
     required this.version,
+    this.privacy = null,
   });
   @override
   operator ==(other) =>
@@ -11032,7 +11289,8 @@ class SettingsView {
           deposit == other.deposit &&
           _uniffiDeepEquals(earlierDeposits, other.earlierDeposits) &&
           verification == other.verification &&
-          version == other.version;
+          version == other.version &&
+          privacy == other.privacy;
   @override
   get hashCode => (
     model,
@@ -11051,6 +11309,7 @@ class SettingsView {
     _uniffiDeepHash(earlierDeposits),
     verification,
     version,
+    privacy,
   ).hashCode;
 }
 
@@ -11141,6 +11400,11 @@ class FfiConverterSettingsView {
     );
     final version = version_lifted.value;
     new_offset += version_lifted.bytesRead;
+    final privacy_lifted = FfiConverterOptionalPrivacyView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final privacy = privacy_lifted.value;
+    new_offset += privacy_lifted.bytesRead;
     return LiftRetVal(
       SettingsView(
         model: model,
@@ -11159,6 +11423,7 @@ class FfiConverterSettingsView {
         earlierDeposits: earlierDeposits,
         verification: verification,
         version: version,
+        privacy: privacy,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -11184,6 +11449,7 @@ class FfiConverterSettingsView {
         ) +
         FfiConverterVerificationView.allocationSize(value.verification) +
         FfiConverterString.allocationSize(value.version) +
+        FfiConverterOptionalPrivacyView.allocationSize(value.privacy) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -11256,6 +11522,10 @@ class FfiConverterSettingsView {
       value.version,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalPrivacyView.write(
+      value.privacy,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -11278,6 +11548,7 @@ class FfiConverterSettingsView {
         ) +
         FfiConverterVerificationView.allocationSize(value.verification) +
         FfiConverterString.allocationSize(value.version) +
+        FfiConverterOptionalPrivacyView.allocationSize(value.privacy) +
         0;
   }
 }
@@ -14403,6 +14674,12 @@ class FfiConverterIntent {
         );
       case 108:
         final lifted = SelectModelIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 109:
+        final lifted = SetPrivacyIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
@@ -20336,6 +20613,304 @@ class SelectModelIntent extends Intent {
           seen == other.seen;
   @override
   get hashCode => (chat, model, seen).hashCode;
+}
+
+class SetPrivacyIntent extends Intent {
+  final String seen;
+  final PrivacyChangeView change;
+  const SetPrivacyIntent({required this.seen, required this.change});
+  SetPrivacyIntent._(String this.seen, PrivacyChangeView this.change);
+  static LiftRetVal<SetPrivacyIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final seen_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final seen = seen_lifted.value;
+    new_offset += seen_lifted.bytesRead;
+    final change_lifted = FfiConverterPrivacyChangeView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final change = change_lifted.value;
+    new_offset += change_lifted.bytesRead;
+    return LiftRetVal(SetPrivacyIntent._(seen, change), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(seen) +
+        FfiConverterPrivacyChangeView.allocationSize(change) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 109);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      seen,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterPrivacyChangeView.write(
+      change,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SetPrivacyIntent && seen == other.seen && change == other.change;
+  @override
+  get hashCode => (seen, change).hashCode;
+}
+
+sealed class PrivacyChangeView {
+  const PrivacyChangeView();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterPrivacyChangeView {
+  static PrivacyChangeView lift(RustBuffer buffer) {
+    return FfiConverterPrivacyChangeView.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<PrivacyChangeView> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = TeeOnlyPrivacyChangeView.read(subview);
+        return LiftRetVal<PrivacyChangeView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = NonTeeMemoryPrivacyChangeView.read(subview);
+        return LiftRetVal<PrivacyChangeView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = WarnOnSwitchPrivacyChangeView.read(subview);
+        return LiftRetVal<PrivacyChangeView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 4:
+        final lifted = UnlockedModelPrivacyChangeView.read(subview);
+        return LiftRetVal<PrivacyChangeView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(PrivacyChangeView value) {
+    return value.lower();
+  }
+
+  static int allocationSize(PrivacyChangeView value) {
+    return value.allocationSize();
+  }
+
+  static int write(PrivacyChangeView value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class TeeOnlyPrivacyChangeView extends PrivacyChangeView {
+  final bool value;
+  const TeeOnlyPrivacyChangeView({required this.value});
+  TeeOnlyPrivacyChangeView._(bool this.value);
+  static LiftRetVal<TeeOnlyPrivacyChangeView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final value_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final value = value_lifted.value;
+    new_offset += value_lifted.bytesRead;
+    return LiftRetVal(TeeOnlyPrivacyChangeView._(value), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterBool.allocationSize(value) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterBool.write(
+      value,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is TeeOnlyPrivacyChangeView && value == other.value;
+  @override
+  get hashCode => value.hashCode;
+}
+
+class NonTeeMemoryPrivacyChangeView extends PrivacyChangeView {
+  final bool value;
+  const NonTeeMemoryPrivacyChangeView({required this.value});
+  NonTeeMemoryPrivacyChangeView._(bool this.value);
+  static LiftRetVal<NonTeeMemoryPrivacyChangeView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final value_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final value = value_lifted.value;
+    new_offset += value_lifted.bytesRead;
+    return LiftRetVal(NonTeeMemoryPrivacyChangeView._(value), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterBool.allocationSize(value) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterBool.write(
+      value,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is NonTeeMemoryPrivacyChangeView && value == other.value;
+  @override
+  get hashCode => value.hashCode;
+}
+
+class WarnOnSwitchPrivacyChangeView extends PrivacyChangeView {
+  final bool value;
+  const WarnOnSwitchPrivacyChangeView({required this.value});
+  WarnOnSwitchPrivacyChangeView._(bool this.value);
+  static LiftRetVal<WarnOnSwitchPrivacyChangeView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final value_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final value = value_lifted.value;
+    new_offset += value_lifted.bytesRead;
+    return LiftRetVal(WarnOnSwitchPrivacyChangeView._(value), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterBool.allocationSize(value) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterBool.write(
+      value,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is WarnOnSwitchPrivacyChangeView && value == other.value;
+  @override
+  get hashCode => value.hashCode;
+}
+
+class UnlockedModelPrivacyChangeView extends PrivacyChangeView {
+  final ModelChoiceView value;
+  const UnlockedModelPrivacyChangeView({required this.value});
+  UnlockedModelPrivacyChangeView._(ModelChoiceView this.value);
+  static LiftRetVal<UnlockedModelPrivacyChangeView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final value_lifted = FfiConverterModelChoiceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final value = value_lifted.value;
+    new_offset += value_lifted.bytesRead;
+    return LiftRetVal(UnlockedModelPrivacyChangeView._(value), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterModelChoiceView.allocationSize(value) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterModelChoiceView.write(
+      value,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is UnlockedModelPrivacyChangeView && value == other.value;
+  @override
+  get hashCode => value.hashCode;
 }
 
 enum LiveButton { left, middle, right }
@@ -30779,6 +31354,184 @@ class WontRunMissedView extends MissedView {
   get hashCode => at.hashCode;
 }
 
+sealed class ModelChoiceView {
+  const ModelChoiceView();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterModelChoiceView {
+  static ModelChoiceView lift(RustBuffer buffer) {
+    return FfiConverterModelChoiceView.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<ModelChoiceView> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = UnsetModelChoiceView.read(subview);
+        return LiftRetVal<ModelChoiceView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = LastUsedModelChoiceView.read(subview);
+        return LiftRetVal<ModelChoiceView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = FixedModelChoiceView.read(subview);
+        return LiftRetVal<ModelChoiceView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(ModelChoiceView value) {
+    return value.lower();
+  }
+
+  static int allocationSize(ModelChoiceView value) {
+    return value.allocationSize();
+  }
+
+  static int write(ModelChoiceView value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class UnsetModelChoiceView extends ModelChoiceView {
+  const UnsetModelChoiceView();
+  UnsetModelChoiceView._();
+  static LiftRetVal<UnsetModelChoiceView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(UnsetModelChoiceView._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is UnsetModelChoiceView;
+  @override
+  get hashCode => 0;
+}
+
+class LastUsedModelChoiceView extends ModelChoiceView {
+  final String model;
+  const LastUsedModelChoiceView({required this.model});
+  LastUsedModelChoiceView._(String this.model);
+  static LiftRetVal<LastUsedModelChoiceView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final model_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final model = model_lifted.value;
+    new_offset += model_lifted.bytesRead;
+    return LiftRetVal(LastUsedModelChoiceView._(model), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(model) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      model,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is LastUsedModelChoiceView && model == other.model;
+  @override
+  get hashCode => model.hashCode;
+}
+
+class FixedModelChoiceView extends ModelChoiceView {
+  final String model;
+  const FixedModelChoiceView({required this.model});
+  FixedModelChoiceView._(String this.model);
+  static LiftRetVal<FixedModelChoiceView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final model_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final model = model_lifted.value;
+    new_offset += model_lifted.bytesRead;
+    return LiftRetVal(FixedModelChoiceView._(model), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(model) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      model,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FixedModelChoiceView && model == other.model;
+  @override
+  get hashCode => model.hashCode;
+}
+
 sealed class ModelSelectionOutcome {
   const ModelSelectionOutcome();
   RustBuffer lower();
@@ -33506,6 +34259,44 @@ class FfiConverterPreviewSubject {
   }
 
   static int write(PreviewSubject value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
+enum PrivacyEditOutcome { pending, done, changed }
+
+class FfiConverterPrivacyEditOutcome {
+  static LiftRetVal<PrivacyEditOutcome> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(PrivacyEditOutcome.pending, 4);
+      case 2:
+        return LiftRetVal(PrivacyEditOutcome.done, 4);
+      case 3:
+        return LiftRetVal(PrivacyEditOutcome.changed, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static PrivacyEditOutcome lift(RustBuffer buffer) {
+    return FfiConverterPrivacyEditOutcome.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(PrivacyEditOutcome input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(PrivacyEditOutcome _value) {
+    return 4;
+  }
+
+  static int write(PrivacyEditOutcome value, Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
     return 4;
   }
@@ -39926,6 +40717,52 @@ class FfiConverterOptionalPreviewView {
   }
 }
 
+class FfiConverterOptionalPrivacyEditView {
+  static PrivacyEditView? lift(RustBuffer buf) {
+    return FfiConverterOptionalPrivacyEditView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PrivacyEditView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterPrivacyEditView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<PrivacyEditView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([PrivacyEditView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterPrivacyEditView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(PrivacyEditView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalPrivacyEditView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalPrivacyEditView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PrivacyEditView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterPrivacyEditView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalPrivacyLevelView {
   static PrivacyLevelView? lift(RustBuffer buf) {
     return FfiConverterOptionalPrivacyLevelView.read(buf.asUint8List()).value;
@@ -39965,6 +40802,52 @@ class FfiConverterOptionalPrivacyLevelView {
     }
     buf[0] = 1;
     return FfiConverterPrivacyLevelView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalPrivacyView {
+  static PrivacyView? lift(RustBuffer buf) {
+    return FfiConverterOptionalPrivacyView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PrivacyView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterPrivacyView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<PrivacyView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([PrivacyView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterPrivacyView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(PrivacyView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalPrivacyView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalPrivacyView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PrivacyView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterPrivacyView.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

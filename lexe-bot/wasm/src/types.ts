@@ -1573,7 +1573,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "demo" | "first_chat" | "first_chat_free" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "sync_connecting" | "sync_slow" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "photos" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "event_add_waiting" | "event_change_silent_waiting" | "event_delete_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "files_fall_asleep" | "model_quiet" | "effort_fixed" | "effort_refused" | "memory_undated" | "memory_empty" | "memory_full" | "memory_off" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "cut_thinking" | "cut_answer" | "cut_after_calls" | "continued_thinking" | "continued_answer" | "continued_after_calls" | "continued_cut_again" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent" | "model_choice_slow" | "model_choice_refused";
+export type FakeScenario = "signed_out" | "signed_in" | "demo" | "first_chat" | "first_chat_free" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "sync_connecting" | "sync_slow" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "photos" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "event_add_waiting" | "event_change_silent_waiting" | "event_delete_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "files_fall_asleep" | "model_quiet" | "effort_fixed" | "effort_refused" | "memory_undated" | "memory_empty" | "memory_full" | "memory_off" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "cut_thinking" | "cut_answer" | "cut_after_calls" | "continued_thinking" | "continued_answer" | "continued_after_calls" | "continued_cut_again" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent" | "model_choice_slow" | "model_choice_refused" | "privacy_race";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -2170,7 +2170,7 @@ model: string,
 /**
  * The snapshot from `ChatView::model_selection_seen`.
  */
-seen: string, };
+seen: string, } | { "kind": "set_privacy", seen: string, change: PrivacyChangeView, };
 
 /**
  * What a mailed link does.
@@ -2393,6 +2393,11 @@ top_up: PayWith | null, };
  * milliseconds, passed and that never ran, tagged by its `kind`.
  */
 export type MissedView = { "kind": "wont_run", at: number, };
+
+/**
+ * An account's remembered model choice while its TEE lock is off.
+ */
+export type ModelChoiceView = { "kind": "unset" } | { "kind": "last_used", model: string, } | { "kind": "fixed", model: string, };
 
 /**
  * A model's prices as a UI's table of them shows them: what lexe.bot
@@ -2915,10 +2920,35 @@ per_words: string,
 per_tokens: string, };
 
 /**
+ * One privacy preference and its new value.
+ */
+export type PrivacyChangeView = { "kind": "tee_only", value: boolean, } | { "kind": "non_tee_memory", value: boolean, } | { "kind": "warn_on_switch", value: boolean, } | { "kind": "unlocked_model", value: ModelChoiceView, };
+
+export type PrivacyEditOutcome = { "kind": "pending" } | { "kind": "done" } | { "kind": "changed" };
+
+/**
+ * This device's most recent privacy edit and what became of it.
+ */
+export type PrivacyEditView = { change: PrivacyChangeView, outcome: PrivacyEditOutcome, };
+
+/**
  * Who besides the user can read a chat's words, as [`PrivacyLevel`] says.
  * A UI shows a closed lock for `tee` and an open lock for the others.
  */
 export type PrivacyLevelView = "tee" | "zdr" | "unchecked";
+
+/**
+ * Account privacy as this device has read it in the log.
+ */
+export type PrivacyView = { tee_only: boolean, non_tee_memory: boolean, warn_on_switch: boolean, unlocked_model: ModelChoiceView, locked_model: string | null, locked_model_fixed: boolean, 
+/**
+ * Whether a non-TEE model may read or change memory.
+ */
+non_tee_memory_allowed: boolean, 
+/**
+ * Pass this revision unchanged to `set_privacy`.
+ */
+seen: string, last_edit: PrivacyEditView | null, };
 
 /**
  * A product a `show_products` call showed. Each text is a label.
@@ -3435,7 +3465,11 @@ verification: VerificationView,
  * This build's version, which Settings show at their foot, as
  * `lexe.bot 0.1.2`.
  */
-version: string, };
+version: string, 
+/**
+ * Confirmed account privacy preferences and this device's latest edit.
+ */
+privacy?: PrivacyView | null, };
 
 /**
  * Whether signing up needs an invite.

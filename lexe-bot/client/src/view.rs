@@ -27,7 +27,7 @@ use crate::{
     copies::FileCache,
     credit,
     files::HomeFilesView,
-    intent::Secret,
+    intent::{PrivacyChangeView, Secret},
     markdown::MdBlock,
     picture::Kind,
     secrets::HomeSecretsView,
@@ -622,6 +622,61 @@ pub struct SettingsView {
     /// This build's version, which Settings show at their foot, as
     /// `lexe.bot 0.1.2`.
     pub version: String,
+    /// Confirmed account privacy preferences and this device's latest edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub privacy: Option<PrivacyView>,
+}
+
+/// Account privacy as this device has read it in the log.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PrivacyView {
+    pub tee_only: bool,
+    pub non_tee_memory: bool,
+    pub warn_on_switch: bool,
+    pub unlocked_model: ModelChoiceView,
+    pub locked_model: Option<String>,
+    pub locked_model_fixed: bool,
+    /// Whether a non-TEE model may read or change memory.
+    pub non_tee_memory_allowed: bool,
+    /// Pass this revision unchanged to `set_privacy`.
+    pub seen: String,
+    pub last_edit: Option<PrivacyEditView>,
+}
+
+/// An account's remembered model choice while its TEE lock is off.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModelChoiceView {
+    Unset,
+    LastUsed { model: String },
+    Fixed { model: String },
+}
+
+/// This device's most recent privacy edit and what became of it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PrivacyEditView {
+    pub change: PrivacyChangeView,
+    pub outcome: PrivacyEditOutcome,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PrivacyEditOutcome {
+    /// The device has queued the edit and has yet to read it in the log.
+    Pending,
+    /// The log applied the edit.
+    Done,
+    /// The log counted the edit but a newer revision displaced its grant.
+    Changed,
 }
 
 /// What the user set about themselves, which every home's agent goes by,
