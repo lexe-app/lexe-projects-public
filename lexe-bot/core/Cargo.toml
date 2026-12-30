@@ -30,6 +30,8 @@ lexe-std = { workspace = true }
 
 argon2 = { workspace = true }
 base64 = { workspace = true }
+# A chat's first title without the marks of its emphasis.
+pulldown-cmark = { workspace = true }
 secrecy = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

@@ -11708,9 +11708,11 @@ mod helpers {
         bare(code) == bare(MAILED_CODE)
     }
 
-    /// A new chat's title, from its first message: its first few words.
+    /// A new chat's title, from its first message: its first few words,
+    /// without the marks of their emphasis ([`text::without_emphasis`]).
     pub(super) fn title(text: &str) -> String {
-        let words = text.split_whitespace().take(5).collect::<Vec<_>>();
+        let plain = text::without_emphasis(text.trim());
+        let words = plain.split_whitespace().take(5).collect::<Vec<_>>();
         match words.is_empty() {
             true => "New chat".to_owned(),
             false => words.join(" "),
@@ -16007,6 +16009,34 @@ mod test {
             })
         })
         .await;
+    }
+
+    /// A chat started with emphasis is titled without its marks once the
+    /// home has made it.
+    #[tokio::test(start_paused = true)]
+    async fn titles_a_chat_without_its_emphasis() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+
+        client.dispatch(Intent::Focus { chat: None });
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Plan **three days** in Lisbon".to_owned(),
+            model: None,
+            effort: None,
+            names_effort: false,
+            attachments: Vec::new(),
+            bot: None,
+        });
+        ui.until("pending", |m| m.chat.as_ref().is_some_and(|c| c.pending))
+            .await;
+        let id = ui.mirror.chat.as_ref().unwrap().id.clone();
+        let made =
+            |m: &Mirror| m.chats.iter().any(|c| c.id == id && !c.pending);
+        ui.until("made", made).await;
+        let chat = ui.mirror.chats.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(chat.title, "Plan three days in Lisbon");
     }
 
     /// Focus wakes the cloud home, which streams a new chat's reply with a

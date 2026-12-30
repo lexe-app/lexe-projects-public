@@ -1,7 +1,12 @@
 //! Labels, such as a chat's title, a routine's name or a tool call's
 //! detail, and the characters that can make one read as other than it is;
-//! a tool call's preview, a few such labels; links that open the host they
-//! show; and names made clear of those taken.
+//! text without the marks of its emphasis; a tool call's preview, a few
+//! such labels; links that open the host they show; and names made clear
+//! of those taken.
+
+use std::collections::HashSet;
+
+use pulldown_cmark::{Event, Parser, Tag};
 
 /// The most lines of a call's [`preview`] that its node keeps and a client
 /// shows.
@@ -51,6 +56,30 @@ pub fn cut_label(text: &str, max: usize) -> Option<String> {
     }
     let kept = label(&line, max.saturating_sub(1)).unwrap_or_default();
     Some(kept + "…")
+}
+
+/// `text` without the marks of its emphasis and strong emphasis, as
+/// CommonMark finds them: `Plan **three** days` gives `Plan three days`.
+/// Every other character stays as written, other Markdown, escapes and an
+/// unpaired mark among them.
+pub fn without_emphasis(text: &str) -> String {
+    // A span runs from its opening marks to its closing ones: one of each
+    // for emphasis, two for strong emphasis.
+    let marks = Parser::new(text)
+        .into_offset_iter()
+        .flat_map(|(event, span)| {
+            let len = match event {
+                Event::Start(Tag::Emphasis) => 1,
+                Event::Start(Tag::Strong) => 2,
+                _ => 0,
+            };
+            (span.start..span.start + len).chain(span.end - len..span.end)
+        })
+        .collect::<HashSet<_>>();
+    text.char_indices()
+        .filter(|(at, _)| !marks.contains(at))
+        .map(|(_, c)| c)
+        .collect()
 }
 
 /// `text`, what a tool says a call will do, as the call's preview: its
@@ -216,6 +245,32 @@ mod test {
         assert_eq!(cut("Watering a lot").as_deref(), Some("Watering…"));
         assert_eq!(cut("語".repeat(12).as_str()), Some("語".repeat(9) + "…"));
         assert_eq!(cut(" \u{200B} "), None);
+    }
+
+    /// Emphasis and strong emphasis lose their marks, as CommonMark finds
+    /// them; every other character stays.
+    #[test]
+    fn emphasis_marks_dropped() {
+        let cases = [
+            ("Can you plan **three days**", "Can you plan three days"),
+            ("*quiet*", "quiet"),
+            ("***cheap***", "cheap"),
+            ("__a__ and _b_", "a and b"),
+            ("snake_case_name", "snake_case_name"),
+            ("2*3*4", "234"),
+            ("Plan a trip", "Plan a trip"),
+            ("Plan **a trip", "Plan **a trip"),
+            ("\\*a\\*", "\\*a\\*"),
+            ("`*a*` and *b*", "`*a*` and b"),
+            (
+                "# A [*link*](https://a.example) &amp; *b*",
+                "# A [link](https://a.example) &amp; b",
+            ),
+            ("> **Lisbon** in 3 days", "> Lisbon in 3 days"),
+        ];
+        for (text, kept) in cases {
+            assert_eq!(without_emphasis(text), kept, "{text:?}");
+        }
     }
 
     /// A preview keeps at most 12 lines and 1,200 characters in all, each

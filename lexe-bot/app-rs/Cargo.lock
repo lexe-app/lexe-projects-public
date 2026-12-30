@@ -1931,6 +1931,7 @@ dependencies = [
  "lexe-serde",
  "lexe-sha256",
  "lexe-std",
+ "pulldown-cmark",
  "ring",
  "secrecy",
  "semver",

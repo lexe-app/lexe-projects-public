@@ -36,13 +36,15 @@ const MAX_TOKENS: u32 = 2_048;
 pub(super) const BOUND: Duration = Duration::from_secs(20);
 
 /// A new chat's title as the home creates it: its first message's first
-/// line, or for a message of files alone its first file's name, shortened.
+/// line without the marks of its emphasis ([`text::without_emphasis`]), or
+/// for a message of files alone its first file's name, shortened.
 pub fn first(text: &str, attachments: &[BlobRef]) -> String {
     let line = text.lines().next().unwrap_or_default().trim();
+    let line = text::without_emphasis(line);
     let file = attachments.first().and_then(|blob| blob.name.as_deref());
     let line = match line.is_empty() {
         true => file.unwrap_or_default().trim(),
-        false => line,
+        false => &line,
     };
     match line.is_empty() {
         true => "New chat".to_owned(),
@@ -321,6 +323,15 @@ mod test {
         assert_eq!(first("  \n", &[]), "New chat");
         let long = "a".repeat(70);
         assert_eq!(first(&long, &[]), format!("{}…", "a".repeat(60)));
+    }
+
+    /// A first title drops the marks of emphasis, then is cut.
+    #[test]
+    fn first_titles_drop_emphasis() {
+        let plan = "Can you plan **three days** in Lisbon?\nWe like food.";
+        assert_eq!(first(plan, &[]), "Can you plan three days in Lisbon?");
+        let long = format!("**{}**", "a".repeat(60));
+        assert_eq!(first(&long, &[]), "a".repeat(60));
     }
 
     /// The model's answer is cleaned to a title, or to none.

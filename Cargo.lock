@@ -2119,6 +2119,7 @@ dependencies = [
  "lexe-sha256",
  "lexe-std",
  "proptest",
+ "pulldown-cmark",
  "ring",
  "secrecy",
  "semver",

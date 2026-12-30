@@ -6226,14 +6226,16 @@ mod helpers {
         }
     }
 
-    /// A pending chat's title: its first message's first line, shortened,
-    /// or, for a message of files alone, its first file's name.
+    /// A pending chat's title: its first message's first line without the
+    /// marks of its emphasis ([`text::without_emphasis`]), shortened, or,
+    /// for a message of files alone, its first file's name.
     pub(super) fn pending_title(text: &str, attachments: &[BlobRef]) -> String {
         let line = text.lines().next().unwrap_or_default().trim();
+        let line = text::without_emphasis(line);
         let file = attachments.first().and_then(|blob| blob.name.as_deref());
         let line = match line.is_empty() {
             true => file.unwrap_or_default().trim(),
-            false => line,
+            false => &line,
         };
         match line.char_indices().nth(PENDING_TITLE_LEN) {
             Some((end, _)) => format!("{}…", &line[..end]),
@@ -6990,6 +6992,27 @@ mod test {
         assert_eq!(shown(&log), (true, None));
         log.state.lacks_effort.remove(&home());
         assert_eq!(shown(&log), (true, Some("low".to_owned())));
+    }
+
+    /// A pending chat's title is its first line without the marks of its
+    /// emphasis.
+    #[test]
+    fn a_pending_chat_is_titled_without_emphasis() {
+        let mut log = Log::new();
+        let text = "Can you plan **three days** in Lisbon?\nWe like food.";
+        let new_chat = Request::NewChat {
+            chat: chat(),
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            model: None,
+            effort: None,
+            names_effort: false,
+            tz: None,
+            opening: None,
+        };
+        log.write(other_device(), asks(None, new_chat));
+        let title = log.state.chat_view().unwrap().title;
+        assert_eq!(title, "Can you plan three days in Lisbon?");
     }
 
     /// The settings show their effort, and the one a new chat runs with: the
