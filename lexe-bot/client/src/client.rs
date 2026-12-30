@@ -117,7 +117,7 @@ pub(crate) enum Effect {
     Account(Intent),
     /// Appends this device's records to the log, once the device has stored
     /// them. With none, it only stores what else changed of the outbox it
-    /// keeps.
+    /// keeps: if that is the settings changed, the sync then writes them.
     Append(Vec<Record>),
     /// Sends `message` on `home`'s session.
     Session {
@@ -2265,22 +2265,22 @@ impl Account {
                 let model = model.map(ModelId);
                 let changes =
                     state.page_changes(model, model_fixed, mode, send, memory);
-                return state.change_settings(changes, now, &self.keys);
+                return Ok(state.change_settings(changes));
             }
             Intent::SetNewChatEffort { effort } => {
                 let picked = SettingChange::PickedEffort(effort.map(Effort));
-                return state.change_settings(vec![picked], now, &self.keys);
+                return Ok(state.change_settings(vec![picked]));
             }
             Intent::FixNewChatEffort { effort } => {
                 let changes = vec![
                     SettingChange::Effort(effort.map(Effort)),
                     SettingChange::EffortFixed(true),
                 ];
-                return state.change_settings(changes, now, &self.keys);
+                return Ok(state.change_settings(changes));
             }
             Intent::UnfixNewChatEffort => {
                 let unfixed = vec![SettingChange::EffortFixed(false)];
-                return state.change_settings(unfixed, now, &self.keys);
+                return Ok(state.change_settings(unfixed));
             }
             // A device writes it itself, so that it holds at once, with
             // the home asleep and nothing woken. A machine home uses only a

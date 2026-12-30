@@ -1403,11 +1403,15 @@ impl Backend for FakeBackend {
             // Taken once the task runs, as the client may append while it
             // reads what the world just wrote, which holds the world.
             Effect::Append(_) if self.demo.is_some() => Box::pin(async move {
+                if ctx.settings_changed() {
+                    ctx.write_settings();
+                }
                 ctx.demo_upload(None);
                 ctx.poke();
             }),
             Effect::Append(records) => Box::pin(async move {
                 ctx.lock().uploads.extend(records);
+                ctx.write_settings_after_read().await;
                 let latency = match ctx.scenario {
                     Scenario::SyncSlow => Ctx::SLOW,
                     _ => Ctx::LATENCY,
@@ -2711,6 +2715,43 @@ impl Ctx {
             client.run(effects.unwrap_or_default());
         }
         self.upload();
+    }
+
+    /// Writes the settings the client changed, as a device's sync does
+    /// while it is live, once a read of the log has reached its end: the
+    /// server's answer later.
+    async fn write_settings_after_read(&self) {
+        if self.settings_changed() {
+            self.platform.sleep(Self::LATENCY).await;
+            self.write_settings();
+        }
+    }
+
+    /// Whether the client keeps settings it changed, for its sync, live, to
+    /// write.
+    fn settings_changed(&self) -> bool {
+        self.client.upgrade().is_some_and(|client| {
+            client.read(|state| {
+                let account = state.session.account();
+                account.is_some_and(|account| {
+                    let state = &account.state;
+                    state.sync == SyncState::Live
+                        && !state.setting_changes.changes.is_empty()
+                })
+            })
+        })
+    }
+
+    /// Writes the settings the client changed, for the log to take as any
+    /// record.
+    fn write_settings(&self) {
+        let now = self.platform.now_ms();
+        if let Some(client) = self.client.upgrade() {
+            let written = client.update_account(|account| {
+                account.state.write_settings(now, &account.keys)
+            });
+            client.run(written.and_then(Result::ok).unwrap_or_default());
+        }
     }
 
     /// How each wake of the cloud home fails in the scenario, if it does.

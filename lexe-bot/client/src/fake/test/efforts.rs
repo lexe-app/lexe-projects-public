@@ -365,6 +365,29 @@ async fn a_scenario_takes_a_few_seconds_to_take_a_change() {
     assert_eq!(shown(&ui.mirror).unwrap().effort.as_deref(), Some("low"));
 }
 
+/// A setting changed while the sync is live is pending for two of the
+/// server's answers: the read of the log that a device makes before it
+/// writes its settings, then the append.
+#[tokio::test(start_paused = true)]
+async fn a_setting_changed_is_pending_for_a_read_and_an_append() {
+    let client = client(Scenario::SignedIn);
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+
+    let changed = Instant::now();
+    client.dispatch(Intent::FixNewChatEffort {
+        effort: Some("high".to_owned()),
+    });
+    ui.until("the change, pending", |m| settings(m).pending)
+        .await;
+    ui.until("the change, written", |m| !settings(m).pending)
+        .await;
+    assert!(settings(&ui.mirror).effort_fixed);
+    let pending = changed.elapsed();
+    assert!(pending >= Ctx::LATENCY * 2, "{pending:?}");
+    assert!(pending < Ctx::LATENCY * 3, "{pending:?}");
+}
+
 /// In `effort_fixed` the settings fix the effort for new chats: one picked
 /// for a new chat leaves it as it is, until it is unfixed.
 #[tokio::test(start_paused = true)]

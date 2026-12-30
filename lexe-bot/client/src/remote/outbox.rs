@@ -77,7 +77,8 @@ impl Ctx {
 
     /// Keeps the outbox as it changes, while the account is unlocked:
     /// `changed` says when it did, and `kept` tells the sync task once what
-    /// it may send has. `stored` is what the device kept already.
+    /// it may send has, or the settings changed that it is to write.
+    /// `stored` is what the device kept already.
     pub(super) async fn keep_outbox(
         &self,
         mut changed: UnboundedReceiver<Keep>,

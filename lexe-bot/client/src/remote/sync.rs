@@ -18,6 +18,14 @@
 //!
 //! The outbox is appended as [`outbox`](super::outbox) keeps it, but for a
 //! purge, which goes by itself, as [`purge`] sends it.
+//!
+//! A `settings` record is whole, and the latest wins, so one made from an
+//! old copy puts back what another device changed since. A live sync may
+//! hold an old copy: after a sleep its socket is dead, and looks open until
+//! [`Ctx::READ_IDLE`] has passed. So the settings this device changed are
+//! made into a record only after a read of the log that reached its end:
+//! the catch-up as the sync goes live, and after that a read made for them,
+//! which the record follows at once. It is then appended as any other.
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -56,7 +64,8 @@ enum Input {
     Socket(Vec<SocketMessage>),
     /// The socket closed.
     Closed,
-    /// This device wrote to the outbox.
+    /// The device stored what changed of the outbox it keeps: records to
+    /// append, or settings changed, to write after a read of the log.
     Outbox,
     /// The user acted, as by focus or a request.
     Retry,
@@ -74,6 +83,28 @@ enum Ended {
     Stopped,
     /// The server's log doesn't continue the replica.
     Refused(ErrorView),
+}
+
+/// Where a read of the log ends.
+#[derive(Copy, Clone)]
+enum End {
+    /// At the log's end, which was here and moves to wherever each page
+    /// says it is, as a catch-up reads: the live socket starts there.
+    Moving(u64),
+    /// At the log's end as the first page says it. What is appended
+    /// meanwhile is left, so that a log growing all through a turn can't
+    /// hold the read.
+    First,
+}
+
+/// How a read of the log ended.
+enum Read {
+    /// Every record up to its end is applied and in the replica.
+    ToEnd,
+    /// The server gave no more records short of the end it named.
+    Short,
+    /// The connection ended with it.
+    Ended(Ended),
 }
 
 /// How far the server's entries took the replica.
@@ -579,35 +610,14 @@ impl Ctx {
             }
         }
 
-        // Caught up a page at a time, at the pace the device takes them; the
-        // live socket then has only what is appended.
-        let mut latest = read.latest;
-        let mut useful = false;
-        while seq < latest {
-            let path =
-                format!("/log/read?after={seq}&limit={}", Self::READ_PAGE);
-            let token = self.token().await?;
-            let page = self.bot.get_at_most::<ReadResponse>(
-                &path,
-                Some(&token),
-                Self::MAX_READ_RESPONSE,
-            );
-            let page =
-                page.await.inspect_err(|e| self.forget_refused(&token, e))?;
-            if self.reset(page.epoch).await? {
-                return Ok(Ended::Stopped);
-            }
-            self.note_erases(page.erases, page.erases_entries);
-            if page.records.is_empty() {
-                break;
-            }
-            latest = latest.max(page.latest);
-            useful = true;
-            match self.take_entries(sync, seq, latest, page.records).await? {
-                Took::Up(up) => seq = up,
-                Took::Refused(error) => return Ok(Ended::Refused(error)),
-            }
+        // Caught up to the log's end, wherever it moves meanwhile; the live
+        // socket then has only what is appended.
+        let from = seq;
+        let end = End::Moving(read.latest);
+        if let Read::Ended(ended) = self.read_on(sync, &mut seq, end).await? {
+            return Ok(ended);
         }
+        let mut useful = seq > from;
 
         let url = format!("{}/v1/log/live", self.ws_base());
         let connected =
@@ -638,6 +648,22 @@ impl Ctx {
             }
             if let Some(ended) = self.send_purge(sync, &mut erasing).await? {
                 return Ok(ended);
+            }
+            // The settings changed are written straight after a read of
+            // the log made for them: the socket may have died unseen, as
+            // after a sleep, and the copy be an old one. As the sync goes
+            // live, its catch-up stands for that read (`go_live`).
+            if epoch_said && self.settings_to_write()? {
+                let from = seq;
+                match self.read_on(sync, &mut seq, End::First).await? {
+                    Read::Ended(ended) => return Ok(ended),
+                    Read::ToEnd => self.write_settings(),
+                    Read::Short => (),
+                }
+                if seq > from {
+                    useful = true;
+                    self.arm_purge(&mut erasing);
+                }
             }
             let before = sync.sent;
             match self.send_outbox(sync).await {
@@ -727,6 +753,10 @@ impl Ctx {
                         }
                     }
                     let changed = !entries.is_empty();
+                    // A read for the settings took those up to `seq` first,
+                    // as it does all through a turn. They still say that
+                    // the socket lives.
+                    entries.retain(|entry| entry.seq > seq);
                     let took = self.take_entries(sync, seq, seq, entries);
                     match took.await? {
                         Took::Up(up) => seq = up,
@@ -752,8 +782,8 @@ impl Ctx {
     }
 
     /// Shows the sync live, as the server took its socket, writes the
-    /// settings changed while it wasn't, and reads what the account and its
-    /// homes are now.
+    /// settings changed while it wasn't, for which the catch-up is the read
+    /// of the log, and reads what the account and its homes are now.
     async fn go_live(&self, rejoin: bool) {
         let first_sync = self.read_account(|account| account.state.first_sync);
         self.set_sync(SyncState::Live);
@@ -774,6 +804,63 @@ impl Ctx {
         } else if let Err(e) = self.show_homes().await {
             self.error(e);
         }
+    }
+
+    /// Reads the log on from `seq` to `end`, a page at a time, at the pace
+    /// the device takes them, and moves `seq` as far as it took them.
+    async fn read_on(
+        &self,
+        sync: &mut Sync,
+        seq: &mut u64,
+        end: End,
+    ) -> Result<Read, TaskError> {
+        // The log's end, once known.
+        let mut latest = match end {
+            End::Moving(latest) => Some(latest),
+            End::First => None,
+        };
+        while latest.is_none_or(|latest| *seq < latest) {
+            let path =
+                format!("/log/read?after={seq}&limit={}", Self::READ_PAGE);
+            let token = self.token().await?;
+            let page = self.bot.get_at_most::<ReadResponse>(
+                &path,
+                Some(&token),
+                Self::MAX_READ_RESPONSE,
+            );
+            let page =
+                page.await.inspect_err(|e| self.forget_refused(&token, e))?;
+            if self.reset(page.epoch).await? {
+                return Ok(Read::Ended(Ended::Stopped));
+            }
+            self.note_erases(page.erases, page.erases_entries);
+            let to = match (end, latest) {
+                (End::First, Some(first)) => first,
+                (_, known) => page.latest.max(known.unwrap_or(0)),
+            };
+            latest = Some(to);
+            if page.records.is_empty() {
+                break;
+            }
+            match self.take_entries(sync, *seq, to, page.records).await? {
+                Took::Up(up) => *seq = up,
+                Took::Refused(error) =>
+                    return Ok(Read::Ended(Ended::Refused(error))),
+            }
+        }
+        Ok(match latest {
+            Some(latest) if *seq < latest => Read::Short,
+            _ => Read::ToEnd,
+        })
+    }
+
+    /// Whether this device keeps settings that it changed and can write
+    /// them now
+    /// ([`AccountState::settings_to_write`](crate::account::AccountState::settings_to_write)).
+    /// Only then is the log read for them: a read made while the write
+    /// can't follow would be made again at each turn of the loop.
+    fn settings_to_write(&self) -> Result<bool, TaskError> {
+        self.read_account(|account| account.state.settings_to_write())
     }
 
     /// Applies the server's entries after `seq`, then adds them to the

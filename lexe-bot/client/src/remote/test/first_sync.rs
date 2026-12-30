@@ -4,7 +4,8 @@
 //! until it reaches the log's end. A setting changed meanwhile, or on a
 //! device that is behind the log after its first sync, is written once the
 //! device has read the account's latest settings, and changes nothing else
-//! of them.
+//! of them. A device whose sync is live reads the log first too, as it may
+//! be behind without knowing.
 
 use std::{cell::Cell, time::Instant};
 
@@ -691,21 +692,319 @@ async fn a_lost_devices_changed_setting_is_dropped() {
     assert_eq!(kept_changes(&device).await, None);
 }
 
-/// What this leaves: a device can't tell that it is behind while its sync
-/// shows live, as after a sleep, when the socket it holds brings nothing
-/// more. A setting it changes then is written at once, from the settings
-/// it holds, and takes the place of those another device wrote meanwhile.
-/// Closing this needs the server, or a record that holds one setting.
-#[tokio::test(start_paused = true)]
-async fn a_device_that_seems_live_still_replaces_their_settings() {
-    let filled = Filled::new(2).await;
-    let (client, mut watch, _) = filled.sign_in().await;
+/// A device signed in to the account whose sync is live on its socket: it
+/// has read there a setting of its own, an effort of `low`, so its catch-up
+/// is behind it, and what it changes next is written after a read made for
+/// it. Its sync is at rest, so that only a change tells it to read.
+async fn live_on_its_socket(
+    filled: &Filled,
+) -> (Client, Watch, Arc<TestPlatform>) {
+    let (client, mut watch, device) = filled.sign_in().await;
     watch.until("live", live).await;
-    watch.until("the settings", |w| w.settings.is_some()).await;
+    client.dispatch(set_effort("low"));
+    let read = |w: &Watch| shows_effort("low")(w) && settled(w);
+    watch.until("its own setting, read", read).await;
+    // The paused clock moves only once every task waits, so a tick of it
+    // ends after the sync has done all that the read of its record asks.
+    tokio::time::sleep(RECHECK).await;
+    (client, watch, device)
+}
+
+/// Whether `watch` shows the settings as read, with no change on its way.
+fn settled(watch: &Watch) -> bool {
+    waits(watch) == (false, false)
+}
+
+/// How many reads of the log `servers` have answered, or refused.
+fn log_reads(servers: &Servers) -> usize {
+    let reads = servers.urls.iter().filter(|url| url.contains("/log/read"));
+    reads.count()
+}
+
+/// How many reads of the log the server has answered, and how many records
+/// the account's log holds.
+fn reads_and_records(filled: &Filled) -> (usize, usize) {
+    let servers = filled.platform.servers();
+    (
+        log_reads(&servers),
+        servers.logs[&filled.writer.account].len(),
+    )
+}
+
+/// Waits until the server holds a request of the device's to `route`.
+async fn holds_request(filled: &Filled, route: &str) {
+    let held = |s: &Servers| s.held.iter().any(|url| url.contains(route));
+    servers_hold(&filled.platform, route, held).await;
+}
+
+/// A device can't tell that it is behind while its sync shows live, as
+/// after a sleep, when the socket it holds brings nothing more. So it reads
+/// the log before it writes a setting it changed: the settings another
+/// device wrote meanwhile stand, with that change.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_seems_live_keeps_their_settings() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = live_on_its_socket(&filled).await;
 
     filled.platform.servers().mute_live = true;
     write_settings(&filled, their_settings());
     client.dispatch(set_effort("high"));
+    theirs_but(&filled, &mut watch, "effort", "high").await;
+}
+
+/// A live device at the log's end that changes a setting makes one read
+/// of the log, which brings nothing, and writes one record. The change
+/// itself starts the read: the device waits for nothing else meanwhile, so
+/// the test's clock, which moves only once every task waits, stands still.
+/// A change that leaves the settings as they are costs the read, and writes
+/// nothing.
+#[tokio::test(start_paused = true)]
+async fn a_live_device_at_the_logs_end_writes_one_record() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = live_on_its_socket(&filled).await;
+    let (reads, records) = reads_and_records(&filled);
+
+    let changed = tokio::time::Instant::now();
+    client.dispatch(set_effort("high"));
+    let written_back = |w: &Watch| shows_effort("high")(w) && settled(w);
+    watch.until("the effort, written", written_back).await;
+    assert_eq!(changed.elapsed(), Duration::ZERO);
+    assert_eq!(written(&filled)["effort"], "high");
+    assert_eq!(reads_and_records(&filled), (reads + 1, records + 1));
+
+    client.dispatch(set_effort("high"));
+    let kept = |w: &Watch| waits(w) == (false, true);
+    watch.until("the same effort, kept", kept).await;
+    let read_again = |s: &Servers| log_reads(s) == reads + 2;
+    servers_hold(&filled.platform, "the second read", read_again).await;
+    watch.until("the same effort, dropped", settled).await;
+    assert_eq!(reads_and_records(&filled), (reads + 2, records + 1));
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+}
+
+/// A read of the log that fails writes nothing: the change stays on the
+/// device, and shows as pending, until the next read reaches the log's
+/// end. That is the catch-up that connects the sync again, which here asks
+/// once where the log ends, and no read follows it.
+#[tokio::test(start_paused = true)]
+async fn a_setting_changed_outlasts_a_failed_read() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, device) = live_on_its_socket(&filled).await;
+
+    let refusal = ("/v1/log/read", 503, unknown_refusal());
+    filled.platform.servers().refuse_on = Some(refusal);
+    client.dispatch(set_effort("high"));
+    let offline =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+    watch.until("the read, failed", offline).await;
+    assert!(shows_effort("high")(&watch));
+    assert_eq!(waits(&watch), (false, true));
+    assert!(kept_changes(&device).await.is_some());
+    assert_eq!(written(&filled)["effort"], "low");
+
+    let reads = {
+        let mut servers = filled.platform.servers();
+        servers.refuse_on = None;
+        log_reads(&servers)
+    };
+    let set = async || written(&filled)["effort"] == "high";
+    poll_until("the effort", set).await;
+    assert_eq!(reads_and_records(&filled).0, reads + 1);
+    let written_back = |w: &Watch| shows_effort("high")(w) && settled(w);
+    watch.until("the effort, written", written_back).await;
+    let gone = async || kept_changes(&device).await.is_none();
+    poll_until("the kept change, gone", gone).await;
+}
+
+/// A setting changed while the read is on its way is written with the
+/// others once that read has ended: one read, and one record.
+#[tokio::test(start_paused = true)]
+async fn a_setting_changed_during_the_read_is_written_at_its_end() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = live_on_its_socket(&filled).await;
+    let (reads, records) = reads_and_records(&filled);
+
+    filled.platform.servers().hold_log_reads = true;
+    client.dispatch(set_effort("high"));
+    holds_request(&filled, "/log/read").await;
+    client.dispatch(pick_model(&watch, "kimi-k2.5"));
+    watch
+        .until("the model, shown", shows_model("kimi-k2.5"))
+        .await;
+    filled.platform.servers().hold_log_reads = false;
+
+    let both = |w: &Watch| {
+        shows_effort("high")(w) && shows_model("kimi-k2.5")(w) && settled(w)
+    };
+    watch.until("both, written", both).await;
+    let latest = written(&filled);
+    assert_eq!(
+        (&latest["effort"], &latest["model"]),
+        (&json!("high"), &json!("kimi-k2.5"))
+    );
+    assert_eq!(reads_and_records(&filled), (reads + 1, records + 1));
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+}
+
+/// The read goes on, a page at a time, to where its first page said the
+/// log ended, and no further: the settings another device wrote there
+/// stand with this device's change, though the page before them held
+/// older ones, and a record appended while it read costs no third page.
+#[tokio::test(start_paused = true)]
+async fn a_read_for_the_settings_ends_where_its_first_page_said() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = live_on_its_socket(&filled).await;
+    let reads = reads_and_records(&filled).0;
+
+    // Two records that only a read brings, and it a page of one at a time,
+    // the second held.
+    let older = json!({
+        "model": "kimi-k2.5",
+        "mode": "auto",
+        "unattended": true,
+        "wallet_budget": null,
+    });
+    {
+        let mut servers = filled.platform.servers();
+        servers.mute_live = true;
+        servers.read_page = Some(1);
+        servers.log_reads_left = Some(1);
+    }
+    write_settings(&filled, older);
+    write_settings(&filled, their_settings());
+    client.dispatch(set_effort("high"));
+    holds_request(&filled, "/log/read").await;
+
+    // A record appended meanwhile, which the socket brings.
+    {
+        let mut servers = filled.platform.servers();
+        servers.mute_live = false;
+        let chat = ChatId::from_rng(&mut SysRng::new());
+        let [title, ..] = Filled::chat(9, chat, filled.home);
+        filled.writer.write(&mut servers, filled.home.into(), title);
+    }
+    read_on(&filled.platform, 1);
+    theirs_but(&filled, &mut watch, "effort", "high").await;
+    let written_back = |w: &Watch| shows_effort("high")(w) && settled(w);
+    watch.until("the effort, written", written_back).await;
+    assert_eq!(reads_and_records(&filled).0, reads + 2);
+}
+
+/// The read may bring records that the live socket then brings too, as it
+/// does all through a turn. The device takes each once and stays live on
+/// that socket: here the settings another device wrote while the read was
+/// on its way, which then stand with this device's change.
+#[tokio::test(start_paused = true)]
+async fn a_read_ahead_of_the_live_socket_keeps_the_socket() {
+    let filled = Filled::new(2).await;
+    let (client, mut watch, _) = live_on_its_socket(&filled).await;
+    let sockets = |filled: &Filled| {
+        let servers = filled.platform.servers();
+        let live = servers.clients.iter().filter(|c| c.0 == "/v1/log/live");
+        live.count()
+    };
+    let before = sockets(&filled);
+
+    filled.platform.servers().hold_log_reads = true;
+    client.dispatch(set_effort("high"));
+    holds_request(&filled, "/log/read").await;
+    write_settings(&filled, their_settings());
+    filled.platform.servers().hold_log_reads = false;
+
+    theirs_but(&filled, &mut watch, "effort", "high").await;
+    let left_live = Cell::new(false);
+    watch
+        .until("the effort, written", |w| {
+            left_live.set(left_live.get() || !live(w));
+            shows_effort("high")(w) && settled(w)
+        })
+        .await;
+    assert!(!left_live.get());
+    assert_eq!(sockets(&filled), before);
+}
+
+/// A device that is live while a rebuild's mark is left can make no
+/// record. Here its replica, rebuilt, is short of the old one's last entry,
+/// which the server lost after it said where the log ended. A setting
+/// changed then is kept, and shows as pending, and the device asks for no
+/// read of the log: one that no write can follow would be made again at
+/// each turn of its sync. Once the socket brings that entry, the device
+/// reads the log and writes the setting.
+#[tokio::test(start_paused = true)]
+async fn a_setting_changed_under_a_rebuilds_mark_waits_unread() {
+    let filled = Filled::new(2).await;
+    let (client, watch, device) = live_on_its_socket(&filled).await;
+    let account = filled.writer.account;
+    let len = filled.platform.servers().logs[&account].len();
+    kept_to(&device, len).await;
+    drop((client, watch));
+
+    // The rebuild's probe goes through, and its catch-up waits until the
+    // server has lost the log's last entry.
+    rebuilds(&device).await;
+    filled.platform.servers().log_reads_left = Some(1);
+    let client = Client::new(config(), device.clone()).unwrap();
+    let mut watch = Watch::new(&client);
+    holds_request(&filled, "/log/read").await;
+    let last = {
+        let mut servers = filled.platform.servers();
+        servers.log_reads_left = None;
+        servers.logs.get_mut(&account).unwrap().pop().unwrap()
+    };
+    watch.until("live", live).await;
+    kept_to(&device, len - 1).await;
+    tokio::time::sleep(RECHECK).await;
+
+    // A read made for the change would wait at the server, and show there.
+    // Once the device has stored the change, its sync is told, and a tick
+    // of the clock ends after the sync has done all that asks of it.
+    let asked = |servers: &Servers| {
+        let reads = servers.held.iter().filter(|url| url.contains("/log/read"));
+        (log_reads(servers), reads.count())
+    };
+    let before = {
+        let mut servers = filled.platform.servers();
+        servers.hold_log_reads = true;
+        asked(&servers)
+    };
+    client.dispatch(set_effort("high"));
+    let kept = async || kept_changes(&device).await.is_some();
+    poll_until("the change, kept", kept).await;
+    tokio::time::sleep(RECHECK).await;
+    assert_eq!(asked(&filled.platform.servers()), before);
+    let pending = |w: &Watch| shows_effort("high")(w) && waits(w).1 && live(w);
+    watch.until("the effort, pending", pending).await;
+    assert_eq!(filled.platform.servers().logs[&account].len(), len - 1);
+
+    // The server has the entry again, and the socket brings it.
+    {
+        let mut servers = filled.platform.servers();
+        servers.hold_log_reads = false;
+        servers.push(account, vec![last.data], last.at);
+    }
+    let written_back = |w: &Watch| shows_effort("high")(w) && settled(w);
+    watch.until("the effort, written", written_back).await;
+    assert_eq!(written(&filled)["effort"], "high");
+    assert_eq!(reads_and_records(&filled), (before.0 + 1, len + 1));
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+}
+
+/// What this leaves: settings that another device writes after this
+/// device's read has ended, and before its record lands, are still
+/// replaced, as the record is whole and was made without them. Closing
+/// this takes an append that the server refuses once the log has moved,
+/// or a record that names one setting.
+#[tokio::test(start_paused = true)]
+async fn settings_written_after_the_read_are_still_replaced() {
+    let filled = Filled::new(2).await;
+    let (client, _watch, _) = live_on_its_socket(&filled).await;
+
+    filled.platform.servers().hold_appends = true;
+    client.dispatch(set_effort("high"));
+    holds_request(&filled, "/log/append").await;
+    write_settings(&filled, their_settings());
+    filled.platform.servers().hold_appends = false;
+
     let set = async || written(&filled)["effort"] == "high";
     poll_until("the effort", set).await;
     let latest = written(&filled);

@@ -766,8 +766,8 @@ impl SettingChange {
     }
 }
 
-/// The settings this device changed while its copy of the log was behind,
-/// which it writes as one `settings` record once the copy is up to date
+/// The settings this device changed, which its sync writes as one
+/// `settings` record straight after a read of the log
 /// ([`AccountState::write_settings`]): in the order made, but that a change
 /// which follows one of the same field takes its place.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -3252,8 +3252,8 @@ impl AccountState {
     }
 
     /// Whether the log lacks a change of this device's to the settings: one
-    /// kept until its copy of the log is up to date, or a record that the
-    /// log doesn't have yet.
+    /// kept until its sync has read the log's end, or a record that the log
+    /// doesn't have yet.
     fn settings_pending(&self) -> bool {
         let written =
             |mine: &Outgoing| matches!(mine.record.body, Body::Settings(_));
@@ -3316,14 +3316,14 @@ impl AccountState {
     }
 
     /// Changes the settings: keeps `changes` in the order made, each in
-    /// place of the last one if that is of the same field, and writes them
-    /// if it can ([`Self::write_settings`]).
+    /// place of the last one if that is of the same field. It writes no
+    /// record, whatever the sync's state: the sync does, straight after a
+    /// read of the log ([`Self::write_settings`]). The effect tells the
+    /// outbox's keeper, which stores the changes and then tells the sync.
     pub fn change_settings(
         &mut self,
         changes: Vec<SettingChange>,
-        at: u64,
-        keys: &Keys,
-    ) -> Result<Vec<Effect>, ErrorView> {
+    ) -> Vec<Effect> {
         let kept = &mut self.setting_changes;
         for change in changes {
             let field = mem::discriminant(&change);
@@ -3331,7 +3331,10 @@ impl AccountState {
             kept.changes.push(change);
             kept.kept = false;
         }
-        self.write_settings(at, keys)
+        match kept.changes.is_empty() {
+            true => Vec::new(),
+            false => vec![Effect::Append(Vec::new())],
+        }
     }
 
     /// Writes this device's changes to the settings as one `settings`
@@ -3339,38 +3342,48 @@ impl AccountState {
     /// `true`. So the rest, and what this version doesn't know, is written
     /// back as it was read. The record is whole and the latest wins, so one
     /// made from an older copy of the log would put back what another
-    /// device changed since. So the changes are kept, and show, until this
-    /// device's copy is up to date, and if they then leave the latest
-    /// settings as they are, nothing is written. The effect tells the
-    /// outbox's keeper, which stores the changes while they are kept.
+    /// device changed since. So the sync alone calls this, after a read of
+    /// the log that reached its end. That its state is live doesn't say so,
+    /// as its socket may have died unseen. Until then the changes are kept,
+    /// and show. While no record can be made
+    /// ([`Self::settings_to_write`]), this does nothing, and they stay so.
+    /// If they leave the latest settings as they are, nothing is written.
+    /// The effect tells the outbox's keeper, which stores the record and
+    /// drops the changes it stored.
     pub fn write_settings(
         &mut self,
         at: u64,
         keys: &Keys,
     ) -> Result<Vec<Effect>, ErrorView> {
-        if self.setting_changes.changes.is_empty() {
+        if !self.settings_to_write() {
             return Ok(Vec::new());
         }
+        let latest = self.latest_settings();
+        let changes = &self.setting_changes.changes;
+        let mut settings = helpers::changed(latest, changes);
+        let unchanged = match latest {
+            Some(latest) => *latest == settings,
+            None => settings == helpers::first_settings(),
+        };
         let mut records = Vec::new();
-        // A rebuild's mark outlasts the read that ends it by a moment, in
-        // which a record may get no number.
-        if self.sync == SyncState::Live && self.mark.is_none() {
-            let latest = self.latest_settings();
-            let changes = &self.setting_changes.changes;
-            let mut settings = helpers::changed(latest, changes);
-            let unchanged = match latest {
-                Some(latest) => *latest == settings,
-                None => settings == helpers::first_settings(),
-            };
-            if !unchanged {
-                settings.unattended = true;
-                let body = Body::Settings(settings);
-                records.push(self.write(at, body, keys)?);
-            }
-            // Only once written, so that a write that fails keeps them.
-            self.setting_changes = SettingChanges::default();
+        if !unchanged {
+            settings.unattended = true;
+            let body = Body::Settings(settings);
+            records.push(self.write(at, body, keys)?);
         }
+        // Only once written, so that a write that fails keeps them.
+        self.setting_changes = SettingChanges::default();
         Ok(vec![Effect::Append(records)])
+    }
+
+    /// Whether this device keeps changes to the settings and can make them
+    /// into a record now: its sync is live, and no rebuild's mark is left.
+    /// A mark outlasts the read that ends it by a moment, in which a record
+    /// may get no number.
+    pub fn settings_to_write(&self) -> bool {
+        !self.setting_changes.changes.is_empty()
+            && self.sync == SyncState::Live
+            && self.mark.is_none()
     }
 
     /// `home`'s memory, with this device's changes that the log doesn't
@@ -6895,7 +6908,7 @@ mod test {
             (view.model, view.effort, view.mode)
         };
         let change = |log: &mut Log, change: SettingChange| {
-            log.state.change_settings(vec![change], 0, &keys).unwrap();
+            let _ = log.state.change_settings(vec![change]);
         };
 
         // One that follows a change of the same field takes its place.
@@ -6936,15 +6949,16 @@ mod test {
 
     /// Settings changed that leave the latest as they are write nothing: a
     /// change made behind the log and taken back, and one made to what the
-    /// settings hold. Any other is written at once on a copy of the log
-    /// that is up to date.
+    /// settings hold. Any other is written, but not by the change itself,
+    /// even on a copy of the log that shows up to date: only once the sync
+    /// writes the changes it keeps.
     #[test]
     fn a_setting_left_as_it_is_writes_nothing() {
         let mut log = started();
         let keys = keys();
         let change = |log: &mut Log, effort: Option<&str>| {
             let effort = SettingChange::Effort(effort.map(Effort::from));
-            log.state.change_settings(vec![effort], 0, &keys).unwrap();
+            let _ = log.state.change_settings(vec![effort]);
         };
 
         change(&mut log, Some("high"));
@@ -6957,9 +6971,15 @@ mod test {
 
         set_effort(&mut log, Some("max"));
         change(&mut log, Some("max"));
+        log.state.write_settings(0, &keys).unwrap();
         assert!(log.state.setting_changes.changes.is_empty());
         assert!(log.state.outbox.is_empty());
+
         change(&mut log, Some("high"));
+        assert_eq!(log.state.setting_changes.changes.len(), 1);
+        assert!(log.state.outbox.is_empty());
+        log.state.write_settings(0, &keys).unwrap();
+        assert!(log.state.setting_changes.changes.is_empty());
         let written = settings_written(&log);
         let efforts = written.iter().map(|s| s.effort.as_ref().map(|e| &*e.0));
         assert_eq!(efforts.collect::<Vec<_>>(), [Some("high")]);
@@ -6995,7 +7015,7 @@ mod test {
         assert_eq!(changes, [SettingChange::Mode(auto)]);
 
         let model = vec![SettingChange::Model(kimi())];
-        state.change_settings(model, 0, &keys()).unwrap();
+        let _ = state.change_settings(model);
         assert!(
             state
                 .page_changes(kimi(), false, ask, send, true)
@@ -7008,7 +7028,8 @@ mod test {
     /// An effort picked for a new chat is the settings' only while their
     /// `effort_fixed` is unset. Settings fix an effort, which a pick then
     /// leaves as it is, and "Last used" unfixes it and leaves the effort.
-    /// Each shows at once, and is written if it changes anything.
+    /// Each shows at once, and is written, once the sync writes what it
+    /// keeps, if it changes anything.
     #[test]
     fn an_effort_picked_is_the_settings_only_while_unfixed() {
         let mut log = started();
@@ -7025,7 +7046,8 @@ mod test {
         let unfix = || vec![SettingChange::EffortFixed(false)];
         // What the settings show, and the records written so far.
         let change = |log: &mut Log, changes: Vec<SettingChange>| {
-            log.state.change_settings(changes, 0, &keys).unwrap();
+            let _ = log.state.change_settings(changes);
+            log.state.write_settings(0, &keys).unwrap();
             let view = log.state.settings_view();
             let written = settings_written(log);
             let latest = written.last().expect("Written");
@@ -7063,7 +7085,7 @@ mod test {
         let (low, max) = (Some("low".to_owned()), Some("max".to_owned()));
 
         let picked = vec![SettingChange::PickedEffort(effort("max"))];
-        log.state.change_settings(picked, 0, &keys).unwrap();
+        let _ = log.state.change_settings(picked);
         assert_eq!(shown(&log), (max, false, true));
 
         let fixed = [
@@ -7089,7 +7111,7 @@ mod test {
         assert!(!pending(&log));
 
         let high = vec![SettingChange::Effort(Some(Effort::from("high")))];
-        log.state.change_settings(high, 0, &keys).unwrap();
+        let _ = log.state.change_settings(high);
         assert!(log.state.outbox.is_empty());
         assert!(pending(&log));
 
