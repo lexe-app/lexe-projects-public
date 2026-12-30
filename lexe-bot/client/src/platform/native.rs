@@ -12,7 +12,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use futures_channel::mpsc;
@@ -258,8 +258,7 @@ impl NativePlatform {
                 .expect("ring supports the default versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth();
-        let http = reqwest::Client::builder()
-            .use_preconfigured_tls(tls.clone())
+        let http = Self::http_builder(tls.clone())
             .build()
             .expect("The HTTP client builds");
 
@@ -276,6 +275,22 @@ impl NativePlatform {
             secrets,
             lock: None,
         })
+    }
+
+    fn http_builder(mut tls: rustls::ClientConfig) -> reqwest::ClientBuilder {
+        // Retire a silent shared connection before a request times out.
+        const PING_INTERVAL: Duration = Duration::from_secs(15);
+        const PING_TIMEOUT: Duration = Duration::from_secs(10);
+
+        // Share one connection across the concurrent attestation, key and
+        // status requests. WebSocket upgrades still use HTTP/1.1.
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .gzip(true)
+            .http2_keep_alive_interval(PING_INTERVAL)
+            .http2_keep_alive_timeout(PING_TIMEOUT)
+            .http2_keep_alive_while_idle(false)
     }
 
     /// Runs `query` on the database, off the runtime's workers, unless the
@@ -423,8 +438,12 @@ impl Platform for NativePlatform {
             builder = builder.body(body);
         }
         let max = request.max_response_len;
+        // Time the wake's largest body here to separate transfer from parsing.
+        let attest = request.url.ends_with("/attest");
         Box::pin(async move {
+            let began = attest.then(Instant::now);
             let mut response = builder.send().await.map_err(network)?;
+            let headers = began.map(|start| (start, start.elapsed()));
             let status = response.status().as_u16();
             let too_long = PlatformError::TooLong { max };
             if response
@@ -439,6 +458,13 @@ impl Platform for NativePlatform {
                     return Err(too_long);
                 }
                 body.extend_from_slice(&chunk);
+            }
+            if let Some((start, headers)) = headers {
+                tracing::info!(
+                    headers_ms = headers.as_millis() as u64,
+                    body_done_ms = start.elapsed().as_millis() as u64,
+                    "Read attestation response"
+                );
             }
             Ok(HttpResponse { status, body })
         })
@@ -1082,9 +1108,12 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use http::Response;
+    use rustls::server::Acceptor;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
+        time,
     };
 
     use super::*;
@@ -1514,6 +1543,129 @@ mod test {
         };
         let error = platform.fetch(nowhere).await.unwrap_err();
         assert!(matches!(error, PlatformError::Network(_)));
+    }
+
+    #[tokio::test]
+    async fn offers_http2_for_fetch_only() {
+        let platform = NativePlatform::new(Handle::current());
+        assert!(platform.tls.alpn_protocols.is_empty());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/attest", listener.local_addr().unwrap());
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut acceptor = Acceptor::default();
+            let mut buf = [0; 4096];
+            loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0);
+                acceptor.read_tls(&mut &buf[..n]).unwrap();
+                if let Some(hello) = acceptor.accept().unwrap() {
+                    let hello = hello.client_hello();
+                    let offered = hello.alpn().unwrap();
+                    assert!(offered.eq([b"h2".as_slice(), b"http/1.1"]));
+                    break;
+                }
+            }
+        };
+        let request = HttpRequest {
+            method: Method::Post,
+            url,
+            headers: Vec::new(),
+            body: None,
+            max_response_len: 1024,
+            timeout: HTTP_TIMEOUT,
+        };
+        // The test server closes after the ClientHello.
+        let receive = tokio::time::timeout(HTTP_TIMEOUT, server);
+        let (received, result) = tokio::join!(receive, platform.fetch(request));
+        received.unwrap();
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn redials_after_a_silent_http2_connection() {
+        // Use the same keep-alive policy over cleartext HTTP/2 on loopback.
+        let mut platform = NativePlatform::new(Handle::current());
+        platform.http = NativePlatform::http_builder((*platform.tls).clone())
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = HttpRequest {
+            method: Method::Get,
+            url: format!("http://{}/", listener.local_addr().unwrap()),
+            headers: Vec::new(),
+            body: None,
+            max_response_len: 1024,
+            timeout: HTTP_TIMEOUT,
+        };
+        let accept = || async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut conn = h2::server::handshake(socket).await.unwrap();
+            let (_, respond) = conn.accept().await.unwrap().unwrap();
+            (conn, respond)
+        };
+
+        // Keep the socket open but stop polling it, so no PING is answered.
+        let first = tokio::spawn(platform.fetch(request.clone()));
+        let _silent = time::timeout(HTTP_TIMEOUT, accept()).await.unwrap();
+        time::pause();
+        let failed = time::timeout(HTTP_TIMEOUT / 2, first).await.unwrap();
+        time::resume();
+        assert!(matches!(failed.unwrap(), Err(PlatformError::Network(_))));
+
+        let second = tokio::spawn(platform.fetch(request));
+        let (mut conn, mut respond) =
+            time::timeout(HTTP_TIMEOUT, accept()).await.unwrap();
+        respond.send_response(Response::new(()), true).unwrap();
+        tokio::select! {
+            result = second => assert_eq!(result.unwrap().unwrap().status, 200),
+            _ = conn.accept() => panic!("Expected only the second request"),
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_limits_the_decoded_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/attest", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            // 64 'a' bytes compressed with gzip.
+            let body = [
+                31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 75, 76, 164, 12, 0, 0, 85,
+                101, 180, 137, 64, 0, 0, 0,
+            ];
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(stream.read_u8().await.unwrap());
+                }
+                let headers = String::from_utf8(headers).unwrap();
+                assert!(headers.contains("accept-encoding: gzip"));
+                let len = body.len();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nconnection: close\r\n\
+                     content-encoding: gzip\r\ncontent-length: {len}\r\n\r\n"
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.write_all(&body).await.unwrap();
+            }
+        });
+        let platform = NativePlatform::new(Handle::current());
+        let mut request = HttpRequest {
+            method: Method::Post,
+            url,
+            headers: Vec::new(),
+            body: None,
+            max_response_len: 64,
+            timeout: HTTP_TIMEOUT,
+        };
+        let response = platform.fetch(request.clone()).await.unwrap();
+        assert_eq!(response.body, [b'a'; 64]);
+        request.max_response_len = 63;
+        let error = platform.fetch(request).await.unwrap_err();
+        assert!(matches!(error, PlatformError::TooLong { max: 63 }));
+        server.await.unwrap();
     }
 
     /// A request fails once its own timeout passes with no answer.
