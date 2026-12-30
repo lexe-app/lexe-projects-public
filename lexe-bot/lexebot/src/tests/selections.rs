@@ -548,6 +548,92 @@ async fn a_replacement_checks_the_pair_after_interrupted_replay() {
     second.stop().await;
 }
 
+/// A replacement retries discovery and saves its prompt past a late pair.
+#[tokio::test]
+async fn a_timed_out_probe_keeps_the_replacement_write_guarded() {
+    let mut world = World::without_computer().await;
+    world.backend.set_provider(offered());
+    let chat = chat_id();
+    world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+    let harness = Arc::new(ScriptedHarness::new(vec![]));
+    let first = start_accepting(&world, harness.clone()).await;
+    checked_start(&world, &first).await;
+    let prompt = first.home.prompt.clone();
+    let mut outdated = prompt.clone();
+    outdated.system.push_str("An earlier opening prompt.");
+    first
+        .home
+        .log
+        .append(vec![Body::Prompt(outdated)])
+        .await
+        .unwrap();
+
+    let body = selection(&world, chat, ModelTarget::Tee("b".into()));
+    let fake = &world.backend;
+    let late = fake.delay_append_if();
+    fake.hold_after(fake.appended());
+    let re = world.device.write(fake, body);
+    let seq = world.model().seq();
+    tokio::time::timeout(PATIENCE, fake.wait_held())
+        .await
+        .unwrap();
+    let earlier = fake.guarded_calls();
+    assert_eq!(earlier.len(), 2);
+    assert_eq!(earlier[0], earlier[1]);
+    first.stop().await;
+    fake.drop_held();
+
+    let stalled = fake.hold_append_if_probe();
+    let replacement = start_accepting(&world, harness.clone());
+    tokio::pin!(replacement);
+    tokio::select! {
+        result = &mut replacement => {
+            result.stop().await;
+            panic!("Replacement started before the held HEAD arrived");
+        }
+        arrival = tokio::time::timeout(PATIENCE, stalled) => arrival.unwrap().unwrap(),
+    }
+    let second = tokio::time::timeout(PATIENCE, replacement).await.unwrap();
+    assert_eq!(second.home.log.read(Model::seq), seq);
+    assert_eq!(ack(&world, re), None);
+
+    let ordinary = fake.ordinary_calls();
+    let (first_write, release) = fake.hold_next_append();
+    checked_start(&world, &second).await;
+    tokio::time::timeout(PATIENCE, first_write)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, late).await.unwrap().unwrap(),
+        seq + 1
+    );
+    replayed(&second, seq + 2).await;
+    release.send(()).unwrap();
+
+    world.prompt_saved(&second).await;
+    replayed(&second, seq + 3).await;
+    assert_eq!(ack(&world, re), Some(Outcome::Done));
+    let records = test_utils::records(fake, &world.account);
+    let [change, done, saved] = &records[seq as usize..] else {
+        panic!("Expected the earlier pair and the replacement's prompt");
+    };
+    assert_eq!(saved.body, Body::Prompt(prompt));
+    assert_eq!(done.n, change.n + 1);
+    assert_eq!(saved.n, done.n + 1);
+    assert_eq!(change.writer, saved.writer);
+    assert_eq!(done.writer, saved.writer);
+    assert_eq!(fake.append_if_probes(), 3);
+    let attempts = fake.guarded_calls();
+    assert_eq!(attempts.len(), 3);
+    assert_eq!((attempts[2].after, attempts[2].records.len()), (seq, 1));
+    assert_eq!(fake.ordinary_calls(), ordinary + 1);
+    assert!(second.home.log.halted().is_none());
+    assert!(harness.turns().is_empty());
+    world.assert_clean().await;
+    second.stop().await;
+}
+
 /// Asks for the listed TEE model using the device's checked revisions.
 fn choose_b(world: &mut World, chat: ChatId) -> RecordRef {
     let body = selection(world, chat, ModelTarget::Tee(ModelId::from("b")));

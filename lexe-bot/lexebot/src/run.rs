@@ -730,20 +730,42 @@ impl Running {
             reader,
             limits,
         );
-        // A read that fails for now reads on from the last record read.
-        let cant = failing("the log can't be read");
-        let caught_up =
-            helpers::until_passed(&backend, "the log", || log.catch_up(), cant);
-        match caught_up.await {
-            // A later release reset the log, which only an update follows,
-            // so the home waits for one, idle.
-            Err(error @ BackendError::OtherEpoch) =>
-                return Err(outdated(error.to_string()).await.into()),
-            caught_up => caught_up
-                .map_err(|e| helpers::failed_start(&backend, e))
-                .context("Failed to read the log")?,
-        }
-        clock.reached(Step::CaughtUp);
+        let caught_up = async {
+            // A read that fails for now reads on from the last record read.
+            let cant = failing("the log can't be read");
+            let caught_up = helpers::until_passed(
+                &backend,
+                "the log",
+                || log.catch_up(),
+                cant,
+            );
+            match caught_up.await {
+                // Only a later release can read the reset log.
+                Err(error @ BackendError::OtherEpoch) =>
+                    return Err(outdated(error.to_string()).await.into()),
+                result => result
+                    .map_err(|e| helpers::failed_start(&backend, e))
+                    .context("Failed to read the log")?,
+            }
+            clock.reached(Step::CaughtUp);
+            Ok(())
+        };
+        let discovery = async {
+            if !accept_choices {
+                return Ok(false);
+            }
+            let cant = failing("the conditional log route can't be checked");
+            helpers::until_passed(
+                &backend,
+                "the conditional log route",
+                || backend.supports_append_if(),
+                cant,
+            )
+            .await
+            .map_err(|e| helpers::failed_start(&backend, e))
+            .context("Failed to check for conditional append")
+        };
+        let ((), conditional) = tokio::try_join!(caught_up, discovery)?;
         // The model drops what a home signs with a key its home record
         // doesn't name.
         match log
@@ -985,12 +1007,11 @@ impl Running {
             updating: watch::channel(false).0,
         });
 
-        let writer =
-            if accept_choices && home.backend.supports_append_if().await {
-                tasks.spawn(home.log.clone().write_choices())
-            } else {
-                tasks.spawn(home.log.clone().write())
-            };
+        let writer = if conditional {
+            tasks.spawn(home.log.clone().write_choices())
+        } else {
+            tasks.spawn(home.log.clone().write())
+        };
         let mut serving = vec![
             tasks.spawn(home.log.clone().follow()),
             writer,

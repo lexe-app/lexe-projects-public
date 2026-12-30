@@ -645,8 +645,10 @@ impl Backend {
             .await
     }
 
-    /// Checks for the conditional append route without sending a write.
-    pub(crate) async fn supports_append_if(&self) -> bool {
+    /// Probes the conditional append route. Only a 404 confirms absence.
+    pub(crate) async fn supports_append_if(
+        &self,
+    ) -> Result<bool, BackendError> {
         let url = format!("{}{}", self.url, Self::APPEND_IF);
         let start = Instant::now();
         let reply = self
@@ -655,15 +657,21 @@ impl Backend {
             .timeout(Self::APPEND_IF_PROBE_TIMEOUT)
             .send()
             .await
-            .ok();
-        let status = reply.as_ref().map(reqwest::Response::status);
-        let allow = reply.as_ref().and_then(|r| {
-            r.headers().get(header::ALLOW).and_then(|v| v.to_str().ok())
-        });
-        let supported = status == Some(StatusCode::METHOD_NOT_ALLOWED)
-            && allow.is_some_and(|v| {
-                v.split(',').any(|method| method.trim() == "POST")
-            });
+            .map_err(reqwest::Error::without_url)?;
+        let status = reply.status();
+        let allow = reply
+            .headers()
+            .get(header::ALLOW)
+            .and_then(|v| v.to_str().ok());
+        let supported = match status {
+            StatusCode::NOT_FOUND => false,
+            StatusCode::METHOD_NOT_ALLOWED
+                if allow.is_some_and(|v| {
+                    v.split(',').any(|method| method.trim() == "POST")
+                }) =>
+                true,
+            _ => return Err(BackendError::Api { status, said: None }),
+        };
         let writer = if supported { "conditional" } else { "ordinary" };
         tracing::info!(
             ?status,
@@ -671,7 +679,7 @@ impl Backend {
             elapsed_ms = start.elapsed().as_millis() as u64,
             "Starting the {writer} writer after the append-if probe"
         );
-        supported
+        Ok(supported)
     }
 
     /// Appends at the checked log end, while the caller still permits it.
@@ -1399,9 +1407,9 @@ mod test {
     use super::*;
     use crate::test_utils::backend as fake;
 
-    /// An unanswered HEAD gives up within the startup probe's budget.
+    /// An unanswered HEAD returns a retryable error within the probe budget.
     #[tokio::test]
-    async fn an_unanswered_append_if_probe_is_unsupported() {
+    async fn an_unanswered_append_if_probe_can_be_retried() {
         crate::install_crypto();
         let fake = fake::FakeBackend::start().await;
         let backend =
@@ -1416,7 +1424,11 @@ mod test {
         // Let loopback I/O reach the router before time can advance.
         tokio::time::pause();
         let bound = Backend::APPEND_IF_PROBE_TIMEOUT + Duration::from_secs(1);
-        assert!(!tokio::time::timeout(bound, answer).await.unwrap());
+        let error = tokio::time::timeout(bound, answer)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(error.may_pass());
     }
 
     #[tokio::test]
