@@ -882,9 +882,8 @@ impl Tool for OfferConnection {
     fn schema(&self) -> Value {
         let (example, max) = (offer::EXAMPLE, offer::MAX_WHY_CHARS);
         let why = format!(
-            "One short sentence to the user, which the card shows: what you \
-             will do with the connection, as \"{example}\". At most {max} \
-             characters."
+            "One short sentence to the user about what you'll do with the \
+             connection, such as \"{example}\". At most {max} characters."
         );
         json!({
             "type": "object",
@@ -896,21 +895,18 @@ impl Tool for OfferConnection {
                 "provider": {
                     "type": "string",
                     "enum": ["google", "microsoft", "dropbox"],
-                    "description": "The provider to connect, of those \
-                                    list_connections says this home \
-                                    connects; any of them if omitted.",
+                    "description": "A provider this home lists in \
+                                    list_connections. Omit to allow any.",
                 },
                 "account": {
                     "type": "string",
-                    "description": "An account's name as list_connections \
-                                    gives it, to connect that account \
-                                    again: to mend it, or to have it grant \
-                                    `kind` too.",
+                    "description": "Account name from list_connections. \
+                                    Reconnect to repair it or add `kind`.",
                 },
                 "another": {
                     "type": "boolean",
-                    "description": "True to connect one more account, \
-                                    though one grants `kind` already.",
+                    "description": "True to add an account even if one \
+                                    grants `kind`.",
                 },
                 "why": { "type": "string", "description": why },
             },

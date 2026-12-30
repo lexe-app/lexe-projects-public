@@ -180,13 +180,10 @@ async fn show_pictures<'a>(
 }
 
 impl ShowPlaces {
-    const DESCRIPTION: &str = "Show the user 1 to 6 places as cards under \
-        your reply. Each card shows the name and can include the kind of \
-        place, rating, hours, address, picture, source page and a note on \
-        why it fits. An address adds a map link. You don't see the \
-        pictures. The result numbers pictures by card from 1 and says \
-        which were shown and why any failed. The cards still show \
-        without pictures.";
+    const DESCRIPTION: &str = "Show 1 to 6 places as cards under your reply. \
+        An address adds a map link. You don't see the pictures. The result \
+        numbers pictures by card from 1 and says which were shown and why \
+        any failed. Cards still show without pictures.";
     const GUIDELINES: &[&str] = &[
         "When the user asks for places to go, including local options \
          without a booking, recommend places and say why in a standalone \
@@ -381,8 +378,8 @@ impl Tool for ShowPlaces {
                                     },
                                     "by": label(
                                         Places::MAX_BY_CHARS,
-                                        "Whose rating it is: the site or \
-                                         guide that gave it.",
+                                        "The site or guide that gave the \
+                                         rating.",
                                     ),
                                     "count": {
                                         "type": "integer",

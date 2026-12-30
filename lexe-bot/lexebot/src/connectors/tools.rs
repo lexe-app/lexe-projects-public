@@ -235,23 +235,19 @@ impl Tool for OfferConnector {
     }
 
     fn description(&self) -> &str {
-        "Offer the user to connect a service through its own tools, when a \
-         task needs a service that `service` lists and no connector reaches \
-         it, or to sign in again to a connector that is signed out. The user \
-         sees a card: its title, your `why`, what the service lets you \
-         reach, and a button to connect it or not. If they connect it, the \
-         result says how many tools it has, which list_connector_tools \
-         gives; if they decline, they chose not to for now, so don't offer \
-         again unless they ask. A service that is connected answers at \
-         once, with no card, unless you name it as `again`."
+        "Offer to connect a listed service a task needs, or sign in again \
+         to a signed-out connector. The card shows its title, your `why`, \
+         what the service lets you reach, and a choice to connect or decline. \
+         If declined, offer again only if asked. The result gives the tool \
+         count. Use list_connector_tools for the tools. A connected service \
+         answers at once without a card unless you use `again`."
     }
 
     fn schema(&self) -> Value {
         let max = offer::MAX_WHY_CHARS;
         let why = format!(
-            "One short sentence to the user, which the card shows: what you \
-             will do with the connector, as \"{EXAMPLE}\". At most {max} \
-             characters."
+            "One short sentence to the user about what you'll do with the \
+             connector, such as \"{EXAMPLE}\". At most {max} characters."
         );
         let listed = &self.0.listed;
         let keys = listed.iter().map(|listed| listed.key).collect::<Vec<_>>();
@@ -272,8 +268,8 @@ impl Tool for OfferConnector {
                 "service": service,
                 "again": {
                     "type": "string",
-                    "description": "A connector's name, as <connectors> \
-                                    gives it, to sign in to it again.",
+                    "description": "Connector name from <connectors> to \
+                                    sign in again.",
                 },
                 "why": { "type": "string", "description": why },
             },

@@ -76,10 +76,9 @@ impl Tool for AskTool {
     }
 
     fn description(&self) -> &str {
-        "Ask the user a question with a few answers to choose from. They see \
-         the question with a button for each option, and may tap one or \
-         write something else. Your turn ends with this call, and their \
-         answer comes as their next message."
+        "Ask the user a question with a few answers to choose from. Your \
+         turn ends with this call, and their answer comes as their next \
+         message."
     }
 
     fn schema(&self) -> Value {
