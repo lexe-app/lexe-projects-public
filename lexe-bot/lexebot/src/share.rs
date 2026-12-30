@@ -11,8 +11,8 @@ use lexe_bot_agent::{
     tools::{Bound, Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::{
-    ids::{BlobHash, ChatId, HomeId, NodeId},
-    log::{Body, Gate, Mode, Payload},
+    ids::{BlobHash, ChatId, HomeId, NodeId, WriterId},
+    log::{Body, Gate, Mode, Outcome, Payload, RecordRef, StopShare},
     share::{
         self, Document, Metadata, ShareCall, ShareId, ShareKey, ShareLink,
         ShareRecord,
@@ -26,8 +26,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    home::Home,
     hub::Hub,
     log::{AppendError, HomeLog},
+    plan::Answers,
     time,
 };
 
@@ -141,7 +143,7 @@ impl ShareDelivery for LogDelivery {
             let tool = &model.node(call)?.node;
             match &tool.payload {
                 Payload::ToolCall { name, .. }
-                    if name == NAME && approval.parent == Some(*call) =>
+                    if name == NAME && tool.chat == chat =>
                     Some(ShareCall { chat, call: *call }),
                 _ => None,
             }
@@ -174,6 +176,52 @@ impl ShareDelivery for LogDelivery {
             Err(_) => Err(DeliveryFailed::Unconfirmed),
         }
     }
+}
+
+/// Revokes only the current copy on its creator, then records the stop.
+pub(crate) async fn stop(
+    home: &Home,
+    re: RecordRef,
+    intent: Option<StopShare>,
+) -> Option<Answers> {
+    let creator = home.id();
+    let refuse = |why| Some(Answers::refused([re], why));
+    let Some(StopShare { id, revision }) = intent else {
+        return refuse(home.too_old());
+    };
+    if re.writer == WriterId::from(creator) {
+        return refuse("Ask to stop sharing from a signed-in device.");
+    }
+
+    let (live, stopped) = home.log.read(|model| {
+        let live = model.share(&id).is_some_and(|share| {
+            (share.home, share.revision) == (creator, revision)
+        });
+        (live, model.share_stopped(&id, creator, revision))
+    });
+    let ack = Body::Ack {
+        re,
+        outcome: Outcome::Done,
+        cut: false,
+    };
+    if stopped {
+        return Some(Answers::done(re, vec![ack]));
+    }
+    if !live {
+        return refuse("This copy or revision was not shared by this home.");
+    }
+    let Some(store) = &home.share_store else {
+        return refuse(
+            "This home cannot stop sharing now. The link may still be live.",
+        );
+    };
+    store.revoke(&id).await.ok()?;
+    let stopped = Body::ShareStopped {
+        home: creator,
+        id,
+        revision,
+    };
+    Some(Answers::done(re, vec![stopped, ack]))
 }
 
 #[derive(Debug)]

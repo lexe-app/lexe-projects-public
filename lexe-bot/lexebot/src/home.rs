@@ -45,6 +45,7 @@ use crate::{
     plan::{self, Answers, Rules},
     proxy::Proxied,
     secrets::Secrets,
+    share::ShareStore,
     start::Place,
     tap::Tap,
     timings::StartClock,
@@ -64,6 +65,7 @@ pub struct Home {
     pub hub: Arc<Hub>,
     pub harness: Arc<dyn Agent>,
     pub computer: Arc<dyn Computer>,
+    pub(crate) share_store: Option<Arc<dyn ShareStore>>,
     /// A cloud home's browser for the agent; `None` on a machine, and on a
     /// cloud home without a computer.
     pub browser: Option<Browser>,

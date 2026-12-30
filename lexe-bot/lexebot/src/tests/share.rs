@@ -16,18 +16,20 @@ use lexe_bot_agent::{
     test_utils::endpoint::Reply,
 };
 use lexe_bot_core::{
-    ids::{BlobHash, ConnectorId},
+    ids::{BlobHash, ConnectorId, RoutineId},
     log::{
-        AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, ToolAllow,
+        AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, StopShare,
+        ToolAllow,
     },
     session::{ToClient, ToHome},
-    share::{self, ShareId, ShareLink},
+    share::{self, ShareId, ShareLink, ShareRecord},
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::SysRng;
 use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
 use serde_json::json;
+use tokio::sync::Notify;
 
 use super::{sessions::RelayClient, *};
 use crate::{
@@ -53,11 +55,13 @@ enum StopAt {
 struct Store {
     stop_at: StopAt,
     state: Mutex<StoreState>,
+    revoke_attempted: Notify,
 }
 
 #[derive(Default)]
 struct StoreState {
     calls: Vec<&'static str>,
+    fail_revoke: bool,
     pending: BTreeMap<NodeId, Pending>,
     live: BTreeMap<String, Vec<u8>>,
 }
@@ -74,6 +78,7 @@ impl Store {
         Self {
             stop_at,
             state: Mutex::new(StoreState::default()),
+            revoke_attempted: Notify::new(),
         }
     }
 }
@@ -135,6 +140,11 @@ impl ShareStore for Store {
     }
     async fn revoke(&self, id: &ShareId) -> Result<(), RevokeFailed> {
         let mut state = self.state.lock().unwrap();
+        self.revoke_attempted.notify_one();
+        if state.fail_revoke {
+            state.calls.push("revoke failed");
+            return Err(RevokeFailed);
+        }
         state.calls.push("revoke");
         state.live.remove(id.as_str());
         Ok(())
@@ -479,6 +489,85 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
             assert!(!output.contains(str::from_utf8(CONTENTS).unwrap()));
         }
     }
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_the_creator_and_matches_the_revision() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let store = Arc::new(Store::new(StopAt::Never));
+    let path = Path::new("notes.md");
+    world.computer.write(path, CONTENTS).await.unwrap();
+    let copy = sharing::publish_file(
+        &*world.computer(),
+        path,
+        &*store,
+        &mut SysRng::new(),
+        || true,
+    )
+    .await
+    .unwrap();
+    let ShareLink { id, key } = copy.link;
+    world.write_as_home(vec![Body::Share(ShareRecord {
+        home: world.home,
+        id: id.clone(),
+        key,
+        file_name: "notes.md".to_owned(),
+        published_at: 1,
+        revision: 1,
+        source: None,
+    })]);
+    let stop = |revision| Request::StopShare {
+        intent: Some(StopShare {
+            id: id.clone(),
+            revision,
+        }),
+    };
+    let stale = world.request(None, stop(2));
+    let re = world.request(None, stop(1));
+    assert!(world.outcome(re).is_none());
+    assert!(world.model().share(&id).is_some());
+    assert!(store.state.lock().unwrap().live.contains_key(id.as_str()));
+    store.state.lock().unwrap().fail_revoke = true;
+
+    let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+    let running = Running::start_with(
+        world.start_config().await,
+        &wiring,
+        false,
+        Some(store.clone()),
+    )
+    .await
+    .unwrap();
+    world.answered(stale).await;
+    tokio::time::timeout(world.patience, store.revoke_attempted.notified())
+        .await
+        .expect("The home attempted to stop the share");
+    let routine = RoutineId::from_rng(&mut SysRng::new());
+    let later = world.request(None, Request::RunRoutine { routine });
+    world.answered(later).await;
+    assert!(world.outcome(re).is_none());
+    assert!(world.model().share(&id).is_some());
+    assert!(store.state.lock().unwrap().live.contains_key(id.as_str()));
+
+    store.state.lock().unwrap().fail_revoke = false;
+    world.answered(re).await;
+    let again = world.request(None, stop(1));
+    world.answered(again).await;
+    assert!(matches!(world.outcome(stale), Some(Outcome::Failed { .. })));
+    assert_eq!(world.outcome(re), Some(Outcome::Done));
+    assert_eq!(world.outcome(again), Some(Outcome::Done));
+    assert!(world.model().share(&id).is_none());
+    assert!(world.model().share_stopped(&id, world.home, 1));
+    running.stop().await;
+    let state = store.state.lock().unwrap();
+    assert!(state.live.is_empty());
+    assert!(state.calls.contains(&"revoke failed"));
+    let successful = state
+        .calls
+        .iter()
+        .copied()
+        .filter(|call| *call != "revoke failed");
+    assert!(successful.eq(["reserve", "upload", "publish", "revoke"]));
 }
 
 #[tokio::test]

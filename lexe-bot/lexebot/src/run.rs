@@ -990,17 +990,15 @@ impl Running {
             HubKind::of(&place),
             log.accepts_choices(),
         ));
-        let tool =
-            share_store
-                .filter(|_| place.has_computer())
-                .and_then(|store| {
-                    let delivery = share::LogDelivery {
-                        home: id,
-                        hub: hub.clone(),
-                        log: log.clone(),
-                    };
-                    share::tool(Some(store), Some(Arc::new(delivery)))
-                });
+        let share_store = share_store.filter(|_| place.has_computer());
+        let tool = share_store.clone().and_then(|store| {
+            let delivery = share::LogDelivery {
+                home: id,
+                hub: hub.clone(),
+                log: log.clone(),
+            };
+            share::tool(Some(store), Some(Arc::new(delivery)))
+        });
         let tools = tools.chain(tool).collect();
         let harness = wiring.harness(tap.clone(), tools, &site, started.bots);
         let prompt = site.prompt(&*harness);
@@ -1014,6 +1012,7 @@ impl Running {
             hub,
             harness,
             computer,
+            share_store,
             browser,
             marks,
             tap,

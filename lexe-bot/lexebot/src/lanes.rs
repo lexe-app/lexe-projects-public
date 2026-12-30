@@ -42,6 +42,7 @@ use lexe_crypto::rng::SysRng;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
+    time::Instant as TokioInstant,
 };
 
 use crate::{
@@ -56,7 +57,7 @@ use crate::{
     plan::{self, Answers, Plan, Rules, TurnPlan},
     schedule,
     secrets::Streamed,
-    time,
+    share, time,
     timings::Step,
     title, uploads,
 };
@@ -168,10 +169,17 @@ pub async fn dispatch(home: Arc<Home>) {
 /// ([`bots::sweep`]) ahead of those requests, so that no answer races a
 /// move.
 pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
+    const FIRST_STOP_RETRY: Duration = Duration::from_secs(1);
+    const MAX_STOP_RETRY: Duration = Duration::from_secs(60);
+
     if home.log.checked().await.is_err() {
         return Ok(());
     }
+    let mut applied = home.log.subscribe();
+    let mut stop_retries =
+        BTreeMap::<RecordRef, (TokioInstant, Duration)>::new();
     while !home.stopping() && home.log.halted().is_none() {
+        applied.borrow_and_update();
         let mut withheld = home.log.withheld();
         if !withheld.is_empty() {
             withheld.truncate(AppendRequest::MAX_RECORDS);
@@ -187,13 +195,37 @@ pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
         if home.bots && bots::sweep(home).await? {
             continue;
         }
-        let next = home.log.read(|model| {
-            model
+        let (next, next_retry) = home.log.read(|model| {
+            let mut retry = None;
+            for pending in model
                 .pending(&home.id())
-                .find(|pending| pending.chat.is_none())
-                .cloned()
+                .filter(|pending| pending.chat.is_none())
+            {
+                let Some(&(at, _)) = stop_retries.get(&pending.re) else {
+                    return (Some(pending.clone()), None);
+                };
+                if retry.is_none_or(|(earliest, _)| at < earliest) {
+                    retry = Some((at, pending));
+                }
+            }
+            // Give requests that have yet to be tried a turn before retries.
+            match retry {
+                Some((at, pending)) if at <= TokioInstant::now() =>
+                    (Some(pending.clone()), None),
+                Some((at, _)) => (None, Some(at)),
+                None => (None, None),
+            }
         });
-        let Some(pending) = next else { break };
+        let Some(pending) = next else {
+            let Some(at) = next_retry else { break };
+            tokio::select! {
+                _ = applied.changed() => (),
+                () = tokio::time::sleep_until(at) => (),
+                () = home.stopped() => (),
+                () = home.log.halts() => (),
+            }
+            continue;
+        };
         let answers = match pending.request {
             Request::Disconnect { connection } =>
                 home.connections.disconnect(pending.re, connection).await,
@@ -201,9 +233,23 @@ pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
                 schedule::run_now(home, pending.re, routine).await,
             Request::RemoveConnector { connector } =>
                 home.connectors.remove(pending.re, connector).await,
-            Request::SelectModel { .. }
-            | Request::StopShare { .. }
-            | Request::Unknown =>
+            Request::StopShare { intent } => {
+                let Some(answers) = share::stop(home, pending.re, intent).await
+                else {
+                    // Keep this stop pending and answer the other requests.
+                    let delay = stop_retries
+                        .get(&pending.re)
+                        .map_or(FIRST_STOP_RETRY, |&(_, delay)| {
+                            (delay * 2).min(MAX_STOP_RETRY)
+                        });
+                    let at = TokioInstant::now() + delay;
+                    stop_retries.insert(pending.re, (at, delay));
+                    continue;
+                };
+                stop_retries.remove(&pending.re);
+                Ok(answers)
+            }
+            Request::SelectModel { .. } | Request::Unknown =>
                 Ok(Answers::refused([pending.re], home.too_old())),
             _ => Ok(home.log.read(|model| {
                 schedule::answer(
