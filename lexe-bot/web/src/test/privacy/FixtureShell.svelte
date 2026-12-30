@@ -1,0 +1,130 @@
+<script lang="ts">
+import { composerKey } from "../../chat/composer";
+import { draftOf } from "../../chat/drafts.svelte";
+import { parseRoute, router } from "../../lib/router.svelte";
+import { views } from "../../lib/views.svelte";
+import Main from "../../main/Main.svelte";
+import type { PrivacyView, Request } from "../../privacy/controls";
+import { setAdapter } from "./adapter";
+import {
+  account,
+  bay,
+  birch,
+  chats,
+  conversation,
+  home,
+  initial,
+  messages,
+  settings,
+} from "./data";
+
+// Main renders synthetic views. No client subscribes or receives intents.
+views.session = { kind: "ready", account };
+views.credits = initial.credits;
+views.settings = settings;
+views.chats = chats;
+views.homes = [home];
+views.models = initial.models;
+
+let preferences = $state.raw(initial.preferences);
+const selected = $state<Record<string, string>>({ a1: bay.id, b2: birch.id });
+let blocked = $state.raw<PrivacyView | null>(null);
+
+const path = $derived(parseRoute(router.path));
+const summary = $derived(
+  chats.find((c) => path.page === "chat" && path.chat === c.id),
+);
+const route = $derived(
+  summary || path.page === "settings"
+    ? path
+    : ({ page: "settings", section: "agent" } as const),
+);
+const chat = $derived(summary && conversation(summary, selected[summary.id]));
+const view = $derived<PrivacyView>({
+  ...initial,
+  preferences,
+  chat: chat ?? null,
+});
+
+$effect.pre(() => {
+  views.chat = chat ?? null;
+  views.blocks = chat
+    ? { chat: chat.id, items: messages(chat.id) }
+    : { chat: null, items: [] };
+});
+
+const request: Request = (snapshot, change) => {
+  if (snapshot !== view) return;
+  switch (change.kind) {
+    case "default":
+      preferences = { ...preferences, [change.mode]: change.model };
+      break;
+    case "teeOnly":
+    case "nonTeeMemory":
+      preferences = { ...preferences, [change.kind]: change.value };
+      break;
+    case "restore":
+      preferences = { ...preferences, warnOnSwitch: true };
+      break;
+    case "tee":
+    case "confirmed":
+    case "warningOff":
+      if (change.chat !== chat?.id) return;
+      selected[change.chat] = change.model;
+      if (change.kind === "confirmed" && change.skip) {
+        preferences = { ...preferences, warnOnSwitch: false };
+      }
+      break;
+  }
+};
+
+setAdapter({
+  get view() {
+    return view;
+  },
+  get blocked() {
+    return blocked;
+  },
+  request,
+  dismiss: () => (blocked = null),
+});
+
+// Stop both composer entry points before the ordinary handler clears a draft.
+function stop(event: Event) {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (
+    chat &&
+    draftOf(chat.id).sendable &&
+    chat.model === bay.id &&
+    preferences.teeOnly
+  ) {
+    blocked = view;
+  }
+}
+
+function enter(event: KeyboardEvent) {
+  const touch = window.matchMedia("(pointer: coarse)").matches;
+  if (
+    event.target instanceof HTMLTextAreaElement &&
+    event.target.id === "composer-text" &&
+    composerKey(event, { touch }) === "send"
+  ) {
+    stop(event);
+  }
+}
+</script>
+
+<svelte:window
+  onsubmitcapture={(event) => {
+    if (
+      event.target instanceof HTMLFormElement &&
+      event.target.matches(".composer")
+    ) {
+      stop(event);
+    }
+  }}
+  onkeydowncapture={enter}
+/>
+
+<Main {account} {route} />

@@ -1,0 +1,148 @@
+<script lang="ts">
+import { onFree } from "../lib/models";
+import Switch from "../ui/Switch.svelte";
+import { type Mode, options, type PrivacyView, type Request } from "./controls";
+import PrivacyPicker from "./PrivacyPicker.svelte";
+
+let { view, onrequest }: { view: PrivacyView; onrequest: Request } = $props();
+
+const id = $props.id();
+const prefs = $derived(view.preferences);
+const defaults = [
+  { mode: "locked", label: "When TEE models only is on" },
+  { mode: "unlocked", label: "When TEE models only is off" },
+] as const;
+
+function pick(snapshot: PrivacyView, mode: Mode, model: string | null) {
+  if (view !== snapshot) return;
+  const { defaultsDisabled, available } = options(view, mode);
+  if (
+    defaultsDisabled ||
+    (model !== null && !available.some((m) => m.id === model))
+  ) {
+    return;
+  }
+  onrequest(view, { kind: "default", mode, model });
+}
+</script>
+
+<div class="privacy">
+  <div>
+    <div class="setting">
+      <label for="{id}-only">TEE models only</label>
+      <Switch
+        id="{id}-only"
+        checked={prefs.teeOnly}
+        describedby="{id}-rule"
+        onchange={(value) => onrequest(view, { kind: "teeOnly", value })}
+      />
+    </div>
+    <p class="hint" id="{id}-rule">
+      Only send messages to models in secure hardware. You can still read every
+      chat. Turning this back on can’t undo earlier sharing.
+    </p>
+  </div>
+
+  <div>
+    <div class="defaults">
+      {#each defaults as { mode, label } (mode)}
+        <div>
+          <div class="label">{label}</div>
+          <PrivacyPicker
+            {view}
+            {mode}
+            {label}
+            onlast={(snapshot) => pick(snapshot, mode, null)}
+            onpick={(snapshot, model) => pick(snapshot, mode, model.id)}
+          />
+        </div>
+      {/each}
+    </div>
+    <p class="hint">
+      Existing chats keep their model.
+      {#if onFree(view.models, view.credits)}
+        Free keeps your defaults for when you have a plan.
+      {/if}
+    </p>
+  </div>
+
+  <div>
+    <div class="setting">
+      <label for="{id}-memory">Non-TEE access to memory</label>
+      <Switch
+        id="{id}-memory"
+        checked={prefs.nonTeeMemory}
+        describedby="{id}-detail"
+        disabled={!prefs.nonTeeMemory && (!view.memory || prefs.teeOnly)}
+        onchange={(value) => onrequest(view, { kind: "nonTeeMemory", value })}
+      />
+    </div>
+    <p class="hint" id="{id}-detail">
+      Let non-TEE models read and change memory. This requires memory on and TEE
+      models only off. A chat can still quote earlier memories.
+    </p>
+  </div>
+
+  {#if !prefs.warnOnSwitch}
+    <button
+      type="button"
+      class="secondary"
+      onclick={() => onrequest(view, { kind: "restore" })}
+    >
+      Restore switch confirmations
+    </button>
+  {/if}
+</div>
+
+<style>
+.privacy {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.setting {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.75rem;
+}
+
+.label,
+label {
+  color: var(--text-strong);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-label);
+}
+
+.setting label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.defaults {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+
+.defaults > div {
+  min-width: 0;
+}
+
+.label {
+  margin-bottom: var(--space-2);
+}
+
+button {
+  justify-self: start;
+  height: auto;
+  min-height: 2.75rem;
+  white-space: normal;
+}
+</style>
