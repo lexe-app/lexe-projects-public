@@ -116,7 +116,7 @@ pub struct UncheckedReport {
     // compat: A report from tinfoil-proxy 0.3's summary has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verifier: Option<Program>,
-    /// The checker, as `tinfoil-proxy` `0.3.0`.
+    /// The checker, as `tinfoil-proxy` `0.4.1`.
     // compat: A report from tinfoil-proxy 0.3's summary has one only from a
     // machine home's own proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
