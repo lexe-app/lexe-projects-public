@@ -12,13 +12,18 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorKind,
         ErrorView,
         HaltedHomeState,
+        HomeConnectView,
+        HomeView,
         HomesUpdate,
         KeptDepositView,
+        MemoryEntryView,
+        MemoryView,
         ModelView,
         ModelsUpdate,
         NextComputer,
         NoComputerHomeState,
         PrivacyLevelView,
+        ReadyConnectableView,
         SendMode,
         SendView,
         SettingsUpdate,
@@ -40,12 +45,15 @@ import 'package:lexe_bot/route/settings.dart'
 import 'package:lexe_bot/route/verification.dart' show VerificationPage;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, LxTheme;
 import 'package:lexe_bot/widget/components.dart' show AccountNumber;
+import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 import 'package:lexe_bot/widget/panes.dart' show CardTitle, SectionPanes;
 import 'package:lexe_bot/widget/pick_menu.dart' show PickCaption;
+import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 
-import 'fixtures.dart' show TestStore, aboutNothing, cloudIn, halt, unverified;
+import 'fixtures.dart'
+    show TestStore, aboutNothing, cloudIn, halt, homes, unverified;
 
 /// The account's settings, with every card that Agent may have.
 const SettingsUpdate settings = SettingsUpdate(
@@ -92,6 +100,28 @@ const Map<String, List<String>> sections = {
     "Check for yourself",
   ],
 };
+
+/// `home` with a memory, which has the button "Clear" under it, and with
+/// `connect`, if given.
+HomeView remembering(HomeView home, {HomeConnectView? connect}) => HomeView(
+  id: home.id,
+  kind: home.kind,
+  name: home.name,
+  selected: home.selected,
+  connections: home.connections,
+  connectors: home.connectors,
+  connect: connect ?? home.connect,
+  newChat: home.newChat,
+  files: home.files,
+  memory: const MemoryView(
+    text: "Likes tea",
+    entries: [MemoryEntryView(id: "tea", text: "Likes tea")],
+    len: 9,
+    maxLen: 8000,
+  ),
+  secrets: home.secrets,
+  state: home.state,
+);
 
 /// A window as the app opens it.
 const Size desktop = Size(1280, 820);
@@ -290,6 +320,87 @@ void main() {
     resize(tester, desktop);
     await tester.pumpAndSettle();
     expect(find.text("Likes tea"), findsOne);
+  });
+
+  testWidgets("a window that narrows to one page and widens again leaves a "
+      "screen reader each home's blocks, a button among them", (tester) async {
+    final t = await pump(tester);
+    t.apply(HomesUpdate(homes: [for (final home in homes) remembering(home)]));
+    await tester.pumpAndSettle();
+    await choose(tester, "Homes");
+
+    resize(tester, const Size(900, 820));
+    await tester.pumpAndSettle();
+    resize(tester, desktop);
+    await tester.pumpAndSettle();
+    expect(panes, findsOne);
+    expect(find.bySemanticsLabel("Clear"), findsExactly(2));
+  });
+
+  testWidgets("a window that narrows to one page and widens again keeps what "
+      "the user typed in each of a home's blocks, a button among them", (
+    tester,
+  ) async {
+    final t = await pump(tester);
+    // Each home with a service to add by its address also.
+    t.apply(
+      HomesUpdate(
+        homes: [
+          for (final home in homes)
+            remembering(
+              home,
+              connect: const HomeConnectView(
+                can: ReadyConnectableView(providers: []),
+                listed: [],
+              ),
+            ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await choose(tester, "Homes");
+
+    // The first home's first field in a block.
+    Finder field(Type block) => find
+        .descendant(
+          of: find.byType(block).first,
+          matching: find.byType(TextField),
+        )
+        .first;
+    Future<void> press(Finder button) async {
+      await Scrollable.ensureVisible(tester.element(button), alignment: 0.5);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await press(find.text("Add").first);
+    await tester.enterText(field(HomeConnections), "https://mcp.example.com");
+    await tester.enterText(field(HomeMemory), "Likes tea and coffee");
+    await press(find.text("Add a secret"));
+    await tester.enterText(field(HomeSecrets), "github");
+
+    for (final (size, paned) in [
+      (const Size(900, 820), false),
+      (desktop, true),
+    ]) {
+      resize(tester, size);
+      await tester.pumpAndSettle();
+      expect(panes, paned ? findsOne : findsNothing);
+      for (final typed in [
+        "https://mcp.example.com",
+        "Likes tea and coffee",
+        "github",
+      ]) {
+        expect(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is EditableText && widget.controller.text == typed,
+          ),
+          findsOne,
+        );
+      }
+    }
   });
 
   testWidgets("a click on a subsection brings its card to the top, focuses "

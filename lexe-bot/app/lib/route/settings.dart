@@ -41,6 +41,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WaitingNotKeptReason,
         WorkingDepositView;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
 import 'package:flutter/semantics.dart' show FocusSemanticEvent;
 import 'package:flutter/services.dart' show HardwareKeyboard, KeyEvent;
 import 'package:lexe_bot/appearance.dart' show Appearance;
@@ -230,7 +231,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget hold(Subsection part) => KeyedSubtree(
     key: this.held.putIfAbsent(part.id, GlobalKey.new),
-    child: part.child,
+    child: _Carried(child: part.child),
   );
 
   @override
@@ -627,6 +628,34 @@ class _SettingsPageState extends State<SettingsPage> {
 const String _aboutId = "about";
 const String _addComputer = "Add a computer";
 const String _deleteAccount = "Delete account";
+
+/// A subsection as the page carries it from one of its layouts to the other,
+/// its semantics built afresh in each.
+class _Carried extends SingleChildRenderObjectWidget {
+  const _Carried({super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderCarried();
+}
+
+class _RenderCarried extends RenderProxyBox {
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    // Flutter 3.44.9 keeps a render object's cached semantics through a move
+    // by a GlobalKey, its parent in the semantics tree among them. The next
+    // frame then rebuilds the scroll view of the layout that was replaced,
+    // which takes the moved nodes from the new one's, and a screen reader's
+    // tree breaks. So each attach clears them, and the new layout builds them
+    // afresh.
+    //
+    // TODO(ai): Remove once Flutter rebuilds a moved subtree's semantics
+    // itself. Without it, settings_panes_test's "a window that narrows to one
+    // page and widens again keeps what the user typed in each of a home's
+    // blocks, a button among them" fails.
+    this.clearSemantics();
+  }
+}
 
 /// The id of the subsection of the home `home`.
 String _homeId(String home) => "home: $home";
