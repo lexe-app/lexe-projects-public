@@ -56,6 +56,7 @@ use crate::{
     log::{ConnectionProvider, Grant, RecordRef, SecretUse},
     release::Release,
     secret::Refusal,
+    share::ShareId,
     text,
     version::Software,
 };
@@ -357,6 +358,8 @@ pub enum ToHome {
     Seen { read: Option<SeenMark> },
     /// This device can read shared links from the sealed log.
     ShareReceiver,
+    /// Publish one copy at the person's request in Files. Never replayed.
+    ShareFile { request: NodeId, path: String },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -581,6 +584,11 @@ pub enum ToClient {
         request: u64,
         outcome: BrowserControlOutcome,
     },
+    /// The answer to a Files share, only to the device that asked.
+    ShareFinished {
+        request: NodeId,
+        outcome: ShareOutcome,
+    },
     /// A kind this version doesn't know, which the client ignores.
     #[serde(other)]
     Unknown,
@@ -596,6 +604,20 @@ pub enum ComputerState {
     Ready,
     Failed,
     /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShareOutcome {
+    /// Read the link from this copy's record in the sealed account log.
+    Done {
+        id: ShareId,
+    },
+    Failed {
+        why: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -1433,6 +1455,7 @@ impl ClientSession {
             | ToHome::BrowserInput { .. }
             | ToHome::DesktopControl { .. }
             | ToHome::ShareReceiver
+            | ToHome::ShareFile { .. }
             | ToHome::Seen { .. } => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }

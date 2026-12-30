@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::{
     home::Home,
-    hub::Hub,
+    hub::{ClientId, Hub},
     log::{AppendError, HomeLog},
     plan::Answers,
     time,
@@ -116,12 +116,13 @@ pub(crate) struct LogDelivery {
     pub home: HomeId,
     pub hub: Arc<Hub>,
     pub log: Arc<HomeLog>,
+    pub receiver: Option<ClientId>,
 }
 
 #[async_trait]
 impl ShareDelivery for LogDelivery {
     fn can_deliver(&self) -> bool {
-        self.hub.has_share_receiver()
+        self.hub.has_share_receiver(self.receiver)
             && self.log.is_checked()
             && self.log.halted().is_none()
             && self.log.unavailable().is_none()
@@ -248,16 +249,18 @@ impl<'a> Input<'a> {
             Self::deserialize(input).map_err(|_| failed(INVALID_PATH))?;
         let path = Path::new(input.path);
         let anchored = path.is_absolute() || computer::in_home(path).is_some();
-        let dotted = path.components().any(|c| c == Component::ParentDir);
-        let misleads = input
-            .path
-            .chars()
-            .any(|c| c.is_control() || text::misleads(c));
-        if !anchored || dotted || misleads || path.file_name().is_none() {
+        if !anchored || !valid_path(input.path) {
             return Err(failed(INVALID_PATH));
         }
         Ok(input)
     }
+}
+
+pub(crate) fn valid_path(path: &str) -> bool {
+    let named = Path::new(path);
+    named.file_name().is_some()
+        && !named.components().any(|c| c == Component::ParentDir)
+        && !path.chars().any(|c| c.is_control() || text::misleads(c))
 }
 
 #[async_trait]
@@ -347,7 +350,7 @@ impl Tool for ShareDocument {
     }
 }
 
-async fn share_file(
+pub(crate) async fn share_file(
     computer: &dyn Computer,
     path: &Path,
     store: &dyn ShareStore,

@@ -21,7 +21,7 @@ use lexe_bot_core::{
         AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, StopShare,
         ToolAllow,
     },
-    session::{ToClient, ToHome},
+    session::{ShareOutcome, ToClient, ToHome},
     share::{self, ShareId, ShareLink, ShareRecord},
 };
 use lexe_byte_array::ByteArray;
@@ -262,7 +262,7 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
             matches!(message, ToClient::Status { .. }).then_some(())
         })
         .await;
-    assert!(!running.home.hub.has_share_receiver());
+    assert!(!running.home.hub.has_share_receiver(None));
 
     let chat = ChatId::from_array([1; 16]);
     let mut delivered = Vec::new();
@@ -279,7 +279,7 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
             client.send(ToHome::ShareReceiver).await;
             world
                 .until("the share receiver", |_| {
-                    running.home.hub.has_share_receiver().then_some(())
+                    running.home.hub.has_share_receiver(None).then_some(())
                 })
                 .await;
         }
@@ -568,6 +568,77 @@ async fn a_stop_waits_for_the_creator_and_matches_the_revision() {
         .copied()
         .filter(|call| *call != "revoke failed");
     assert!(successful.eq(["reserve", "upload", "publish", "revoke"]));
+}
+
+#[tokio::test]
+async fn files_shares_only_for_an_admitted_reader_without_a_turn() {
+    let world = World::new(HomeKind::Cloud).await;
+    let store = Arc::new(Store::new(StopAt::Never));
+    world
+        .computer
+        .write(Path::new("notes.md"), CONTENTS)
+        .await
+        .unwrap();
+    let wiring = world.wiring(Arc::new(ScriptedHarness::new(Vec::new())));
+    let running = Running::start_with(
+        world.start_config().await,
+        &wiring,
+        false,
+        Some(store.clone()),
+    )
+    .await
+    .unwrap();
+    let mut device = RelayClient::admitted(&world).await;
+    device
+        .message(|message| {
+            matches!(
+                message,
+                ToClient::Status {
+                    shares_files: true,
+                    ..
+                }
+            )
+            .then_some(())
+        })
+        .await;
+    let legacy = share_in_files(&mut device, "notes.md").await;
+    assert!(matches!(legacy, ShareOutcome::Failed { .. }));
+    device.send(ToHome::ShareReceiver).await;
+    let traversal = share_in_files(&mut device, "folder/../notes.md").await;
+    assert!(matches!(traversal, ShareOutcome::Failed { .. }));
+    assert!(store.state.lock().unwrap().calls.is_empty());
+
+    let ShareOutcome::Done { id } =
+        share_in_files(&mut device, "notes.md").await
+    else {
+        panic!("Expected a share");
+    };
+    let model = world.model();
+    let record = model.share(&id).expect("Published record");
+    assert_eq!(record.home, world.home);
+    assert_eq!(record.file_name, "notes.md");
+    assert!(record.source.is_none());
+    let records = test_utils::records(&world.backend, &world.account);
+    assert!(!records.iter().any(|record| matches!(
+        record.body,
+        Body::Request { .. } | Body::Node(_)
+    )));
+    running.stop().await;
+}
+
+async fn share_in_files(device: &mut RelayClient, path: &str) -> ShareOutcome {
+    let request = NodeId::from_rng(&mut SysRng::new());
+    let path = path.to_owned();
+    device.send(ToHome::ShareFile { request, path }).await;
+    device
+        .message(|message| match message {
+            ToClient::ShareFinished {
+                request: answered,
+                outcome,
+            } if *answered == request => Some(outcome.clone()),
+            _ => None,
+        })
+        .await
 }
 
 #[tokio::test]

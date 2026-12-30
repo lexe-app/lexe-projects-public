@@ -474,6 +474,7 @@ impl Home {
                 | ToHome::ConnectCancel { .. }
                 | ToHome::ListFiles { .. }
                 | ToHome::ReadFile { .. }
+                | ToHome::ShareFile { .. }
                 | ToHome::ReadFileRange { refresh: false, .. }
                 | ToHome::WriteFile { .. }
                 | ToHome::WriteCancel { .. }
@@ -519,6 +520,8 @@ impl Home {
             } => files::list(self, client, request, path, after),
             ToHome::ReadFile { request, path } =>
                 files::read(self, client, request, path),
+            ToHome::ShareFile { request, path } =>
+                files::share(self, client, request, path),
             ToHome::ReadFileRange {
                 request,
                 path,

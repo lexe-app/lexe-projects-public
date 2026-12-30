@@ -97,6 +97,7 @@ struct HubState {
     kind: HubKind,
     /// The release gate is open and the conditional writer is running.
     selects_model: bool,
+    shares_files: bool,
     /// What the home's checkers last verified.
     enclaves: Enclaves,
     /// Why the log is unavailable now, which every run's error says.
@@ -178,6 +179,7 @@ impl Hub {
             sandbox,
             kind,
             selects_model,
+            shares_files: false,
             enclaves,
             log: None,
             halted: None,
@@ -192,6 +194,11 @@ impl Hub {
             run_ended: Notify::new(),
             connects: watch::Sender::new(()),
         }
+    }
+
+    pub(crate) fn with_shares(mut self, enabled: bool) -> Self {
+        self.state.get_mut().unwrap().shares_files = enabled;
+        self
     }
 
     /// Whether a panic poisoned its lock.
@@ -243,13 +250,12 @@ impl Hub {
         }
     }
 
-    pub(crate) fn has_share_receiver(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .clients
-            .values()
-            .any(|client| client.reads_shares && !client.tx.is_closed())
+    pub(crate) fn has_share_receiver(&self, client: Option<ClientId>) -> bool {
+        self.state.lock().unwrap().clients.values().any(|session| {
+            client.is_none_or(|id| id == session.id)
+                && session.reads_shares
+                && !session.tx.is_closed()
+        })
     }
 
     /// Streams `chat`'s run to `client`, starting with its state and each
@@ -561,7 +567,7 @@ impl HubState {
             stops_through: true,
             sets_effort: true,
             selects_model: self.selects_model,
-            shares_files: false,
+            shares_files: self.shares_files,
             no_computer: self.kind == HubKind::ChatOnly,
             enclaves: Some(self.enclaves.clone()),
         }

@@ -1850,6 +1850,7 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
+            | ToClient::ShareFinished { .. }
             | ToClient::Unknown => (),
             // A live view's answer changes no view.
             ToClient::BrowserFrame { request, outcome } => {

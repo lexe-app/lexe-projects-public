@@ -23,13 +23,14 @@ use lexe_bot_agent::{
     tools,
 };
 use lexe_bot_core::{
-    ids::{FileHash, UploadId},
+    ids::{FileHash, NodeId, UploadId},
     session::{
         FileAfter, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
         FileRangeOutcome, FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN,
-        MAX_FILE_ENTRIES, MAX_FILE_LEN, ToClient,
+        MAX_FILE_ENTRIES, MAX_FILE_LEN, ShareOutcome, ToClient,
     },
 };
+use lexe_crypto::rng::SysRng;
 use tokio::sync::Notify;
 
 use crate::{
@@ -37,6 +38,7 @@ use crate::{
     home::Home,
     hub::ClientId,
     mark::Marks,
+    share::{self as sharing, LogDelivery, ShareDelivery},
     start::Place,
 };
 
@@ -98,6 +100,49 @@ pub(crate) fn read(
     };
     spawn(home, client, message, |home| async move {
         reading(&home, &path).await
+    });
+}
+
+/// Publishes a copy from Files, with the same scope as a Files read.
+pub(crate) fn share(
+    home: &Arc<Home>,
+    client: ClientId,
+    request: NodeId,
+    path: String,
+) {
+    let message = move |copy: Result<_, String>| ToClient::ShareFinished {
+        request,
+        outcome: match copy {
+            Ok(id) => ShareOutcome::Done { id },
+            Err(why) => ShareOutcome::Failed { why },
+        },
+    };
+    spawn(home, client, message, move |home| async move {
+        let delivery = LogDelivery {
+            home: home.id(),
+            hub: home.hub.clone(),
+            log: home.log.clone(),
+            receiver: Some(client),
+        };
+        let Some(store) =
+            home.share_store.as_ref().filter(|_| delivery.can_deliver())
+        else {
+            return Err("File sharing is unavailable.".to_owned());
+        };
+        if !sharing::valid_path(&path) {
+            return Err("Select one file to share.".to_owned());
+        }
+        let target = Target::ready(&home, &path).await?;
+        sharing::share_file(
+            &*target.computer,
+            &target.path,
+            &**store,
+            &delivery,
+            None,
+            &mut SysRng::new(),
+        )
+        .await
+        .map_err(|why| why.to_string())
     });
 }
 

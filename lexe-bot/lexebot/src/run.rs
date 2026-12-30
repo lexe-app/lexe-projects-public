@@ -983,19 +983,23 @@ impl Running {
         } else {
             tasks.spawn(log.clone().write())
         };
-        let hub = Arc::new(Hub::new(
-            shown,
-            checkers.enclaves(),
-            sandbox,
-            HubKind::of(&place),
-            log.accepts_choices(),
-        ));
         let share_store = share_store.filter(|_| place.has_computer());
+        let hub = Arc::new(
+            Hub::new(
+                shown,
+                checkers.enclaves(),
+                sandbox,
+                HubKind::of(&place),
+                log.accepts_choices(),
+            )
+            .with_shares(share_store.is_some()),
+        );
         let tool = share_store.clone().and_then(|store| {
             let delivery = share::LogDelivery {
                 home: id,
                 hub: hub.clone(),
                 log: log.clone(),
+                receiver: None,
             };
             share::tool(Some(store), Some(Arc::new(delivery)))
         });
