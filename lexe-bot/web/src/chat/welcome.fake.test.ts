@@ -553,6 +553,203 @@ describe("a model picked on a new chat's page, on the fake", () => {
   });
 });
 
+describe("an open chat's model choice, on the fake", () => {
+  async function open(scenario: FakeScenario) {
+    const app = await start(scenario);
+    const { views, dispatch, page, flushSync } = app;
+    const trip = () =>
+      views.chats.find((c) => c.title === "Three days in Lisbon");
+    await until(() => expect(trip()).toBeDefined());
+    const chat = trip()!.id;
+    dispatch({ kind: "open_chat", chat });
+    await until(() => {
+      flushSync();
+      expect(views.chat?.id).toBe(chat);
+      expect(views.chat?.run).toBe("idle");
+      expect(views.models.some((m) => m.id === "glm-5.3")).toBe(true);
+      expect(page().querySelector(".composer textarea")).not.toBeNull();
+    });
+    const composer = () => page().querySelector(".composer")!;
+    const box = () => composer().querySelector("textarea")!;
+    const send = () =>
+      composer().querySelector<HTMLButtonElement>('[aria-label="Send"]')!;
+    const enter = () =>
+      box().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    box().value = "My draft";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(send().disabled).toBe(false);
+    return { ...app, chat, composer, box, send, enter };
+  }
+
+  it("sends exactly set_model without a snapshot", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, chat, sent, choose } = await open("connections_none");
+    expect(views.chat?.model_selection_seen).toBeUndefined();
+    await choose("GLM 5.3");
+    expect(sent("set_model")).toEqual([
+      { kind: "set_model", chat, model: "glm-5.3" },
+    ]);
+    expect(sent("select_model")).toEqual([]);
+    await until(() => expect(views.chat?.model).toBe("glm-5.3"));
+  });
+
+  it("keeps set_model for a non-TEE target even with a snapshot", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, chat, sent, choose } = await open("model_choice_slow");
+    expect(views.chat?.model_selection_seen).toBeTruthy();
+    // The fake's catalog normally lists only enclave models.
+    views.models = views.models.map((m) =>
+      m.id === "glm-5.3" ? { ...m, level: "zdr" } : m,
+    );
+    await choose("GLM 5.3");
+    expect(sent("set_model")).toEqual([
+      { kind: "set_model", chat, model: "glm-5.3" },
+    ]);
+    expect(sent("select_model")).toEqual([]);
+  });
+
+  it("still holds Send when mounted during a switch", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await open("model_choice_refused");
+    const outcome = () => app.views.chat?.model_selection?.outcome.kind;
+    await app.choose("GLM 5.3");
+    await until(() => expect(outcome()).toBe("pending"));
+    app.show({ page: "chat", chat: app.chat });
+    expect(outcome()).toBe("pending");
+    expect(words(app.composer())).toContain("Switching model…");
+    expect(app.waits("Model")).toBe(true);
+    expect(app.box().value).toBe("My draft");
+    expect(app.send().disabled).toBe(true);
+    app.enter();
+    expect(app.sent("send")).toEqual([]);
+    await until(() => {
+      app.flushSync();
+      expect(outcome()).toBe("refused");
+      expect(app.send().disabled).toBe(false);
+    });
+    expect(app.composer().querySelector('[role="alert"]')).toBeNull();
+  });
+
+  for (const outcome of ["done", "refused", "changed"] as const) {
+    it(`holds the draft until another press after ${outcome}`, {
+      timeout: 30_000,
+    }, async () => {
+      const scenario =
+        outcome === "refused" ? "model_choice_refused" : "model_choice_slow";
+      const {
+        views,
+        chat,
+        sent,
+        dispatch,
+        flushSync,
+        picker,
+        waits,
+        choose,
+        show,
+        composer,
+        box,
+        send,
+        enter,
+      } = await open(scenario);
+      const original = picker("Model");
+      const seen = views.chat!.model_selection_seen;
+      expect(seen).toBeTruthy();
+      await choose("GLM 5.3");
+      const result = () => views.chat?.model_selection?.outcome;
+      await until(() => {
+        flushSync();
+        expect(result()?.kind).toBe("pending");
+        expect(waits("Model")).toBe(true);
+      });
+      expect(picker("Model")).toBe("Model: GLM 5.3");
+      expect(words(composer())).toContain("Switching model…");
+      const trigger = () =>
+        composer().querySelector<HTMLButtonElement>('[aria-label^="Model: "]')!;
+      trigger().click();
+      flushSync();
+      expect(document.querySelector("[role=menu]")).toBeNull();
+      expect(send().disabled).toBe(true);
+      send().click();
+      enter();
+      flushSync();
+      expect(sent("send")).toEqual([]);
+      expect(box().value).toBe("My draft");
+
+      if (outcome === "changed") {
+        dispatch({ kind: "rename", chat, title: "A new title" });
+      }
+      await until(() => {
+        flushSync();
+        expect(result()?.kind).toBe(outcome);
+        expect(waits("Model")).toBe(false);
+      });
+      expect(words(composer())).not.toContain("Switching model…");
+      expect(sent("select_model")).toEqual([
+        { kind: "select_model", chat, model: "glm-5.3", seen },
+      ]);
+      expect(sent("set_model")).toEqual([]);
+      expect(sent("send")).toEqual([]);
+      expect(box().value).toBe("My draft");
+      expect(send().disabled).toBe(false);
+      if (outcome === "done") {
+        expect(views.chat?.model).toBe("glm-5.3");
+        expect(picker("Model")).toBe("Model: GLM 5.3");
+        dispatch({ kind: "rename", chat, title: "After the switch" });
+        await until(() => {
+          flushSync();
+          expect(result()?.kind).toBe("changed");
+        });
+        expect(words(composer())).not.toContain("Choose again.");
+        expect(send().disabled).toBe(false);
+        enter();
+        expect(sent("send")).toMatchObject([{ chat, text: "My draft" }]);
+      } else {
+        expect(picker("Model")).toBe(original);
+        if (outcome === "refused") {
+          expect(words(composer().querySelector('[role="alert"]'))).toBe(
+            "That model isn't available.",
+          );
+        } else {
+          expect(words(composer())).toContain(
+            "The chat changed since you chose a model. Choose again.",
+          );
+        }
+        trigger().click();
+        flushSync();
+        expect(document.querySelector("[role=menu]")).not.toBeNull();
+
+        // Both revisiting here and mounting afresh see the logged outcome.
+        dispatch({ kind: "open_chat", chat: null });
+        await until(() => {
+          flushSync();
+          expect(views.chat).toBeNull();
+        });
+        dispatch({ kind: "open_chat", chat });
+        await until(() => {
+          flushSync();
+          expect(views.chat?.id).toBe(chat);
+          expect(result()?.kind).toBe(outcome);
+        });
+        const noNotice = () => {
+          expect(box().value).toBe("My draft");
+          expect(composer().querySelector('[role="alert"]')).toBeNull();
+          expect(words(composer())).not.toContain("Choose again.");
+        };
+        noNotice();
+        show({ page: "chat", chat });
+        expect(result()?.kind).toBe(outcome);
+        noNotice();
+      }
+    });
+  }
+});
+
 describe("an effort picked in the composer, on the fake", () => {
   const EFFORT = "Reasoning effort";
   const menu = () => document.querySelector("[role=menu]");

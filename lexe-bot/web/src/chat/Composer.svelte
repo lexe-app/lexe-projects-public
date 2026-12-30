@@ -95,6 +95,20 @@ export function picks() {
 const model = $derived(
   chat ? chat.model : (picked ?? views.settings?.new_chat_model ?? null),
 );
+
+// The log keeps the last choice across visits. Only show problems with
+// a choice made here, but hold Send for any pending choice.
+let requestedModel = $state<string | null>(null);
+const choice = $derived(chat?.model_selection);
+const answer = $derived(
+  choice?.model === requestedModel ? choice.outcome : null,
+);
+const pendingModel = $derived(
+  choice?.outcome.kind === "pending" ? choice.model : null,
+);
+const switching = $derived(pendingModel !== null);
+const canSend = $derived(!switching && draft.sendable);
+
 const listed = $derived(views.models.find((m) => m.id === model));
 /** Whether `model` sees images. One that isn't listed doesn't. */
 const seesImages = $derived(listed?.sees_images ?? false);
@@ -132,8 +146,14 @@ const shownEffort = $derived(
 $effect(() => {
   void id;
   picked = null;
+  requestedModel = null;
   pickedEffort = undefined;
   refused = [];
+});
+
+// A later chat revision can turn a completed choice into "changed".
+$effect(() => {
+  if (choice?.outcome.kind === "done") requestedModel = null;
 });
 
 /**
@@ -141,7 +161,22 @@ $effect(() => {
  * when a plan starts, even when it tracks the last model picked.
  */
 function pick(next: string) {
-  if (chat) return dispatch({ kind: "set_model", chat: chat.id, model: next });
+  if (chat) {
+    if (switching) return;
+    const seen = chat.model_selection_seen;
+    const target = views.models.find((m) => m.id === next);
+    if (seen != null && target?.level === "tee") {
+      requestedModel = next;
+      return dispatch({
+        kind: "select_model",
+        chat: chat.id,
+        model: next,
+        seen,
+      });
+    }
+    requestedModel = null;
+    return dispatch({ kind: "set_model", chat: chat.id, model: next });
+  }
   picked = next;
   if (onFree(views.models, views.credits)) return;
   const settings = views.settings;
@@ -172,7 +207,7 @@ export async function attach(files: File[]) {
 }
 
 function send() {
-  if (!draft.sendable) return;
+  if (!canSend) return;
   if (demoBuild) {
     showDemoReply();
   } else {
@@ -181,6 +216,7 @@ function send() {
     sendMessage({ chat: id, text, ...picks(), attachments }, opening);
   }
   draft.clear();
+  requestedModel = null;
   refused = [];
   if (!demoBuild) onsend?.();
   // Send's button, if it was clicked, is disabled or gone: back to the box,
@@ -356,6 +392,15 @@ $effect(() => {
     {onpointerdown}
     {onpaste}
   ></textarea>
+  {#if switching}
+    <p class="note" role="status">Switching model…</p>
+  {:else if answer?.kind === "refused"}
+    <p class="error-text" role="alert">{answer.message}</p>
+  {:else if answer?.kind === "changed"}
+    <p class="note" role="status">
+      The chat changed since you chose a model. Choose again.
+    </p>
+  {/if}
   <div class="bar">
     <div class="tools">
       {#if !demoBuild}
@@ -372,7 +417,8 @@ $effect(() => {
         <ModelPicker
           models={views.models}
           credits={views.credits}
-          value={model}
+          value={pendingModel ?? model}
+          {switching}
           label="Model"
           home={home ?? null}
           chatLevel={chat?.level ?? null}
@@ -394,7 +440,7 @@ $effect(() => {
         class="icon send"
         aria-label="Send"
         title="Send"
-        disabled={!draft.sendable}
+        disabled={!canSend}
       >
         <Icon name="send" size={18} stroke={2.25} />
       </button>

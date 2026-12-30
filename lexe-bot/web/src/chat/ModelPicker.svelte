@@ -26,6 +26,7 @@ let {
   models,
   credits,
   value,
+  switching = false,
   label,
   field = false,
   home = null,
@@ -37,6 +38,7 @@ let {
   credits?: CreditsView | null;
   /** The picked model's id. */
   value: string | null;
+  switching?: boolean;
   label: string;
   /** Drawn as a form's field, in place of the composer's quiet pill. */
   field?: boolean;
@@ -63,7 +65,8 @@ const CAPTION =
 const picked = $derived(
   lastUsed?.chosen
     ? "Last used"
-    : (models.find((m) => m.id === value)?.name ?? "Default model"),
+    : (models.find((m) => m.id === value)?.name ??
+        (switching && value ? value : "Default model")),
 );
 const free = $derived(onFree(models, credits));
 /** A draft can still name a plan model. Only offer a clear Free choice. */
@@ -98,6 +101,7 @@ let explaining = $state(false);
   {field}
   caption={allClosed ? CAPTION : null}
   disabled={!models.length}
+  waits={switching ? "named" : null}
 >
   {#if available}
     <p class="caption">
