@@ -15,9 +15,11 @@ shows and events.
 
 ## Finding
 
-- Search, then read the venue's own page, or the booking site's
-  page for it. A search result's line is no availability. Only a
-  page you read in this chat is.
+- If the user named a site, go there first. Otherwise, start with
+  a known venue or booking site. Search the web only for what no
+  known site can tell you. Check availability on the venue's or
+  booking site's page in this chat. A search result alone can't
+  confirm it.
 - From each page note: its address, the times open for that date
   and party, the price of a ticket or any deposit, the fees it
   shows, and the terms for cancelling.
@@ -35,11 +37,11 @@ shows and events.
 - Put the time offered in the show_places note.
 - A place that takes walk-ins only is an answer: say so, and offer
   the next best that takes a booking.
-- Then say which you would take and why, in a sentence or two. The
-  user picks when their request gives no way to choose: ask which
-  with ask_user, in a question whose answers name the choices alone.
-  When it gives one, such as the 7 pm showing, or hands you the pick,
-  such as a good place, take that one and go on.
+- Say which you would take and why, in a sentence or two. If the
+  user left the choice to you, as with a good place, pick and go
+  on. If their request and known preferences leave a choice that
+  matters, such as two showtimes at the same price, ask once with
+  ask_user before you choose. Give each option as an answer.
 
 ## Booking
 
