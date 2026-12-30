@@ -9,6 +9,7 @@ import CreditsPage from "../credits/CreditsPage.svelte";
 import { followCredits } from "../credits/places.svelte";
 import { checksOnReturn } from "../credits/stripe";
 import FilesPage from "../files/FilesPage.svelte";
+import { demoBuild } from "../lib/demo";
 import { navigate, type Route } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import RoutinesPage from "../routines/RoutinesPage.svelte";
@@ -17,6 +18,7 @@ import DeleteAccount from "../settings/DeleteAccount.svelte";
 import SettingsPage from "../settings/SettingsPage.svelte";
 import Icon from "../ui/Icon.svelte";
 import AddComputer from "./AddComputer.svelte";
+import DemoBar from "./DemoBar.svelte";
 import Sidebar from "./Sidebar.svelte";
 import SidePane from "./SidePane.svelte";
 import SyncBanner from "./SyncBanner.svelte";
@@ -128,7 +130,8 @@ function back() {
 {/snippet}
 
 <a class="skip-link" href="#main">Skip to content</a>
-<div class={["main", narrow.current && "narrow"]}>
+{#if demoBuild}<DemoBar />{/if}
+<div class={["main", narrow.current && "narrow", demoBuild && "demo"]}>
   {#snippet sidebar(onclose?: () => void)}
     <Sidebar
       {account}
@@ -147,7 +150,7 @@ function back() {
       class="side drawer"
       bind:this={drawer}
       role="dialog"
-      aria-modal="true"
+      aria-modal={!demoBuild}
       aria-label="Chats and homes"
     >
       {@render sidebar(() => closeDrawer())}
@@ -215,6 +218,12 @@ function back() {
     grid-template-columns: var(--w-sidebar) 1fr;
     height: 100%;
     min-height: 0;
+  }
+
+  .main.demo {
+    position: relative;
+    flex: 1;
+    height: auto;
   }
 
   .main:has(> :global(.page-dialog.pane)) {
@@ -310,6 +319,16 @@ function back() {
     min-width: 0;
     min-height: 0;
     padding-top: env(safe-area-inset-top);
+  }
+
+  .demo .drawer,
+  .demo .scrim {
+    position: absolute;
+  }
+
+  .demo .content,
+  .demo .drawer {
+    padding-top: 0;
   }
 
   .page {

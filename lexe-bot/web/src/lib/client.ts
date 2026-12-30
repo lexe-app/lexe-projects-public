@@ -18,6 +18,7 @@ import type {
   QrCode,
   ZoneView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { demoBuild, demoStartIndex } from "./demo";
 
 /** The fake and demo each run an in-memory account. */
 export type ClientKind = "fake" | "demo" | "dev" | "staging" | "prod";
@@ -261,6 +262,10 @@ export let trashNote: () => string = () => "";
 export let endWallet: ((end: FakeWalletEnd) => void) | null = null;
 
 export async function makeClient(): Promise<Client> {
+  const startIndex =
+    demoBuild && location.pathname === "/"
+      ? demoStartIndex(location.search)
+      : undefined;
   const wasm = await import("../../wasm/lexe_bot_wasm.js");
   await wasm.default();
   checkPassword = wasm.checkPassword;
@@ -276,12 +281,15 @@ export async function makeClient(): Promise<Client> {
   const demo = async () => {
     const base = `${location.origin}/tapes`;
     const manifest = import.meta.env.LEXE_BOT_DEMO_MANIFEST;
-    if (!manifest) {
-      return wasm.Client.demo(base, import.meta.env.LEXE_BOT_DEMO_STORIES);
+    let stories = import.meta.env.LEXE_BOT_DEMO_STORIES;
+    if (manifest) {
+      const list = await fetch(manifest);
+      if (!list.ok) throw new Error("Could not load demo stories.json");
+      stories = await list.text();
     }
-    const list = await fetch(manifest);
-    if (!list.ok) throw new Error("Could not load demo stories.json");
-    return wasm.Client.demo(base, await list.text());
+    return startIndex === undefined
+      ? wasm.Client.demo(base, stories)
+      : wasm.Client.demo(base, stories, startIndex);
   };
   switch (clientKind) {
     case "demo":

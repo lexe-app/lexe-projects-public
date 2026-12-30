@@ -2,8 +2,9 @@
 import { untrack } from "svelte";
 import type { ChatView, DrawnOpening } from "../../wasm/lexe_bot_wasm.js";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
+import { demoBuild } from "../lib/demo";
 import { onFree } from "../lib/models";
-import { dispatch, setSettings, views } from "../lib/views.svelte";
+import { dispatch, setSettings, showDemoReply, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { drawn, measured } from "./attached";
@@ -44,7 +45,7 @@ let {
 } = $props();
 
 let textarea: HTMLTextAreaElement;
-let picker: HTMLInputElement;
+let picker = $state<HTMLInputElement>();
 /** Why each file of the last attach was refused. */
 let refused = $state<string[]>([]);
 
@@ -55,7 +56,7 @@ const home = $derived(
   views.homes.find((h) => (chat ? h.id === chat.home : h.selected)),
 );
 /** A turn runs that Stop can stop. */
-const stoppable = $derived(!!chat && canStop(chat, home));
+const stoppable = $derived(!demoBuild && !!chat && canStop(chat, home));
 const touch = window.matchMedia("(pointer: coarse)");
 
 /**
@@ -163,17 +164,25 @@ function pickEffort(next: string | null) {
 
 /** Attaches `files`, saying why for each one refused. */
 export async function attach(files: File[]) {
+  if (demoBuild) {
+    if (files.length) showDemoReply();
+    return;
+  }
   refused = await draft.attach(files);
 }
 
 function send() {
   if (!draft.sendable) return;
-  const text = draft.text.trim();
-  const attachments = draft.attachments;
-  sendMessage({ chat: id, text, ...picks(), attachments }, opening);
+  if (demoBuild) {
+    showDemoReply();
+  } else {
+    const text = draft.text.trim();
+    const attachments = draft.attachments;
+    sendMessage({ chat: id, text, ...picks(), attachments }, opening);
+  }
   draft.clear();
   refused = [];
-  onsend?.();
+  if (!demoBuild) onsend?.();
   // Send's button, if it was clicked, is disabled or gone: back to the box,
   // but for a touch screen, whose keyboard that would open.
   if (!touch.matches) textarea.focus();
@@ -187,24 +196,24 @@ function onkeydown(e: KeyboardEvent) {
 }
 
 function oninput() {
-  dispatch({ kind: "typing", chat: id });
+  if (!demoBuild) dispatch({ kind: "typing", chat: id });
 }
 
 function onfocus() {
-  dispatch({ kind: "focus", chat: id });
+  if (!demoBuild) dispatch({ kind: "focus", chat: id });
 }
 
 function onpointerdown() {
-  dispatch({ kind: "tap", chat: id });
+  if (!demoBuild) dispatch({ kind: "tap", chat: id });
 }
 
 function onpaste(e: ClipboardEvent) {
   const data = e.clipboardData;
   if (!data) return;
   // Text pastes as text, even beside a picture of it, as Office copies it.
-  const files = data.types.includes("text/plain")
-    ? pastedText(data.getData("text/plain"))
-    : [...data.files];
+  const text = data.types.includes("text/plain");
+  if (demoBuild && text) return;
+  const files = text ? pastedText(data.getData("text/plain")) : [...data.files];
   if (!files.length) return;
   e.preventDefault();
   attach(files);
@@ -217,17 +226,18 @@ function pastedText(text: string): File[] {
   return [new File([text], name, { type: "text/plain" })];
 }
 
-function onpick() {
-  attach([...(picker.files ?? [])]);
+function onpick(e: Event & { currentTarget: HTMLInputElement }) {
+  const input = e.currentTarget;
+  attach([...(input.files ?? [])]);
   // So that picking the same file again still counts.
-  picker.value = "";
+  input.value = "";
 }
 
 // A rewind puts its message back here, once, and a refused send its
 // message, never over what the user has written or attached since.
 $effect(() => {
   const fill = views.composer;
-  if (!fill || fill.chat !== id) return;
+  if (demoBuild || !fill || fill.chat !== id) return;
   views.composer = null;
   if (fill.unsent && !untrack(() => draft.empty)) return;
   draft.fill(fill.text, fill.attachments);
@@ -348,31 +358,33 @@ $effect(() => {
   ></textarea>
   <div class="bar">
     <div class="tools">
-      <button
-        type="button"
-        class="ghost icon attach"
-        aria-label="Attach files"
-        title="Attach files"
-        onclick={() => picker.click()}
-      >
-        <Icon name="paperclip" size={18} />
-      </button>
-      <input bind:this={picker} type="file" multiple hidden onchange={onpick} />
-      <ModelPicker
-        models={views.models}
-        credits={views.credits}
-        value={model}
-        label="Model"
-        home={home ?? null}
-        chatLevel={chat?.level ?? null}
-        onpick={pick}
-      />
-      <EffortPicker
-        {efforts}
-        value={effort}
-        waits={effortWaits}
-        onpick={pickEffort}
-      />
+      {#if !demoBuild}
+        <button
+          type="button"
+          class="ghost icon attach"
+          aria-label="Attach files"
+          title="Attach files"
+          onclick={() => picker?.click()}
+        >
+          <Icon name="paperclip" size={18} />
+        </button>
+        <input bind:this={picker} type="file" multiple hidden onchange={onpick} />
+        <ModelPicker
+          models={views.models}
+          credits={views.credits}
+          value={model}
+          label="Model"
+          home={home ?? null}
+          chatLevel={chat?.level ?? null}
+          onpick={pick}
+        />
+        <EffortPicker
+          {efforts}
+          value={effort}
+          waits={effortWaits}
+          onpick={pickEffort}
+        />
+      {/if}
     </div>
     {#if stoppable && draft.empty && chat}
       <StopButton {chat} />

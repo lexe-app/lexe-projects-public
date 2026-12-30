@@ -9,10 +9,11 @@ import { handBack } from "./credits/walletTab";
 import { resetDevice } from "./lib/actions";
 import { live, withdrawAll } from "./lib/announce.svelte";
 import { clientKind, makeClient, UnknownScenario } from "./lib/client";
+import { demoBuild } from "./lib/demo";
 import { appName } from "./lib/deployment";
 import { LOCAL_TZ } from "./lib/format";
 import { TurnNotices } from "./lib/notices.svelte";
-import { navigate, parseRoute, router } from "./lib/router.svelte";
+import { chatPath, navigate, parseRoute, router } from "./lib/router.svelte";
 import {
   connect,
   dispatch,
@@ -59,6 +60,13 @@ const RESET = { label: "Reset this browser", take: resetDevice };
 
 const route = $derived(parseRoute(router.path, router.search));
 const session = $derived(views.session);
+let demoEntry = demoBuild && location.pathname === "/";
+let stopDemoUpdates: (() => void) | undefined;
+let destroyed = false;
+onDestroy(() => {
+  destroyed = true;
+  stopDemoUpdates?.();
+});
 /** The open account, once the session is ready. */
 const account = $derived(session?.kind === "ready" ? session.account : null);
 /** Why the client didn't load: `?fake=<name>` named no scenario, or else. */
@@ -99,7 +107,11 @@ onMount(() => {
 function load() {
   makeClient().then(
     (client) => {
-      connect(client);
+      if (demoBuild && destroyed) {
+        client.free();
+        return;
+      }
+      stopDemoUpdates = connect(client);
       // Each message carries the device's zone, which a page load finds anew.
       dispatch({ kind: "set_time_zone", tz: LOCAL_TZ || null });
     },
@@ -135,9 +147,21 @@ $effect(() => {
   if (account) followAdding(account.attach);
 });
 
-// A chat's page opens its chat.
+// A fresh demo opens the player-selected story as soon as it loads.
 $effect(() => {
-  if (account && route.page === "chat") openRoutedChat(route.chat);
+  if (route.page !== "chat" || route.chat !== null) demoEntry = false;
+  if (!account || route.page !== "chat") return;
+  if (demoEntry) {
+    const playback = views.demoPlayback;
+    if (!playback || playback.phase === "loading") return;
+    const chat = playback.chats[playback.index];
+    demoEntry = false;
+    if (chat && playback.phase !== "failed") {
+      navigate(chatPath(chat), { replace: true });
+      return;
+    }
+  }
+  openRoutedChat(route.chat);
 });
 
 /** Whether the tab shows. */

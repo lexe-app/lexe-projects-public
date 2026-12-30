@@ -7,8 +7,10 @@ import type {
   ErrorView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { LEAVE_KEYS, leaves } from "../chat/live";
+import { demoBuild } from "../lib/demo";
 import { followLink } from "../lib/router.svelte";
 import { connected, views } from "../lib/views.svelte";
+import DemoBar from "../main/DemoBar.svelte";
 import { type HomeStatus, noWake, wakeNote } from "../main/homes";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -89,6 +91,7 @@ let lapsed = $state(false);
 /** The open stream's channel, and noVNC's screen over it. */
 let stream: { channel: DesktopChannel; screen: Screen } | null = null;
 
+const openedStory = demoBuild ? views.demoPlayback?.index : undefined;
 const homeView = $derived(views.homes.find((h) => h.id === home));
 /** While the home wakes, what the wake asks of the person. */
 const note = $derived(homeView ? wakeNote(homeView) : null);
@@ -121,6 +124,14 @@ onMount(() => {
   dialog.addEventListener("keydown", leave, { capture: true });
   void run();
   return end;
+});
+
+// Next can leave this story's desktop open until the player advances.
+$effect(() => {
+  const story = views.demoPlayback?.index;
+  if (openedStory !== undefined && story !== undefined && story !== openedStory) {
+    dialog.close();
+  }
 });
 
 // A desktop that slept offers its wake, which takes the focus.
@@ -281,6 +292,7 @@ never moves: what a state doesn't show still holds its place. -->
     onclose();
   }}
 >
+  {#if demoBuild}<DemoBar inDesktop />{/if}
   <header>
     <div class="what">
       <p class="title">Desktop</p>
@@ -307,8 +319,8 @@ never moves: what a state doesn't show still holds its place. -->
       </div>
     </div>
     <div class="buttons">
-      <!-- Only while there is a desktop to control. -->
-      {#if controlling || (step === "open" && !closed)}
+      <!-- A recording cannot respond to a visitor’s input. -->
+      {#if !demoBuild && (controlling || (step === "open" && !closed))}
         <button
           type="button"
           class={["sm", !controlling && "secondary"]}

@@ -16,6 +16,7 @@ import { creditLine } from "../credits/out";
 import { freeTimeEnding } from "../credits/plan";
 import { openDesktopView } from "../desktop/open";
 import { deleteChat, signOut } from "../lib/actions";
+import { demoBuild, demoStoryPath } from "../lib/demo";
 import {
   botPath,
   chatPath,
@@ -96,6 +97,13 @@ const pinned = $derived(pinnedIds(bots));
 const chats = $derived(
   views.bots ? views.chats.filter((chat) => !chat.bot) : views.chats,
 );
+const stories = $derived(demoBuild ? views.demoPlayback?.chats : undefined);
+
+function storyPath(chat: string): string | null {
+  const index = stories?.indexOf(chat) ?? -1;
+  return index < 0 ? null : demoStoryPath(index);
+}
+
 /**
  * The link to the routines: the Routines page's, or, where the client shows
  * bots, the Bots page's while no bot's row leads there, for the routines in
@@ -244,6 +252,15 @@ function wake(home: HomeView, button: HTMLElement) {
   {/if}
 {/snippet}
 
+{#snippet restartHint(restart: string | null)}
+  {#if restart}
+    <span class="marker restart">
+      <Icon name="play" size={14} />
+      <span>Play<span class="sr-only">{" from the start"}</span></span>
+    </span>
+  {/if}
+{/snippet}
+
 <!-- The drawer, which has a Close, lies over a dimmed page: no glow. -->
 <nav
   class={["sidebar", !onclose && "glow"]}
@@ -302,6 +319,7 @@ function wake(home: HomeView, button: HTMLElement) {
       {#each rows as chat (chat.id)}
         {@const open =
           chat.id === current && (page === "chat" || page === "bot")}
+        {@const restart = storyPath(chat.id)}
         {@const place = pinned.indexOf(chat.id)}
         <!-- A bot pinned in the log moves: one whose pin waits for its home
              isn't in the order yet, which would undo the move. -->
@@ -319,13 +337,15 @@ function wake(home: HomeView, button: HTMLElement) {
             <RenameField {chat} ondone={() => renamed(chat.id)} />
           {:else}
             <a
-              href={chatPath(chat.id)}
+              href={restart ?? chatPath(chat.id)}
               data-chat={chat.id}
               aria-current={open ? "page" : undefined}
-              onclick={(e) => follow(e, chatPath(chat.id))}
+              title={restart ? "Play from the start" : undefined}
+              onclick={restart ? undefined : (e) => follow(e, chatPath(chat.id))}
             >
               <BotGhost color={chat.bot.color} shape={chat.bot.shape} size={18} />
               <span class="title">{chat.title}</span>
+              {@render restartHint(restart)}
               {@render markers(chat)}
               {#if place >= 0}
                 <span class="marker pin" title="Pinned">
@@ -447,17 +467,20 @@ function wake(home: HomeView, button: HTMLElement) {
       <ul class="chats" aria-labelledby="chats-label">
         {#each chats as chat (chat.id)}
           {@const open = chat.id === current && page === "chat"}
+          {@const restart = storyPath(chat.id)}
           <li class={["chat", open && "current"]}>
             {#if renaming === chat.id}
               <RenameField {chat} ondone={() => renamed(chat.id)} />
             {:else}
               <a
-                href={chatPath(chat.id)}
+                href={restart ?? chatPath(chat.id)}
                 data-chat={chat.id}
                 aria-current={open ? "page" : undefined}
-                onclick={(e) => follow(e, chatPath(chat.id))}
+                title={restart ? "Play from the start" : undefined}
+                onclick={restart ? undefined : (e) => follow(e, chatPath(chat.id))}
               >
                 <span class="title">{chat.title}</span>
+                {@render restartHint(restart)}
                 {@render markers(chat)}
               </a>
               <Menu label="More for {chat.title}">
@@ -934,6 +957,12 @@ function wake(home: HomeView, button: HTMLElement) {
     display: inline-flex;
     flex: none;
     color: var(--text-muted);
+  }
+
+  .marker.restart {
+    gap: var(--space-1);
+    align-items: center;
+    font-size: var(--fs-xs);
   }
 
   .marker.running {

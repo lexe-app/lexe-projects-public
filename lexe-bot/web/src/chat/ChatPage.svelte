@@ -30,6 +30,7 @@ import {
   versionPlace,
 } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
+import { demoBuild } from "../lib/demo";
 import { waited } from "../lib/format";
 import {
   botPath,
@@ -38,7 +39,8 @@ import {
   router,
   takeFragment,
 } from "../lib/router.svelte";
-import { awaitsSync, dispatch, views } from "../lib/views.svelte";
+import { awaitsSync, DEMO_REPLY, dispatch, views } from "../lib/views.svelte";
+import DemoSignUp from "../main/DemoSignUp.svelte";
 import HaltNotice from "../main/HaltNotice.svelte";
 import {
   cantReach,
@@ -408,7 +410,7 @@ function ondragover(e: DragEvent) {
   if (!draggingFiles(e)) return;
   // Else the browser opens a file dropped here in place of the page.
   e.preventDefault();
-  if (!composes) e.dataTransfer!.dropEffect = "none";
+  if (demoBuild || !composes) e.dataTransfer!.dropEffect = "none";
 }
 
 function ondrop(e: DragEvent) {
@@ -550,7 +552,7 @@ $effect.pre(() => {
   {ondragover}
   {ondrop}
 >
-  {#if dragDepth && composes}
+  {#if !demoBuild && dragDepth && composes}
     <div class="drop" aria-hidden="true">
       <Icon name="paperclip" size={28} />
       Drop files to attach to your message
@@ -940,7 +942,16 @@ $effect.pre(() => {
         </div>
       {/if}
       <Composer {chat} opening={drawn} bind:this={composerView} {onsend} />
-      <p class="fine">{finePrint(views.settings)}</p>
+      {#if demoBuild}
+        {#if views.demoReplyPath === router.path}
+          <div class="demo-reply">
+            <p>{DEMO_REPLY}</p>
+            <DemoSignUp />
+          </div>
+        {/if}
+      {:else}
+        <p class="fine">{finePrint(views.settings)}</p>
+      {/if}
     </div>
   {/if}
 
@@ -1171,6 +1182,15 @@ $effect.pre(() => {
 
   .welcome p {
     max-width: 32rem;
+  }
+
+  .demo-reply {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+    align-items: center;
+    padding: var(--space-2) 0;
+    font-size: var(--fs-sm);
   }
 
   /* As a reply of the agent's reads, its first line bold, with the ghost

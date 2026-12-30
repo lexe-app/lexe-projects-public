@@ -14,7 +14,9 @@ const wasm = vi.hoisted(() => ({
   zoneView: () => null,
   trashNote: () => "",
   Client: {
-    demo: vi.fn((_base: string, _stories?: string) => "demo"),
+    demo: vi.fn(
+      (_base: string, _stories?: string, _startIndex?: number) => "demo",
+    ),
     dev: vi.fn(() => "dev"),
     staging: vi.fn(() => "staging"),
     prod: vi.fn(() => "prod"),
@@ -27,11 +29,15 @@ vi.mock("../../wasm/lexe_bot_wasm.js", () => wasm);
  * The client that a page makes at `search`, under Vite's dev server or
  * built, running the client its build names, if any.
  */
-async function made(build: { dev: boolean; client?: string }, search: string) {
+async function made(
+  build: { dev: boolean; client?: string },
+  search: string,
+  pathname = "/",
+) {
   vi.resetModules();
   vi.stubEnv("DEV", build.dev);
   if (build.client) vi.stubEnv("VITE_LEXE_BOT_CLIENT", build.client);
-  vi.stubGlobal("location", { origin: "http://127.0.0.1", search });
+  vi.stubGlobal("location", { origin: "http://127.0.0.1", pathname, search });
   vi.spyOn(console, "info").mockImplementation(() => {});
   const { makeClient } = await import("./client");
   return makeClient();
@@ -41,6 +47,7 @@ describe("makeClient", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -52,24 +59,36 @@ describe("makeClient", () => {
     expect(wasm.Client.fake).not.toHaveBeenCalled();
   });
 
-  it("never reads the scenario in a demo build", async () => {
-    vi.resetModules();
-    vi.stubEnv("DEV", false);
-    vi.stubEnv("VITE_LEXE_BOT_CLIENT", "demo");
-    vi.stubGlobal("location", {
-      origin: "http://127.0.0.1",
-      get search() {
-        throw new Error("Read the query string");
-      },
-    });
-    const { makeClient } = await import("./client");
-    expect(await makeClient()).toBe("demo");
-    expect(wasm.Client.demo).toHaveBeenCalledWith(
+  it("uses only the story index in a demo build", async () => {
+    const build = { dev: false, client: "demo" };
+    const base = "http://127.0.0.1/tapes";
+    expect(await made(build, "?fake=toString&story=2")).toBe("demo");
+    expect(wasm.Client.demo).toHaveBeenLastCalledWith(base, undefined, 2);
+    expect(await made(build, "?story=0")).toBe("demo");
+    expect(wasm.Client.demo).toHaveBeenLastCalledWith(base, undefined, 0);
+    expect(wasm.Client.fake).not.toHaveBeenCalled();
+  });
+
+  it("ignores story indices on routes away from the demo entry", async () => {
+    const build = { dev: false, client: "demo" };
+    expect(await made(build, "?story=1", "/files")).toBe("demo");
+    expect(wasm.Client.demo).toHaveBeenLastCalledWith(
       "http://127.0.0.1/tapes",
       undefined,
     );
-    expect(wasm.Client.fake).not.toHaveBeenCalled();
   });
+
+  it.each(["", "00", "-1", "1.5", "4294967296", "1%0A", "1&story=0", "%2Fetc"])(
+    "passes no start index for an invalid story value (%s)",
+    async (value) => {
+      const build = { dev: false, client: "demo" };
+      expect(await made(build, `?story=${value}`)).toBe("demo");
+      expect(wasm.Client.demo).toHaveBeenLastCalledWith(
+        "http://127.0.0.1/tapes",
+        undefined,
+      );
+    },
+  );
 
   it("starts the fake as the page asks, under Vite's dev server", async () => {
     expect(await made({ dev: true }, "")).toBe("fake signed_out");
@@ -97,7 +116,7 @@ describe("makeClient", () => {
     vi.stubGlobal("fetch", fetch);
     expect(await made({ dev: true }, "?fake=signed_in")).toBe("fake signed_in");
     expect(fetch).not.toHaveBeenCalled();
-    expect(await made({ dev: true }, "?fake=demo")).toBe("demo");
+    expect(await made({ dev: true }, "?fake=demo&story=1")).toBe("demo");
     const base = "http://127.0.0.1/tapes";
     expect(fetch).toHaveBeenCalledWith("/tapes/stories.json");
     expect(wasm.Client.demo).toHaveBeenCalledWith(base, "[]");

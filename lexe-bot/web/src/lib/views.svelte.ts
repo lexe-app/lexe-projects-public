@@ -28,9 +28,12 @@ import {
   forgetSignIns,
 } from "../connections/signInTabs";
 import { toast } from "../ui/toast.svelte";
-import { announceChanges } from "./announce.svelte";
+import { announce, announceChanges } from "./announce.svelte";
 import { applyBlocks, type BlockList, NO_BLOCKS, openChat } from "./blocks";
+import { type DemoAction, type DemoPlayback, demoBuild } from "./demo";
 import { chatPath, navigate, parseRoute, router } from "./router.svelte";
+
+export const DEMO_REPLY = "This is a demo. Sign up to ask your own.";
 
 class Views {
   /** Null until the core's first update. */
@@ -63,6 +66,8 @@ class Views {
     attachments: AttachmentView[];
     unsent: boolean;
   } | null>(null);
+  demoReplyPath = $state<string | null>(null);
+  demoPlayback = $state.raw<DemoPlayback | null>(null);
   /** How the last `change_password` ended, for Settings to take once. */
   passwordChanged = $state.raw<{ error: ErrorView | null } | null>(null);
 }
@@ -82,10 +87,21 @@ let client: Client | undefined;
 const first = Promise.withResolvers<Client>();
 
 /** Starts rendering `connected`'s updates. */
-export function connect(connected: Client): void {
+export function connect(connected: Client): (() => void) | undefined {
   client = connected;
   first.resolve(connected);
   client.subscribe(apply);
+  if (!demoBuild) return;
+
+  views.demoPlayback = null;
+  const subscription = client.subscribeDemo((playback) => {
+    if (client === connected) views.demoPlayback = playback;
+  });
+  return () => {
+    subscription.close();
+    subscription.free();
+    if (client === connected) views.demoPlayback = null;
+  };
 }
 
 /**
@@ -96,6 +112,15 @@ export function connect(connected: Client): void {
  */
 export function connected(): Promise<Client> {
   return client ? Promise.resolve(client) : first.promise;
+}
+
+export function showDemoReply(): void {
+  views.demoReplyPath = router.path;
+  announce(DEMO_REPLY);
+}
+
+export function controlDemo(chat: string, action: DemoAction): void {
+  if (demoBuild) client?.demoControl(chat, action);
 }
 
 /**
@@ -112,6 +137,18 @@ export function dispatch(
   intent: Intent,
   refused?: (error: ErrorView) => void,
 ): void {
+  if (demoBuild) {
+    switch (intent.kind) {
+      case "send":
+      case "send_from_opening":
+      case "edit":
+      case "continue":
+      case "regenerate":
+        showDemoReply();
+        return;
+    }
+  }
+
   // Dismissal can't be refused. Retire its own tab and refusal immediately,
   // even if the core already queued an Open for it.
   if (intent.kind === "dismiss_connection") dismissSignIn(intent.home);
@@ -322,6 +359,7 @@ function forgetAccountGone(session: SessionView): void {
     forgetSignIns();
   }
   if (!gone) return;
+  if (demoBuild) views.demoReplyPath = null;
   views.composer = null;
   for (const forget of accountForgetters) forget();
 }
