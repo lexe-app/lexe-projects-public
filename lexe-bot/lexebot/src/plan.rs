@@ -125,7 +125,11 @@ impl<'a> Rules<'a> {
         path: &[Node],
     ) -> Vec<(String, String)> {
         let mut sections = connectors::sections(model, &self.home);
-        sections.extend(user_secrets::sections(model, &self.home));
+        sections.extend(user_secrets::sections(
+            model,
+            &self.home,
+            self.has_computer,
+        ));
         let folders = self.folders.map(|folders| folders.section());
         sections.extend(folders.map(|section| ("folders".to_owned(), section)));
         let bot = bots::section(model, chat);

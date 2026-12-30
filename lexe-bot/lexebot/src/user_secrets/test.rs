@@ -702,7 +702,7 @@ fn each_secret_is_listed_with_its_uses() {
         secret("shop-login", &[page], &["accounts.shop.com", "shop.com"]),
         secret("all", &[request, program, page, unknown], &["a.com"]),
     ];
-    let listed = section(kept.iter());
+    let listed = section(kept.iter(), true);
     let lines = format!(
         "{HEADING}\n\
          - stripe-key: for requests to api.stripe.com; programs\n\
@@ -717,9 +717,59 @@ fn each_secret_is_listed_with_its_uses() {
 /// line saying that the user keeps none.
 #[test]
 fn an_empty_list_says_none_is_kept() {
-    let listed = section(iter::empty::<&UserSecret>());
+    let listed = section(iter::empty::<&UserSecret>(), false);
     let none = format!("{HEADING}\nNone: the user keeps no secret now.");
     assert!(listed.ends_with(&none), "{listed}");
+}
+
+#[test]
+fn desktop_keeps_the_existing_secrets_section() {
+    let rules = "The user keeps secrets here: keys, \
+        tokens and passwords, each under a name. You never see a value, \
+        only its name, and you use a secret by its name alone:\n\
+        - To call one of a secret's sites, call secret_request with the \
+        secret's name, and {{secret}} where its value goes: in the URL's \
+        path or query, a header's value or the body. lexe.bot makes the \
+        request and gives you the answer.\n\
+        - For a program on the computer, call shell with the secret's name \
+        in `secrets`. The command finds the value in its environment, \
+        under the name in capitals with underscores: stripe-key is \
+        STRIPE_KEY.\n\
+        - To fill a field of a page in your browser with a secret, such as \
+        a password, call browser_type with the secret's name in `secret`, \
+        in place of `text`. lexe.bot types it, only on a page of one of the \
+        secret's sites.\n\
+        Never ask the user for a key, a token or a password in the chat, \
+        nor to paste one there for you to fill a page with: ask them to add \
+        it as a secret in Settings, and to tell you its name. For a sign-in \
+        the user would rather do themself, a code sent to them, or a puzzle \
+        that tests whether you are human, hand the browser to them with \
+        browser_hand_over. When you hand over a sign-in to a site, say once \
+        that a password saved as a secret in Settings lets you sign in there \
+        yourself next time. Never try to print or read a value; one that \
+        shows reads as [secret].";
+    let expected =
+        format!("{rules}\n\n{HEADING}\nNone: the user keeps no secret now.");
+    assert_eq!(section(iter::empty(), true).as_bytes(), expected.as_bytes());
+}
+
+#[test]
+fn without_a_computer_secrets_keep_request_and_safety_rules() {
+    let text = section(iter::empty(), false);
+    let expected = "The user keeps secrets here: keys, tokens and passwords, \
+        each under a name. You never see a value, only its name, and you use \
+        a secret by its name alone:\n\
+        - To call one of a secret's sites, call secret_request with the \
+        secret's name, and {{secret}} where its value goes: in the URL's \
+        path or query, a header's value or the body. lexe.bot makes the \
+        request and gives you the answer.\n\
+        Never ask the user for a key, a token or a password in the chat. \
+        Ask them to add it as a secret in Settings, and to tell you its \
+        name. Never try to print or read a value; one that shows reads as \
+        [secret].";
+    let expected =
+        format!("{expected}\n\n{HEADING}\nNone: the user keeps no secret now.");
+    assert_eq!(text, expected);
 }
 
 mod helpers {

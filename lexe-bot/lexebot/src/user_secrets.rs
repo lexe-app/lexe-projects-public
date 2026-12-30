@@ -82,12 +82,17 @@ pub fn tools(
 /// `home`, read once as the turn starts: on a cloud home, `<secrets>`,
 /// which says how to use them, and lists those that the log, as `model`
 /// reads it, shows it keeping, never a value.
-pub fn sections(model: &Model, home: &HomeId) -> Vec<(String, String)> {
+pub fn sections(
+    model: &Model,
+    home: &HomeId,
+    has_computer: bool,
+) -> Vec<(String, String)> {
     let kind = model.home(home).map(|home| *home.home_kind);
     if kind != Some(HomeKind::Cloud) {
         return Vec::new();
     }
-    vec![("secrets".to_owned(), section(model.secrets(home)))]
+    let text = section(model.secrets(home), has_computer);
+    vec![("secrets".to_owned(), text)]
 }
 
 /// Refuses `secret` for `used` unless it has that use, in words that name
@@ -129,46 +134,76 @@ pub(crate) fn on_sites(url: &Url, sites: &[String]) -> bool {
 }
 
 /// The `<secrets>` section's text: how to use a secret, and those `kept`.
+/// When `has_computer` is false, omit program and browser uses and handover.
 pub(crate) fn section<'a>(
     kept: impl Iterator<Item = &'a UserSecret>,
+    has_computer: bool,
 ) -> String {
     let kept = kept.map(helpers::line).collect::<Vec<_>>();
     let kept = match kept.is_empty() {
         true => "None: the user keeps no secret now.".to_owned(),
         false => kept.join("\n"),
     };
-    let (rules, heading) = (helpers::RULES, helpers::HEADING);
-    format!("{rules}\n\n{heading}\n{kept}")
+    let (computer_uses, never_ask, hand_over) = match has_computer {
+        true => (
+            helpers::COMPUTER_USES,
+            helpers::NEVER_ASK_WITH_COMPUTER,
+            helpers::HAND_OVER,
+        ),
+        false => ("", helpers::NEVER_ASK_WITHOUT_COMPUTER, ""),
+    };
+    format!(
+        "{request}{computer_uses}{never_ask} {hand_over}{never_print}\n\n\
+         {heading}\n{kept}",
+        request = helpers::REQUEST_RULES,
+        never_print = helpers::NEVER_PRINT,
+        heading = helpers::HEADING,
+    )
 }
 
 mod helpers {
     use super::*;
 
-    /// How the model uses the user's secrets.
-    pub(super) const RULES: &str = "The user keeps secrets here: keys, \
+    /// How to name a secret and use it in a request.
+    pub(super) const REQUEST_RULES: &str = "The user keeps secrets here: keys, \
         tokens and passwords, each under a name. You never see a value, \
         only its name, and you use a secret by its name alone:\n\
         - To call one of a secret's sites, call secret_request with the \
         secret's name, and {{secret}} where its value goes: in the URL's \
         path or query, a header's value or the body. lexe.bot makes the \
-        request and gives you the answer.\n\
-        - For a program on the computer, call shell with the secret's name \
-        in `secrets`. The command finds the value in its environment, \
-        under the name in capitals with underscores: stripe-key is \
-        STRIPE_KEY.\n\
+        request and gives you the answer.\n";
+
+    /// How to use a secret in a program or on a page.
+    pub(super) const COMPUTER_USES: &str = "- For a program on the computer, \
+        call shell with the secret's name in `secrets`. The command finds \
+        the value in its environment, under the name in capitals with \
+        underscores: stripe-key is STRIPE_KEY.\n\
         - To fill a field of a page in your browser with a secret, such as \
         a password, call browser_type with the secret's name in `secret`, \
         in place of `text`. lexe.bot types it, only on a page of one of the \
-        secret's sites.\n\
-        Never ask the user for a key, a token or a password in the chat, \
-        nor to paste one there for you to fill a page with: ask them to add \
-        it as a secret in Settings, and to tell you its name. For a sign-in \
-        the user would rather do themself, a code sent to them, or a puzzle \
-        that tests whether you are human, hand the browser to them with \
-        browser_hand_over. When you hand over a sign-in to a site, say once \
-        that a password saved as a secret in Settings lets you sign in there \
-        yourself next time. Never try to print or read a value; one that \
-        shows reads as [secret].";
+        secret's sites.\n";
+
+    /// How a desktop user adds a secret without pasting it into chat.
+    pub(super) const NEVER_ASK_WITH_COMPUTER: &str = "Never ask the user for a \
+        key, a token or a password in the chat, nor to paste one there for you \
+        to fill a page with: ask them to add it as a secret in Settings, and \
+        to tell you its name.";
+
+    /// How a user without a desktop adds a secret.
+    pub(super) const NEVER_ASK_WITHOUT_COMPUTER: &str = "Never ask the user \
+        for a key, a token or a password in the chat. Ask them to add it as a \
+        secret in Settings, and to tell you its name.";
+
+    /// When to hand the browser to the user for a sign-in.
+    pub(super) const HAND_OVER: &str = "For a sign-in the user would rather \
+        do themself, a code sent to them, or a puzzle that tests whether you \
+        are human, hand the browser to them with browser_hand_over. When \
+        you hand over a sign-in to a site, say once that a password saved \
+        as a secret in Settings lets you sign in there yourself next time. ";
+
+    /// How the model treats a secret's value.
+    pub(super) const NEVER_PRINT: &str = "Never try to print or read a value; \
+        one that shows reads as [secret].";
 
     /// The list's heading.
     pub(super) const HEADING: &str = "The user's secrets right now. \
