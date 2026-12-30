@@ -5,9 +5,11 @@ use std::{collections::BTreeMap, fs, path::Path};
 use async_trait::async_trait;
 use lexe_bot_agent::tools::Tool;
 use lexe_bot_core::{
+    api::BotErrorKind,
     ids::WriterId,
     log::{Body, HomeKind, Record},
 };
+use reqwest::StatusCode;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -307,6 +309,192 @@ async fn a_clean_stop_leaves_the_turn_open() {
     world.path_is(c, &expected).await;
     world.assert_clean().await;
     running.stop().await;
+}
+
+/// A replacement replays both saved Stop answers before dispatch.
+#[tokio::test]
+async fn a_saved_stop_is_replayed_before_any_turn_starts() {
+    for late_reply in [false, true] {
+        let mut world = World::new(HomeKind::Cloud).await;
+        let chat = chat_id();
+        let scripts = vec![vec![exec("c1", "ls"), Step::Wait, Step::Wait]];
+        let (first, _) = world.start(scripts).await;
+        world.prompt_saved(&first).await;
+        let opener = world.new_chat(chat, "list files");
+        let path = ["user: list files", "call c1", "result c1: ran ls"];
+        world.path_is(chat, &path).await;
+        let joined = world.send(chat, "all files");
+        world
+            .path_is(chat, &[path[0], path[1], path[2], "user: all files"])
+            .await;
+        world.read_by(&first).await;
+
+        let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+        let client = first.home.hub.connect(tx);
+        first.home.hub.submitted(client, opener);
+        first.home.hub.submitted(client, joined);
+        if late_reply {
+            world.backend.hold_append_replies();
+        } else {
+            world.backend.hold_after(world.backend.appended());
+        }
+        first.home.stop(chat, Some(joined));
+        tokio::time::timeout(PATIENCE, world.backend.wait_held())
+            .await
+            .unwrap();
+        first.home.stop(chat, Some(joined));
+
+        let mut choice = None;
+        if !late_reply {
+            while let Ok((_, message)) = rx.try_recv() {
+                assert!(!matches!(message, Outbound::Answered { .. }));
+            }
+            assert_eq!(
+                (world.outcome(opener), world.outcome(joined)),
+                (None, None)
+            );
+            // The competing choice reaches the log before the stopped acks.
+            choice = Some(
+                world
+                    .request(Some(chat), Request::SelectModel { intent: None }),
+            );
+            world.backend.release();
+            for expected in [opener, joined] {
+                let answered = async {
+                    while let Some((_, message)) = rx.recv().await {
+                        if let Outbound::Answered { re, outcome } = message {
+                            return (re, outcome);
+                        }
+                    }
+                    panic!("The client disconnected");
+                };
+                assert_eq!(
+                    tokio::time::timeout(PATIENCE, answered).await.unwrap(),
+                    (expected, Outcome::Stopped),
+                );
+                assert!(!first.home.log.read(|model| {
+                    model.open_turn(&chat).any(|pending| pending.re == expected)
+                }));
+            }
+        }
+        assert_eq!(world.outcome(opener), Some(Outcome::Stopped));
+        assert_eq!(world.outcome(joined), Some(Outcome::Stopped));
+        first.stop().await;
+
+        // A page ends between the two Stopped acks, with no session.
+        let first_ack = test_utils::records(&world.backend, &world.account)
+            .iter()
+            .position(|record| {
+                matches!(
+                    &record.body,
+                    Body::Ack { re, outcome: Outcome::Stopped, .. } if *re == opener
+                )
+            })
+            .unwrap() as u64 + 1;
+        if late_reply {
+            world.backend.page_reads(2);
+            world.backend.refuse_reads(
+                first_ack - 1,
+                StatusCode::SERVICE_UNAVAILABLE,
+                BotErrorKind::Server,
+            );
+            let partial = Arc::new(ScriptedHarness::new(vec![]));
+            {
+                // Drop this start just after it reads the opener's answer.
+                let start = world.start_with(partial.clone());
+                tokio::pin!(start);
+                let refused = world.backend.wait_refused_reads(1);
+                tokio::select! {
+                    _ = &mut start => panic!("Started with only one Stopped answer read"),
+                    ready = tokio::time::timeout(PATIENCE, refused) => ready.unwrap(),
+                }
+            }
+            assert!(partial.turns().is_empty());
+            assert_eq!(world.computer.execs().len(), 1);
+            world.backend.let_reads_through();
+        }
+        let reads_before = world.backend.answered_reads().len();
+        let start = world.start(vec![vec![say("Next")]]);
+        let (second, harness) =
+            tokio::time::timeout(PATIENCE, start).await.unwrap();
+        if late_reply {
+            let reads = world.backend.answered_reads();
+            assert!(reads[reads_before..].contains(&(first_ack - 1)));
+            world.backend.release();
+        }
+        assert!(harness.turns().is_empty());
+        assert!(second.home.clock.timings().asked_ms.is_none());
+        assert_eq!(world.computer.execs().len(), 1);
+        if let Some(choice) = choice {
+            world.answered(choice).await;
+            assert!(matches!(
+                world.outcome(choice),
+                Some(Outcome::Failed { .. })
+            ));
+        }
+        let next = world.send(chat, "next");
+        world.answered(next).await;
+        assert_eq!(world.outcome(next), Some(Outcome::Done));
+        assert_eq!(harness.turns().len(), 1);
+        assert_eq!(world.computer.execs().len(), 1);
+
+        let acks = test_utils::records(&world.backend, &world.account)
+            .into_iter()
+            .filter_map(|record| match record.body {
+                Body::Ack { re, outcome, .. }
+                    if [opener, joined].contains(&re) =>
+                    Some((re, outcome)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            acks,
+            [(opener, Outcome::Stopped), (joined, Outcome::Stopped)]
+        );
+        world.assert_clean().await;
+        second.stop().await;
+    }
+}
+
+/// Replay honors a logged `after_stop` and runs the new turn.
+#[tokio::test]
+async fn a_logged_send_after_stop_wins_before_the_homes_answers() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let chat = chat_id();
+    let (running, _) = world.start(vec![vec![Step::Wait]]).await;
+    let opener = world.new_chat(chat, "first");
+    world.path_is(chat, &["user: first"]).await;
+    world.prompt_saved(&running).await;
+    world.backend.hold_after(world.backend.appended());
+    running.home.stop(chat, Some(opener));
+    tokio::time::timeout(PATIENCE, world.backend.wait_held())
+        .await
+        .unwrap();
+
+    let next = world.request(
+        Some(chat),
+        Request::Send {
+            text: "next".to_owned(),
+            attachments: Vec::new(),
+            tz: None,
+            after_stop: Some(opener),
+            continues: false,
+        },
+    );
+    running.stop().await;
+    world.backend.drop_held();
+    assert_eq!(world.outcome(opener), None);
+    let (replacement, _) =
+        world.start(vec![vec![Step::Wait], vec![say("Here")]]).await;
+    world.answered(next).await;
+    assert_eq!(world.outcome(opener), Some(Outcome::Stopped));
+    assert_eq!(world.outcome(next), Some(Outcome::Done));
+    world
+        .path_is(chat, &["user: first", "user: next", "assistant: Here"])
+        .await;
+    assert!(world.computer.execs().is_empty());
+    world.assert_clean().await;
+    replacement.stop().await;
 }
 
 /// A turn that waits for the user's approval, at its gate, can't go on by

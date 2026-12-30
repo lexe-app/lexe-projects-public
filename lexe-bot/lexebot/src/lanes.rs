@@ -272,27 +272,12 @@ impl ChatLane {
     async fn take_requests(&mut self) -> Result<(), AppendError> {
         while !self.home.stopping() && self.home.log.halted().is_none() {
             let rules = Rules::of(&self.home);
-            // A stopped turn isn't run or stopped again while its acks are
-            // on their way. Acks may land just after a read that plans the
-            // turn, so the check reads the same model as the plan.
-            let next = self.home.log.read_moves(|model, moves| {
+            let (next, read) = self.home.log.read_moves(|model, moves| {
                 let moved = moves.get(&self.chat).copied();
                 let next =
                     plan::plan(model, &rules, self.chat, moved, &mut self.rng);
-                let opener = match &next {
-                    Plan::Turn(turn) => Some(&turn.opener.re),
-                    Plan::Stop(opener) => Some(opener),
-                    _ => None,
-                };
-                let stopped = opener.is_some_and(|opener| {
-                    self.home.stopped_turn(model, opener)
-                });
-                (!stopped).then_some((next, model.seq()))
+                (next, model.seq())
             });
-            let Some((next, read)) = next else {
-                self.wait(None).await?;
-                continue;
-            };
             // Before the log is checked, a step that writes waits for the
             // check, then the lane plans again.
             let checked = self.home.log.is_checked();
@@ -307,7 +292,7 @@ impl ChatLane {
                     }
                     None => self.wait(suspended).await,
                 },
-                Plan::Stop(opener) => self.end_stopped(opener).await,
+                Plan::Stop(opener) => self.end_stopped(opener, None).await,
                 Plan::Answer(_) if !checked => self.home.log.checked().await,
                 Plan::Answer(answers) => self.home.answer(answers).await,
                 Plan::Turn(turn) => self.run_turn(*turn, read).await,
@@ -349,8 +334,10 @@ impl ChatLane {
             _ = self.applied.changed() => (),
             () = helpers::listed(&mut self.folders) => (),
             Some(()) = self.stops.recv() =>
-                if let Some(opener) = suspended {
-                    self.end_stopped(opener).await?;
+                if let Some(opener) = suspended
+                    && self.home.log.stop_pending(self.chat)
+                {
+                    self.end_stopped(opener, None).await?;
                 },
             () = self.home.stopped() => (),
         }
@@ -386,7 +373,7 @@ impl ChatLane {
         let _running = home.in_use.turn(read);
         // Stops sent before the turn began stop it only by their notes.
         while self.stops.try_recv().is_ok() {}
-        let asked = home.stops_begun(chat);
+        let asked = home.log.stop_pending(chat);
         let nodes = prepare
             .iter()
             .filter_map(|body| match body {
@@ -508,7 +495,10 @@ impl ChatLane {
                             }));
                         }
                     }
-                    Some(()) = self.stops.recv() => handed.stop(),
+                    Some(()) = self.stops.recv() =>
+                        if home.log.stop_pending(chat) {
+                            handed.stop();
+                        },
                     () = home.stopped(), if !interrupted => {
                         interrupted = true;
                         handed.interrupt();
@@ -526,20 +516,9 @@ impl ChatLane {
         if home.stopping() {
             return Ok(());
         }
-        // The user's stop, even one handed to a turn as it reached its gate,
-        // stops it, and detaches its waits: the log takes what is on its
-        // way, if it ever shows, and the watchers hear of its nodes then.
         if *handed.stopped.borrow() {
             drop(answering);
-            let prepared = match sink.preparation {
-                Preparation::Queued(_, nodes) => nodes,
-                _ => Vec::new(),
-            };
-            let item = sink.in_flight.take().map(|(item, _)| item);
-            for node in prepared.into_iter().chain(item) {
-                tokio::spawn(helpers::announce(home.clone(), chat, node));
-            }
-            return self.end_stopped(opener.re).await;
+            return self.end_stopped(opener.re, Some(&mut sink)).await;
         }
         // A turn whose preparation the log refused ends with the refusal.
         // Its run goes idle first, so that watchers drop what it streamed.
@@ -627,17 +606,44 @@ impl ChatLane {
         Ok(())
     }
 
-    /// Ends the turn of `opener`, which the user or a move of the chat's
-    /// head stopped, waiting for nothing: its acks go to the writer, and no
-    /// lane runs the turn again until the log shows them.
-    async fn end_stopped(&self, opener: RecordRef) -> Result<(), AppendError> {
-        let Answers { bodies, answered } = self.acks(&Outcome::Stopped, false);
-        self.home.stopped_turns.lock().unwrap().insert(opener);
-        self.home.log.hand(bodies).await?;
-        for (re, outcome) in answered {
-            self.home.hub.answered(re, &outcome);
-        }
+    /// Clears the live run, then confirms the stop once the log has its
+    /// answers.
+    async fn end_stopped(
+        &self,
+        opener: RecordRef,
+        sink: Option<&mut ChatSink>,
+    ) -> Result<(), AppendError> {
         self.home.hub.set_run(self.chat, RunState::Idle, None);
+        if let Some(sink) = sink {
+            sink.prepare().await;
+            if let Some((item, joins, append)) = sink.in_flight.take() {
+                // A user node already on its way can still join this turn.
+                if joins {
+                    if append.await.is_ok() {
+                        self.home.hub.finish(self.chat, item);
+                    }
+                } else {
+                    drop(append);
+                    tokio::spawn(helpers::announce(
+                        self.home.clone(),
+                        self.chat,
+                        item,
+                    ));
+                }
+            }
+        }
+        let log = &self.home.log;
+        let requests = log.read(|model| {
+            let still_open = model.open_turn(&self.chat).next();
+            if still_open.is_some_and(|turn| turn.re == opener) {
+                plan::joined(model, &self.chat, &Outcome::Stopped)
+            } else {
+                Vec::new()
+            }
+        });
+        for re in log.append_stopped(&requests).await? {
+            self.home.hub.answered(re, &Outcome::Stopped);
+        }
         Ok(())
     }
 
@@ -731,8 +737,9 @@ struct ChatSink {
     chat: ChatId,
     ties: Arc<Mutex<BTreeMap<NodeId, Tie>>>,
     stopped: watch::Receiver<bool>,
-    /// The node a stop cut the wait for short, and its append.
-    in_flight: Option<(NodeId, Append)>,
+    /// The node a stop cut the wait for, whether it joins a send, and its
+    /// append.
+    in_flight: Option<(NodeId, bool, Append)>,
     /// Each field of each item streaming, scrubbed as it goes.
     streams: HashMap<(NodeId, DeltaField), Streamed>,
     first_token: FirstToken,
@@ -853,6 +860,7 @@ impl TurnSink for ChatSink {
             _ => (),
         }
         let runs_a_tool = helpers::runs_a_tool(&payload);
+        let joins = matches!(&payload, Payload::User { from: Some(_), .. });
         let run = self.run_after(&payload);
         let parent = self
             .home
@@ -873,17 +881,20 @@ impl TurnSink for ChatSink {
         // A stop cuts short the wait for a node the log is slow to take,
         // whose append goes on. The nodes a harness finishes after the stop
         // are stored as usual.
-        let log = self.home.log.clone();
-        let mut append: Append =
-            Box::pin(async move { log.append(bodies).await });
         let stored = if *self.stopped.borrow() {
-            append.await
+            self.home.log.append(bodies).await
         } else {
             let mut stopped = self.stopped.clone();
+            let mut append = tokio::select! {
+                queued = self.home.log.queue(bodies) =>
+                    queued.map_err(helpers::unstored)?,
+                _ = stopped.wait_for(|stopped| *stopped) =>
+                    return Err(SinkError("The turn was stopped".to_owned())),
+            };
             tokio::select! {
                 stored = &mut append => stored,
                 _ = stopped.wait_for(|stopped| *stopped) => {
-                    self.in_flight = Some((item, append));
+                    self.in_flight = Some((item, joins, append));
                     return Err(SinkError("The turn was stopped".to_owned()));
                 }
             }
@@ -1090,8 +1101,7 @@ mod helpers {
         }
     }
 
-    /// Tells `chat`'s watchers of `item`, a stopped turn's node on its way,
-    /// once the log shows it, unless the home stops first.
+    /// Announces a stopped turn's late item when the log shows it.
     pub(super) async fn announce(home: Arc<Home>, chat: ChatId, item: NodeId) {
         let mut applied = home.log.subscribe();
         loop {

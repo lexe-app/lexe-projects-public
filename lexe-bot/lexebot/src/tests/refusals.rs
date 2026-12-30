@@ -318,7 +318,7 @@ async fn a_stale_panic_cleanup_still_fails_the_turn() {
     assert!(home.log.try_hand(first.bodies));
 
     // Wake dispatch and panic while planning the turn.
-    poison(&home.stopped_turns);
+    poison(&home.log.asked_stops);
     home.lanes.lock().unwrap().remove(&Some(chat));
     world.device.write(&world.backend, models::settings(None));
     stops(&running).await;
@@ -327,7 +327,7 @@ async fn a_stale_panic_cleanup_still_fails_the_turn() {
             (home.log.waiting() == 2).then_some(())
         })
         .await;
-    home.stopped_turns.clear_poison();
+    home.log.asked_stops.clear_poison();
 
     let next = world.send(chat, "next");
     world.read_by(&running).await;

@@ -90,17 +90,8 @@ pub struct Home {
     /// A machine home's shared folders; `None` on the cloud, and where a
     /// test's agent reaches all but the protected places.
     pub folders: Option<Arc<Folders>>,
-    /// The turns stopped, by their openers, whose acks the log doesn't show
-    /// yet.
-    pub stopped_turns: Mutex<BTreeSet<RecordRef>>,
     /// Each lane at work, to stop its chat's run.
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
-    /// The stops of each chat: the chat's lane stops every turn it begins
-    /// while one is left. A note is let go at the next stop or turn begun,
-    /// in any chat, once its request has ended, or at
-    /// [`Self::UNREAD_STOP_LASTS`] while the home hasn't read the request.
-    /// See [`Self::stop`].
-    pub asked_stops: Mutex<AskedStops>,
     /// The chats with a prefill waiting for the log's check
     /// ([`Self::prefill`]).
     pub waiting_prefills: Mutex<BTreeSet<ChatId>>,
@@ -130,11 +121,6 @@ pub struct Home {
     pub updating: watch::Sender<bool>,
 }
 
-/// When the home noted each stop of each chat, by the request it names or
-/// found open.
-pub type AskedStops =
-    BTreeMap<ChatId, BTreeMap<RecordRef, tokio::time::Instant>>;
-
 impl Home {
     /// Why a home refuses to start over.
     pub const NOT_HALTED: &str =
@@ -143,13 +129,6 @@ impl Home {
     pub const NO_UPDATE: &str = "No update is ready";
     /// Why a machine home refuses a secret.
     pub const NO_SECRETS: &str = "Only Cloud keeps secrets";
-    /// How long a stop lasts that names a request the home hasn't read. A
-    /// client names only a request the log has, which the home reads within
-    /// seconds, and sends its stop again as each session opens. Without a
-    /// limit, a stop naming a request the home never reads would stop the
-    /// chat's turns for good.
-    pub const UNREAD_STOP_LASTS: Duration = Duration::from_secs(5 * 60);
-
     pub fn id(&self) -> HomeId {
         self.config.home
     }
@@ -158,8 +137,8 @@ impl Home {
     /// else through the turn open: stops the turn running, and notes the
     /// request, so that the chat's lane stops each turn it begins until the
     /// request ends. A stop naming a request that has ended stops nothing.
-    /// A note lasts at most [`Self::UNREAD_STOP_LASTS`] while the home hasn't
-    /// read its request.
+    /// A note lasts at most [`HomeLog::UNREAD_STOP_LASTS`] while the home
+    /// hasn't read its request.
     ///
     /// What this does not cover:
     /// - A device whose log lags its session names a request that has ended
@@ -169,62 +148,12 @@ impl Home {
     ///   that another writer logged between the press and the logging of the
     ///   request named, as a routine's run, stops too.
     pub fn stop(&self, chat: ChatId, through: Option<RecordRef>) {
-        let now = tokio::time::Instant::now();
-        let mut asked_stops = self.asked_stops.lock().unwrap();
-        let (late, open) = self.log.read(|model| {
-            Self::let_go_ended(&mut asked_stops, model, now);
-            let late = through.is_some_and(|re| Self::ended(model, chat, re));
-            let open = model.open_turn(&chat).next().map(|pending| pending.re);
-            (late, open)
-        });
-        if late {
+        if !self.log.note_stop(chat, through) {
             return;
         }
-        if let Some(re) = through.or(open) {
-            asked_stops.entry(chat).or_default().insert(re, now);
-        }
-        drop(asked_stops);
         if let Some(lane) = self.lanes.lock().unwrap().get(&Some(chat)) {
             let _ = lane.send(());
         }
-    }
-
-    /// Whether the lane of `chat` stops the turn it begins: whether a stop
-    /// of the chat is noted still, once those that ended are let go.
-    pub fn stops_begun(&self, chat: ChatId) -> bool {
-        let now = tokio::time::Instant::now();
-        let mut asked_stops = self.asked_stops.lock().unwrap();
-        self.log
-            .read(|model| Self::let_go_ended(&mut asked_stops, model, now));
-        asked_stops.contains_key(&chat)
-    }
-
-    /// Lets go of every chat's stops whose requests have ended, or that the
-    /// home still hasn't read [`Self::UNREAD_STOP_LASTS`] after noting them.
-    fn let_go_ended(
-        asked_stops: &mut AskedStops,
-        model: &Model,
-        now: tokio::time::Instant,
-    ) {
-        asked_stops.retain(|chat, stops| {
-            stops.retain(|re, noted| match Self::has_read(model, re) {
-                true => !Self::ended(model, *chat, *re),
-                false => now < *noted + Self::UNREAD_STOP_LASTS,
-            });
-            !stops.is_empty()
-        });
-    }
-
-    /// Whether the request of `chat` that `re` names has ended: the home has
-    /// read it, and it is open no longer.
-    fn ended(model: &Model, chat: ChatId, re: RecordRef) -> bool {
-        let open = model.open_turn(&chat).any(|pending| pending.re == re);
-        Self::has_read(model, &re) && !open
-    }
-
-    /// Whether the home has read the record `re` names.
-    fn has_read(model: &Model, re: &RecordRef) -> bool {
-        re.n < model.next_n(&re.writer)
     }
 
     /// Writes `request`, about `chat`, as the home's own, as its CLI does.
@@ -285,15 +214,6 @@ impl Home {
         Ok(())
     }
 
-    /// Whether the turn of `opener` stopped, and `model` doesn't show its
-    /// acks yet. Forgets those whose acks it shows.
-    pub fn stopped_turn(&self, model: &Model, opener: &RecordRef) -> bool {
-        let mut stopped = self.stopped_turns.lock().unwrap();
-        let id = self.id();
-        stopped.retain(|re| model.pending(&id).any(|p| p.re == *re));
-        stopped.contains(opener)
-    }
-
     /// The mode the account's settings give, or a new account's without
     /// any. An unknown mode is `ask`.
     pub fn mode(model: &Model) -> Mode {
@@ -343,9 +263,7 @@ impl Home {
     fn is_poisoned(&self) -> bool {
         let pairing = self.pairing.as_ref().is_some_and(|p| p.is_poisoned());
         pairing
-            || self.stopped_turns.is_poisoned()
             || self.lanes.is_poisoned()
-            || self.asked_stops.is_poisoned()
             || self.hub.is_poisoned()
             || self.log.is_poisoned()
             || self.tap.is_poisoned()

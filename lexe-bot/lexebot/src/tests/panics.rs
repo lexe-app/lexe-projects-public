@@ -72,7 +72,7 @@ async fn a_lane_that_panics_ends_what_it_held() {
         .await;
     watcher.until_run(RunState::WaitingApproval).await;
 
-    poison(&running.home.stopped_turns);
+    poison(&running.home.log.asked_stops);
     let call = head(&world.model(), &c).unwrap();
     let approve = world.approve(c, call, true);
     let turn = "An error in lexe.bot itself stopped the agent. Try again.";
@@ -82,7 +82,7 @@ async fn a_lane_that_panics_ends_what_it_held() {
     world.answered(approve).await;
     stops(&running).await;
 
-    running.home.stopped_turns.clear_poison();
+    running.home.log.asked_stops.clear_poison();
     let next = world.send(c, "hi");
     world.answered(next).await;
     let request =
@@ -109,11 +109,11 @@ async fn a_lane_that_panics_before_the_check_stops_the_home() {
     world.computer.set_state(ComputerState::Starting);
     let (running, _) = world.start(vec![vec![say("Hello")]]).await;
 
-    poison(&running.home.stopped_turns);
+    poison(&running.home.log.asked_stops);
     world.new_chat(chat_id(), "hi");
     stops(&running).await;
 
-    running.home.stopped_turns.clear_poison();
+    running.home.log.asked_stops.clear_poison();
     running.stop().await;
 }
 

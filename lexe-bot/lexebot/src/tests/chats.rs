@@ -15,7 +15,7 @@ use lexe_bot_core::{
 use tokio::sync::watch;
 
 use super::{efforts::effort_setting, *};
-use crate::{home::Home, test_utils::Device};
+use crate::{log::HomeLog, test_utils::Device};
 
 /// A chat's whole life, on a machine home.
 #[tokio::test(flavor = "multi_thread")]
@@ -1180,6 +1180,7 @@ async fn a_stop_through_a_later_request_stops_both_turns() {
     let again = world.send(c, "again");
     world.answered(again).await;
     assert_eq!(outcome(&world, again), Some(Outcome::Done));
+    world.read_by(&running).await;
     assert_eq!(noted(&running), []);
     let expected = [
         "user: work",
@@ -1301,6 +1302,7 @@ async fn a_stop_before_the_turns_ack_stops_nothing() {
     let again = world.send(c, "again");
     world.answered(again).await;
     assert_eq!(outcome(&world, again), Some(Outcome::Done));
+    world.read_by(&running).await;
     assert_eq!(noted(&running), []);
     let expected = [
         "user: hi",
@@ -1340,7 +1342,7 @@ async fn a_stop_of_a_deleted_chat_notes_nothing() {
 }
 
 /// A stop naming a request the home hasn't read lasts
-/// [`Home::UNREAD_STOP_LASTS`] while the request stays unread, as one that
+/// [`HomeLog::UNREAD_STOP_LASTS`] while the request stays unread, as one that
 /// never reaches the log: a turn of the chat that begins inside that time
 /// stops, and one that begins after runs in full. The clock is paused to
 /// move it on, and runs while the home works.
@@ -1355,12 +1357,13 @@ async fn a_stop_of_an_unread_request_lasts_a_while() {
         writer: world.device.writer,
         n: 1_000,
     };
-    let half = Home::UNREAD_STOP_LASTS / 2;
+    let half = HomeLog::UNREAD_STOP_LASTS / 2;
 
     // The first turn begins halfway, plus at most the world's patience.
     tokio::time::pause();
     running.home.stop(c, Some(never));
     tokio::time::advance(half).await;
+    running.home.stop(c, Some(never));
     tokio::time::resume();
     let new = world.new_chat(c, "hi");
     world.answered(new).await;
@@ -1374,6 +1377,7 @@ async fn a_stop_of_an_unread_request_lasts_a_while() {
     let again = world.send(c, "again");
     world.answered(again).await;
     assert_eq!(outcome(&world, again), Some(Outcome::Done));
+    world.read_by(&running).await;
     assert_eq!(noted(&running), []);
     world
         .path_is(c, &["user: hi", "user: again", "assistant: Reply"])
@@ -1402,6 +1406,7 @@ async fn a_named_stop_ends_a_turn_at_its_gate() {
     let again = world.send(c, "again");
     world.answered(again).await;
     assert_eq!(outcome(&world, again), Some(Outcome::Done));
+    world.read_by(&running).await;
     assert_eq!(noted(&running), []);
     world.assert_clean().await;
     running.stop().await;
@@ -1932,7 +1937,7 @@ fn after_stop(text: &str, named: RecordRef) -> Request {
 /// The stops `running`'s home has noted, by chat and the request each
 /// names.
 fn noted(running: &Running) -> Vec<(ChatId, RecordRef)> {
-    let asked_stops = running.home.asked_stops.lock().unwrap();
+    let asked_stops = running.home.log.asked_stops.lock().unwrap();
     let stops = asked_stops
         .iter()
         .flat_map(|(chat, stops)| stops.keys().map(move |re| (*chat, *re)));

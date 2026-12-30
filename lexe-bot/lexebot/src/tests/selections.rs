@@ -122,6 +122,52 @@ async fn a_tee_request_needs_a_checked_current_log() {
     assert!(world.outcome(re).is_none());
 }
 
+/// A pending Stop keeps the home from accepting a model choice.
+#[tokio::test]
+async fn an_unconfirmed_stop_keeps_a_chat_busy() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let chat = chat_id();
+    models::before_levels(&world, chat, "a");
+    let id = ModelId::from("b");
+    let body = selection(&world, chat, ModelTarget::Tee(id.clone()));
+    let choice = world.device.write(&world.backend, body);
+    let log = open(&world);
+    log.catch_up().await.unwrap();
+    let seq = world.model().seq();
+    log.vouch(Some(test_utils::seen(&world.backend, &world.account, seq)));
+    assert_eq!(
+        log.idle_tee_request(chat, choice).await.unwrap(),
+        Some((seq, id))
+    );
+
+    let re = RecordRef {
+        writer: world.device.writer,
+        n: world.model().next_n(&world.device.writer),
+    };
+    // A fresh Stop can replace an expired note before any log read.
+    tokio::time::pause();
+    assert!(log.note_stop(chat, Some(re)));
+    assert!(log.stop_pending(chat));
+    let elapsed = HomeLog::UNREAD_STOP_LASTS + Duration::from_secs(1);
+    tokio::time::advance(elapsed).await;
+    assert!(!log.stop_pending(chat));
+    assert!(log.note_stop(chat, Some(re)));
+    assert!(log.stop_pending(chat));
+    tokio::time::resume();
+    assert_eq!(log.idle_tee_request(chat, choice).await.unwrap(), None);
+
+    let send = world.send(chat, "next");
+    assert_eq!(send, re);
+    assert_eq!(log.idle_tee_request(chat, choice).await.unwrap(), None);
+    world.write_as_home(vec![Body::Ack {
+        re,
+        outcome: Outcome::Stopped,
+        cut: false,
+    }]);
+    log.catch_up().await.unwrap();
+    assert!(!log.stop_pending(chat));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withheld_send_blocks_only_its_own_chat_even_on_replay() {
     for same_chat in [true, false] {

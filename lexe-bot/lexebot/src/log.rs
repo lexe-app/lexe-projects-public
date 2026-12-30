@@ -102,7 +102,10 @@ use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use serde_json::Map;
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
+use tokio::{
+    sync::{Mutex as AsyncMutex, mpsc, oneshot, watch},
+    time::Instant as TokioInstant,
+};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
@@ -123,6 +126,9 @@ pub struct HomeLog {
     account_pk: ed25519::PublicKey,
     backend: Arc<Backend>,
     seen: RwLock<Seen>,
+    /// Session Stops, locked after `seen`. A deadline applies while the
+    /// named request is unread.
+    pub(crate) asked_stops: Mutex<AskedStops>,
     /// The last sequence number applied.
     applied: watch::Sender<u64>,
     /// Batches to the writer, which sends them in order.
@@ -176,6 +182,9 @@ pub struct HomeLog {
     /// Why the log is unavailable now, if it is.
     unavailable: watch::Sender<Unavailable>,
 }
+
+/// Session Stops by chat and request, with a deadline while unread.
+type AskedStops = BTreeMap<ChatId, BTreeMap<RecordRef, Option<TokioInstant>>>;
 
 struct Applied {
     seq: u64,
@@ -327,6 +336,7 @@ impl TeeChoice {
             || model.epoch() != Some(self.epoch)
             || model.selection_result(&self.chat, &revision)
                 != Some((self.re, &self.intent))
+            || log.stop_pending(self.chat)
             || !self.eligible()
         {
             return Err(AppendError::Refused("Unconfirmed choice".to_owned()));
@@ -787,6 +797,8 @@ impl HomeLog {
     } else {
         Duration::from_secs(30)
     };
+    /// How long a session Stop can wait for its target to enter replay.
+    pub const UNREAD_STOP_LASTS: Duration = Duration::from_secs(5 * 60);
     /// How often the live log is pinged. A socket that sends nothing for two
     /// pings in a row, as [`Pings`] counts, is dropped for a new one. In
     /// tests, long enough that a busy machine's pauses don't pass for
@@ -855,6 +867,7 @@ impl HomeLog {
             backend,
             checked: watch::channel(chain.is_none()).0,
             seen: RwLock::new(Seen::new(account_pk, epoch, mark, chain)),
+            asked_stops: Mutex::default(),
             applied: watch::channel(0).0,
             writes,
             decisions: OnceLock::new(),
@@ -890,6 +903,7 @@ impl HomeLog {
     pub(crate) fn is_poisoned(&self) -> bool {
         let replica = self.replica.as_ref().is_some_and(Mutex::is_poisoned);
         self.seen.is_poisoned()
+            || self.asked_stops.is_poisoned()
             || self.writer.is_poisoned()
             || self.mine.is_poisoned()
             || replica
@@ -898,6 +912,70 @@ impl HomeLog {
     /// Reads the model. `f` must not block.
     pub fn read<T>(&self, f: impl FnOnce(&Model) -> T) -> T {
         f(&self.seen.read().unwrap().model)
+    }
+
+    /// Notes a session Stop. Returns whether to interrupt the live lane.
+    pub(crate) fn note_stop(
+        &self,
+        chat: ChatId,
+        through: Option<RecordRef>,
+    ) -> bool {
+        self.read(|model| {
+            let target = through.or_else(|| {
+                model.open_turn(&chat).next().map(|pending| pending.re)
+            });
+            let Some(re) = target else { return false };
+            let read = re.n < model.next_n(&re.writer);
+            if read && !model.open_turn(&chat).any(|turn| turn.re == re) {
+                return false;
+            }
+            let now = TokioInstant::now();
+            let deadline = (!read).then(|| now + Self::UNREAD_STOP_LASTS);
+            let mut stops = self.asked_stops.lock().unwrap();
+            let until =
+                stops.entry(chat).or_default().entry(re).or_insert(deadline);
+            if until.is_some_and(|at| now >= at) {
+                *until = deadline;
+            }
+            true
+        })
+    }
+
+    /// Whether a live Stop note keeps the chat busy for model choice.
+    pub(crate) fn stop_pending(&self, chat: ChatId) -> bool {
+        let now = TokioInstant::now();
+        self.asked_stops
+            .lock()
+            .unwrap()
+            .get(&chat)
+            .is_some_and(|stops| {
+                stops
+                    .values()
+                    .any(|deadline| deadline.is_none_or(|at| now < at))
+            })
+    }
+
+    /// Drops expired notes and notes for read requests outside an open turn.
+    /// Clears the unread deadline once a request is read in an open turn.
+    fn advance_stops(&self, model: &Model) {
+        // A poisoned stop lock is handled by the lane's panic recovery.
+        let Ok(mut stops) = self.asked_stops.lock() else {
+            return;
+        };
+        let now = TokioInstant::now();
+        stops.retain(|chat, requests| {
+            requests.retain(|re, deadline| {
+                if deadline.is_some_and(|at| now >= at) {
+                    return false;
+                }
+                if re.n >= model.next_n(&re.writer) {
+                    return true;
+                }
+                *deadline = None;
+                model.open_turn(chat).any(|turn| turn.re == *re)
+            });
+            !requests.is_empty()
+        });
     }
 
     /// The log's epoch, which it reads as it opens.
@@ -1256,6 +1334,9 @@ impl HomeLog {
         chat: ChatId,
         re: RecordRef,
     ) -> Option<ModelId> {
+        if self.stop_pending(chat) {
+            return None;
+        }
         let ModelTarget::Tee(id) = &model.selection_candidate(&re)?.target
         else {
             return None;
@@ -1322,7 +1403,10 @@ impl HomeLog {
         let (choice, change) = {
             let seen = self.checked_view()?;
             let model = &seen.model;
-            if model.seq() != after || !tap.can_select_tee(&id) {
+            if model.seq() != after
+                || self.stop_pending(chat)
+                || !tap.can_select_tee(&id)
+            {
                 return Ok(None);
             }
             let Some(intent) = model.selection_candidate(&re) else {
@@ -1486,6 +1570,28 @@ impl HomeLog {
         bodies: Vec<Body>,
     ) -> Result<Vec<RecordRef>, AppendError> {
         self.append_batch(bodies, None).await
+    }
+
+    /// Appends one turn's Stopped acks and returns the requests they ended.
+    pub(crate) async fn append_stopped(
+        &self,
+        requests: &[RecordRef],
+    ) -> Result<Vec<RecordRef>, AppendError> {
+        let bodies = requests.iter().map(|&re| Body::Ack {
+            re,
+            outcome: Outcome::Stopped,
+            cut: false,
+        });
+        let Some(queued) = self.enqueue(bodies.collect(), None).await? else {
+            return Ok(Vec::new());
+        };
+        let (_, applied) = self.take_batch(queued).await?;
+        Ok(requests
+            .iter()
+            .copied()
+            .zip(applied)
+            .filter_map(|(re, ack)| ack.outcome.ok().flatten().map(|_| re))
+            .collect())
     }
 
     /// Appends one batch only if the log still ends at `after`.
@@ -1668,6 +1774,15 @@ impl HomeLog {
         &self,
         queued: Queued,
     ) -> Result<Vec<RecordRef>, AppendError> {
+        let (ns, _) = self.take_batch(queued).await?;
+        Ok(ns.map(|n| RecordRef { writer: self.me, n }).collect())
+    }
+
+    /// Waits for replay to accept each sealed record and returns its outcome.
+    async fn take_batch(
+        &self,
+        queued: Queued,
+    ) -> Result<(Range<u64>, Vec<Applied>), AppendError> {
         let Queued { awaited, taken } = queued;
         let (ns, hashes) = taken.await.map_err(|_| AppendError::Stopped)??;
 
@@ -1675,10 +1790,10 @@ impl HomeLog {
         // that a device erased before the home read it back shows as its
         // husk, which carries its hash.
         let outcomes = self.outcomes(&awaited, ns.clone()).await?;
-        for (hash, applied) in hashes.iter().zip(outcomes) {
+        for (hash, applied) in hashes.iter().zip(&outcomes) {
             applied.check(hash)?;
         }
-        Ok(ns.map(|n| RecordRef { writer: self.me, n }).collect())
+        Ok((ns, outcomes))
     }
 
     /// How many of this home's records on their way have an entry for their
@@ -2056,7 +2171,9 @@ impl HomeLog {
             let after = at.after;
             let epoch = self.epoch();
             if at.choice.as_ref().is_some_and(|choice| {
-                choice.epoch != epoch || !choice.eligible()
+                choice.epoch != epoch
+                    || self.stop_pending(choice.chat)
+                    || !choice.eligible()
             }) {
                 return Err(AppendError::Refused(
                     "Model unavailable".to_owned(),
@@ -2234,7 +2351,9 @@ impl HomeLog {
         let after = request.after;
         let eligible = || {
             choice.is_none_or(|choice| {
-                self.check_position(after).is_ok() && choice.eligible()
+                self.check_position(after).is_ok()
+                    && !self.stop_pending(choice.chat)
+                    && choice.eligible()
             })
         };
         let mut reply = match self.backend.append_if(request, eligible).await {
@@ -2799,6 +2918,7 @@ impl HomeLog {
             Err(NotApplied::Dropped | NotApplied::OutOfOrder) => return false,
         };
         let (re, outcome) = outcome;
+        self.advance_stops(&seen.model);
         if re.writer == self.me {
             let waiter = self.mine.lock().unwrap().remove(&re.n);
             if let Some(awaited) = waiter.and_then(|waiter| waiter.upgrade()) {
