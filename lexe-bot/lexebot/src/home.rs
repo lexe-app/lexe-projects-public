@@ -611,6 +611,7 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
+            | ToHome::ShareReceiver
             | ToHome::Unknown => (),
         }
     }

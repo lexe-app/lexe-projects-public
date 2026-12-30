@@ -584,7 +584,7 @@ mod names {
     /// Every [`Rejection`]. A variant added to it breaks the match in
     /// [`rejection`], beside this list, which must then take it too.
     #[cfg(test)]
-    pub(super) const REJECTIONS: [Rejection; 31] = [
+    pub(super) const REJECTIONS: [Rejection; 32] = [
         Rejection::Unreadable,
         Rejection::Replayed,
         Rejection::Overflow,
@@ -616,6 +616,7 @@ mod names {
         Rejection::BadRead,
         Rejection::NoEntry,
         Rejection::NoLine,
+        Rejection::ShareChanged,
     ];
 
     /// Every [`StrayAnswer`], as [`REJECTIONS`] is every rejection.
@@ -665,6 +666,7 @@ mod names {
             Rejection::BadRead => "bad_read",
             Rejection::NoEntry => "no_entry",
             Rejection::NoLine => "no_line",
+            Rejection::ShareChanged => "share_changed",
         }
     }
 
@@ -930,7 +932,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 24] = [
+        pub(super) const RECORDS: [&str; 26] = [
             "home",
             "settings",
             "privacy",
@@ -955,8 +957,10 @@ mod test {
             "secret",
             "purged",
             "purge",
+            "share",
+            "share_stopped",
         ];
-        pub(super) const REQUESTS: [&str; 16] = [
+        pub(super) const REQUESTS: [&str; 17] = [
             "new_chat",
             "send",
             "set_head",
@@ -973,6 +977,7 @@ mod test {
             "set_effort",
             "remove_connector",
             "select_model",
+            "stop_share",
         ];
         pub(super) const PAYLOADS: [&str; 7] = [
             "user",
@@ -996,6 +1001,8 @@ mod test {
                 Body::Node(_) => "node",
                 Body::Head { .. } => "head",
                 Body::Usage { .. } => "usage",
+                Body::Share(_) => "share",
+                Body::ShareStopped { .. } => "share_stopped",
                 Body::Bot { .. } => "bot",
                 Body::BotOrder { .. } => "bot_order",
                 Body::Ack { .. } => "ack",
@@ -1033,6 +1040,7 @@ mod test {
                 Request::SetEffort { .. } => "set_effort",
                 Request::RemoveConnector { .. } => "remove_connector",
                 Request::SelectModel { .. } => "select_model",
+                Request::StopShare { .. } => "stop_share",
                 Request::Unknown => "unknown",
             }
         }

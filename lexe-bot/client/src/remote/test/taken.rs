@@ -95,6 +95,7 @@ impl NewChat {
             stops_through: false,
             sets_effort: false,
             selects_model: false,
+            shares_files: false,
             no_computer: false,
             enclaves: None,
         };
@@ -134,6 +135,7 @@ impl NewChat {
             stops_through: false,
             sets_effort: false,
             selects_model: false,
+            shares_files: false,
             no_computer: false,
             enclaves: None,
         };

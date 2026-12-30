@@ -4860,7 +4860,7 @@ impl Ctx {
                 self.platform.sleep(Self::SLOW).await;
                 self.select_model(home, re, named);
             }
-            Request::SelectModel { .. } => {
+            Request::SelectModel { .. } | Request::StopShare { .. } => {
                 let why = match self.lock().home(home).kind {
                     HomeKind::Cloud =>
                         "Cloud's software is too old for this request. Cloud \
@@ -9367,6 +9367,7 @@ impl FakeHome {
             stops_through: true,
             sets_effort: self.sets_effort(),
             selects_model: self.selects_model,
+            shares_files: false,
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.

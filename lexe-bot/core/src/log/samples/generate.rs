@@ -30,11 +30,12 @@ use crate::{
         Home, HomeKind, KeyHost, MAX_MEMORY_LEN, Memory, Mode, ModelChoice,
         ModelSelection, ModelTarget, Node, Outcome, Part, Payload, Privacy,
         PrivacyChange, PrivacyRevision, Prompt, Record, Request, Routine,
-        Schedule, SecretUse, Settings, ToolAllow, Usage, UserSecret,
+        Schedule, SecretUse, Settings, StopShare, ToolAllow, Usage, UserSecret,
         WalletBudget,
         erase::{self, Owed},
         model::NotApplied,
     },
+    share::{ShareId, ShareKey, ShareRecord},
 };
 
 /// Writes the samples. See the module docs.
@@ -75,6 +76,7 @@ pub(super) fn logs() -> Vec<Log> {
         select_model(),
         memory_entries(),
         erased_entries(),
+        shares(),
     ]
 }
 
@@ -3722,6 +3724,54 @@ fn select_model() -> Log {
     let body = select(None, target, history, privacy);
     let re = log.write(d1(), body, "No outer chat. The home still answers.");
     log.write(h, ack(re, failed("Update lexebot")), "Refused too.");
+    log
+}
+
+fn shares() -> Log {
+    let mut log = Log::new("shares", "A shared copy and its revocation.", 0x1a);
+    let creator = cloud_home();
+    let pk = log.cloud(creator);
+    let body = home(creator, HomeKind::Cloud, "Cloud", pk, false);
+    log.write(d1(), body, "A device adds the creator home.");
+    let id = "be".repeat(16).parse::<ShareId>().unwrap();
+    let revision = 1;
+    let publish = Body::Share(ShareRecord {
+        home: creator,
+        id: id.clone(),
+        key: ShareKey::from_rng(&mut log.rng),
+        file_name: "Notes.md".to_owned(),
+        published_at: Log::START_AT,
+        revision,
+        source: None,
+    });
+    log.write(
+        creator,
+        publish.clone(),
+        "The home shares the encrypted copy.",
+    );
+    let intent = Some(StopShare {
+        id: id.clone(),
+        revision,
+    });
+    let stop = request(creator, None, Request::StopShare { intent });
+    let re = log.write(d1(), stop, "A device asks to stop sharing it.");
+    let stopped = Body::ShareStopped {
+        home: creator,
+        id,
+        revision,
+    };
+    log.write(creator, stopped, "The home records the revocation.");
+    log.write(
+        creator,
+        ack(re, Outcome::Done),
+        "The home answers the device.",
+    );
+    log.reject(
+        creator,
+        publish,
+        Rejection::ShareChanged,
+        "A stopped ID stays stopped.",
+    );
     log
 }
 

@@ -23,8 +23,12 @@ use lexe_crypto::{
     rng::{Crng, RngExt},
 };
 use secrecy::{ExposeSecret, Secret, SecretString, SecretVec};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::seal::{MAX_BLOB_LEN, TooLong};
+use crate::{
+    ids::{ChatId, HomeId, NodeId},
+    seal::{MAX_BLOB_LEN, TooLong},
+};
 
 const ORIGIN: &str = "https://share.lexe.bot/";
 const VERSION: u8 = 1;
@@ -52,14 +56,97 @@ impl ShareKey {
     }
 }
 
+impl Clone for ShareKey {
+    fn clone(&self) -> Self {
+        Self::new(Secret::new(*self.0.expose_secret()))
+    }
+}
+
+impl PartialEq for ShareKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.expose_secret() == other.0.expose_secret()
+    }
+}
+
+impl Eq for ShareKey {}
+
+impl Serialize for ShareKey {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let key =
+            SecretString::new(URL_SAFE_NO_PAD.encode(self.0.expose_secret()));
+        serializer.serialize_str(key.expose_secret())
+    }
+}
+
+impl<'de> Deserialize<'de> for ShareKey {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let key = SecretString::new(String::deserialize(deserializer)?);
+        key.expose_secret().parse().map_err(de::Error::custom)
+    }
+}
+
+impl FromStr for ShareKey {
+    type Err = LinkError;
+
+    fn from_str(encoded: &str) -> Result<Self, Self::Err> {
+        if encoded.len() != 43 {
+            return Err(LinkError::Key);
+        }
+        let bytes = SecretVec::new(
+            URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|_| LinkError::Key)?,
+        );
+        let key = bytes
+            .expose_secret()
+            .as_slice()
+            .try_into()
+            .map_err(|_| LinkError::Key)?;
+        Ok(Self::new(Secret::new(key)))
+    }
+}
+
 /// An opaque reader ID assigned by the share service.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ShareId(String);
 
+/// A published copy in the account's sealed log.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ShareRecord {
+    pub home: HomeId,
+    pub id: ShareId,
+    pub key: ShareKey,
+    pub file_name: String,
+    /// Unix milliseconds.
+    pub published_at: u64,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ShareCall>,
+}
+
+/// The call that obtained approval for this copy.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ShareCall {
+    pub chat: ChatId,
+    pub call: NodeId,
+}
+
 /// A reader link. Keep it secret, including when formatting it for delivery.
+#[derive(Clone, Eq, PartialEq)]
 pub struct ShareLink {
     pub id: ShareId,
     pub key: ShareKey,
+}
+
+impl fmt::Debug for ShareId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ShareId([REDACTED])")
+    }
 }
 
 impl fmt::Debug for ShareLink {
@@ -99,6 +186,25 @@ impl ShareId {
     }
 }
 
+impl Serialize for ShareId {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ShareId {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(de::Error::custom)
+    }
+}
+
 impl ShareLink {
     pub fn to_url(&self) -> SecretString {
         let id = self.id.as_str();
@@ -116,23 +222,9 @@ impl FromStr for ShareLink {
             .strip_prefix(ORIGIN)
             .and_then(|tail| tail.split_once("#k="))
             .ok_or(LinkError::Url)?;
-        let id = id.parse()?;
-        if encoded.len() != 43 {
-            return Err(LinkError::Key);
-        }
-        let bytes = SecretVec::new(
-            URL_SAFE_NO_PAD
-                .decode(encoded)
-                .map_err(|_| LinkError::Key)?,
-        );
-        let key = bytes
-            .expose_secret()
-            .as_slice()
-            .try_into()
-            .map_err(|_| LinkError::Key)?;
         Ok(Self {
-            id,
-            key: ShareKey::new(Secret::new(key)),
+            id: id.parse()?,
+            key: encoded.parse()?,
         })
     }
 }

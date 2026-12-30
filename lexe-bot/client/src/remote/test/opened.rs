@@ -53,6 +53,7 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
         stops_through: false,
         sets_effort: false,
         selects_model: false,
+        shares_files: false,
         no_computer: false,
         enclaves: None,
     };

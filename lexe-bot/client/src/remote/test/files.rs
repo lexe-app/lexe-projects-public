@@ -814,6 +814,7 @@ pub(super) async fn serving(
         stops_through: false,
         sets_effort: false,
         selects_model: false,
+        shares_files: false,
         no_computer,
         enclaves: None,
     };

@@ -451,6 +451,7 @@ pub fn plan(
             | Request::SetBot { .. }
             | Request::SetEffort { .. }
             | Request::SelectModel { .. }
+            | Request::StopShare { .. }
             | Request::Unknown =>
                 match helpers::change(model, rules, pending) {
                     Some(answers) => Step::Now(Plan::Answer(answers)),
@@ -655,6 +656,7 @@ fn joining<'a>(
                     | Request::SetBot { .. }
                     | Request::SetEffort { .. }
                     | Request::SelectModel { .. }
+                    | Request::StopShare { .. }
                     | Request::Unknown
             )
         })
@@ -1044,7 +1046,9 @@ mod helpers {
     ) -> Option<Answers> {
         if matches!(
             pending.request,
-            Request::SelectModel { .. } | Request::Unknown
+            Request::SelectModel { .. }
+                | Request::StopShare { .. }
+                | Request::Unknown
         ) {
             return Some(Answers::refused([pending.re], rules.too_old));
         }

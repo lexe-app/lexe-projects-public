@@ -159,6 +159,7 @@ use crate::{
         erase::{HUSK_VERSION, Owed},
         model::memory::HomeMemory,
     },
+    share::{ShareId, ShareRecord},
 };
 
 pub mod memory;
@@ -181,6 +182,7 @@ pub struct Model {
     privacy: PrivacyPreferences,
     /// The latest deposit record for each key host, oldest first.
     deposits: Vec<Deposit>,
+    shares: BTreeMap<ShareId, ShareState>,
     /// Every chat created, deleted ones included.
     chats: BTreeMap<ChatId, Chat>,
     /// Latest accepted records. Even a deleted chat needs its title's
@@ -241,6 +243,12 @@ pub struct Model {
     rejected: Vec<(u64, Rejection)>,
     stray_answers: Vec<(u64, StrayAnswer)>,
     erasable: Erasable,
+}
+
+#[derive(Clone, Debug)]
+enum ShareState {
+    Live(ShareRecord),
+    Stopped { home: HomeId, revision: u64 },
 }
 
 /// Account preferences only. No edit authorizes sending a chat's history.
@@ -587,6 +595,8 @@ pub enum Rejection {
     NoEntry,
     #[error("Not a line of the home's latest memory text, or entered before")]
     NoLine,
+    #[error("The shared copy's revision changed")]
+    ShareChanged,
 }
 
 /// Why a record's `re` answered nothing.
@@ -676,6 +686,7 @@ impl Model {
             settings: None,
             privacy: PrivacyPreferences::default(),
             deposits: Vec::new(),
+            shares: BTreeMap::new(),
             chats: BTreeMap::new(),
             chat_records: BTreeMap::new(),
             deleted: BTreeSet::new(),
@@ -1256,6 +1267,39 @@ impl Model {
                 }
                 let name = (home, secret.name.clone());
                 self.secrets.insert(name, secret);
+                None
+            }
+            Body::Share(share) => {
+                if home.is_none_or(|home| home.home != share.home) {
+                    return Err(Rejection::NotItsHome);
+                }
+                if share.revision != 1 || self.shares.contains_key(&share.id) {
+                    return Err(Rejection::ShareChanged);
+                }
+                self.shares
+                    .insert(share.id.clone(), ShareState::Live(share));
+                None
+            }
+            Body::ShareStopped {
+                home: creator,
+                id,
+                revision,
+            } => {
+                if home.is_none_or(|home| home.home != creator) {
+                    return Err(Rejection::NotItsHome);
+                }
+                if self.share(&id).is_none_or(|share| {
+                    share.home != creator || share.revision != revision
+                }) {
+                    return Err(Rejection::ShareChanged);
+                }
+                self.shares.insert(
+                    id,
+                    ShareState::Stopped {
+                        home: creator,
+                        revision,
+                    },
+                );
                 None
             }
             Body::Purge { seqs, blobs } => {
@@ -2025,6 +2069,33 @@ impl Model {
 
     pub fn node(&self, node: &NodeId) -> Option<&Entry> {
         self.nodes.get(node)
+    }
+
+    /// A live shared copy by reader ID.
+    pub fn share(&self, id: &ShareId) -> Option<&ShareRecord> {
+        match self.shares.get(id)? {
+            ShareState::Live(share) => Some(share),
+            ShareState::Stopped { .. } => None,
+        }
+    }
+
+    /// The live copies the account's homes shared.
+    pub fn shares(&self) -> impl Iterator<Item = &ShareRecord> {
+        self.shares.values().filter_map(|state| match state {
+            ShareState::Live(share) => Some(share),
+            ShareState::Stopped { .. } => None,
+        })
+    }
+
+    /// Whether the creator already stopped this revision.
+    pub fn share_stopped(
+        &self,
+        id: &ShareId,
+        home: HomeId,
+        revision: u64,
+    ) -> bool {
+        matches!(self.shares.get(id), Some(ShareState::Stopped { home: creator, revision: stopped })
+            if (*creator, *stopped) == (home, revision))
     }
 
     /// What the model calls that `usage` records name `node` for used, by
@@ -3392,6 +3463,54 @@ mod test {
             let waiting = model.pending(&home()).any(|p| p.re == approve);
             assert_eq!(waiting, approving, "{end}");
         }
+    }
+
+    #[test]
+    fn only_the_creators_records_change_a_shared_copy() {
+        use secrecy::Secret;
+
+        use crate::share::ShareKey;
+
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let id = "ab".repeat(16).parse::<ShareId>().unwrap();
+        let share = ShareRecord {
+            home: home(),
+            id: id.clone(),
+            key: ShareKey::new(Secret::new([9; 32])),
+            file_name: "notes.txt".to_owned(),
+            published_at: 5,
+            revision: 1,
+            source: None,
+        };
+        let publish = Body::Share(share.clone());
+        assert_eq!(
+            log.rejects(device(), publish.clone()),
+            Rejection::NotItsHome
+        );
+        assert_eq!(
+            log.rejects(other_home(), publish.clone()),
+            Rejection::NotItsHome
+        );
+        log.ok(home(), publish.clone());
+        assert_eq!(log.model.shares().collect::<Vec<_>>(), [&share]);
+        let stop = |revision| Body::ShareStopped {
+            home: home(),
+            id: id.clone(),
+            revision,
+        };
+        assert_eq!(log.rejects(other_home(), stop(1)), Rejection::NotItsHome);
+        assert_eq!(log.rejects(home(), stop(2)), Rejection::ShareChanged);
+        log.ok(home(), stop(1));
+        assert!(log.model.share_stopped(&id, home(), 1));
+        assert_eq!(log.rejects(home(), publish), Rejection::ShareChanged);
+
+        let mut replay = Model::new(*account_key().public_key(), 0);
+        for (seq, signed) in (1..).zip(log.records.into_iter().flatten()) {
+            let _ = replay.apply(seq, signed);
+        }
+        assert!(replay.shares().next().is_none());
+        assert!(replay.share_stopped(&id, home(), 1));
     }
 
     #[test]

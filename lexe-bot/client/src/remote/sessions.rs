@@ -923,6 +923,7 @@ impl Ctx {
         // Whether the home stops through a named request, once its first
         // status says.
         let mut through = None;
+        let mut share_receiver = false;
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
@@ -942,7 +943,7 @@ impl Ctx {
                             message,
                         ))
                     })?;
-                    if let Some(event) = event {
+                    if let Some(mut event) = event {
                         let opened = matches!(
                             event,
                             ClientEvent::Open | ClientEvent::Paired
@@ -967,6 +968,21 @@ impl Ctx {
                             }) => Some(*stops_through),
                             _ => None,
                         };
+                        if let ClientEvent::Message(ToClient::Status {
+                            shares_files,
+                            ..
+                        }) = &mut event
+                        {
+                            if *shares_files
+                                && self.config.shows_shared_links
+                                && !share_receiver
+                            {
+                                share_receiver = session
+                                    .send(&ToHome::ShareReceiver)
+                                    .is_ok();
+                            }
+                            *shares_files &= share_receiver;
+                        }
                         self.on_event(home, &mut session, event);
                         // A start over asked while the session was closed.
                         if opened && sent_start_over.is_none() {

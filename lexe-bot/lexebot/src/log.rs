@@ -3639,6 +3639,8 @@ mod helpers {
             Body::Purged { .. } => "purged",
             Body::Purge { .. } => "purge",
             Body::Unknown => "unknown",
+            Body::Share(_) => "share",
+            Body::ShareStopped { .. } => "share_stopped",
         }
     }
 }

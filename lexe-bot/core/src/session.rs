@@ -355,6 +355,8 @@ pub enum ToHome {
     /// as its copy of the log grows. Unanswered. A machine home, and one
     /// older than the message, ignore it.
     Seen { read: Option<SeenMark> },
+    /// This device can read shared links from the sealed log.
+    ShareReceiver,
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -443,6 +445,9 @@ pub enum ToClient {
         // compat: Absent from an older home, which refuses the request.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         selects_model: bool,
+        /// The home takes file shares and stop requests.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shares_files: bool,
         /// The home started without its computer, as on a plan with none:
         /// `computer` stays `absent`, and it takes no file, Trash or desktop
         /// message. Absent when false.
@@ -1427,6 +1432,7 @@ impl ClientSession {
             | ToHome::BrowserControl { .. }
             | ToHome::BrowserInput { .. }
             | ToHome::DesktopControl { .. }
+            | ToHome::ShareReceiver
             | ToHome::Seen { .. } => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
@@ -2487,6 +2493,7 @@ mod test {
             stops_through: true,
             sets_effort: true,
             selects_model: true,
+            shares_files: false,
             no_computer: false,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
@@ -3240,6 +3247,7 @@ mod test {
                     stops_through: false,
                     sets_effort: false,
                     selects_model: false,
+                    shares_files: false,
                     no_computer: false,
                     enclaves: None,
                 }),
@@ -3314,6 +3322,7 @@ mod test {
             stops_through: false,
             sets_effort: false,
             selects_model: false,
+            shares_files: false,
             no_computer: false,
             enclaves: None,
         };
@@ -4068,6 +4077,7 @@ mod test {
                     stops_through: false,
                     sets_effort: false,
                     selects_model: false,
+                    shares_files: false,
                     no_computer: false,
                     enclaves: None,
                 },
@@ -4099,6 +4109,7 @@ mod test {
                     stops_through: false,
                     sets_effort: false,
                     selects_model: false,
+                    shares_files: false,
                     no_computer: false,
                     enclaves: None,
                 },

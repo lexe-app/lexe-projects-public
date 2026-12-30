@@ -17,7 +17,7 @@
 //! - H3. It stands for a `chat`, `node`, `request`, `ack`, `memory` or
 //!   `memory_entry`.
 //! - H4. Emptying what it stands for changes nothing. This release checks a
-//!   husk of any list against the one it writes, list 11 ([`HUSK_VERSION`]). A
+//!   husk of any list against the one it writes, list 12 ([`HUSK_VERSION`]). A
 //!   husk of that list or an earlier one must also hold nothing it doesn't
 //!   know, as a record it erases must, and no `device` field, which no release
 //!   writes in a husk and the first releases of lists 1 to 4 don't know; one of
@@ -64,7 +64,7 @@ use crate::{
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`: list 11. List 2 empties what list 1 does and a tool
+/// names as its `v`: list 12. List 2 empties what list 1 does and a tool
 /// call's `preview`, and list 3 the same: it began with a request's `trial`,
 /// which a husk keeps, as the reducer reads it. List 4 began with the
 /// `set_bot` request, and empties its `name` too, but not its ghost, which
@@ -78,8 +78,8 @@ use crate::{
 /// empties the same: it began with a new chat's `names_effort`, which a husk
 /// keeps. List 11 began with the `memory_entry` record, the sixth kind a
 /// husk stands for, and empties what list 10 does and an `add`'s and a
-/// `change`'s `text`.
-pub const HUSK_VERSION: u8 = 11;
+/// `change`'s `text`. List 12 adds `stop_share`, which holds no text.
+pub const HUSK_VERSION: u8 = 12;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -243,6 +243,8 @@ impl Body {
             | Self::Read { .. }
             | Self::Head { .. }
             | Self::Usage { .. }
+            | Self::Share(_)
+            | Self::ShareStopped { .. }
             | Self::Bot { .. }
             | Self::BotOrder { .. }
             | Self::Ack { .. }
@@ -309,8 +311,9 @@ impl Body {
                     attachments.iter().any(unread),
                 Request::SetBot { ghost, .. } =>
                     ghost.as_ref().is_some_and(Ghost::holds_unknown),
-                Request::SelectModel { intent: None } | Request::Unknown =>
-                    true,
+                Request::SelectModel { intent: None }
+                | Request::StopShare { intent: None }
+                | Request::Unknown => true,
                 _ => false,
             },
             Self::Ack { outcome, .. } => *outcome == Outcome::Unknown,
@@ -402,6 +405,7 @@ impl Request {
             | Self::Disconnect { .. }
             | Self::RemoveConnector { .. }
             | Self::SelectModel { .. }
+            | Self::StopShare { .. }
             | Self::Unknown => false,
         }
     }
@@ -454,6 +458,10 @@ impl SignedRecord {
                 ..
             } => 8,
             Body::MemoryEntry { .. } => 11,
+            Body::Request {
+                request: Request::StopShare { .. },
+                ..
+            } => 12,
             _ => 1,
         };
         if *v < since {
@@ -461,7 +469,7 @@ impl SignedRecord {
         }
         // The first releases of lists 1 to 4 don't know `device`, and every
         // reader must take the same husks of these lists. No release writes
-        // `device` in a husk, so one of list 5 to 11 holds none either.
+        // `device` in a husk, so one of list 5 or later holds none either.
         let known = self.record.device.is_none() && self.is_known();
         let holds = *at == seq
             && content_kind
@@ -1048,7 +1056,7 @@ mod test {
             let Body::Purged { v, was, .. } = &husk.body else {
                 panic!("Not a husk");
             };
-            assert_eq!((*v, &**was), (11, &emptied));
+            assert_eq!((*v, &**was), (HUSK_VERSION, &emptied));
             for list in 1..=HUSK_VERSION + 1 {
                 let husk = purged(list, emptied.clone());
                 let holds = list >= 11;

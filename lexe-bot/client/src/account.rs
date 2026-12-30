@@ -875,7 +875,9 @@ pub(crate) fn describe(body: &Body) -> String {
             Request::Disconnect { .. } => "the disconnection",
             Request::RemoveConnector { .. } => "the connector's removal",
             Request::SetBot { .. } => "the bot",
-            Request::SelectModel { .. } | Request::Unknown => "the request",
+            Request::SelectModel { .. }
+            | Request::StopShare { .. }
+            | Request::Unknown => "the request",
         },
         Body::Delete { .. } => "the deletion",
         Body::Settings(_) => "the settings",
@@ -1624,6 +1626,7 @@ impl AccountState {
                 stops_through: _,
                 sets_effort,
                 selects_model,
+                shares_files: _,
                 no_computer,
                 enclaves,
             } => {
@@ -5791,8 +5794,9 @@ mod helpers {
             Request::Disconnect { .. } => "Couldn't disconnect the account",
             Request::RemoveConnector { .. } => "Couldn't remove the connector",
             Request::SetBot { .. } => "Couldn't change the bot",
-            Request::SelectModel { .. } | Request::Unknown =>
-                "Couldn't finish that",
+            Request::SelectModel { .. }
+            | Request::StopShare { .. }
+            | Request::Unknown => "Couldn't finish that",
         };
         // A home's words may lack the full stop.
         let stop = if why.ends_with(['.', '!', '?']) {
@@ -7412,6 +7416,7 @@ mod test {
             stops_through: true,
             sets_effort,
             selects_model: false,
+            shares_files: false,
             no_computer: false,
             enclaves: None,
         };
@@ -7594,6 +7599,7 @@ mod test {
             stops_through: true,
             sets_effort: false,
             selects_model: false,
+            shares_files: false,
             no_computer: false,
             enclaves: models.map(|models| Enclaves {
                 models,

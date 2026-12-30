@@ -69,6 +69,7 @@ use crate::{
         BlobHash, ChatId, ConnectionId, ConnectorId, Effort, HomeId, ModelId,
         NodeId, RoutineId, WriterId,
     },
+    share::{ShareId, ShareRecord},
     text,
 };
 
@@ -148,11 +149,19 @@ pub struct DeviceSig {
 /// record yields one whose signature is not yet checked, since which key
 /// must have signed it depends on the log before it. So it shows nothing of
 /// the record: [`model::Model::apply`] checks it and hands the record back.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SignedRecord {
     sig: ed25519::Signature,
     json: Vec<u8>,
     record: Record,
+}
+
+impl fmt::Debug for SignedRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedRecord")
+            .field("record", &self.record)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Names a record: its writer, and the writer's count at it. A record's
@@ -358,6 +367,14 @@ pub enum Body {
     /// when it was recorded and when it last came up, and the two times
     /// are its records' `at`: no record holds a date.
     MemoryEntry { home: HomeId, op: EntryOp },
+    /// A published copy, written by its creator home.
+    Share(ShareRecord),
+    /// A copy the creator home revoked.
+    ShareStopped {
+        home: HomeId,
+        id: ShareId,
+        revision: u64,
+    },
     /// A kind this version doesn't know, such as a later version's.
     /// `checkpoint`, for a home's digest of the log so far, is reserved.
     /// Readers count it and otherwise skip it.
@@ -1037,6 +1054,12 @@ pub enum Request {
         #[serde(flatten)]
         intent: Option<ModelSelection>,
     },
+    /// Stop sharing the copy at the revision the device saw.
+    #[serde(deserialize_with = "StopShare::read")]
+    StopShare {
+        #[serde(flatten)]
+        intent: Option<StopShare>,
+    },
     /// A kind this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -1060,6 +1083,20 @@ pub struct ModelSelection {
 impl ModelSelection {
     fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Self>, D::Error> {
         Ok(read_privacy_field::<Self, 4>(d))
+    }
+}
+
+/// The copy and revision a device asks its creator to stop sharing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopShare {
+    pub id: ShareId,
+    pub revision: u64,
+}
+
+impl StopShare {
+    fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Self>, D::Error> {
+        Ok(read_privacy_field::<Self, 2>(d))
     }
 }
 
@@ -1619,6 +1656,7 @@ impl Request {
             | Self::SetEffort { .. }
             | Self::RemoveConnector { .. }
             | Self::SelectModel { .. }
+            | Self::StopShare { .. }
             | Self::Unknown => None,
         }
     }
