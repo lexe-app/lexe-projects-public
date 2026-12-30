@@ -113,12 +113,25 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     assert_eq!((stat.kind, stat.size), (EntryKind::File, 5));
     // Other bytes of the same size, under the same modified time.
     let modified = std::fs::metadata(&absolute).unwrap().modified().unwrap();
-    std::fs::write(&absolute, b"jello").unwrap();
-    let file = std::fs::File::options().write(true).open(&absolute);
-    file.unwrap().set_modified(modified).unwrap();
-    let moved = computer.stat(Path::new("docs/a.txt")).await.unwrap();
-    assert_eq!((moved.size, moved.modified), (5, stat.modified));
-    assert_ne!(moved.changed, stat.changed);
+    // Two writes in one filesystem clock tick can share a change time.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut rewrites = 0;
+    let changed = loop {
+        rewrites += 1;
+        std::fs::write(&absolute, b"jello").unwrap();
+        let file = std::fs::File::options().write(true).open(&absolute);
+        file.unwrap().set_modified(modified).unwrap();
+        let moved = computer.stat(Path::new("docs/a.txt")).await.unwrap();
+        assert_eq!((moved.size, moved.modified), (5, stat.modified));
+        if moved.changed != stat.changed || Instant::now() >= deadline {
+            break moved.changed;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_ne!(
+        changed, stat.changed,
+        "Same change time after {rewrites} rewrites"
+    );
     std::fs::write(&absolute, b"hello").unwrap();
     // A directory, what a link leads to, and a pipe no one writes to.
     let stat = computer.stat(Path::new("docs")).await.unwrap();
