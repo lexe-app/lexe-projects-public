@@ -331,6 +331,76 @@ async fn a_running_home_replans_after_two_displacements() {
     running.stop().await;
 }
 
+/// A Stop received during the POST stops its send and leaves the choice Done.
+#[tokio::test]
+async fn a_stop_during_commit_does_not_hide_the_done_choice() {
+    let mut world = World::without_computer().await;
+    world.backend.set_provider(offered());
+    let chat = chat_id();
+    world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+    let harness =
+        Arc::new(ScriptedHarness::new(vec![vec![say("Not stopped")]]));
+    let running = start_accepting(&world, harness.clone()).await;
+    checked_start(&world, &running).await;
+    let home = &running.home;
+    let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
+    let client = home.hub.connect(tx);
+
+    let (held, release) = world.backend.hold_next_append();
+    let re = choose_b(&mut world, chat);
+    let seq = world.model().seq();
+    home.hub.submitted(client, re);
+    tokio::time::timeout(PATIENCE, held).await.unwrap().unwrap();
+
+    let send = RecordRef {
+        writer: re.writer,
+        n: re.n + 1,
+    };
+    home.stop(chat, Some(send));
+    assert!(home.log.stop_pending(chat));
+    assert_eq!(world.model().seq(), seq);
+    release.send(()).unwrap();
+
+    let notice = async {
+        while let Some((_, message)) = rx.recv().await {
+            if let Outbound::Answered { re, outcome } = message {
+                return (re, outcome);
+            }
+        }
+        panic!("The submitting device disconnected");
+    };
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, notice).await.unwrap(),
+        (re, Outcome::Done)
+    );
+    let records = test_utils::records(&world.backend, &world.account);
+    let [change, done] = &records[seq as usize..] else {
+        panic!("Expected only the choice pair");
+    };
+    assert!(
+        matches!(&change.body, Body::Chat { chat: changed, model, .. }
+        if *changed == chat && model.as_ref() == Some(&ModelId::from("b")))
+    );
+    assert_eq!(
+        done.body,
+        Body::Ack {
+            re,
+            outcome: Outcome::Done,
+            cut: false
+        }
+    );
+    assert_eq!(world.backend.guarded_calls().len(), 1);
+    assert!(home.log.stop_pending(chat));
+
+    assert_eq!(world.send(chat, "Do not run"), send);
+    world.answered(send).await;
+    assert_eq!(ack(&world, send), Some(Outcome::Stopped));
+    assert_eq!(path(&world.model(), &chat), ["user: Do not run"]);
+    assert!(home.log.halted().is_none());
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// The open gate still refuses a chat with an unread Stop or a live turn.
 #[tokio::test]
 async fn a_stop_or_pending_turn_blocks_the_running_choice_lane() {
@@ -382,13 +452,9 @@ async fn a_stop_or_pending_turn_blocks_the_running_choice_lane() {
         world.answered(re).await;
         assert!(matches!(ack(&world, re), Some(Outcome::Failed { .. })));
         assert_eq!(harness.turns().len(), usize::from(active));
-        assert!(
-            world
-                .backend
-                .guarded_calls()
-                .iter()
-                .all(|p| p.records.len() == 1)
-        );
+        let posts = world.backend.guarded_calls();
+        assert!(!posts.is_empty());
+        assert!(posts.iter().all(|p| p.records.len() == 1));
         assert_eq!(
             world.model().chat(&chat).unwrap().model,
             Some(ModelId::from("a"))
@@ -1936,6 +2002,7 @@ mod recovery {
         assert_eq!(sent(), 0);
     }
 
+    /// The listing can veto an unsent choice. A confirmed pair wins.
     #[tokio::test]
     async fn the_writer_keeps_the_listing_check_without_a_waiter() {
         enum Post {
@@ -1946,17 +2013,11 @@ mod recovery {
         for post in [Post::Queued, Post::Lost, Post::Committed] {
             let mut world = World::without_computer().await;
             let (chat, re) = choice(&mut world);
-            let log = open(&world);
-            log.catch_up().await.unwrap();
-            log.vouch(None);
-            let writer = log.clone().write();
+            let (log, writer) = decisions(&world).await;
             let fake = &world.backend;
             let mut listing = offered();
             let (tap, sent) = Tap::for_choice(&listing);
-            tokio::select! {
-                result = log.tee_choice(&tap, chat, re) => panic!("Early result {result:?}"),
-                () = world.until("queued choice", |_| (log.waiting() == 1).then_some(())) => (),
-            }
+            drop(queue_choice(&world, &log, &tap, chat, re).await);
             let next = log.queue(vec![refusal(re)]).await.unwrap();
             listing.levels.clear();
             let queued = matches!(post, Post::Queued);
@@ -1974,14 +2035,29 @@ mod recovery {
                     fake.release();
                 }
             }
-            assert!(matches!(within(next).await, Err(AppendError::Stopped)));
-            assert!(log.halted().is_some());
-            // A POST that left before the refill can still win. Do not
-            // release the next answer on the strength of that pair.
-            let won = matches!(post, Post::Committed);
-            assert_eq!(ack(&world, re), won.then_some(Outcome::Done));
-            calls(&world, if queued { &[] } else { &[2] }, 0);
+            let answer = within(next).await;
+            match post {
+                Post::Queued => {
+                    answer.unwrap();
+                    assert_eq!(ack(&world, re), refused("Unavailable"));
+                    calls(&world, &[1], 0);
+                    assert!(log.halted().is_none());
+                }
+                Post::Lost => {
+                    assert!(matches!(answer, Err(AppendError::Stopped)));
+                    assert_eq!(ack(&world, re), None);
+                    calls(&world, &[2], 0);
+                    assert!(log.halted().is_some());
+                }
+                Post::Committed => {
+                    stale(answer, &[refusal(re)]);
+                    assert_eq!(ack(&world, re), Some(Outcome::Done));
+                    calls(&world, &[2], 0);
+                    assert!(log.halted().is_none());
+                }
+            }
             assert_eq!(sent(), 0);
+            log.close();
         }
     }
 

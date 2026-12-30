@@ -332,11 +332,7 @@ impl ChatLane {
                 return Ok(());
             }
             Ok(None)
-            | Err(
-                AppendError::Stale(_)
-                | AppendError::Displaced
-                | AppendError::ChoiceDisplaced,
-            )
+            | Err(AppendError::Stale(_) | AppendError::Displaced)
             | Err(AppendError::Backend(BackendError::NotSent)) => (),
             Err(error) => return Err(error),
         }

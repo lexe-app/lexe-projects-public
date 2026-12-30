@@ -339,30 +339,6 @@ impl TeeChoice {
         log.checked_view()
             .is_ok_and(|seen| self.current_at(log, &seen.model, after))
     }
-
-    /// Checks that the replayed pair can still confirm this choice.
-    fn confirm(
-        &self,
-        log: &HomeLog,
-        after: u64,
-        revision: RecordRef,
-    ) -> Result<RecordRef, AppendError> {
-        let seen = log.checked_view()?;
-        let model = &seen.model;
-        let chat =
-            model.chat(&self.chat).ok_or(AppendError::ChoiceDisplaced)?;
-        if model.seq().checked_sub(2).is_none_or(|end| end < after)
-            || model.epoch() != Some(self.epoch)
-            || model.selection_result(&self.chat, &revision)
-                != Some((self.re, &self.intent))
-            || log.choice_level(model, chat).is_none()
-            || log.stop_pending(self.chat)
-            || !self.eligible()
-        {
-            return Err(AppendError::ChoiceDisplaced);
-        }
-        Ok(revision)
-    }
 }
 
 /// Decline unknown content and paths with blanked messages, including
@@ -785,9 +761,6 @@ pub enum AppendError {
     /// Another batch took the checked position. Replan from its suffix.
     #[error("The log moved before the batch could land")]
     Displaced,
-    /// The replayed choice is no longer current.
-    #[error("The model choice is no longer current")]
-    ChoiceDisplaced,
     /// The log or the record at this writer's number changed.
     #[error("This home's change was refused. Reason: {0}")]
     Refused(String),
@@ -1421,9 +1394,8 @@ impl HomeLog {
 
     /// Queue evidence for an idle lane. None means no handoff. A revision
     /// identifies this applied pair only and grants no permission to send.
-    /// An error can follow a commit. The lane must own this request
-    /// through replay even if the waiter leaves. Only the writer from
-    /// [`Self::write_choices`] excludes competing answers.
+    /// The writer owns the request through replay even if the waiter
+    /// leaves. Only [`Self::write_choices`] excludes competing answers.
     pub(crate) async fn tee_choice(
         &self,
         tap: &Arc<Tap>,
@@ -1460,12 +1432,13 @@ impl HomeLog {
             cut: false,
         };
         let written = self
-            .append_at(after, vec![change, ack], Some(choice.clone()))
+            .append_at(after, vec![change, ack], Some(choice))
             .await?;
         let [revision, _] = written.as_slice() else {
             return Err(AppendError::Refused("Incomplete pair".to_owned()));
         };
-        choice.confirm(self, after, *revision).map(Some)
+        // Replay checked the exact pair and the request its Ack ended.
+        Ok(Some(*revision))
     }
 
     /// Writes the exact model and keeps the rest of this chat's metadata.
@@ -2002,7 +1975,6 @@ impl HomeLog {
             recovery = None;
             let ended = match (&result, required) {
                 (Err(AppendError::Displaced), _) => false,
-                (Err(AppendError::ChoiceDisplaced), _) if choice => false,
                 (Err(error), Some(why)) => {
                     // Some records may have applied. Rebuild later work
                     // from the log on a fresh start.
@@ -2109,13 +2081,8 @@ impl HomeLog {
                 }
             }
         }
-        if let Some(choice) = choice {
-            let revision = RecordRef {
-                writer: self.me,
-                n: first_n,
-            };
-            choice.confirm(self, at.after, revision)?;
-        } else if !selections.is_empty()
+        if choice.is_none()
+            && !selections.is_empty()
             && self.checked_view()?.model.next_n(&self.me) != ns.end
         {
             return Err(AppendError::Refused(

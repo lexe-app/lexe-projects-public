@@ -513,13 +513,9 @@ async fn the_choice_and_title_share_the_writer_in_both_orders() {
             );
             assert_eq!(chosen.model.as_ref(), Some(&old));
             assert_eq!(chosen.title, "Planting tomatoes");
-            assert!(
-                world
-                    .backend
-                    .guarded_calls()
-                    .iter()
-                    .all(|p| p.records.len() == 1)
-            );
+            let posts = world.backend.guarded_calls();
+            assert!(!posts.is_empty());
+            assert!(posts.iter().all(|p| p.records.len() == 1));
         } else {
             assert!(
                 matches!(first_after.body, Body::Ack { re: acked, outcome: Outcome::Done, .. } if acked == re)
