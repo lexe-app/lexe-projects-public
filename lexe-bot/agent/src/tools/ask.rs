@@ -26,15 +26,15 @@ impl AskTool {
         and can't find out, a choice that is theirs, and a yes before a step \
         that can't be taken back, where the rules below call for one.";
     /// Which choices are the user's, and how one is asked.
-    pub const THEIR_CHOICE: &str = "A choice is the user's when its options \
-        differ in what they get, pay or agree to, and neither their request \
-        nor what you know of them says which to take. Ask about such a \
-        choice before you act on it when the rest of the work depends on the \
-        answer, in a question whose answers each name one option. Otherwise \
-        take the option you would recommend, and say which you took and what \
-        else there was. Settle every other detail yourself. A request that \
-        hands you the pick, such as 'a good ramen place' or 'the cheapest', \
-        is settled by picking: take the one you would recommend and say why.";
+    pub const THEIR_CHOICE: &str = "When the user leaves the whole choice \
+        to you, as in 'a good ramen place', pick one and say which and why. \
+        Apply a rule like 'cheapest', 'best reviewed' or 'soonest' first. \
+        It may leave a tie. For example, three return times can share the \
+        lowest fare. If the remaining options differ in something that \
+        matters, such as a time, date, seat, price or terms, and neither \
+        the request nor what you know of the user settles it, ask once \
+        with ask_user before acting on the choice. Give each option as a \
+        separate answer. Settle harmless details yourself.";
     /// Which steps can't be taken back, and when one needs the user's yes.
     pub const NO_WAY_BACK: &str = "Some steps can't be taken back: a step \
         that spends the user's money, binds them to an order, a booking, a \

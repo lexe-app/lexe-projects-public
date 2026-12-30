@@ -492,11 +492,10 @@ const GUIDELINES: &[&str] = &[
      keys, so a page can change between your calls.",
     "On a page, the step that can't be taken back is the click that \
      completes the order, the booking, the payment or the sending, whatever \
-     its button is called. The clicks on the way to it, such as choosing \
-     among results, filling a form, putting a thing in a cart or opening a \
-     checkout, settle nothing, so make them without asking. Read the page \
-     before a click that may complete. Where you can't tell whether a press \
-     charges, say it pays.",
+     its button is called. Open results without asking. Once the choice is \
+     settled, fill the form, put the item in the cart or open checkout without \
+     asking. Read the page before a click that may complete. Where you can't \
+     tell whether a press charges, say it pays.",
     "Before a press that pays, read the page again, so that what you say it \
      settles is what the page shows now.",
 ];
