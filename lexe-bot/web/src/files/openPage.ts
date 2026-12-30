@@ -1,4 +1,4 @@
-import { plainClick, showPage } from "../lib/router.svelte";
+import { openPane, plainClick } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import { shownAs } from "./files";
 
@@ -6,7 +6,7 @@ import { shownAs } from "./files";
 export function openPage(home: string, path: string): void {
   const session = views.session;
   if (session?.kind !== "ready") return;
-  showPage(home, path, session.account.number);
+  openPane({ kind: "page", home, path }, session.account.number);
 }
 
 /** Opens an HTML file on a plain click. Modified clicks still follow Files. */

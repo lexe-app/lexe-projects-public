@@ -183,10 +183,12 @@ function backOf(state: unknown): string | null {
   return typeof back === "string" && /^\/(?![/\\])/.test(back) ? back : null;
 }
 
+/** What a pane shows: the page that the file at `path` on `home` holds. */
+export type PaneContent = { kind: "page"; home: string; path: string };
+
 /** Only a click supplies a file. Forward can repeat it within this tab. */
 type Viewer = {
-  home: string;
-  path: string;
+  content: PaneContent;
   account: string;
   chat: string | null;
   step: string;
@@ -199,11 +201,11 @@ let last = $state<Viewer | null>(null);
 let opened = 0;
 
 /**
- * A viewer adds one step. Another page takes its place. The file is in
- * the chat's fragment only, never sent to the server. A block key escapes
- * '='. Files already has its own address.
+ * A viewer adds one step. Other content takes its place. A page's file is
+ * in the chat's fragment only, never sent to the server. A block key
+ * escapes '='. Files already has its own address.
  */
-export function showPage(home: string, path: string, account: string): void {
+export function openPane(content: PaneContent, account: string): void {
   const route = parseRoute(router.path);
   const chat = route.page === "chat" ? route.chat : null;
   const step = `${performance.timeOrigin}/${++opened}`;
@@ -211,16 +213,17 @@ export function showPage(home: string, path: string, account: string): void {
   const under = router.viewer?.under ?? location.href;
   const url = new URL(under);
   if (chat) {
-    url.hash = `page=${encodeURIComponent(path).replaceAll("%2F", "/")}`;
+    const path = encodeURIComponent(content.path).replaceAll("%2F", "/");
+    url.hash = `page=${path}`;
   }
 
   if (router.viewer) history.replaceState(state, "", url);
   else history.pushState(state, "", url);
-  last = { home, path, account, chat, step, href: url.href, under, open: true };
+  last = { content, account, chat, step, href: url.href, under, open: true };
 }
 
-/** Forget a page even after Back, so Forward can't reopen it. */
-export function forgetPage(): void {
+/** Forget a pane even after Back, so Forward can't reopen it. */
+export function forgetPane(): void {
   if (router.viewer) {
     history.replaceState({ back: router.back }, "", router.viewer.under);
   }

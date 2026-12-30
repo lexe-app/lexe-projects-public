@@ -14,9 +14,9 @@ import type {
 import { navigate, router, takeFragment } from "../lib/router.svelte";
 import * as client from "../lib/views.svelte";
 import { views } from "../lib/views.svelte";
+import SidePane from "../main/SidePane.svelte";
 import { render } from "../test/mount.svelte";
 import { openPage } from "./openPage";
-import PageDialog from "./PageDialog.svelte";
 import PageView from "./PageView.svelte";
 import {
   Flood,
@@ -524,7 +524,7 @@ describe("a page over the app", () => {
 
   it("keeps the Files selection and lets other dialogs hear history", async () => {
     views.session = { kind: "ready", account: { number: "1" } } as SessionView;
-    render(PageDialog, {});
+    render(SidePane, {});
     views.homes = [{ id: "h", files: { file: null } } as unknown as HomeView];
     navigate("/files/aa?file=a.html", { back: "/chat/c" });
     const at = location.href;
@@ -583,7 +583,7 @@ describe("a page beside its chat", () => {
       } as unknown as HomeView,
     ];
     navigate("/chat/ab");
-    const shown = render(PageDialog, {});
+    const shown = render(SidePane, {});
     const resize = (width: number) => {
       happyDOM.setViewport({ width });
       flushSync();

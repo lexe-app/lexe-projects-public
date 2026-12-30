@@ -9,7 +9,6 @@ import CreditsPage from "../credits/CreditsPage.svelte";
 import { followCredits } from "../credits/places.svelte";
 import { checksOnReturn } from "../credits/stripe";
 import FilesPage from "../files/FilesPage.svelte";
-import PageDialog from "../files/PageDialog.svelte";
 import { navigate, type Route } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import RoutinesPage from "../routines/RoutinesPage.svelte";
@@ -19,6 +18,7 @@ import SettingsPage from "../settings/SettingsPage.svelte";
 import Icon from "../ui/Icon.svelte";
 import AddComputer from "./AddComputer.svelte";
 import Sidebar from "./Sidebar.svelte";
+import SidePane from "./SidePane.svelte";
 import SyncBanner from "./SyncBanner.svelte";
 
 /**
@@ -202,7 +202,7 @@ function back() {
       {/if}
     </div>
   </main>
-  <PageDialog />
+  <SidePane />
 </div>
 
 {#if deleting}

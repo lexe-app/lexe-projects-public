@@ -7,9 +7,9 @@ import type {
   MdBlock,
   SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
-import PageDialog from "../files/PageDialog.svelte";
 import { filesPath, router } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
+import SidePane from "../main/SidePane.svelte";
 import { render } from "../test/mount.svelte";
 import BlockView from "./BlockView.svelte";
 import { expanded } from "./expanded.svelte";
@@ -120,7 +120,7 @@ describe("a file's link in a chat", () => {
   it("opens a page over the chat, but in Files with a modifier", () => {
     views.chat = notes;
     views.session = { kind: "ready", account: { number: "1" } } as SessionView;
-    render(PageDialog, {});
+    render(SidePane, {});
     router.path = "/chat/c";
     const page = "~/notes/deck.html";
     const reply: BlockContent = {

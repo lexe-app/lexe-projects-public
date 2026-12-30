@@ -1,23 +1,34 @@
 <script lang="ts">
 import { onDestroy } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
-import { forgetPage, router } from "../lib/router.svelte";
+import { baseName } from "../files/files";
+import PageView from "../files/PageView.svelte";
+import { pageName } from "../files/page";
+import { forgetPane, type PaneContent, router } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
-import { baseName } from "./files";
-import PageView from "./PageView.svelte";
-import { pageName } from "./page";
 
-// Leave 17rem for the sidebar, 24rem for the chat and 27rem for the page
+/**
+ * The pane: the frame around what the router's viewer shows. It stands in a
+ * column beside the chat it was opened from where the window has the room,
+ * else in a dialog over the page, and mounts the view of its content's kind.
+ */
+
+// Leave 17rem for the sidebar, 24rem for the chat and 27rem for the pane
 // even with a large default font.
 const wide = new MediaQuery("(min-width: 1100px) and (min-width: 68em)");
-const page = $derived(router.viewer);
-const beside = $derived(!!page?.chat && wide.current);
+const viewer = $derived(router.viewer);
+const beside = $derived(!!viewer?.chat && wide.current);
 let full = $state(false);
 const pane = $derived(beside && !full);
 let dialog = $state<HTMLDialogElement>();
 
+/** What names the pane, by what it shows. */
+function label(content: PaneContent): string {
+  return `Page ${pageName(baseName(content.path))}`;
+}
+
 // A lock or sign-out removes Main. A direct switch can leave it mounted.
-onDestroy(forgetPage);
+onDestroy(forgetPane);
 $effect.pre(() => {
   const last = router.lastViewer;
   if (!last) return;
@@ -26,23 +37,22 @@ $effect.pre(() => {
   if (
     session?.kind !== "ready" ||
     session.account.number !== last.account ||
-    (last.chat && (chat?.id !== last.chat || chat.home !== last.home))
+    (last.chat && (chat?.id !== last.chat || chat.home !== last.content.home))
   ) {
-    forgetPage();
+    forgetPane();
   }
 });
 
 // Only the chat owns its read. Files keeps its own source open underneath.
 $effect.pre(() => {
-  const opened = page;
+  const opened = viewer;
   full = false;
   if (!opened) return;
   const opener = document.activeElement;
-  if (opened.chat) {
-    dispatch({ kind: "open_page", home: opened.home, path: opened.path });
-  }
+  const { home, path } = opened.content;
+  if (opened.chat) dispatch({ kind: "open_page", home, path });
   return () => {
-    if (opened.chat) dispatch({ kind: "close_file", home: opened.home });
+    if (opened.chat) dispatch({ kind: "close_file", home });
     if (opener instanceof HTMLElement && dialog?.contains(document.activeElement)) {
       dialog.close();
       opener.focus({ preventScroll: true });
@@ -60,7 +70,8 @@ $effect(() => {
   return () => element.close();
 });
 
-function leavePage() {
+/** Steps out one level: full size to the pane, the pane to the composer. */
+function leave() {
   if (pane) {
     const box = document.querySelector<HTMLElement>(".composer textarea");
     if (box) box.focus();
@@ -73,30 +84,33 @@ function leavePage() {
 }
 </script>
 
-{#if page}
-  {#key page.step}
+{#if viewer}
+  {@const content = viewer.content}
+  {#key viewer.step}
     <dialog
       bind:this={dialog}
       class="page-dialog"
       class:pane
-      aria-label={`Page ${pageName(baseName(page.path))}`}
+      aria-label={label(content)}
       oncancel={(e) => {
         e.preventDefault();
-        leavePage();
+        leave();
       }}
       onkeydown={(e) => {
-        if (pane && e.key === "Escape") leavePage();
+        if (pane && e.key === "Escape") leave();
       }}
     >
-      <PageView
-        chat={page.chat}
-        home={page.home}
-        path={page.path}
-        onclose={() => history.back()}
-        onescape={leavePage}
-        ontoggle={beside ? () => (full = !full) : undefined}
-        {full}
-      />
+      {#if content.kind === "page"}
+        <PageView
+          chat={viewer.chat}
+          home={content.home}
+          path={content.path}
+          onclose={() => history.back()}
+          onescape={leave}
+          ontoggle={beside ? () => (full = !full) : undefined}
+          {full}
+        />
+      {/if}
     </dialog>
   {/key}
 {/if}

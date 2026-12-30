@@ -38,12 +38,12 @@ describe("a page that a chat links, on the fake", () => {
     expect(home?.name).toBe("Cloud");
 
     const target = document.body.appendChild(document.createElement("div"));
-    const { navigate, chatPath, showPage, filesPath } = await import(
+    const { navigate, chatPath, openPane, filesPath } = await import(
       "../lib/router.svelte"
     );
     navigate(chatPath(chat.id));
-    const PageDialog = (await import("../files/PageDialog.svelte")).default;
-    const viewer = mount(PageDialog, { target });
+    const SidePane = (await import("../main/SidePane.svelte")).default;
+    const viewer = mount(SidePane, { target });
     for (const block of [last("tool_call")!, last("assistant")!]) {
       const props = {
         block,
@@ -202,9 +202,15 @@ describe("a page that a chat links, on the fake", () => {
     if (session?.kind !== "ready") throw Error("Expected a signed-in session");
     const other = "artifacts/other.html";
     await write(other, "<h1>Porto</h1>");
-    showPage(homeId, `~/${path}`, session.account.number);
+    openPane(
+      { kind: "page", home: homeId, path: `~/${path}` },
+      session.account.number,
+    );
     flushSync();
-    showPage(homeId, other, session.account.number);
+    openPane(
+      { kind: "page", home: homeId, path: other },
+      session.account.number,
+    );
     flushSync();
     expect(dialog()?.querySelector("iframe")).toBeNull();
     await until(() => {
@@ -225,7 +231,7 @@ describe("a page that a chat links, on the fake", () => {
     await until(() =>
       expect(file()?.state).toMatchObject({ kind: "text", text: edited }),
     );
-    showPage(homeId, path, session.account.number);
+    openPane({ kind: "page", home: homeId, path }, session.account.number);
     flushSync();
     const inFiles = dialog()?.querySelector("iframe");
     expect(inFiles).toBeTruthy();
@@ -239,7 +245,7 @@ describe("a page that a chat links, on the fake", () => {
     await until(() => expect(dialog()).toBeNull());
     expect(file()?.state).toMatchObject({ kind: "text", text: edited });
     navigate(chatPath(chat.id));
-    showPage(homeId, path, session.account.number);
+    openPane({ kind: "page", home: homeId, path }, session.account.number);
     flushSync();
     expect(dialog()?.querySelector("iframe")).toBeNull();
     await until(() => {
