@@ -71,6 +71,9 @@ struct Found {
 impl WebSearch {
     /// About what a search costs the user, in credits.
     const CREDITS: u32 = 75;
+    /// Three searches leave room for two follow-ups while keeping a
+    /// single request's searches to about 225 credits.
+    pub(crate) const MAX_SEARCHES: usize = 3;
     const DEFAULT_COUNT: u8 = 8;
     /// Within the server's 30.
     const MAX_COUNT: u8 = 20;
@@ -143,17 +146,12 @@ impl WebSearch {
             ));
         };
         let results = found?.iter().map(helpers::framed).collect::<Vec<_>>();
-        let mut answer = json!({ "results": results });
-        // From a request's second search on, the model is told what its
-        // searches have cost so far.
-        if number > 1 {
-            let credits = Self::CREDITS;
-            answer["searches"] = json!(format!(
-                "Search {number} of this request, at about {credits} credits \
-                 each."
-            ));
-        }
-        Ok(answer.to_string())
+        let limit = Self::MAX_SEARCHES;
+        Ok(json!({
+            "results": results,
+            "searches": format!("Search {number} of {limit} for this request."),
+        })
+        .to_string())
     }
 
     /// The search server's URL, once its proxy is ready, or why it isn't.
@@ -241,16 +239,21 @@ impl Tool for WebSearch {
     fn description(&self) -> &str {
         static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {
             let credits = WebSearch::CREDITS;
+            let limit = WebSearch::MAX_SEARCHES;
             format!(
                 "Search the web. Each result has a page's title, address and \
                  description, and may have its date. Each search costs the \
                  user about {credits} credits, often more than the rest of a \
-                 request. So search only for what you need, and read a \
-                 search's results before you search for the same thing \
-                 again. Read a page whose address you know with read_page \
-                 instead. For a site you know, such as a shop, an airline, a \
-                 booking site or a map, go to its own address or its own \
-                 search page instead of searching the web for it."
+                 request. You have up to {limit} searches per request. Go \
+                 straight to a site the user named or the task clearly calls \
+                 for, such as a cinema, shop or booking site. Use read_page \
+                 or the browser and the site's own search. Search the web \
+                 only for what no known site answers. Read the results \
+                 before you search for the same thing again. If a search \
+                 says this request has reached its limit, work from what \
+                 you have read. In one plain sentence of your own, tell \
+                 the user you kept this request to {limit} web searches \
+                 and they can ask you to search more."
             )
         });
         &DESCRIPTION
@@ -292,6 +295,13 @@ impl Tool for WebSearch {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
+        let limit = Self::MAX_SEARCHES;
+        if cx.ran_before() >= limit {
+            return Err(ToolError::Failed(format!(
+                "This request has reached its limit of {limit} web \
+                 searches. A new message from the user allows more."
+            )));
+        }
         let number = cx.ran_before() + 1;
         self.search(input, number).await.map_err(ToolError::Failed)
     }

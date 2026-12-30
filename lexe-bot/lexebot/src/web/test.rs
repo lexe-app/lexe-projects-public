@@ -205,7 +205,14 @@ async fn a_search_reads_as_framed_results() {
         "url": { "untrusted": "https://example.com/2" },
         "description": { "untrusted": "What page 2 says of quokka diet." },
     });
-    assert_eq!(found, json!({ "results": [first, second] }));
+    let limit = WebSearch::MAX_SEARCHES;
+    assert_eq!(
+        found,
+        json!({
+            "results": [first, second],
+            "searches": format!("Search 1 of {limit} for this request."),
+        })
+    );
     assert!(found["results"][0]["description"]["cut"].is_string());
     let asked = |key: &str| Asked {
         query: "quokka diet".to_owned(),
@@ -222,32 +229,6 @@ async fn a_search_reads_as_framed_results() {
     *key.lock().unwrap() = "new-key".to_owned();
     run(&tool, &computer, input).await.unwrap();
     assert_eq!(fake.searches(), [asked(KEY), asked("new-key")]);
-}
-
-/// From a request's second search on, a search's results say which of the
-/// request's searches it is, at what each costs, as its description does.
-#[tokio::test]
-async fn a_search_says_which_of_the_requests_it_is() {
-    let (tool, _fake) = web_search().await;
-    let computer = MemoryComputer::new(ComputerState::Ready);
-    let each = "at about 75 credits each.";
-    let said = [
-        None,
-        Some(format!("Search 2 of this request, {each}")),
-        Some(format!("Search 3 of this request, {each}")),
-    ];
-    for (before, said) in said.into_iter().enumerate() {
-        let mut sink = RecordingSink::default();
-        let item = NodeId::from_array([1; 16]);
-        let mut cx = ToolContext::new(&computer, &mut sink, item)
-            .with_ran_before(before);
-        let input = json!({ "query": "quokka diet", "count": 2 });
-        let output = tool.run(input, &mut cx).await.unwrap();
-        let found = serde_json::from_str::<Value>(&output).unwrap();
-        assert_eq!(found["searches"].as_str(), said.as_deref(), "{before}");
-        assert_eq!(found["results"].as_array().unwrap().len(), 2);
-    }
-    assert!(tool.description().contains(" about 75 credits, "));
 }
 
 /// A search that fails, is refused, or is answered too slowly or with
@@ -973,9 +954,11 @@ async fn the_description_asks_for_no_needless_search() {
     let (search, _fake) = web_search().await;
     let description = search.description();
     for words in [
-        "search only for what you need",
+        "about 75 credits",
+        "Go straight to a site the user named or the task clearly calls for",
+        "Use read_page or the browser and the site's own search",
+        "Search the web only for what no known site answers",
         "before you search for the same thing again",
-        "go to its own address or its own search page",
     ] {
         assert!(description.contains(words), "{words}");
     }

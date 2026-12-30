@@ -12,7 +12,7 @@ use std::{
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::enclave::PrivacyLevel;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -24,6 +24,7 @@ use crate::{
     proxy::{Proxy, Serves, State},
     start::Search,
     test_utils::search::FakeSearch,
+    web::search::WebSearch,
 };
 
 /// What the fake proxy does once started.
@@ -619,6 +620,96 @@ async fn a_home_that_stops_kills_its_proxy() {
 
     running.stop().await;
     gone(pid).await;
+}
+
+/// The search limit spans responses and holds within a batch. A new
+/// message starts the count over, even when it steers a pending call.
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_are_limited_per_request() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    routines::ask_settings(&mut world);
+    let server = FakeSearch::start().await;
+    let limit = WebSearch::MAX_SEARCHES;
+    let query = r#"{"query":"quokka","count":1}"#;
+    let ids = (1..=limit + 1).map(|n| format!("s{n}")).collect::<Vec<_>>();
+    let calls = ids
+        .iter()
+        .map(|id| (id.as_str(), "web_search", query))
+        .collect::<Vec<_>>();
+    let endpoint = ScriptedEndpoint::start([
+        Reply::calls("", &calls[..1]),
+        Reply::calls("", &calls[1..]),
+        Reply::text("Done"),
+        Reply::calls("", &[("next", "web_search", query)]),
+        Reply::calls("", &[("gate", "shell", r#"{"command":"ls"}"#)]),
+        Reply::calls("", &[("steered", "web_search", query)]),
+        Reply::text("Done"),
+    ])
+    .await;
+    let mut start = world.start_config().await;
+    start.search = Some(Search::Host(Some(server.url.clone())));
+    let wiring = EndpointWiring {
+        url: endpoint.url().to_owned(),
+        computer: world.computer(),
+    };
+    let running = Running::start(start, &wiring).await.unwrap();
+    let chat = chat_id();
+    let new = world.new_chat(chat, "Find quokkas");
+    world.answered(new).await;
+    assert_eq!(server.searches().len(), limit);
+
+    let mut watcher = Watcher::new(&running, chat);
+    let next = world.send(chat, "Search again and list my files");
+    watcher.until_run(RunState::WaitingApproval).await;
+    let steer = world.send(chat, "Skip the files and search again");
+    world.answered(next).await;
+    world.answered(steer).await;
+    running.stop().await;
+    assert_eq!(server.searches().len(), limit + 2);
+
+    let requests = endpoint.requests();
+    let results = requests[2]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|msg| msg["role"] == "tool")
+        .map(|msg| msg["content"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), limit + 1);
+    let check = |result: &str, number| {
+        let found = serde_json::from_str::<Value>(result).unwrap();
+        assert_eq!(found["results"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            found["searches"],
+            format!("Search {number} of {limit} for this request.")
+        );
+    };
+    for (index, result) in results[..limit].iter().enumerate() {
+        check(result, index + 1);
+    }
+    let refusal = format!(
+        "This request has reached its limit of {limit} web searches. \
+         A new message from the user allows more."
+    );
+    assert_eq!(results[limit], refusal);
+
+    let search = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "web_search")
+        .unwrap();
+    let description = search["function"]["description"].as_str().unwrap();
+    let at_limit = format!(
+        "If a search says this request has reached its limit, work from \
+         what you have read. In one plain sentence of your own, tell the \
+         user you kept this request to {limit} web searches and they can \
+         ask you to search more."
+    );
+    assert!(description.contains(&at_limit), "{description}");
+
+    check(memory::last(&requests[4]), 1);
+    check(memory::last(&requests[6]), 1);
 }
 
 /// A search goes through a second proxy, pinned to Tinfoil's search enclave,
