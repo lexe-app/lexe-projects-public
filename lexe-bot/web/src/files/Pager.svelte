@@ -20,8 +20,8 @@ let {
   count: number;
   /** The address of page `n`. */
   href: (n: number) => string;
-  /** Follows a click on a link to `to`. */
-  go: (e: MouseEvent, to: string) => void;
+  /** Follows a click on the link to page `n`. */
+  go: (e: MouseEvent, n: number) => void;
 } = $props();
 </script>
 
@@ -34,7 +34,7 @@ alone, its word still its label. -->
     href={to}
     role={to ? undefined : "link"}
     aria-disabled={to ? undefined : "true"}
-    onclick={(e) => to && go(e, to)}
+    onclick={(e) => to && go(e, n)}
   >
     <Icon name={icon} size={16} />
     <span class="label">{label}</span>
@@ -51,8 +51,7 @@ alone, its word still its label. -->
         {:else if n === current}
           <span aria-current="page">{n}</span>
         {:else}
-          {@const to = href(n)}
-          <a href={to} onclick={(e) => go(e, to)}>{n}</a>
+          <a href={href(n)} onclick={(e) => go(e, n)}>{n}</a>
         {/if}
       </li>
     {/each}

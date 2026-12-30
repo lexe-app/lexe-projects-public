@@ -15,20 +15,8 @@ export type Route =
   | { page: "bots" }
   /** Chat `chat`'s page as a bot. */
   | { page: "bot"; chat: string }
-  /**
-   * A home's files, where new chats go if `home` is null: the folder at
-   * `path`, on page `pageNumber` of its list, from 1, and the file at
-   * `file`, if one is open; or if `trash`, the home's Trash in the folder's
-   * place, over which no file is open.
-   */
-  | {
-      page: "files";
-      home: string | null;
-      path: string;
-      file: string | null;
-      pageNumber: number;
-      trash: boolean;
-    }
+  /** A place in a home's files. */
+  | ({ page: "files" } & FilesPlace)
   | { page: "credits" }
   | { page: "sign_up" }
   | { page: "sign_in" }
@@ -65,6 +53,20 @@ export type Route =
   /** Entries for testing, which five clicks on Settings' version open. */
   | { page: "debug" }
   | { page: "not_found" };
+
+/**
+ * A place in a home's files, where new chats go if `home` is null: the
+ * folder at `path`, on page `pageNumber` of its list, from 1, and the file at
+ * `file`, if one is open; or if `trash`, the home's Trash in the folder's
+ * place, over which no file is open.
+ */
+export type FilesPlace = {
+  home: string | null;
+  path: string;
+  file: string | null;
+  pageNumber: number;
+  trash: boolean;
+};
 
 const PAGES: Record<string, Route> = {
   "/": { page: "chat", chat: null },
@@ -168,6 +170,27 @@ export function trashPath(
 ): string {
   const folder = filesPath(home, path, null, pageNumber);
   return `${folder}${folder.includes("?") ? "&" : "?"}trash`;
+}
+
+/**
+ * The place of `home`'s folder at `path`, or else that of the home where new
+ * chats go, on page `pageNumber` of its list, with the file at `file` open.
+ */
+export function folderPlace(
+  home: string | null,
+  path = "",
+  file: string | null = null,
+  pageNumber = 1,
+): FilesPlace {
+  return { home, path, file, pageNumber, trash: false };
+}
+
+/** The path of `place`. */
+export function placePath(place: FilesPlace): string {
+  const { home, path, file, pageNumber, trash } = place;
+  return trash
+    ? trashPath(home, path, pageNumber)
+    : filesPath(home, path, file, pageNumber);
 }
 
 /**
