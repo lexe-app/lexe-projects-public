@@ -711,7 +711,17 @@ effort?: string | null,
  * new `effort` or a refusal. A UI lets nobody pick the chat's effort
  * meanwhile.
  */
-asked_effort?: AskedEffortView | null, run: RunView, 
+asked_effort?: AskedEffortView | null, 
+/**
+ * The revisions shown by this chat's model choice control. Pass this
+ * value unchanged to `select_model`. Absent if its home does not
+ * advertise choices or the revisions cannot be established.
+ */
+model_selection_seen?: string | null, 
+/**
+ * This device's last choice for the chat.
+ */
+model_selection?: ModelSelectionView | null, run: RunView, 
 /**
  * When the wait that the chat's run shows began, in milliseconds by
  * this device's clock; none while no turn runs. While its home wakes,
@@ -2148,7 +2158,19 @@ first_chat_effort?: string | null,
  * Whether the composer named that effort, as `send`'s
  * `names_effort`.
  */
-first_chat_names_effort?: boolean, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "save_file", home: string, path: string, text: string, base: string, } | { "kind": "open_page", home: string, path: string, } | { "kind": "refresh_page", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, };
+first_chat_names_effort?: boolean, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "save_file", home: string, path: string, text: string, base: string, } | { "kind": "open_page", home: string, path: string, } | { "kind": "refresh_page", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, } | { "kind": "show_opening", free: boolean, } | { "kind": "select_model", 
+/**
+ * The chat whose control the user pressed.
+ */
+chat: string, 
+/**
+ * The exact TEE model the user chose.
+ */
+model: string, 
+/**
+ * The snapshot from `ChatView::model_selection_seen`.
+ */
+seen: string, };
 
 /**
  * What a mailed link does.
@@ -2391,6 +2413,28 @@ recent: PriceView,
  * Its reply, and its thinking before it: output.
  */
 writes: PriceView, };
+
+/**
+ * What the device can establish about its choice from the log and outbox.
+ */
+export type ModelSelectionOutcome = { "kind": "pending" } | { "kind": "done" } | { "kind": "refused", 
+/**
+ * The home's words for the user.
+ */
+message: string, } | { "kind": "changed" };
+
+/**
+ * The model this device chose for a chat and what the log says of it.
+ */
+export type ModelSelectionView = { 
+/**
+ * The exact TEE model asked for.
+ */
+model: string, 
+/**
+ * What became of the choice.
+ */
+outcome: ModelSelectionOutcome, };
 
 /**
  * A model a user may choose, for a chat or as the default.

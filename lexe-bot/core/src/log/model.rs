@@ -1487,9 +1487,37 @@ impl Model {
         let Some(context) = self.selection_context(&chat) else {
             return;
         };
-        let records = self.chat_records.get_mut(&chat).expect("Live chat");
-        let Some(change) = &mut records.change else {
+        if context.selection.n.checked_add(1) != Some(n)
+            || !self
+                .matches_selection_revision(&chat, request, intent, &context)
+        {
             return;
+        }
+        let change = self
+            .chat_records
+            .get_mut(&chat)
+            .and_then(|r| r.change.as_mut())
+            .expect("Matched revision");
+        change.result = Some(Box::new(SelectionResult {
+            request: request.re,
+            request_seq: request.seq,
+            ack_seq: seq,
+            intent: intent.clone(),
+        }));
+    }
+
+    /// Whether the current chat record could be the first half of this
+    /// request's confirmation.
+    fn matches_selection_revision(
+        &self,
+        chat: &ChatId,
+        request: &PendingRequest,
+        intent: &ModelSelection,
+        context: &SelectionContext,
+    ) -> bool {
+        let records = self.chat_records.get(chat).expect("Live chat");
+        let Some(change) = &records.change else {
+            return false;
         };
 
         let model = match &intent.target {
@@ -1500,20 +1528,11 @@ impl Model {
 
         // Routing and answer matching fix the writer. Compare counts
         // against the chat just replaced and the ack that answered.
-        if self.requests[&request.re].original_selection.is_some()
+        self.requests[&request.re].original_selection.is_some()
             && request.seq < records.selection.seq
             && change.previous.n == Some(intent.selection.n)
-            && context.selection.n.checked_add(1) == Some(n)
             && context.unchanged_except_chat(intent)
-            && self.chats[&chat].model.as_ref() == Some(model)
-        {
-            change.result = Some(Box::new(SelectionResult {
-                request: request.re,
-                request_seq: request.seq,
-                ack_seq: seq,
-                intent: intent.clone(),
-            }));
-        }
+            && self.chats[chat].model.as_ref() == Some(model)
     }
 
     /// Creates `chat`, or changes its title, model and effort.
@@ -2286,6 +2305,30 @@ impl Model {
         state.original_selection?;
         let (chat, intent) = self.pending.get(&state.seq)?.selection()?;
         self.matching_selection(&chat, intent)
+    }
+
+    /// Whether this request can still be confirmed. After the matching
+    /// chat record, its home has one writer count left to answer it.
+    pub fn selection_waiting(&self, re: &RecordRef) -> bool {
+        let Some(request) = self.requests.get(re).and_then(|s| {
+            s.original_selection?;
+            self.pending.get(&s.seq)
+        }) else {
+            return false;
+        };
+        let Some((chat, intent)) = request.selection() else {
+            return false;
+        };
+        let Some(context) = self.selection_context(&chat) else {
+            return false;
+        };
+        (context.selection == intent.selection
+            && context.unchanged_except_chat(intent))
+            || (context.selection.n.checked_add(1)
+                == Some(self.next_n(&context.selection.writer))
+                && self.matches_selection_revision(
+                    &chat, request, intent, &context,
+                ))
     }
 
     /// The request and exact choice the home confirmed at this chat

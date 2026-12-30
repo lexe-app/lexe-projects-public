@@ -99,6 +99,8 @@ use crate::{
     tape::{self, Role, TapedBody},
 };
 
+mod selection;
+
 /// A wake refused for want of credit, which stands until a read finds the
 /// account may spend more than the first read after it found.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -414,6 +416,8 @@ pub(crate) struct AccountState {
     pub lacks_effort: BTreeSet<HomeId>,
     /// The homes whose last status advertised `select_model`.
     pub selects_model: BTreeSet<HomeId>,
+    /// The latest accepted local model choice for each chat.
+    model_selections: BTreeMap<ChatId, selection::LoggedSelection>,
     /// The cloud homes whose last status said they started without their
     /// computer. Their models spend the other pool, as machine homes' do.
     pub homes_without_computer: BTreeSet<HomeId>,
@@ -1034,6 +1038,7 @@ impl AccountState {
             charged_homes: BTreeSet::new(),
             lacks_effort: BTreeSet::new(),
             selects_model: BTreeSet::new(),
+            model_selections: BTreeMap::new(),
             homes_without_computer: BTreeSet::new(),
             deletions: BTreeMap::new(),
             deleted: BTreeSet::new(),
@@ -1161,6 +1166,7 @@ impl AccountState {
     /// What follows from a record the model accepted, at `seq`.
     fn accepted(&mut self, seq: u64, accepted: Accepted) {
         let Accepted { record, answered } = accepted;
+        self.note_model_selection(seq, &record, answered.as_ref());
         let home = HomeId::from_array(record.writer.to_array());
         if self.model.home(&home).is_some() {
             self.homes_heard.insert(home);
@@ -1964,6 +1970,7 @@ impl AccountState {
         self.close_chat_page(chat);
         self.forget_live(chat);
         self.turn_ends.remove(&chat);
+        self.model_selections.remove(&chat);
         self.seqs.remove(&chat);
         if let Some(search) = &mut self.search {
             search.forget(chat);
@@ -3010,6 +3017,9 @@ impl AccountState {
                     chat.effort.as_ref(),
                 ),
                 asked_effort: self.asked_effort(id),
+                model_selection_seen: self
+                    .model_selection_seen(&id, &chat.home),
+                model_selection: self.model_selection(&id),
                 run,
                 waiting_since,
                 model_quiet,
@@ -3058,6 +3068,8 @@ impl AccountState {
             model: self.turn_model(model),
             effort: self.chat_effort(&home, model, effort),
             asked_effort: self.asked_effort(id),
+            model_selection_seen: None,
+            model_selection: None,
             run,
             waiting_since,
             model_quiet,

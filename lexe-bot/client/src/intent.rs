@@ -742,6 +742,17 @@ pub enum Intent {
     ShowOpening {
         free: bool,
     },
+
+    // --- Model choice --- //
+    /// Chooses a TEE model for an idle chat on a home that takes choices.
+    SelectModel {
+        /// The chat whose control the user pressed.
+        chat: String,
+        /// The exact TEE model the user chose.
+        model: String,
+        /// The snapshot from `ChatView::model_selection_seen`.
+        seen: String,
+    },
 }
 
 /// How `connect_wallet` connects a wallet, tagged by its `kind`.

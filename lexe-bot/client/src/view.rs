@@ -1378,6 +1378,16 @@ pub struct ChatView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub asked_effort: Option<AskedEffortView>,
+    /// The revisions shown by this chat's model choice control. Pass this
+    /// value unchanged to `select_model`. Absent if its home does not
+    /// advertise choices or the revisions cannot be established.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub model_selection_seen: Option<String>,
+    /// This device's last choice for the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub model_selection: Option<ModelSelectionView>,
     pub run: RunView,
     /// When the wait that the chat's run shows began, in milliseconds by
     /// this device's clock; none while no turn runs. While its home wakes,
@@ -1414,6 +1424,36 @@ pub struct ChatView {
 pub struct AskedEffortView {
     /// The effort asked for; `None` for the model's default.
     pub effort: Option<String>,
+}
+
+/// The model this device chose for a chat and what the log says of it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ModelSelectionView {
+    /// The exact TEE model asked for.
+    pub model: String,
+    /// What became of the choice.
+    pub outcome: ModelSelectionOutcome,
+}
+
+/// What the device can establish about its choice from the log and outbox.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModelSelectionOutcome {
+    /// The choice is in the outbox or can still be answered.
+    Pending,
+    /// The current chat revision confirms this exact choice.
+    Done,
+    /// The home refused this choice.
+    Refused {
+        /// The home's words for the user.
+        message: String,
+    },
+    /// The choice lost its context or the confirmed revision was replaced.
+    Changed,
 }
 
 /// What a request cost, as the client works it out from its chat's log: its

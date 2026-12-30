@@ -184,6 +184,7 @@ mod reports;
 mod run_versions;
 mod secrets;
 mod seen;
+mod selection;
 mod sign_up;
 mod taken;
 mod tokens;

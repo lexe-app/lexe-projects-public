@@ -1970,6 +1970,13 @@ impl Account {
                 let model = ModelId(model);
                 (home, Some(chat), Request::SetModel { model })
             }
+            Intent::SelectModel { chat, model, seen } => {
+                let chat = state.held_chat(&chat)?;
+                let (id, home) = (chat.id, chat.home);
+                let request =
+                    state.select_model(id, home, ModelId(model), &seen)?;
+                (home, Some(id), request)
+            }
             Intent::SetEffort { chat, effort } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let effort = effort.map(Effort);
@@ -2589,14 +2596,14 @@ impl Account {
             | Request::Approve { .. }
             | Request::RunRoutine { .. } =>
                 Some(Effect::Ready { home, make: true }),
-            Request::Disconnect { .. } | Request::RemoveConnector { .. } =>
+            Request::Disconnect { .. }
+            | Request::RemoveConnector { .. }
+            | Request::SelectModel { .. } =>
                 Some(Effect::Ready { home, make: false }),
             Request::Routine(routine)
                 if routine.enabled && !routine.deleted =>
                 Some(Effect::Ready { home, make: false }),
-            Request::Routine(_)
-            | Request::SelectModel { .. }
-            | Request::Unknown => None,
+            Request::Routine(_) | Request::Unknown => None,
         };
         let creates = request.creates();
         let opened = matches!(
