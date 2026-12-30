@@ -513,6 +513,16 @@ impl Running {
         start: Start,
         wiring: &dyn Wiring,
     ) -> anyhow::Result<Self> {
+        // TODO(ai): Remove once devices write selections.
+        Self::start_with_choices(start, wiring, false).await
+    }
+
+    /// Starts a home with the specified release gate for model selection.
+    pub(crate) async fn start_with_choices(
+        start: Start,
+        wiring: &dyn Wiring,
+        accept_choices: bool,
+    ) -> anyhow::Result<Self> {
         let began = Instant::now();
         let Start {
             credentials,
@@ -976,7 +986,7 @@ impl Running {
         });
 
         let writer = if home.backend.supports_append_if().await {
-            tasks.spawn(home.log.clone().write_choices())
+            tasks.spawn(home.log.clone().write_choices(accept_choices))
         } else {
             tasks.spawn(home.log.clone().write())
         };

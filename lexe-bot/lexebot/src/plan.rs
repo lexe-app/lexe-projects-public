@@ -194,6 +194,8 @@ pub enum Plan {
     Stop(RecordRef),
     /// Records that answer requests.
     Answer(Answers),
+    /// Check and answer a selection in the idle chat lane.
+    SelectModel(RecordRef),
     /// Run the open turn, after its preparation.
     Turn(Box<TurnPlan>),
 }
@@ -232,6 +234,7 @@ impl Plan {
             Self::Wait { suspended } => suspended.iter().copied().collect(),
             Self::Stop(opener) => vec![*opener],
             Self::Answer(answers) => answers.requests().collect(),
+            Self::SelectModel(re) => vec![*re],
             Self::Turn(turn) => vec![turn.opener.re],
         }
     }
@@ -441,6 +444,8 @@ pub fn plan(
             return Plan::Answer(refused);
         }
         let step = match &pending.request {
+            Request::SelectModel { .. } if rules.log.accepts_choices() =>
+                Step::Now(Plan::SelectModel(pending.re)),
             Request::Rename { .. }
             | Request::SetModel { .. }
             | Request::SetBot { .. }

@@ -3,7 +3,7 @@
 use std::fs;
 
 use lexe_bot_core::{
-    api::BotErrorKind,
+    api::{BotErrorKind, Provider},
     enclave::PrivacyLevel,
     ids::RoutineId,
     log::{Gate, ModelSelection, ModelTarget, RoutineRun},
@@ -68,6 +68,44 @@ fn selection(world: &World, chat: ChatId, target: ModelTarget) -> Body {
     }
 }
 
+/// Lists an exact TEE model through the cloud fixture's loopback route.
+fn offered() -> Provider {
+    let mut listing = models::provider("a", &["a", "b"]);
+    listing.levels.insert(ModelId::from("b"), PrivacyLevel::Tee);
+    listing
+}
+
+/// Waits for the home to apply the exact log position.
+async fn replayed(running: &Running, seq: u64) {
+    let mut applied = running.home.log.subscribe();
+    tokio::time::timeout(PATIENCE, applied.wait_for(|end| *end >= seq))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// Gives a computerless home a mark and waits for its prompt to replay.
+async fn checked_start(world: &World, running: &Running) {
+    let log = &running.home.log;
+    let seq = log.read(Model::seq);
+    log.vouch(Some(test_utils::seen(&world.backend, &world.account, seq)));
+    if !log.read(|model| model.prompt(&world.home).is_some()) {
+        replayed(running, seq + 1).await;
+        assert!(log.read(|model| model.prompt(&world.home).is_some()));
+    }
+}
+
+/// Starts the real dispatch and writer with the model choice gate open.
+async fn start_accepting(
+    world: &World,
+    harness: Arc<ScriptedHarness>,
+) -> Running {
+    let wiring = world.wiring(harness);
+    Running::start_with_choices(world.start_config().await, &wiring, true)
+        .await
+        .unwrap()
+}
+
 /// A running home keeps the old refusal on either backend.
 #[tokio::test]
 async fn startup_uses_the_guard_only_when_the_backend_serves_it() {
@@ -79,24 +117,13 @@ async fn startup_uses_the_guard_only_when_the_backend_serves_it() {
         let chat = chat_id();
         world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
         let (running, harness) = world.start(Vec::new()).await;
-        let log = &running.home.log;
-        let mut applied = log.subscribe();
-        let seq = log.read(Model::seq);
-        log.vouch(Some(test_utils::seen(&world.backend, &world.account, seq)));
-        tokio::time::timeout(PATIENCE, applied.wait_for(|end| *end > seq))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(log.read(|model| model.prompt(&world.home).is_some()));
+        checked_start(&world, &running).await;
         tokio::time::pause();
         let ordinary = world.backend.ordinary_calls();
         let body = selection(&world, chat, ModelTarget::Tee("b".into()));
         let re = world.device.write(&world.backend, body);
         let seq = world.model().seq();
-        tokio::time::timeout(PATIENCE, applied.wait_for(|end| *end > seq))
-            .await
-            .unwrap()
-            .unwrap();
+        replayed(&running, seq + 1).await;
 
         assert_eq!(ack(&world, re), refused(running.home.too_old()));
         assert_eq!(world.chat_records(chat).len(), 1);
@@ -110,6 +137,38 @@ async fn startup_uses_the_guard_only_when_the_backend_serves_it() {
         running.stop().await;
         tokio::time::resume();
     }
+}
+
+/// The idle lane commits and replays a pair without starting a turn.
+#[tokio::test]
+async fn a_running_home_applies_the_exact_tee_choice() {
+    let mut world = World::without_computer().await;
+    world.backend.set_provider(offered());
+    let chat = chat_id();
+    world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+    let harness = Arc::new(ScriptedHarness::new(vec![vec![say("Done")]]));
+    let running = start_accepting(&world, harness.clone()).await;
+    checked_start(&world, &running).await;
+    tokio::time::pause();
+
+    let body = selection(&world, chat, ModelTarget::Tee("b".into()));
+    let re = world.device.write(&world.backend, body);
+    let seq = world.model().seq();
+    replayed(&running, seq + 2).await;
+    let posts = world.backend.guarded_calls();
+    assert_eq!(posts.len(), 1);
+    assert_eq!((posts[0].after, posts[0].records.len()), (seq, 2));
+    assert_eq!(ack(&world, re), Some(Outcome::Done));
+    let revision = world.chat_records(chat).last().unwrap().as_ref();
+    running.home.log.read(|model| {
+        let (request, intent) =
+            model.selection_result(&chat, &revision).unwrap();
+        assert_eq!(request, re);
+        assert_eq!(intent.target, ModelTarget::Tee("b".into()));
+    });
+    assert!(harness.turns().is_empty());
+    world.assert_clean().await;
+    running.stop().await;
 }
 
 fn send_from_another_device(world: &World, chat: ChatId) -> RecordRef {
@@ -547,19 +606,13 @@ mod recovery {
         world.device.write(&world.backend, body)
     }
 
-    fn offered() -> Provider {
-        let mut listing = models::provider("a", &["a", "b"]);
-        listing.levels.insert(ModelId::from("b"), PrivacyLevel::Tee);
-        listing
-    }
-
     // Keep the writer unpolled until the competitors are in FIFO order.
     async fn decisions(
         world: &World,
     ) -> (Arc<HomeLog>, impl Future<Output = ()> + use<>) {
         let log = open(world);
         within(log.catch_up()).await.unwrap();
-        let writer = log.clone().write_choices();
+        let writer = log.clone().write_choices(true);
         log.vouch(None);
         (log, writer)
     }

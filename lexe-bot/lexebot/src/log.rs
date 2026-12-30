@@ -133,8 +133,8 @@ pub struct HomeLog {
     applied: watch::Sender<u64>,
     /// Batches to the writer, which sends them in order.
     writes: mpsc::Sender<Batch>,
-    /// Set by [`Self::write_choices`] before producers start.
-    decisions: OnceLock<()>,
+    /// The model selection gate, set only with the conditional writer.
+    decisions: OnceLock<bool>,
     /// The writer's end, until it runs.
     writer: Mutex<Option<mpsc::Receiver<Batch>>>,
     /// Who waits for each of this home's records on its way, by `n`. An
@@ -324,6 +324,22 @@ impl TeeChoice {
         self.tap.can_select_tee(id)
     }
 
+    /// Checks the original intent, including current lane eligibility.
+    fn current_at(&self, log: &HomeLog, model: &Model, after: u64) -> bool {
+        model.seq() == after
+            && model.epoch() == Some(self.epoch)
+            && log.idle_tee_candidate(model, self.chat, self.re)
+                == Some(&self.intent)
+            && self.eligible()
+    }
+
+    /// Checks the same evidence at dispatch, after backend authentication.
+    fn ready_to_send(&self, log: &HomeLog, after: u64) -> bool {
+        log.checked_view()
+            .is_ok_and(|seen| self.current_at(log, &seen.model, after))
+    }
+
+    /// Checks that the replayed pair can still confirm this choice.
     fn confirm(
         &self,
         log: &HomeLog,
@@ -332,14 +348,17 @@ impl TeeChoice {
     ) -> Result<RecordRef, AppendError> {
         let seen = log.checked_view()?;
         let model = &seen.model;
-        if model.seq().checked_sub(2) != Some(after)
+        let chat =
+            model.chat(&self.chat).ok_or(AppendError::ChoiceDisplaced)?;
+        if model.seq().checked_sub(2).is_none_or(|end| end < after)
             || model.epoch() != Some(self.epoch)
             || model.selection_result(&self.chat, &revision)
                 != Some((self.re, &self.intent))
+            || log.choice_level(model, chat).is_none()
             || log.stop_pending(self.chat)
             || !self.eligible()
         {
-            return Err(AppendError::Refused("Unconfirmed choice".to_owned()));
+            return Err(AppendError::ChoiceDisplaced);
         }
         Ok(revision)
     }
@@ -762,6 +781,9 @@ pub enum AppendError {
     /// Nothing was sent. Replan all siblings against the current log.
     #[error("Stale selection answer")]
     Stale(StaleBatch),
+    /// Replay reached the contested position, and this choice is unusable.
+    #[error("The model choice is no longer current")]
+    ChoiceDisplaced,
     /// The log or the record at this writer's number changed.
     #[error("This home's change was refused. Reason: {0}")]
     Refused(String),
@@ -953,6 +975,11 @@ impl HomeLog {
                     .values()
                     .any(|deadline| deadline.is_none_or(|at| now < at))
             })
+    }
+
+    /// Whether the release gate and the backend both allow model choice.
+    pub(crate) fn accepts_choices(&self) -> bool {
+        self.decisions.get() == Some(&true)
     }
 
     /// Drops expired notes and notes for read requests outside an open turn.
@@ -1324,21 +1351,25 @@ impl HomeLog {
             return Ok(None);
         };
         let model = &seen.model;
-        let target = self.idle_tee_target(model, chat, re);
-        Ok(target.map(|id| (model.seq(), id)))
+        let target = self.idle_tee_candidate(model, chat, re);
+        Ok(target.and_then(|intent| match &intent.target {
+            ModelTarget::Tee(id) => Some((model.seq(), id.clone())),
+            _ => None,
+        }))
     }
 
-    fn idle_tee_target(
+    /// The original TEE intent while it is the idle lane's only request.
+    fn idle_tee_candidate<'a>(
         &self,
-        model: &Model,
+        model: &'a Model,
         chat: ChatId,
         re: RecordRef,
-    ) -> Option<ModelId> {
+    ) -> Option<&'a ModelSelection> {
         if self.stop_pending(chat) {
             return None;
         }
-        let ModelTarget::Tee(id) = &model.selection_candidate(&re)?.target
-        else {
+        let intent = model.selection_candidate(&re)?;
+        let ModelTarget::Tee(id) = &intent.target else {
             return None;
         };
         if id.0.is_empty() || id.0.contains(char::is_whitespace) {
@@ -1380,7 +1411,7 @@ impl HomeLog {
         {
             return None;
         }
-        Some(id.clone())
+        Some(intent)
     }
 
     /// Queue evidence for an idle lane. None means no handoff. A revision
@@ -1388,9 +1419,6 @@ impl HomeLog {
     /// An error can follow a commit. The lane must own this request
     /// through replay even if the waiter leaves. Only the writer from
     /// [`Self::write_choices`] excludes competing answers.
-    // TODO(ai): Remove the allowance once the lane checks stops and
-    // startup reconciles unresolved writes. Keep out of dispatch until then.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn tee_choice(
         &self,
         tap: &Arc<Tap>,
@@ -1403,13 +1431,10 @@ impl HomeLog {
         let (choice, change) = {
             let seen = self.checked_view()?;
             let model = &seen.model;
-            if model.seq() != after
-                || self.stop_pending(chat)
-                || !tap.can_select_tee(&id)
-            {
+            if model.seq() != after || !tap.can_select_tee(&id) {
                 return Ok(None);
             }
-            let Some(intent) = model.selection_candidate(&re) else {
+            let Some(intent) = self.idle_tee_candidate(model, chat, re) else {
                 return Ok(None);
             };
             let Some(change) = self.choice_chat(model, chat, id) else {
@@ -1438,8 +1463,7 @@ impl HomeLog {
         choice.confirm(self, after, *revision).map(Some)
     }
 
-    /// A fork can inherit another chat's nodes. Follow every parent
-    /// explicitly, since Model::path returns a suffix on a broken path.
+    /// Writes the exact model and keeps the rest of this chat's metadata.
     fn choice_chat(
         &self,
         model: &Model,
@@ -1447,6 +1471,25 @@ impl HomeLog {
         id: ModelId,
     ) -> Option<Body> {
         let chat = model.chat(&chat)?;
+        let level = self.choice_level(model, chat)?;
+        Some(Body::Chat {
+            chat: chat.id,
+            home: chat.home,
+            title: chat.title.clone(),
+            model: Some(id),
+            effort: chat.effort.clone(),
+            level,
+            re: None,
+        })
+    }
+
+    /// Checks every parent, including a fork's inherited history, and
+    /// returns the exposure the chat already carries.
+    fn choice_level(
+        &self,
+        model: &Model,
+        chat: &Chat,
+    ) -> Option<Option<PrivacyLevel>> {
         let trusted = self.level(chat);
         let mut level = trusted.or_else(|| {
             (self.pairing.is_some() && !chat.nodes.is_empty())
@@ -1481,15 +1524,7 @@ impl HomeLog {
         if trusted.is_some() && level > trusted {
             return None;
         }
-        Some(Body::Chat {
-            chat: chat.id,
-            home: chat.home,
-            title: chat.title.clone(),
-            model: Some(id),
-            effort: chat.effort.clone(),
-            level,
-            re: None,
-        })
+        Some(level)
     }
 
     /// The furthest record that a device's mark waits for, or 0.
@@ -1634,7 +1669,10 @@ impl HomeLog {
         bodies: Vec<Body>,
         at: AppendAt,
     ) -> Result<Vec<RecordRef>, AppendError> {
-        self.check_position(at.after)?;
+        // A choice already checked when formed and carries queue evidence.
+        if at.choice.is_none() {
+            self.check_position(at.after)?;
+        }
         tokio::select! {
             biased;
             error = self.ended() => Err(error),
@@ -1843,8 +1881,11 @@ impl HomeLog {
     /// [`Self::write_after_restart`]. A refusal can follow later records,
     /// so any unanswered selection for this home can have a batch in
     /// flight at the startup position.
-    pub(crate) fn write_choices(self: Arc<Self>) -> impl Future<Output = ()> {
-        self.decisions.set(()).expect("One writer");
+    pub(crate) fn write_choices(
+        self: Arc<Self>,
+        accept_choices: bool,
+    ) -> impl Future<Output = ()> {
+        self.decisions.set(accept_choices).expect("One writer");
         self.write_after_restart()
     }
 
@@ -1939,8 +1980,23 @@ impl HomeLog {
                 }
                 continue;
             }
+            let choice = !selections.is_empty()
+                && guarded.as_ref().is_some_and(|at| at.choice.is_some());
+            // A local veto can leave an earlier startup POST in flight.
+            if choice
+                && matches!(
+                    result,
+                    Err(AppendError::Backend(BackendError::NotSent))
+                )
+            {
+                if let Some(sent) = sent {
+                    let _ = sent.send(result);
+                }
+                continue;
+            }
             recovery = None;
             let ended = match (&result, required) {
+                (Err(AppendError::ChoiceDisplaced), _) if choice => false,
                 (Err(error), Some(why)) => {
                     // Some records may have applied. Rebuild later work
                     // from the log on a fresh start.
@@ -2021,6 +2077,16 @@ impl HomeLog {
         // elsewhere. Never wait for missing outcomes here.
         {
             let applied = awaited.0.lock().unwrap();
+            // A checked read reached the contested position. If another
+            // record won it, the conditional pair cannot land later.
+            if choice.is_some()
+                && !selections.is_empty()
+                && !applied.get(&first_n).is_some_and(|entry| {
+                    entry.seq == at.after + 1 && entry.hash == hashes[0]
+                })
+            {
+                return Err(AppendError::ChoiceDisplaced);
+            }
             for ((n, hash), seq) in ns.clone().zip(&hashes).zip(at.after + 1..)
             {
                 let entry = applied
@@ -2073,11 +2139,12 @@ impl HomeLog {
                 let model = &seen.model;
                 let current =
                     SelectionAck::capture(model, self.home(), bodies, at);
-                if current.as_deref() != Some(selections)
-                    || at
-                        .and_then(|at| at.choice.as_ref())
-                        .is_some_and(|choice| !choice.eligible())
-                {
+                let current_choice = at.is_none_or(|at| {
+                    at.choice.as_ref().is_none_or(|choice| {
+                        choice.current_at(self, model, at.after)
+                    })
+                });
+                if current.as_deref() != Some(selections) || !current_choice {
                     return Ok(None);
                 }
                 let end = model.seq();
@@ -2165,17 +2232,18 @@ impl HomeLog {
         if let Some(at) = at {
             let after = at.after;
             let epoch = self.epoch();
-            if at.choice.as_ref().is_some_and(|choice| {
-                choice.epoch != epoch
-                    || self.stop_pending(choice.chat)
-                    || !choice.eligible()
-            }) {
-                return Err(AppendError::Refused(
-                    "Model unavailable".to_owned(),
-                ));
-            }
+            let choice = at.choice.as_deref();
             // An earlier ordinary batch can be sent but still unread.
-            if self.check_position(after)? != first_n {
+            if let Some(choice) = choice {
+                let ready = self.checked_view().is_ok_and(|seen| {
+                    let model = &seen.model;
+                    model.next_n(&self.me) == first_n
+                        && choice.current_at(self, model, after)
+                });
+                if !ready {
+                    return Err(BackendError::NotSent.into());
+                }
+            } else if self.check_position(after)? != first_n {
                 return Err(AppendError::Refused("Log moved".to_owned()));
             }
             let request = AppendIfRequest {
@@ -2344,13 +2412,8 @@ impl HomeLog {
         choice: Option<&TeeChoice>,
     ) -> Result<(), AppendError> {
         let after = request.after;
-        let eligible = || {
-            choice.is_none_or(|choice| {
-                self.check_position(after).is_ok()
-                    && !self.stop_pending(choice.chat)
-                    && choice.eligible()
-            })
-        };
+        let eligible =
+            || choice.is_none_or(|choice| choice.ready_to_send(self, after));
         let mut reply = match self.backend.append_if(request, eligible).await {
             Err(error)
                 if !error.is_transient() && !error.may_be_log_moved() =>
