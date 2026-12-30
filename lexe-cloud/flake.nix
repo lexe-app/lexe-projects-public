@@ -1,8 +1,8 @@
 {
   description = "lexe.cloud: a confidential-VM host running one NixOS container per desktop, with lexe.bot as its agent profile";
 
-  # nixos-26.11, at its head of 2026-12-20.
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/1fbe61b5b2777efca71359c92e61e1a638760997";
+  # nixos-26.11, at its head of 2026-12-30.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/2b3e32f383b898dd2d63f0133062d3f176925674";
 
   outputs =
     { self, nixpkgs }:
