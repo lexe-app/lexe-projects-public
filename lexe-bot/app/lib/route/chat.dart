@@ -35,7 +35,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show BoxHitTestResult, BoxParentData, RenderShiftedBox;
 import 'package:lexe_bot/connections.dart' show startsAgain;
-import 'package:lexe_bot/credits.dart' show freeTimeLine, needsPlan, standing;
+import 'package:lexe_bot/credits.dart'
+    show freeTimeLine, needsPlan, standing, timed;
 import 'package:lexe_bot/level.dart' show readers;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/desktop_view.dart' show openDesktopView;
@@ -300,6 +301,7 @@ class _ChatPaneState extends State<ChatPane> {
                 final failed = chat == null
                     ? null
                     : wakeFailure(chat, home, sync);
+                final low = credits?.free?.low;
                 final note = chat == null ? null : waitNote(chat, home, sync);
                 // The composer waits for the credit's read. A new chat can't
                 // be answered without a plan, so the plan then stands in its
@@ -372,7 +374,13 @@ class _ChatPaneState extends State<ChatPane> {
                                 ),
                               ),
                             ),
-                          if (note != null)
+                          for (final line in [
+                            ?note,
+                            if (composes &&
+                                low != null &&
+                                home?.state is! HaltedHomeState)
+                              timed(low),
+                          ])
                             Padding(
                               padding: const EdgeInsets.only(
                                 bottom: Space.s200,
@@ -380,7 +388,7 @@ class _ChatPaneState extends State<ChatPane> {
                               child: SizedBox(
                                 width: double.infinity,
                                 child: Text(
-                                  note,
+                                  line,
                                   style: Fonts.fontUI.copyWith(
                                     color: LxPalette.of(context).fgSecondary,
                                     fontSize: Fonts.size100,

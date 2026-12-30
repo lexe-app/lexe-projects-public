@@ -108,11 +108,13 @@ CreditsView creditsView(
 FreeView freeView(
   String line, {
   TimedWords? lead,
+  TimedWords? low,
   String? balance,
   String? trial,
 }) => FreeView(
   line: line,
   lead: lead,
+  low: low,
   offersPlan: false,
   balance: balance,
   trial: trial,

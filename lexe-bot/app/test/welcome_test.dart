@@ -32,10 +32,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SettingsUpdate,
         SignedOutSessionView,
         StartingConnectState,
+        TimedWords,
         WaitingNewChatView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/credits.dart' show timed;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/components.dart' show LxLogo;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
@@ -45,6 +47,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
     show UrlLauncherPlatform;
 
 import 'composer_test.dart' show settingsNaming;
+import 'credit_views.dart' show creditsView, freeView;
 import 'fixtures.dart';
 
 /// A model that takes an effort.
@@ -234,6 +237,34 @@ void main() {
     );
     expect(t.store.newChatModel.value, isNull);
     expect(t.store.newChatEffort.value, isNull);
+  });
+
+  testWidgets("low daily credit leaves the draft in place", (tester) async {
+    final t = TestStore()..signIn();
+    t.apply(HomesUpdate(homes: openingIn()));
+    await pumpNewChat(tester, t);
+    final box = find.descendant(
+      of: find.byType(Composer),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(box, "Go on");
+    const low = TimedWords(
+      before: "10 of 100 free credits left today. They go back to 100 at ",
+      at: 1794614400000,
+      after: ".",
+    );
+    t.store.credits.value = creditsView(
+      null,
+      free: freeView("10 free credits left today", low: low),
+    );
+    await tester.pump();
+    expect(find.text(timed(low)), findsOneWidget);
+    expect(tester.widget<TextField>(box).controller!.text, "Go on");
+
+    t.store.credits.value = creditsView(null, free: freeView("100 left"));
+    await tester.pump();
+    expect(find.text(timed(low)), findsNothing);
+    expect(tester.widget<TextField>(box).controller!.text, "Go on");
   });
 
   testWidgets("a typed first message carries the opening and model", (
