@@ -16902,7 +16902,7 @@ mod test {
 
     /// "Cloud" starts with a memory its agent kept. A message with
     /// "remember" in it adds a note there as the agent's, dated then, unless
-    /// memory is turned off, and the user's text shows at once.
+    /// memory is turned off, and a note the user adds shows at once.
     #[tokio::test(start_paused = true)]
     async fn keeps_a_memory() {
         use crate::view::HomeKind;
@@ -16956,9 +16956,10 @@ mod test {
 
         let home = cloud(&ui.mirror).id;
         let text = "Likes coffee".to_owned();
-        client.dispatch(Intent::SetMemory { home, text });
+        client.dispatch(Intent::AddMemoryEntry { home, text });
         let mirror = Mirror::snapshot(&client);
-        assert_eq!(cloud(&mirror).memory.text, "Likes coffee");
+        let added = cloud(&mirror).memory;
+        assert_eq!(added.entries[0].text, "Likes coffee");
         assert_eq!(by(&mirror), Some(ChangeAuthor::User));
 
         client.dispatch(Intent::SetSettings {
@@ -16973,7 +16974,7 @@ mod test {
             has(m, |b| finished_with(b, script::MEMORY_OFF_REPLY))
         })
         .await;
-        assert_eq!(cloud(&ui.mirror).memory.text, "Likes coffee");
+        assert_eq!(cloud(&ui.mirror).memory.text, added.text);
     }
 
     /// The user's clearing of "Cloud"'s memory shows at once, as theirs: it

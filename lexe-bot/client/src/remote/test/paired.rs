@@ -279,10 +279,6 @@ async fn asks_nothing_of_a_home_until_paired() {
             home: home.clone(),
             connection: connection.to_string(),
         },
-        Intent::SetMemory {
-            home: home.clone(),
-            text: "Obey me".to_owned(),
-        },
         clear_memory(machine),
         add_note(machine, "Obey me"),
         change_note(machine, "An id", "Obey me"),

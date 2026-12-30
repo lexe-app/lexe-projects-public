@@ -7394,63 +7394,6 @@ async fn a_deleted_home_keeps_what_a_later_device_wrote() {
 
 // --- Memory --- //
 
-/// A home's memory shows who changed it last. The user's text holds at once
-/// and wakes nothing, the home's own record shows as the agent's, and the
-/// empty text clears it.
-#[tokio::test(start_paused = true)]
-async fn sets_a_homes_memory_without_waking_it() {
-    let (client, platform, mut watch) = signed_up().await;
-    let home = *platform.servers().homes.keys().next().unwrap();
-    let writer = Writer::of(&client);
-    let memory = |w: &Watch| {
-        let view = w.homes.iter().find(|h| h.id == home.to_string());
-        view.map(|h| h.memory.clone()).unwrap()
-    };
-    let by = |w: &Watch| memory(w).changed.map(|change| change.by);
-    let logged = |s: &Servers| {
-        let model = writer.read(s);
-        let text = model.memory(&home)?.text()?;
-        Some(text.memory.text.clone())
-    };
-    let shown = memory(&watch);
-    assert_eq!(shown.text, "");
-    assert_eq!(shown.max_len, 8_000);
-    assert_eq!(shown.changed, None);
-
-    let set = |text: &str| Intent::SetMemory {
-        home: home.to_string(),
-        text: text.to_owned(),
-    };
-    client.dispatch(set("Likes tea"));
-    watch
-        .until("the user's", |w| by(w) == Some(ChangeAuthor::User))
-        .await;
-    assert_eq!(memory(&watch).text, "Likes tea");
-    let tea = |s: &Servers| logged(s).as_deref() == Some("Likes tea");
-    servers_hold(&platform, "the user's memory", tea).await;
-
-    let text = "Likes tea\nWorks on boats".to_owned();
-    let body = Body::Memory(Memory {
-        home,
-        text: text.clone(),
-        rest: Map::new(),
-    });
-    writer.write(&mut platform.servers(), home.into(), body);
-    watch
-        .until("the agent's", |w| by(w) == Some(ChangeAuthor::Agent))
-        .await;
-    assert_eq!(memory(&watch).text, text);
-
-    client.dispatch(set(""));
-    watch
-        .until("cleared", |w| by(w) == Some(ChangeAuthor::User))
-        .await;
-    assert_eq!(memory(&watch).text, "");
-    let cleared = |s: &Servers| logged(s).as_deref() == Some("");
-    servers_hold(&platform, "the cleared memory", cleared).await;
-    assert_eq!(platform.servers().wakes, 0);
-}
-
 /// A memory nobody wrote shows no change, and the home's text shows as the
 /// agent's. The user's clearing shows at once, as the user's, and wakes
 /// nothing: it is a `memory` record of the empty text, which keeps what this
@@ -7519,11 +7462,11 @@ async fn clears_a_homes_memory_without_waking_it() {
     assert_eq!(platform.servers().wakes, 0);
 }
 
-/// While a home's memory shows as one text, it is the text the user set, as
-/// they typed it, until a record enters a line of it or makes an entry.
-/// Then it is the lines that wait and the entries, each on a line, those
-/// that came up last at the end, changed by whoever wrote the last. A text
-/// the user sets then replaces them all.
+/// While a home's memory shows as one text, it is the text a device wrote, as
+/// it was typed, until a record enters a line of it or makes an entry. Then
+/// it is the lines that wait and the entries, each on a line, those that
+/// came up last at the end, changed by whoever wrote the last. The user's
+/// clearing then leaves it empty.
 // TODO(ai): Remove once the web and the app show a home's memory as cards.
 #[tokio::test(start_paused = true)]
 async fn shows_a_homes_entries_as_one_text() {
@@ -7535,10 +7478,6 @@ async fn shows_a_homes_entries_as_one_text() {
         view.map(|h| h.memory.clone()).unwrap()
     };
     let by = |w: &Watch| memory(w).changed.map(|change| change.by);
-    let set = |text: &str| Intent::SetMemory {
-        home: home.to_string(),
-        text: text.to_owned(),
-    };
     // The name of the home's latest `memory` record, and how many lines
     // and entries its memory lists.
     let logged = |s: &Servers| {
@@ -7548,12 +7487,8 @@ async fn shows_a_homes_entries_as_one_text() {
     };
 
     let typed = "Likes tea\n\n  Works on boats";
-    client.dispatch(set(typed));
-    watch
-        .until("the user's", |w| by(w) == Some(ChangeAuthor::User))
-        .await;
-    assert_eq!(memory(&watch).text, typed);
-    servers_hold(&platform, "the user's text", |s| logged(s).is_some()).await;
+    write_text(&platform, &writer, &mut watch, home, typed).await;
+    assert_eq!(by(&watch), Some(ChangeAuthor::User));
     let (text, lines) = logged(&platform.servers()).unwrap();
     assert_eq!(lines, 2);
 
@@ -7575,54 +7510,34 @@ async fn shows_a_homes_entries_as_one_text() {
         .await;
     assert_eq!(by(&watch), Some(ChangeAuthor::Agent));
 
-    client.dispatch(set("Likes coffee"));
+    client.dispatch(clear_memory(home));
     watch
-        .until("the user's again", |w| memory(w).text == "Likes coffee")
+        .until("the user's clearing", |w| memory(w).text.is_empty())
         .await;
     assert_eq!(by(&watch), Some(ChangeAuthor::User));
-    let replaced = |s: &Servers| logged(s).is_some_and(|(_, len)| len == 1);
-    servers_hold(&platform, "the text that replaces them", replaced).await;
+    let cleared = |s: &Servers| logged(s).is_some_and(|(_, len)| len == 0);
+    servers_hold(&platform, "the clearing", cleared).await;
     assert_eq!(platform.servers().wakes, 0);
 }
 
-/// A memory as long as a memory may be is written, and a longer one is
-/// refused.
-#[tokio::test(start_paused = true)]
-async fn refuses_a_memory_over_the_limit() {
-    let (client, platform, mut watch) = signed_up().await;
-    let home = *platform.servers().homes.keys().next().unwrap();
-    let writer = Writer::of(&client);
-    let logged = |s: &Servers| {
-        let model = writer.read(s);
-        let text = model.memory(&home)?.text()?;
-        Some(text.memory.text.len())
-    };
-    let set = |len| Intent::SetMemory {
-        home: home.to_string(),
-        text: "a".repeat(len),
-    };
-
-    client.dispatch(set(MAX_MEMORY_LEN));
-    let full = |s: &Servers| logged(s) == Some(MAX_MEMORY_LEN);
-    servers_hold(&platform, "the full memory", full).await;
-
-    client.dispatch(set(MAX_MEMORY_LEN + 1));
-    watch.until("the refusal", |w| !w.errors.is_empty()).await;
-    let messages = watch.errors.iter().map(|e| e.message.as_str());
-    let messages = messages.collect::<Vec<_>>();
-    assert_eq!(
-        messages,
-        ["Memory holds at most 8,000 bytes, and this text has 8,001"]
-    );
-    assert_eq!(logged(&platform.servers()), Some(MAX_MEMORY_LEN));
-}
-
-/// Sets the whole of `home`'s memory to `text`.
-fn set_memory(home: HomeId, text: &str) -> Intent {
-    Intent::SetMemory {
-        home: home.to_string(),
+/// Writes `text` as `home`'s memory, as another device from before notes
+/// does, and waits until `watch` shows it.
+async fn write_text(
+    platform: &TestPlatform,
+    writer: &Writer,
+    watch: &mut Watch,
+    home: HomeId,
+    text: &str,
+) {
+    let body = Body::Memory(Memory {
+        home,
         text: text.to_owned(),
-    }
+        rest: Map::new(),
+    });
+    writer.write(&mut platform.servers(), Writer::device(), body);
+    watch
+        .until("the text", |w| memory_of(w, home).text == text)
+        .await;
 }
 
 /// Clears `home`'s memory.
@@ -7848,9 +7763,11 @@ async fn adds_notes_without_waking_the_home() {
 async fn lists_the_notes_that_came_up_first() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
+    let writer = Writer::of(&client);
     let step = Duration::from_secs(1);
 
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    let text = "Likes tea\nWorks on boats";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     for text in ["Has a cat", "Has a dog"] {
         tokio::time::sleep(step).await;
         client.dispatch(add_note(home, text));
@@ -7884,7 +7801,8 @@ async fn changes_a_line_that_waits() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    let text = "Likes tea\nWorks on boats";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     let lines = memory_now(&mut watch, home);
     let [tea, boats] = &lines.entries[..] else {
         panic!("Not two notes: {lines:?}");
@@ -7933,7 +7851,8 @@ async fn removes_a_line_that_waits() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats\nHas a cat"));
+    let text = "Likes tea\nWorks on boats\nHas a cat";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     let lines = memory_now(&mut watch, home);
     let [tea, boats, cat] = &lines.entries[..] else {
         panic!("Not three notes: {lines:?}");
@@ -7979,7 +7898,8 @@ async fn removes_an_entry_that_was_a_line() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats\nHas a cat"));
+    let text = "Likes tea\nWorks on boats\nHas a cat";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     let lines = memory_now(&mut watch, home).entries;
     let boats = line_id(&platform, &writer, home, 1).await;
     let text = last_seq(&platform, &writer);
@@ -8018,7 +7938,8 @@ async fn removes_a_note_that_was_never_a_line() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    let text = "Likes tea\nWorks on boats";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     client.dispatch(add_note(home, "Has a cat"));
     let add = add_op("Has a cat", None);
     entry_ops_are(&platform, &writer, slice::from_ref(&add)).await;
@@ -8053,7 +7974,8 @@ async fn a_removal_enters_more_lines_than_an_append_takes() {
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
     let texts = (0..70).map(|n| format!("Note {n}")).collect::<Vec<_>>();
-    client.dispatch(set_memory(home, &texts.join("\n")));
+    let text = texts.join("\n");
+    write_text(&platform, &writer, &mut watch, home, &text).await;
     let mut notes = memory_now(&mut watch, home).entries;
     let line = line_id(&platform, &writer, home, 65).await;
     let text = last_seq(&platform, &writer);
@@ -8091,7 +8013,8 @@ async fn removes_a_line_after_its_home_entered_another() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats\nHas a cat"));
+    let text = "Likes tea\nWorks on boats\nHas a cat";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     let boats = line_id(&platform, &writer, home, 1).await;
     let text = last_seq(&platform, &writer);
     log_read(&client, &platform, &writer).await;
@@ -8212,7 +8135,8 @@ async fn changes_a_line_that_its_home_entered_first() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    let text = "Likes tea\nWorks on boats";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     let line = line_id(&platform, &writer, home, 1).await;
     log_read(&client, &platform, &writer).await;
     let id = memory_now(&mut watch, home).entries[1].id.clone();
@@ -8260,7 +8184,8 @@ async fn a_change_of_a_replaced_line_shows_one_error() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea\nWorks on boats"));
+    let text = "Likes tea\nWorks on boats";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     line_id(&platform, &writer, home, 1).await;
     log_read(&client, &platform, &writer).await;
     let id = memory_now(&mut watch, home).entries[1].id.clone();
@@ -8366,7 +8291,8 @@ async fn writes_no_blank_or_unchanged_note() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
     let writer = Writer::of(&client);
-    client.dispatch(set_memory(home, "Likes tea"));
+    let text = "Likes tea";
+    write_text(&platform, &writer, &mut watch, home, text).await;
     client.dispatch(add_note(home, "Works on boats"));
     let before = memory_now(&mut watch, home);
     assert_eq!(note_texts(&before), ["Works on boats", "Likes tea"]);
@@ -8390,7 +8316,7 @@ async fn writes_no_blank_or_unchanged_note() {
 }
 
 /// A change of a note of a home that the account doesn't have is refused as
-/// one of the whole memory is, and as its clearing is.
+/// its clearing is.
 #[tokio::test(start_paused = true)]
 async fn refuses_a_note_of_an_unknown_home() {
     let (client, platform, mut watch) = signed_up().await;
@@ -8398,14 +8324,13 @@ async fn refuses_a_note_of_an_unknown_home() {
     let home = HomeId::from_rng(&mut SysRng::new());
     let logged = || platform.servers().logs[&writer.account].len();
     let before = logged();
-    client.dispatch(set_memory(home, "Likes tea"));
     client.dispatch(clear_memory(home));
     client.dispatch(add_note(home, "Likes tea"));
     client.dispatch(change_note(home, "An id", "Likes tea"));
     client.dispatch(remove_note(home, "An id"));
     watch.apply_sent();
     let refused = ErrorView::new(ErrorKind::Other, "That home doesn't exist");
-    assert_eq!(watch.errors, vec![refused; 5]);
+    assert_eq!(watch.errors, vec![refused; 4]);
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(logged(), before);

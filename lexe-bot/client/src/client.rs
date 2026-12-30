@@ -2284,30 +2284,17 @@ impl Account {
             }
             // A device writes it itself, so that it holds at once, with
             // the home asleep and nothing woken. A machine home uses only a
-            // paired device's.
-            // TODO(ai): Remove once the web and the app show a home's memory
-            // as cards.
-            Intent::SetMemory { home, text } => {
-                let home = state.known_home(&home)?;
-                state.refuse_unpaired(&home)?;
-                let memory = state.new_memory(home, text)?;
-                let record =
-                    state.write(now, Body::Memory(memory), &self.keys)?;
-                return Ok(vec![Effect::Append(vec![record])]);
-            }
-            // A device writes it itself, so that it holds at once, with
-            // the home asleep and nothing woken. A machine home uses only a
             // paired device's. It is a memory of the empty text, which
             // replaces every note.
             Intent::ClearMemory { home } => {
                 let home = state.known_home(&home)?;
                 state.refuse_unpaired(&home)?;
-                let memory = state.new_memory(home, String::new())?;
+                let memory = state.cleared_memory(home);
                 let record =
                     state.write(now, Body::Memory(memory), &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
-            // One note of a memory, written as the whole of it is.
+            // One note of a memory, written as a clearing is.
             Intent::AddMemoryEntry { home, text } => {
                 let home = state.known_home(&home)?;
                 state.refuse_unpaired(&home)?;

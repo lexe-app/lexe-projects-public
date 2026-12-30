@@ -523,22 +523,13 @@ pub enum Intent {
     /// again: Settings' "Last used". It shows and is written as
     /// `set_settings` is.
     UnfixNewChatEffort,
-    /// Sets `home`'s memory to `text`; the empty text clears it. It holds at
-    /// once, wakes nothing, and starts the home's next new chats. A text over
-    /// `memory.max_len` bytes is refused.
-    // TODO(ai): Remove once the web and the app show a home's memory as
-    // cards.
-    SetMemory {
-        home: String,
-        text: String,
-    },
     /// Clears `home`'s memory: each of its notes is gone, for good. It holds
     /// at once, wakes nothing, and starts the home's next new chats.
     ClearMemory {
         home: String,
     },
     /// Adds a note of `text` to `home`'s memory, without the spaces around
-    /// it. It holds at once and wakes nothing, as `set_memory` does, and
+    /// it. It holds at once and wakes nothing, as `clear_memory` does, and
     /// leaves the other notes as they are. Refused if `text` is blank, or
     /// if the notes' texts would then hold more than `memory.max_len`
     /// bytes.

@@ -3507,32 +3507,17 @@ impl AccountState {
         Ok(vec![Effect::Append(records)])
     }
 
-    /// The `memory` record that sets `home`'s to `text`, unless it is
-    /// longer than a memory may be. It keeps what this version doesn't know
-    /// of the latest.
-    // TODO(ai): Remove once the web and the app show a home's memory as
-    // cards.
-    pub fn new_memory(
-        &self,
-        home: HomeId,
-        text: String,
-    ) -> Result<Memory, ErrorView> {
-        if text.len() > MAX_MEMORY_LEN {
-            let len = credit::helpers::grouped(text.len() as u64);
-            let max = credit::helpers::grouped(MAX_MEMORY_LEN as u64);
-            let message = format!(
-                "Memory holds at most {max} bytes, and this text has {len}"
-            );
-            return Err(ErrorView::new(ErrorKind::Other, message));
-        }
+    /// The `memory` record that clears `home`'s: of the empty text, keeping
+    /// what this version doesn't know of the latest.
+    pub fn cleared_memory(&self, home: HomeId) -> Memory {
         let memory = self.memory(&home);
         let latest = memory.as_ref().and_then(|memory| memory.text());
         let rest = latest.map(|text| text.memory.rest.clone());
-        Ok(Memory {
+        Memory {
             home,
-            text,
+            text: String::new(),
             rest: rest.unwrap_or_default(),
-        })
+        }
     }
 
     /// What the user set about themselves, with this device's changes that

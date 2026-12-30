@@ -2678,8 +2678,8 @@ pub enum NewChatView {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct MemoryView {
-    /// The notes as one text, a line each, which `set_memory` replaces
-    /// whole. Empty until someone writes it, and once cleared.
+    /// The notes as one text, a line each. Empty until someone writes it,
+    /// and once cleared.
     // TODO(ai): Remove once the web and the app show a home's memory as
     // cards.
     pub text: String,
