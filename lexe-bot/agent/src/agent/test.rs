@@ -1652,20 +1652,86 @@ impl Tool for Page {
 
     async fn run(
         &self,
-        _: Value,
+        input: Value,
         _: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
+        if input["fail"] == true {
+            return Err(ToolError::Failed("Failed".to_owned()));
+        }
         Ok("Read".to_owned())
     }
 }
 
-/// Once the calls since the model last gave the user a figure read
-/// [`AgentHarness::PAGES_PER_REPORT`] pages, or number
-/// [`AgentHarness::CALLS_PER_REPORT`], the model reads the result of the
-/// call that reached it with a note that asks it to tell the user what it
-/// found, and the count starts again. The note is the model's alone: the
-/// result is stored without it, and a request rebuilt from the nodes has it
-/// again. A turn nobody attends gets none.
+/// The third successful read gets a reminder, the fourth gets none.
+/// After two reads only an update with figures starts the count again.
+#[tokio::test]
+async fn a_page_reminder_is_due_after_three_reads_without_figures() {
+    for (update, fail, due) in [
+        ("", false, Some("p3")),
+        ("I found a flat", false, Some("p3")),
+        ("Found 2 flats from $1,400 on example.com", false, None),
+        ("", true, Some("p4")),
+    ] {
+        let first = if fail { r#"{"fail":true}"# } else { "{}" };
+        let endpoint = ScriptedEndpoint::start([
+            Reply::calls("", &[("p1", "page", first), ("p2", "page", "{}")]),
+            Reply::calls(update, &[("p3", "page", "{}")]),
+            Reply::calls("", &[("p4", "page", "{}")]),
+            Reply::text("Done"),
+        ])
+        .await;
+        let harness = harness_with(&endpoint, vec![Arc::new(Page)], None);
+        let turn = turn(&harness, asked("Find a flat"), Mode::Auto);
+        let sink = RecordingSink::default();
+        let (end, ..) = run(&harness, turn, &computer(), sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+
+        for (n, id) in [(1, "p2"), (2, "p3"), (3, "p4")] {
+            let sent = messages(&endpoint, n);
+            let last = sent.last().unwrap();
+            assert_eq!(last["tool_call_id"], id);
+            let text = last["content"].as_str().unwrap();
+            assert_eq!(text.ends_with(history::PAGE_REPORT), due == Some(id));
+        }
+    }
+}
+
+/// A turn without pages gets only the general reminder. A progress
+/// message without a figure doesn't put it off.
+#[tokio::test]
+async fn a_turn_without_pages_gets_only_the_general_reminder() {
+    let echo = shell("echo hi");
+    let ids = (1..=AgentHarness::CALLS_PER_REPORT)
+        .map(|n| format!("c{n}"))
+        .collect::<Vec<_>>();
+    let calls = ids
+        .iter()
+        .map(|id| (id.as_str(), "shell", echo.as_str()))
+        .collect::<Vec<_>>();
+    let endpoint = ScriptedEndpoint::start([
+        Reply::calls("", &calls[..1]),
+        Reply::calls("Checking", &calls[1..]),
+        Reply::text("Done"),
+    ])
+    .await;
+    let harness = harness(&endpoint);
+    let turn = turn(&harness, asked("Check"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, ..) = run(&harness, turn, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let sent = messages(&endpoint, 2);
+    let results = sent
+        .iter()
+        .filter(|msg| msg["role"] == "tool")
+        .map(|msg| msg["content"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    let (last, rest) = results.split_last().unwrap();
+    assert!(rest.iter().all(|text| *text == "echo hi"));
+    assert_eq!(*last, format!("echo hi\n\n{}", history::REPORT));
+}
+
+/// Each reminder goes only to the model. A request rebuilt from the nodes
+/// includes it again. A turn nobody attends gets neither.
 #[tokio::test]
 async fn the_model_is_asked_to_tell_what_it_found_every_few_steps() {
     let pages = [
@@ -1685,6 +1751,8 @@ async fn the_model_is_asked_to_tell_what_it_found_every_few_steps() {
             Reply::calls("", &pages),
             Reply::calls("Found 2 so far", &[("p4", "page", "{}")]),
             Reply::calls("Reading on", &commands),
+            // The general reminder after these calls leaves p4 counted.
+            Reply::calls("", &[("p5", "page", "{}"), ("p6", "page", "{}")]),
             Reply::text("Done"),
         ];
         let endpoint = ScriptedEndpoint::start(replies).await;
@@ -1702,31 +1770,28 @@ async fn the_model_is_asked_to_tell_what_it_found_every_few_steps() {
             run(&harness, first, &computer, sink, nothing).await;
         assert_eq!(end.unwrap(), TurnEnd::Done);
 
-        // Each result's text, and whether its call reached a count.
-        let reads = [("Read", false), ("Read", false), ("Read", true)];
-        let results = reads
-            .into_iter()
-            .chain([("Read", false)])
-            .chain(std::iter::repeat_n(("echo hi", false), 6))
-            .chain([("echo hi", true)]);
-        let expected = results
-            .map(|(text, reached)| match reached && !unattended {
-                true => format!("{text}\n\n{}", history::REPORT),
-                false => text.to_owned(),
-            })
-            .collect::<Vec<_>>();
-        let sent = messages(&endpoint, 3)
+        let mut expected = vec!["Read".to_owned(); 4];
+        expected.extend(vec!["echo hi".to_owned(); 7]);
+        expected.extend(vec!["Read".to_owned(); 2]);
+        if !unattended {
+            expected[2] = format!("Read\n\n{}", history::PAGE_REPORT);
+            expected[10] = format!("echo hi\n\n{}", history::REPORT);
+            expected[12] = format!("Read\n\n{}", history::PAGE_REPORT);
+        }
+        let sent = messages(&endpoint, 4)
             .into_iter()
             .filter(|message| message["role"] == "tool")
             .map(|message| message["content"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(sent, expected, "{unattended}");
 
-        let noted = payloads(&sink).into_iter().any(|payload| {
-            matches!(&payload, Payload::ToolResult { output, .. }
-                if history::output_text(output).contains(history::REPORT))
-        });
-        assert!(!noted);
+        for payload in payloads(&sink) {
+            if let Payload::ToolResult { output, .. } = payload {
+                let text = history::output_text(&output);
+                assert!(!text.contains(history::REPORT));
+                assert!(!text.contains(history::PAGE_REPORT));
+            }
+        }
 
         let rebuilt = turn(&harness, sink.path(&asked), Mode::Auto);
         let request = harness.request(&rebuilt, &computer).await.unwrap();

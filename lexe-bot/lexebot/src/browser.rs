@@ -737,6 +737,10 @@ impl Tool for BrowserRead {
         true
     }
 
+    fn pages_read(&self, _: &Value) -> usize {
+        1
+    }
+
     async fn run(
         &self,
         input: Value,

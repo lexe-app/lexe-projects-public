@@ -50,6 +50,15 @@ pub(super) const REPORT: &str = "[The user hasn't heard from you for a \
                                  the sites or files they came from. Then go \
                                  on with your work in that same response.]";
 
+/// The reminder after reading pages without giving the user figures.
+pub(super) const PAGE_REPORT: &str = "[Before reading on, start your next \
+                                      response with a short update for the \
+                                      user. Give the figures you found and \
+                                      name the site that showed each one. \
+                                      If you found none, say what you \
+                                      could verify and where. Then go on \
+                                      in the same response.]";
+
 /// Leads the thinking given back after a response cut off before it had any
 /// text.
 const CUT_THOUGHT_PREFIX: &str = "[Your last response was cut off: it reached \
@@ -159,6 +168,9 @@ pub(super) struct Entry {
     /// On a result: the model reads it with [`REPORT`] after it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub report: bool,
+    /// On a result: the model reads it with [`PAGE_REPORT`] after it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub page_report: bool,
     /// On a gated call: what its approval binds besides its input, as
     /// `Tool::bind` read it.
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -247,6 +259,16 @@ impl From<Version> for u8 {
 }
 
 impl Item {
+    /// The note to append to the model's copy of this result.
+    fn reminder(&self) -> Option<&'static str> {
+        let entry = self.entry.as_ref()?;
+        if entry.page_report {
+            Some(PAGE_REPORT)
+        } else {
+            entry.report.then_some(REPORT)
+        }
+    }
+
     /// Whether this is a response that was cut off at its token limit and
     /// made no call, so that nothing else tells the model it was.
     pub(super) fn cut_off(&self) -> bool {
@@ -580,32 +602,57 @@ pub(super) fn wrote_since(items: &[Item], len: usize) -> bool {
         .any(|item| matches!(item.payload, Payload::User { .. }))
 }
 
-/// The tool calls, and the web pages they read by `pages`, since the last
-/// of: the user's message, the model's text with a digit in it, or a result
-/// that asked the model to tell the user what it found ([`Entry::report`]).
-pub(super) fn unreported(
+/// A digit in the model's text stands in for a figure in its update.
+fn has_figure(text: &str) -> bool {
+    text.contains(|c: char| c.is_ascii_digit())
+}
+
+/// Calls since the last user message, reminder or figure in the model's text.
+pub(super) fn unreported_calls(items: &[Item]) -> usize {
+    helpers::since_message(items)
+        .take_while(|item| match &item.payload {
+            Payload::Assistant { text, .. } => !has_figure(text),
+            Payload::ToolResult { .. } => item.reminder().is_none(),
+            _ => true,
+        })
+        .filter(|item| matches!(item.payload, Payload::ToolCall { .. }))
+        .count()
+}
+
+/// Pages read since the last user message, page reminder or figure in the
+/// model's text.
+/// A general reminder can come between reads without the model replying.
+pub(super) fn unreported_pages(
     items: &[Item],
     pages: impl Fn(&str, &Value) -> usize,
-) -> (usize, usize) {
-    let reported = |item: &Item| match &item.payload {
-        Payload::User { .. } => true,
-        Payload::Assistant { text, .. } =>
-            text.contains(|c: char| c.is_ascii_digit()),
-        Payload::ToolResult { .. } =>
-            item.entry.as_ref().is_some_and(|entry| entry.report),
-        _ => false,
-    };
-    let start = items.iter().rposition(reported).map_or(0, |at| at + 1);
-    let calls = items[start..]
-        .iter()
-        .filter_map(|item| match &item.payload {
-            Payload::ToolCall { name, input, .. } => Some((name, input)),
-            _ => None,
-        });
-    calls.fold((0, 0), |(calls, read), (name, input)| {
-        let input = serde_json::from_str(input).unwrap_or(Value::Null);
-        (calls + 1, read + pages(name, &input))
-    })
+) -> usize {
+    // The latest call just succeeded. Earlier results precede their calls
+    // as we walk backwards.
+    let mut ok = true;
+    let mut read = 0;
+    for item in helpers::since_message(items) {
+        match &item.payload {
+            Payload::Assistant { text, .. } if has_figure(text) => break,
+            Payload::ToolResult { is_error, .. } => {
+                if item.entry.as_ref().is_some_and(|e| e.page_report) {
+                    break;
+                }
+                ok = !is_error;
+            }
+            Payload::ToolCall { name, input, .. }
+                if std::mem::take(&mut ok) =>
+            {
+                let input = serde_json::from_str(input).unwrap_or(Value::Null);
+                read += pages(name, &input);
+                // Only a read can bring the count to the threshold.
+                if read == 0 {
+                    return 0;
+                }
+            }
+            _ => (),
+        }
+    }
+    read
 }
 
 /// The model's responses since the user's last message.
@@ -838,11 +885,10 @@ pub(super) fn messages(
             Payload::ToolResult { output, .. } =>
                 if let Some(response) = &mut response {
                     let text = output_text(output);
-                    let report = item.entry.as_ref().is_some_and(|e| e.report);
-                    response.result(match (dropped, report) {
+                    response.result(match (dropped, item.reminder()) {
                         (true, _) => helpers::dropped(text.len()),
-                        (false, true) => format!("{text}\n\n{REPORT}"),
-                        (false, false) => text,
+                        (false, Some(note)) => format!("{text}\n\n{note}"),
+                        (false, None) => text,
                     });
                 },
             _ => (),

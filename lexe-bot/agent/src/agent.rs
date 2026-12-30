@@ -22,12 +22,11 @@
 //!   stream, each as an item of its own, which bounds the items a response
 //!   keeps open at once. Those after them don't run. Each gets a result that
 //!   says so, and the model plans again.
-//! - Once the calls since the model last told the user what it found number
-//!   `AgentHarness::CALLS_PER_REPORT`, or read `AgentHarness::PAGES_PER_REPORT`
-//!   web pages ([`Tool::pages_read`]), the model reads the last call's result
-//!   with a note that asks it to tell them, and the count starts again. The
-//!   model's text counts as telling only with a digit in it, as figures have. A
-//!   turn nobody attends is never asked.
+//! - Without a figure in its text, the model gets a reminder to give figures
+//!   and sources after `AgentHarness::PAGES_PER_REPORT` successful page reads
+//!   and a general reminder after `AgentHarness::CALLS_PER_REPORT` calls.
+//!   Either restarts the call count. Only the page reminder restarts the page
+//!   count. A turn nobody attends gets neither.
 //! - Every node is cut, if it must be, to fit in a log record.
 //! - Before a model call, the path is compacted once the model's context
 //!   reaches its `compact_at` tokens, or in a turn nobody attends its
@@ -1365,26 +1364,31 @@ impl Run<'_> {
             Ended::Halted => Some(Entry::halt()),
             Ended::Interrupted => Some(Entry::interrupted()),
             Ended::EndsTurn => Some(Entry::end_turn()),
-            Ended::Ran | Ended::Failed => self.report_due().then(Entry::report),
+            Ended::Ran | Ended::Failed => self.report(ended),
         };
         self.finish(item, payload, entry).await
     }
 
-    /// Whether the result being stored asks the model to tell the user what
-    /// it found: the calls since it last did number
-    /// [`AgentHarness::CALLS_PER_REPORT`] or read
-    /// [`AgentHarness::PAGES_PER_REPORT`] pages.
-    fn report_due(&self) -> bool {
+    /// The reminder on this result, if either count has been reached.
+    fn report(&self, ended: Ended) -> Option<Entry> {
         if self.unattended {
-            return false;
+            return None;
         }
         let pages = |name: &str, input: &Value| {
             let tool = self.harness.tool(name);
             tool.map_or(0, |tool| tool.pages_read(input))
         };
-        let (calls, read) = history::unreported(&self.items, pages);
-        calls >= AgentHarness::CALLS_PER_REPORT
-            || read >= AgentHarness::PAGES_PER_REPORT
+        if ended == Ended::Ran
+            && history::unreported_pages(&self.items, pages)
+                >= AgentHarness::PAGES_PER_REPORT
+        {
+            return Some(Entry {
+                page_report: true,
+                ..Entry::default()
+            });
+        }
+        let calls = history::unreported_calls(&self.items);
+        (calls >= AgentHarness::CALLS_PER_REPORT).then(Entry::report)
     }
 }
 

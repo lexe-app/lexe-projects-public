@@ -220,6 +220,7 @@ async fn open_answers_the_page_and_its_top() {
 #[tokio::test]
 async fn read_reads_on_finds_and_narrows() {
     let (open, reader, browser, computer) = tools();
+    assert_eq!(reader.pages_read(&json!({})), 1);
     let lines = [
         "They smile.",
         "They live on Rottnest.",
