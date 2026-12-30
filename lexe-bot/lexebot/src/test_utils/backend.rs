@@ -34,7 +34,7 @@ use axum::{
         Path, Query, Request, State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code},
     },
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
@@ -130,6 +130,7 @@ struct Fake {
     ordinary_calls: AtomicUsize,
     guarded_calls: Mutex<Vec<AppendIfRequest>>,
     lack_append_if: AtomicBool,
+    hold_append_if_probe: Mutex<Option<oneshot::Sender<()>>>,
     delay_append_if: Mutex<Option<oneshot::Sender<(AppendRequest, u64)>>>,
     truncate_conflict: AtomicBool,
     /// How many appends to take but answer as failed.
@@ -369,6 +370,7 @@ impl FakeBackend {
             ordinary_calls: AtomicUsize::new(0),
             guarded_calls: Mutex::default(),
             lack_append_if: AtomicBool::new(false),
+            hold_append_if_probe: Mutex::default(),
             delay_append_if: Mutex::default(),
             truncate_conflict: AtomicBool::new(false),
             lose: AtomicUsize::new(0),
@@ -730,6 +732,13 @@ impl FakeBackend {
 
     pub fn lack_append_if(&self) {
         self.state.lack_append_if.store(true, Ordering::SeqCst);
+    }
+
+    /// Leaves the next HEAD unanswered and signals when it arrives.
+    pub fn hold_append_if_probe(&self) -> oneshot::Receiver<()> {
+        let (send, receive) = oneshot::channel();
+        *self.state.hold_append_if_probe.lock().unwrap() = Some(send);
+        receive
     }
 
     /// Time out the next guarded POST. Poll the returned future to
@@ -1517,6 +1526,18 @@ async fn gone(
     request: Request,
     next: Next,
 ) -> Response {
+    if request.method() == Method::HEAD
+        && request.uri().path() == "/v1/log/append-if"
+    {
+        let held = fake.hold_append_if_probe.lock().unwrap().take();
+        if let Some(held) = held {
+            let _ = held.send(());
+            return std::future::pending().await;
+        }
+        if fake.lack_append_if.load(Ordering::SeqCst) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+    }
     let client = request.headers().get(version::HEADER);
     fake.heard(client.map(|client| client.to_str().unwrap().to_owned()));
     let spares = fake.spared.lock().unwrap().is_some();

@@ -234,13 +234,10 @@ async fn select_model_is_refused_even_during_a_turn() {
     running.stop().await;
 }
 
-/// Reserve a lane while the test queues a competing refusal. The idle
-/// writer reads the opt-in flag for each batch, so drop the new writer
-/// before polling it. Neither test needs a restart guard.
+/// Reserve a lane while the test queues a competing refusal.
 async fn hold_lane(world: &World, running: &Running, key: lanes::LaneKey) {
     world.prompt_saved(running).await;
     let home = &running.home;
-    drop(home.log.clone().write_choices());
     let (held, _) = mpsc::unbounded_channel();
     assert!(home.lanes.lock().unwrap().insert(key, held).is_none());
 }

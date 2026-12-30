@@ -1,4 +1,4 @@
-//! Signed selections and dormant queue checks. Live homes refuse them.
+//! Signed selections, the HomeLog writer and closed-gate home startup.
 
 use std::fs;
 
@@ -65,6 +65,50 @@ fn selection(world: &World, chat: ChatId, target: ModelTarget) -> Body {
         },
         run: None,
         trial: None,
+    }
+}
+
+/// A running home keeps the old refusal on either backend.
+#[tokio::test]
+async fn startup_uses_the_guard_only_when_the_backend_serves_it() {
+    for supported in [false, true] {
+        let mut world = World::without_computer().await;
+        if !supported {
+            world.backend.lack_append_if();
+        }
+        let chat = chat_id();
+        world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
+        let (running, harness) = world.start(Vec::new()).await;
+        let log = &running.home.log;
+        let mut applied = log.subscribe();
+        let seq = log.read(Model::seq);
+        log.vouch(Some(test_utils::seen(&world.backend, &world.account, seq)));
+        tokio::time::timeout(PATIENCE, applied.wait_for(|end| *end > seq))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(log.read(|model| model.prompt(&world.home).is_some()));
+        tokio::time::pause();
+        let ordinary = world.backend.ordinary_calls();
+        let body = selection(&world, chat, ModelTarget::Tee("b".into()));
+        let re = world.device.write(&world.backend, body);
+        let seq = world.model().seq();
+        tokio::time::timeout(PATIENCE, applied.wait_for(|end| *end > seq))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(ack(&world, re), refused(running.home.too_old()));
+        assert_eq!(world.chat_records(chat).len(), 1);
+        assert!(harness.turns().is_empty());
+        assert_eq!(world.backend.guarded_calls().len(), usize::from(supported));
+        assert_eq!(
+            world.backend.ordinary_calls() - ordinary,
+            usize::from(!supported)
+        );
+        world.assert_clean().await;
+        running.stop().await;
+        tokio::time::resume();
     }
 }
 

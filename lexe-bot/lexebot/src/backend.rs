@@ -40,7 +40,7 @@ use lexe_crypto::{
 };
 use reqwest::{
     Method, StatusCode,
-    header::{HeaderMap, HeaderValue},
+    header::{self, HeaderMap, HeaderValue},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
@@ -388,6 +388,10 @@ impl Backend {
     /// How long before it expires a token is replaced.
     const TOKEN_MARGIN_SECS: u64 = 60;
     pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
+    /// The route shared by the startup probe and guarded writes.
+    const APPEND_IF: &str = "/v1/log/append-if";
+    /// How long a home waits to discover conditional append on startup.
+    const APPEND_IF_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     /// The longest a response may pause, which cuts a stalled blob before
     /// its longer time is up.
     const STALL: Duration = Duration::from_secs(30);
@@ -641,6 +645,36 @@ impl Backend {
             .await
     }
 
+    /// Checks for the conditional append route without sending a write.
+    pub(crate) async fn supports_append_if(&self) -> bool {
+        let url = format!("{}{}", self.url, Self::APPEND_IF);
+        let start = Instant::now();
+        let reply = self
+            .http
+            .head(url)
+            .timeout(Self::APPEND_IF_PROBE_TIMEOUT)
+            .send()
+            .await
+            .ok();
+        let status = reply.as_ref().map(reqwest::Response::status);
+        let allow = reply.as_ref().and_then(|r| {
+            r.headers().get(header::ALLOW).and_then(|v| v.to_str().ok())
+        });
+        let supported = status == Some(StatusCode::METHOD_NOT_ALLOWED)
+            && allow.is_some_and(|v| {
+                v.split(',').any(|method| method.trim() == "POST")
+            });
+        let writer = if supported { "conditional" } else { "ordinary" };
+        tracing::info!(
+            ?status,
+            ?allow,
+            elapsed_ms = start.elapsed().as_millis() as u64,
+            "Starting the {writer} writer after the append-if probe"
+        );
+        supported
+    }
+
+    /// Appends at the checked log end, while the caller still permits it.
     pub(crate) async fn append_if(
         &self,
         body: &AppendIfRequest,
@@ -648,7 +682,7 @@ impl Backend {
     ) -> Result<AppendResponse, BackendError> {
         self.call_if(
             Method::POST,
-            "/v1/log/append-if",
+            Self::APPEND_IF,
             body,
             Self::MAX_BODY,
             eligible,
@@ -1364,6 +1398,26 @@ mod test {
 
     use super::*;
     use crate::test_utils::backend as fake;
+
+    /// An unanswered HEAD gives up within the startup probe's budget.
+    #[tokio::test]
+    async fn an_unanswered_append_if_probe_is_unsupported() {
+        crate::install_crypto();
+        let fake = fake::FakeBackend::start().await;
+        let backend =
+            Backend::new(&fake.url, ed25519::KeyPair::from_seed(&[1; 32]));
+        let held = fake.hold_append_if_probe();
+        let answer = backend.supports_append_if();
+        tokio::pin!(answer);
+        tokio::select! {
+            seen = held => seen.unwrap(),
+            _ = &mut answer => panic!("Probe ended before HEAD reached the router"),
+        }
+        // Let loopback I/O reach the router before time can advance.
+        tokio::time::pause();
+        let bound = Backend::APPEND_IF_PROBE_TIMEOUT + Duration::from_secs(1);
+        assert!(!tokio::time::timeout(bound, answer).await.unwrap());
+    }
 
     #[tokio::test]
     async fn a_conditional_append_checks_after_the_first_token_wait() {

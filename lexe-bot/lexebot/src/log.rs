@@ -1843,9 +1843,6 @@ impl HomeLog {
     /// [`Self::write_after_restart`]. A refusal can follow later records,
     /// so any unanswered selection for this home can have a batch in
     /// flight at the startup position.
-    // TODO(ai): Remove the allowance once lanes can replan stale batches
-    // and replacements preserve stops and reconcile outstanding writes.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn write_choices(self: Arc<Self>) -> impl Future<Output = ()> {
         self.decisions.set(()).expect("One writer");
         self.write_after_restart()
@@ -1859,8 +1856,6 @@ impl HomeLog {
     /// Pairing can change, so include withheld requests. Another restart
     /// at this prefix must guard the same position even if the interrupted
     /// recovery batch was unrelated to the selection.
-    // TODO(ai): Remove the allowance when homes opt into recovery.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn write_after_restart(
         self: Arc<Self>,
     ) -> impl Future<Output = ()> {

@@ -975,9 +975,14 @@ impl Running {
             updating: watch::channel(false).0,
         });
 
+        let writer = if home.backend.supports_append_if().await {
+            tasks.spawn(home.log.clone().write_choices())
+        } else {
+            tasks.spawn(home.log.clone().write())
+        };
         let mut serving = vec![
             tasks.spawn(home.log.clone().follow()),
-            tasks.spawn(home.log.clone().write()),
+            writer,
             tasks.spawn(home.log.clone().take_husks()),
         ];
         // A home without a computer has no mark, uploads or computer to
