@@ -6764,6 +6764,10 @@ async fn a_send_after_sleep_replaces_a_silent_log_socket() {
 #[tokio::test(start_paused = true)]
 async fn keeps_an_account_lexe_bot_lacks() {
     let (client, platform, watch) = signed_up().await;
+    poll_until("the cloud home in the replica", async || {
+        platform.native.last_log().await.unwrap().is_some()
+    })
+    .await;
     let replica = async || {
         let entries = platform.native.load_log(0, 1000, usize::MAX);
         entries.await.unwrap()
