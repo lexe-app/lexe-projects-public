@@ -2,8 +2,9 @@
 //! as when its computer goes to sleep mid-turn: the client wakes it for
 //! that turn, once, and holds the user's stop of the chat's turns, through
 //! its newest request, until that request ends. The stop goes as each of
-//! the home's sessions opens, once the log has the request; to a home
-//! that doesn't stop through a request, it goes once.
+//! the capable home's sessions opens, once the log has the request.
+
+use lexe_bot_core::session::{Run, RunState};
 
 use super::*;
 
@@ -96,10 +97,43 @@ fn held(client: &Client) -> Option<usize> {
 
 /// The request that the stop the device holds for `chat` names.
 fn held_name(client: &Client, chat: ChatId) -> Option<RecordRef> {
-    client.inner().read(|state| {
-        let held_stops = &state.session.account()?.state.held_stops;
-        held_stops.get(&chat).copied()
+    client
+        .inner()
+        .read(|state| state.session.account()?.state.held_stop(&chat))
+}
+
+/// Waits for the outbox to store the held Stop.
+async fn wait_stop_kept(platform: &TestPlatform) {
+    poll_until("the held stop is kept", async || {
+        let kept = platform.native.load("outbox".into()).await.unwrap();
+        let kept = kept.map(|kept| serde_json::from_slice::<Value>(&kept));
+        kept.transpose().unwrap().is_some_and(|kept| {
+            kept["held_stops"]
+                .as_array()
+                .is_some_and(|stops| stops.len() == 1)
+        })
     })
+    .await;
+}
+
+/// Waits for a command sent after status and its Stop resend.
+async fn focus_seen(
+    platform: &TestPlatform,
+    client: &Client,
+    home: HomeId,
+    chat: ChatId,
+) {
+    client.dispatch(Intent::Focus {
+        chat: Some(chat.to_string()),
+    });
+    let received = platform.servers().lexebots[&home].received.clone();
+    poll_until("focus after status", async || {
+        received
+            .lock()
+            .unwrap()
+            .contains(&ToHome::Focus { chat: Some(chat) })
+    })
+    .await;
 }
 
 /// Ends `chat`'s turn opened by `re` stopped, as `home` does on another
@@ -234,12 +268,40 @@ async fn a_held_stop_goes_once_a_session_until_its_turn_ends() {
     client.dispatch(Intent::Stop {
         chat: chat.to_string(),
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    focus_seen(&platform, &client, home, chat).await;
     assert_eq!(stops_taken(&platform, home, chat), [Some(re)]);
     assert_eq!(held(&client), Some(1));
     assert_eq!(run_in(&watch, chat), Some(RunView::Stopping));
 
-    // The next session takes it again.
+    let sends = platform.servers().lexebots[&home].sends.clone();
+    for run in [RunState::Thinking, RunState::Idle] {
+        sends.lock().unwrap().push(ToClient::Run(Run {
+            chat,
+            state: run,
+            error: None,
+        }));
+        poll_until("the run report", async || {
+            client.inner().read(|state| {
+                let account = state.session.account().unwrap();
+                account.state.run_going(&chat) == (run == RunState::Thinking)
+            })
+        })
+        .await;
+        assert!(client.inner().read(|state| {
+            let account = state.session.account().unwrap();
+            account.state.turn_open(&chat)
+                && account.state.run(&chat) == RunView::Stopping
+        }));
+    }
+
+    // An older replacement ignores the target. Keep it for a capable home.
+    slept(&platform, &mut watch, home).await;
+    older_up(&platform, &client, home);
+    watch.until("the older home", state_is(home, ONLINE)).await;
+    focus_seen(&platform, &client, home, chat).await;
+    assert!(stops_taken(&platform, home, chat).is_empty());
+
+    // The next capable session takes it again.
     slept(&platform, &mut watch, home).await;
     lexebot_up(&platform, &client, home);
     watch
@@ -384,8 +446,8 @@ async fn a_second_stop_names_the_newer_request() {
 }
 
 /// A home that doesn't say it stops through a named request reads a stop
-/// as one of the turn open, which a later session's would stop too: so its
-/// session takes the held stop once, and the device holds it no longer.
+/// as one of the turn open. It gets one send while the device keeps
+/// showing Stopping, and a capable home can still retry the named stop.
 #[tokio::test(start_paused = true)]
 async fn an_older_home_takes_a_held_stop_once() {
     let (client, platform, mut watch, home) = online().await;
@@ -397,13 +459,28 @@ async fn an_older_home_takes_a_held_stop_once() {
     older_up(&platform, &client, home);
     let named = async || stops_taken(&platform, home, chat) == [Some(re)];
     poll_until("the stop", named).await;
-    poll_until("the stop let go", async || held(&client) == Some(0)).await;
+    wait_stop_kept(&platform).await;
+    assert_eq!(run_in(&watch, chat), Some(RunView::Stopping));
 
     slept(&platform, &mut watch, home).await;
+    let (client, mut watch) = restarted(client, watch, &platform).await;
+    watch
+        .until("stopping after restart", |w| {
+            run_in(w, chat) == Some(RunView::Stopping)
+        })
+        .await;
     older_up(&platform, &client, home);
     watch.until("online again", state_is(home, ONLINE)).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    focus_seen(&platform, &client, home, chat).await;
     assert!(stops_taken(&platform, home, chat).is_empty());
+
+    slept(&platform, &mut watch, home).await;
+    lexebot_up(&platform, &client, home);
+    poll_until("the named stop", named).await;
+    end_stopped(&client, &platform, home, chat, re);
+    watch
+        .until("idle", |w| run_in(w, chat) == Some(RunView::Idle))
+        .await;
 }
 
 /// A stop pressed while the outbox has the chat's newest request stops the
@@ -604,13 +681,7 @@ async fn a_held_stop_outlives_a_restart() {
     let (chat, re) = asked(&client, &platform, home);
     slept(&platform, &mut watch, home).await;
     stopped(&client, &mut watch, chat).await;
-    poll_until("the stop kept", async || {
-        let kept = platform.native.load("outbox".into()).await.unwrap();
-        let kept = kept.map(|kept| serde_json::from_slice::<Value>(&kept));
-        let kept = kept.transpose().unwrap();
-        kept.is_some_and(|kept| kept["stops"].as_array().unwrap().len() == 1)
-    })
-    .await;
+    wait_stop_kept(&platform).await;
 
     let (client, mut watch) = restarted(client, watch, &platform).await;
     let stopping = |w: &Watch| run_in(w, chat) == Some(RunView::Stopping);

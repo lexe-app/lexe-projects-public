@@ -29,7 +29,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     account::{
-        self, AccountState, LetGo, Outgoing, SettingChange, SettingChanges,
+        self, AccountState, HeldStop, LetGo, Outgoing, SettingChange,
+        SettingChanges,
     },
     remote::{Ctx, TaskError},
     view::{ErrorKind, ErrorView},
@@ -54,10 +55,10 @@ struct Index {
     /// in an index kept before purges.
     #[serde(default)]
     let_go: Vec<LetGo>,
-    /// [`AccountState::held_stops`](crate::account::AccountState::held_stops):
-    /// none in an index kept before stops were held.
-    #[serde(default)]
-    stops: Vec<(ChatId, RecordRef)>,
+    /// Held Stops. Read the old field name on upgrade. An older app
+    /// skips the new field so it can't retry these unscoped.
+    #[serde(default, alias = "stops", skip_serializing_if = "Vec::is_empty")]
+    held_stops: Vec<(ChatId, RecordRef)>,
     /// Whether the device keeps
     /// [`AccountState::setting_changes`](crate::account::AccountState::setting_changes):
     /// not in an index kept before it did.
@@ -148,7 +149,11 @@ impl Ctx {
                 ns: state.outbox.iter().map(|mine| mine.record.n).collect(),
                 recent: state.recent.iter().copied().collect(),
                 let_go: state.let_go.clone(),
-                stops: state.held_stops.iter().map(|(c, r)| (*c, *r)).collect(),
+                held_stops: state
+                    .held_stops
+                    .iter()
+                    .map(|(&chat, held)| (chat, held.turn))
+                    .collect(),
                 settings: !changes.is_empty(),
             };
             let changes = (index.settings && !kept).then(|| changes.clone());
@@ -257,7 +262,20 @@ impl Ctx {
         };
         state.recent = index.recent.into();
         state.let_go = index.let_go;
-        state.held_stops = index.stops.into_iter().collect();
+        // The old session may have sent the Stop before the app died.
+        state.held_stops = index
+            .held_stops
+            .into_iter()
+            .map(|(chat, turn)| {
+                (
+                    chat,
+                    HeldStop {
+                        turn,
+                        may_send_unscoped: false,
+                    },
+                )
+            })
+            .collect();
         Ok(())
     }
 

@@ -430,9 +430,9 @@ pub(crate) struct AccountState {
     /// The user's stop of each chat, by the chat's newest turn request
     /// unanswered at the press, which it stops the turns through. Held
     /// until that request ends, it goes as each of the home's sessions
-    /// opens, once the log has the request; a home that doesn't stop
-    /// through a request has it once. The outbox keeps them.
-    pub held_stops: BTreeMap<ChatId, RecordRef>,
+    /// opens, once the log has the request. A home that ignores the
+    /// target can get an initial send. The outbox keeps the targets.
+    pub(crate) held_stops: BTreeMap<ChatId, HeldStop>,
     /// The cancel of each flow that a session sent, by the flow, to its
     /// home, until a session of the home takes it or the home says the flow
     /// ended. In memory only, as the flows are.
@@ -778,6 +778,16 @@ pub(crate) struct SettingChanges {
     pub changes: Vec<SettingChange>,
     /// Stored on the device, as the outbox is.
     pub kept: bool,
+}
+
+/// A Stop held until its named request ends.
+#[derive(Copy, Clone)]
+pub(crate) struct HeldStop {
+    /// The exact turn request to stop.
+    pub turn: RecordRef,
+    /// Whether this Stop can go to a home that ignores the turn name.
+    /// Cleared after any send and when restored from the outbox.
+    pub may_send_unscoped: bool,
 }
 
 /// A purge of this device's that it let go, but that a send of it may yet
@@ -1299,7 +1309,7 @@ impl AccountState {
                 ..
             } = &mine.record.body
                 && let Some(chat) = chat.or(request.creates())
-                && self.held_stops.get(&chat) == Some(&re)
+                && self.held_stop(&chat) == Some(re)
             {
                 self.effects.push(Effect::Stop { home: *home, chat });
             }
@@ -2446,9 +2456,8 @@ impl AccountState {
 
     /// What the agent is doing in `chat`: as its home reports it, or else
     /// as the log has its turn, which may wait for the user at a gated call
-    /// while its home sleeps. A turn its home hasn't reported is stopping
-    /// while the user's stop of it is held, and otherwise thinks while the
-    /// home is heard from, and else waits for the home.
+    /// while its home sleeps. A held Stop stays visible until replay
+    /// shows that its target ended.
     pub(crate) fn run(&self, chat: &ChatId) -> RunView {
         let reported = self.reported_run(chat);
         // What a reported run took is answered by the time the run ends,
@@ -2461,13 +2470,17 @@ impl AccountState {
         });
         let home = self.chat_home(chat);
         let halted = home.is_some_and(|h| self.halted(&h));
+        let stopping = self.held_stop(chat).is_some();
+        if halted && (reported.is_some() || turn || stopping) {
+            return RunView::Halted;
+        }
+        if stopping {
+            return RunView::Stopping;
+        }
         match (reported, turn) {
-            // A halted home runs nothing, whatever it reported before.
-            (Some(_), _) | (None, true) if halted => RunView::Halted,
             (Some(run), _) => run,
             (None, true) if self.waiting_call(chat).is_some() =>
                 RunView::WaitingApproval,
-            (None, true) if self.held_stop(chat).is_some() => RunView::Stopping,
             (None, true) if home.is_some_and(|h| self.heard(&h)) =>
                 RunView::Thinking,
             (None, true) => RunView::Queued,
@@ -3959,8 +3972,16 @@ impl AccountState {
     /// whether it held one.
     pub fn hold_stop(&mut self, chat: ChatId) -> bool {
         let newest = self.newest_turn(chat, false);
-        if let Some(newest) = newest {
-            self.held_stops.insert(chat, newest);
+        if let Some(turn) = newest
+            && self.held_stop(&chat) != Some(turn)
+        {
+            self.held_stops.insert(
+                chat,
+                HeldStop {
+                    turn,
+                    may_send_unscoped: true,
+                },
+            );
         }
         newest.is_some()
     }
@@ -3984,11 +4005,23 @@ impl AccountState {
             && self.newest_turn(chat, false).is_none()
     }
 
-    /// Lets go of the stop held for `chat`, if it names `turn`.
-    pub fn let_go_stop(&mut self, chat: ChatId, turn: RecordRef) {
-        if self.held_stops.get(&chat) == Some(&turn) {
-            self.held_stops.remove(&chat);
+    /// Sends a due Stop. A retry requires a home that honors the name.
+    pub(crate) fn send_held_stop(
+        &mut self,
+        chat: ChatId,
+        turn: RecordRef,
+        through: bool,
+        send: impl FnOnce() -> bool,
+    ) -> bool {
+        if self.stop_due(&chat) != Some(turn) {
+            return false;
         }
+        let held = self.held_stops.get_mut(&chat).expect("Due Stop");
+        if (!through && !held.may_send_unscoped) || !send() {
+            return false;
+        }
+        held.may_send_unscoped = false;
+        true
     }
 
     /// The stops to send as `home`'s session opens: each held for one of
@@ -4012,7 +4045,7 @@ impl AccountState {
     /// The request that the user's stop of `chat` names, while the stop is
     /// held.
     pub fn held_stop(&self, chat: &ChatId) -> Option<RecordRef> {
-        let held = *self.held_stops.get(chat)?;
+        let held = self.held_stops.get(chat)?.turn;
         (!Self::stop_ended(&self.model, chat, &held)).then_some(held)
     }
 
@@ -4020,7 +4053,7 @@ impl AccountState {
     fn let_go_stops(&mut self) {
         let model = &self.model;
         self.held_stops
-            .retain(|chat, held| !Self::stop_ended(model, chat, held));
+            .retain(|chat, held| !Self::stop_ended(model, chat, &held.turn));
     }
 
     /// Whether the request that a stop of `chat` names has ended: the model

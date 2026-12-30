@@ -1141,10 +1141,8 @@ impl Ctx {
     }
 
     /// Sends on `session` the stop of `chat` through `turn`, unless `sent`
-    /// shows the session sent it already. A home that doesn't stop
-    /// `through` a named request reads it as a stop of the turn open, which
-    /// a later session would send again to a later turn, so the device then
-    /// holds it no longer.
+    /// shows the session sent it already. Retries require a home that
+    /// honors the name, while the device waits for replay.
     fn send_stop(
         &self,
         session: &mut ClientSession,
@@ -1157,13 +1155,16 @@ impl Ctx {
             chat,
             turn: Some(turn),
         };
-        if sent.contains(&turn) || session.send(&stop).is_err() {
+        if sent.contains(&turn) {
             return;
         }
-        sent.insert(turn);
-        if !through {
-            self.update_account(|a| a.state.let_go_stop(chat, turn));
-            self.outbox_changed();
+        let sent_now = self.update_account(|a| {
+            a.state.send_held_stop(chat, turn, through, || {
+                session.send(&stop).is_ok()
+            })
+        });
+        if sent_now == Some(true) {
+            sent.insert(turn);
         }
     }
 
