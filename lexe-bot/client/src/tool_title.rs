@@ -51,6 +51,7 @@ impl ToolTitle {
             let found = args.iter().rfind(|(name, _)| name == key);
             found.and_then(|(_, value)| value.as_deref())
         };
+        let file_name = || arg("path").and_then(|path| path.rsplit('/').next());
         let has = |key: &str| args.iter().any(|(name, _)| name == key);
         let done = status == ToolStatus::Done;
         let words = |working, finished| if done { finished } else { working };
@@ -80,6 +81,7 @@ impl ToolTitle {
                 words("Searching files for", "Searched files for"),
                 arg("pattern"),
             ),
+            "share_document" => (words("Sharing", "Shared"), file_name()),
             "shell" => (words("Running", "Ran"), arg("command")),
             "web_search" => (
                 words("Searching the web for", "Searched the web for"),
@@ -114,10 +116,7 @@ impl ToolTitle {
             "browser_choose" => (words("Choosing", "Chose"), arg("option")),
             "browser_key" => (words("Pressing", "Pressed"), arg("key")),
             "browser_back" => (words("Going back", "Went back"), None),
-            "browser_upload" => (
-                words("Uploading", "Uploaded"),
-                arg("path").map(|path| path.rsplit('/').next().unwrap_or(path)),
-            ),
+            "browser_upload" => (words("Uploading", "Uploaded"), file_name()),
             "browser_tabs" if has("switch") =>
                 (words("Switching tabs", "Switched tabs"), None),
             "browser_tabs" if has("close") =>
@@ -528,6 +527,7 @@ mod test {
     edit path: Editing | Edited
     list path: Listing | Listed
     search pattern: Searching files for | Searched files for
+    share_document path: Sharing | Shared
     shell command: Running | Ran
     web_search query: Searching the web for | Searched the web for
     browser_open url: Opening | Opened
@@ -607,6 +607,13 @@ mod test {
             let expected = (done_words.to_owned(), detail);
             assert_eq!(shown(name, &input, ToolStatus::Done), expected);
         }
+    }
+
+    #[test]
+    fn a_share_names_the_file_without_its_folders() {
+        let input = r#"{"path":"~/notes/summary.md"}"#;
+        let shared = ("Shared".to_owned(), Some("summary.md".to_owned()));
+        assert_eq!(shown("share_document", input, ToolStatus::Done), shared);
     }
 
     /// An act in the browser shows the model's words for what it acts on,
