@@ -50,6 +50,8 @@ import 'package:lexe_bot/connections.dart'
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/models.dart'
     show hasPrices, modelChoices, modelsCaption;
+import 'package:lexe_bot/privacy.dart'
+    show pendingEdit, privacyModels, unlockedChoice;
 import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/debug.dart' show openDebug;
@@ -135,6 +137,7 @@ Future<void> openSettings(
   String? memoryOf,
   bool about = false,
   bool verification = false,
+  bool privacy = false,
 }) => openPage(
   context,
   (inDialog) => SettingsPage(
@@ -145,6 +148,7 @@ Future<void> openSettings(
     memoryOf: memoryOf,
     about: about,
     verification: verification,
+    privacy: privacy,
   ),
   width: (window) => window >= _panesWindow ? panesWidth : 620,
 );
@@ -169,6 +173,7 @@ class SettingsPage extends StatefulWidget {
     this.memoryOf,
     this.about = false,
     this.verification = false,
+    this.privacy = false,
   });
 
   final ClientStore store;
@@ -191,6 +196,9 @@ class SettingsPage extends StatefulWidget {
   /// Opens at Verification, in the two panes.
   final bool verification;
 
+  /// Opens at the account privacy switch.
+  final bool privacy;
+
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -210,6 +218,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// The section that the two panes show, by its place among them.
   late int chosen = switch (this.widget) {
     SettingsPage(verification: true) => 4,
+    SettingsPage(privacy: true) => 1,
     SettingsPage(homeOf: _?) || SettingsPage(memoryOf: _?) => 2,
     _ => 0,
   };
@@ -292,6 +301,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 _ when this.shown => null,
                 SettingsPage(:final homeOf?) => _homeId(homeOf),
                 SettingsPage(about: true) => _aboutId,
+                SettingsPage(privacy: true) => _privacyId,
                 _ => null,
               },
               version: version,
@@ -379,7 +389,7 @@ class _SettingsPageState extends State<SettingsPage> {
     Section(
       name: "Agent",
       icon: LxIcons.agent,
-      subsections: this.agent(this.widget.store.settings.value),
+      subsections: this.agent(this.widget.store.settings.value, panes: panes),
     ),
     this.homes(session, panes: panes),
     this.device(session.account),
@@ -471,20 +481,37 @@ class _SettingsPageState extends State<SettingsPage> {
   /// approval, whether mail and invites do, whether they may work with nobody
   /// present, and whether new chats start with what the agent remembers. None
   /// before the settings come.
-  List<Subsection> agent(SettingsView? settings) {
+  List<Subsection> agent(SettingsView? settings, {required bool panes}) {
     if (settings == null) return const [];
     final store = this.widget.store;
     final homes = store.homes.value;
     final toWake = _depositWake(settings, homes, store.readCredit);
     final away = depositLines(settings, wake: toWake?.label);
     // The levels of the model that new chats run on.
-    final efforts = store.effortsOf(store.defaultModel, null);
+    final efforts = store.effortsOf(
+      store.unlockedDefault ?? store.defaultModel,
+      null,
+    );
     return [
-      Subsection(
-        id: "model",
-        title: _modelTitle,
-        child: _ModelSetting(store: store, settings: settings),
-      ),
+      if (store.privacyControls case final prefs?)
+        Subsection(
+          id: _privacyId,
+          title: "Privacy",
+          child: _Place(
+            reveal: this.widget.privacy && !panes && !this.shown,
+            child: _PrivacySettings(
+              store: store,
+              prefs: prefs,
+              memory: settings.memory,
+            ),
+          ),
+        )
+      else
+        Subsection(
+          id: "model",
+          title: _modelTitle,
+          child: _ModelSetting(store: store, settings: settings),
+        ),
       if (efforts.isNotEmpty)
         Subsection(
           id: "effort",
@@ -1855,6 +1882,212 @@ const String _lastUsedValue = " last used";
 const String _pricesValue = " prices";
 
 const String _modelTitle = "Model for new chats";
+
+const String _privacyId = "privacy";
+
+/// The account lock and the defaults for each position of the switch.
+class _PrivacySettings extends StatelessWidget {
+  const _PrivacySettings({
+    required this.store,
+    required this.prefs,
+    required this.memory,
+  });
+
+  final ClientStore store;
+  final rs.PrivacyView prefs;
+  final bool memory;
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = this.prefs;
+    final pending = pendingEdit(prefs);
+    final locked = pending is rs.TeeOnlyPrivacyChangeView
+        ? pending.value
+        : prefs.teeOnly;
+    final access = pending is rs.NonTeeMemoryPrivacyChangeView
+        ? pending.value
+        : prefs.nonTeeMemory;
+    final unlocked = pending is rs.UnlockedModelPrivacyChangeView
+        ? pending.value
+        : prefs.unlockedModel;
+    final status = switch (prefs.lastEdit?.outcome) {
+      rs.PrivacyEditOutcome.pending => "Saving…",
+      rs.PrivacyEditOutcome.changed =>
+        "Another device changed this setting first.",
+      _ => null,
+    };
+    void edit(rs.PrivacyChangeView change) =>
+        this.store.setPrivacy(prefs, change);
+    final margin = InCard.margin(
+      context,
+      const EdgeInsets.symmetric(horizontal: Space.s400),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.s200,
+      children: [
+        SwitchListTile.adaptive(
+          title: const Text("TEE models only"),
+          subtitle: const Description(
+            "Only send messages to models in secure hardware. You can still "
+            "read every chat. Turning this back on can’t undo earlier sharing.",
+          ),
+          value: locked,
+          onChanged: (value) => edit(rs.TeeOnlyPrivacyChangeView(value: value)),
+        ),
+        this.defaultMenu(
+          locked: true,
+          model: prefs.lockedModelFixed ? prefs.lockedModel : null,
+        ),
+        this.defaultMenu(
+          locked: false,
+          model: unlocked is rs.FixedModelChoiceView ? unlocked.model : null,
+        ),
+        Padding(
+          padding: margin,
+          child: Description(
+            this.store.modelOptions.free
+                ? "Existing chats keep their model. Free keeps your defaults "
+                      "for when you have a plan."
+                : "Existing chats keep their model.",
+          ),
+        ),
+        SwitchListTile.adaptive(
+          title: const Text("Non-TEE access to memory"),
+          subtitle: const Description(
+            "Let non-TEE models read and change memory. This requires memory "
+            "on and TEE models only off. A chat can still quote earlier "
+            "memories.",
+          ),
+          value: access,
+          onChanged: access || (this.memory && !locked)
+              ? (value) => edit(rs.NonTeeMemoryPrivacyChangeView(value: value))
+              : null,
+        ),
+        if (status != null)
+          Padding(
+            padding: margin,
+            child: Semantics(liveRegion: true, child: Description(status)),
+          ),
+        if (!prefs.warnOnSwitch && pending is! rs.WarnOnSwitchPrivacyChangeView)
+          Padding(
+            padding: margin,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton(
+                onPressed: () =>
+                    edit(const rs.WarnOnSwitchPrivacyChangeView(value: true)),
+                child: const Text("Restore switch confirmations"),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget defaultMenu({required bool locked, required String? model}) {
+    final store = this.store;
+    final prefs = this.prefs;
+    final title = locked
+        ? "When TEE models only is on"
+        : "When TEE models only is off";
+    final catalog = store.models.value;
+    final models = modelChoices(privacyModels(catalog, locked: locked), model);
+    final available = models.any((m) => m.id == model);
+    final disabled = store.modelOptions.free || store.readCredit == null;
+
+    void pick(String? value) {
+      if (value == null ||
+          store.privacyControls != prefs ||
+          store.models.value != catalog ||
+          store.modelOptions.free ||
+          store.readCredit == null) {
+        return;
+      }
+      final id = value == _lastUsedValue ? null : value;
+      if (id != null && !models.any((m) => m.id == id)) return;
+      if (locked) {
+        store.setSettings(model: id, modelFixed: id != null);
+      } else {
+        store.setPrivacy(
+          prefs,
+          rs.UnlockedModelPrivacyChangeView(
+            value: unlockedChoice(prefs.unlockedModel, id),
+          ),
+        );
+      }
+    }
+
+    final direct = models.where((m) => m.level == rs.PrivacyLevelView.zdr);
+    final items = <DropdownMenuItem<String>>[
+      const DropdownMenuItem(value: _lastUsedValue, child: Text("Last used")),
+      if (model != null && !available)
+        DropdownMenuItem(
+          value: model,
+          enabled: false,
+          child: const Text("Unavailable model"),
+        ),
+      for (final level in [rs.PrivacyLevelView.tee, rs.PrivacyLevelView.zdr])
+        if (models.any((m) => m.level == level)) ...[
+          DropdownMenuItem(
+            enabled: false,
+            child: PickCaption(
+              level == rs.PrivacyLevelView.tee ? "TEE" : "Non-TEE",
+            ),
+          ),
+          for (final m in models)
+            if (m.level == level)
+              DropdownMenuItem(
+                value: m.id,
+                child: ModelChoice(model: m),
+              ),
+        ],
+      if (direct.isNotEmpty)
+        DropdownMenuItem(
+          enabled: false,
+          child: PickCaption(
+            "${direct.map((m) => m.name).join(", ")} "
+            "${direct.length == 1 ? "uses" : "use"} zero data retention "
+            "(ZDR). The host can read the chat. It promises to keep "
+            "nothing, except flagged content.",
+          ),
+        ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PartHeading(title, first: true),
+        _MenuField(
+          menu: MergeSemantics(
+            child: Semantics(
+              label: title,
+              child: DropdownButton<String>(
+                key: ValueKey((prefs, locked, disabled, catalog)),
+                isExpanded: true,
+                itemHeight: null,
+                underline: const SizedBox.shrink(),
+                value: model ?? _lastUsedValue,
+                onChanged: disabled ? null : pick,
+                items: items,
+                selectedItemBuilder: (_) => [
+                  for (final item in items)
+                    switch (item.child) {
+                      ModelChoice(:final model) => Text(
+                        model.name,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      PickCaption() => const SizedBox.shrink(),
+                      final child => child,
+                    },
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 /// The model that new chats run on: a menu, where a model's long name fits.
 class _ModelSetting extends StatelessWidget {

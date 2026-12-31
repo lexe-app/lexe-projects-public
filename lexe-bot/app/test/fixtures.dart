@@ -447,6 +447,7 @@ HomeView homeAt(
   HomeKind kind,
   PrivacyLevelView? level, {
   EnclaveCheckView? enclave,
+  bool enforces = false,
   bool? selected,
 }) {
   final home = homes.firstWhere((home) => home.kind == kind);
@@ -464,6 +465,7 @@ HomeView homeAt(
     secrets: home.secrets,
     state: home.state,
     level: level,
+    enforcesTeeOnly: enforces,
     enclave: enclave,
   );
 }

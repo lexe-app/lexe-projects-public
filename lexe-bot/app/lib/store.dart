@@ -56,6 +56,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OpeningNewChatView,
         PasswordChangedUpdate,
         PendingSendBlockContent,
+        PrivacyChangeView,
+        PrivacyView,
         QuestionBlockContent,
         ReadySessionView,
         ReasoningBlockContent,
@@ -69,6 +71,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SessionUpdate,
         SessionView,
         SetNewChatEffortIntent,
+        SetPrivacyIntent,
         SetSettingsIntent,
         SettingsUpdate,
         SettingsView,
@@ -88,6 +91,7 @@ import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/desktop_view.dart' show OpenDesktopView;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/models.dart' show ModelOptions;
+import 'package:lexe_bot/privacy.dart' as privacy;
 import 'package:lexe_bot/transfers.dart'
     show ClientFileCalls, FileCalls, PlatformSaver, Saver, Transfers, saveFile;
 import 'package:lexe_bot/updater.dart' show CarriedDrafts;
@@ -551,6 +555,13 @@ class ClientStore {
     this.newChatEffort.value = (level: level);
     this.dispatch(SetNewChatEffortIntent(effort: level));
   }
+
+  PrivacyView? get privacyControls => privacy.allHomesEnforce(this.homes.value)
+      ? this.settings.value?.privacy
+      : null;
+
+  void setPrivacy(PrivacyView shown, PrivacyChangeView change) =>
+      this.dispatch(SetPrivacyIntent(seen: shown.seen, change: change));
 
   /// Writes the given settings, and the rest as the store has them now,
   /// which another device may have changed while a confirmation was open.
@@ -1241,6 +1252,11 @@ class ClientStore {
 
   ModelOptions get modelOptions =>
       ModelOptions(this.models.value, this.readCredit);
+
+  String? get unlockedDefault => privacy.unlockedDefault(
+    this.privacyControls,
+    free: this.modelOptions.free,
+  );
 
   /// The client keeps the saved preference while Free runs another model.
   String? get defaultModel {
