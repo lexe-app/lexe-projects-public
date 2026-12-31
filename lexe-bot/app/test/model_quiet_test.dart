@@ -195,14 +195,9 @@ void main() {
     await show();
     expect(inHeader(find.text("Working")), findsOne);
     await show(cost: cost);
-    expect(inHeader(find.text("Working · about 89 credits")), findsOne);
+    expect(inHeader(find.text("Working")), findsOne);
     await show(cost: cost, since: since);
-    expect(
-      inHeader(
-        find.textContaining(RegExp(r"^Working · 2 h.* · about 89 credits$")),
-      ),
-      findsOne,
-    );
+    expect(inHeader(find.textContaining(RegExp(r"^Working · 2 h"))), findsOne);
   });
 
   test("the quiet changes no other run's status", () {

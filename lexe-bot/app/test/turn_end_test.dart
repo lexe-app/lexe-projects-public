@@ -296,7 +296,7 @@ void main() {
           cut,
         ];
         final t = await pumpChat(tester, before);
-        final figure = find.text("about 167 credits");
+        final figure = find.text("Reply cost");
         List<Rect> places() => [
           tester.getRect(find.text(cutOff)),
           tester.getRect(figure),
@@ -473,7 +473,7 @@ void main() {
       thought("t"),
       cut,
     ]);
-    final figure = find.text("about 167 credits");
+    final figure = find.text("Reply cost");
     expect(figure, findsOne);
     expect(
       tester.getTopLeft(figure).dy,
@@ -486,7 +486,7 @@ void main() {
 
     await tester.tap(figure);
     await tester.pumpAndSettle();
-    final split = find.text("150 for 2 web searches, 17 for the model");
+    final split = find.text("150 credits for searches and 17 for the model.");
     expect(split, findsOne);
     expect(tester.takeException(), isNull);
 
@@ -505,9 +505,9 @@ void main() {
   });
 
   for (final (where, work, figure) in [
-    ("its steps", [call("a", "Standup"), thought("t")], "1 step · about"),
-    ("its reply", [thought("t"), replyBlock("r", "On it")], "about"),
-    ("its note", [thought("t")], "about"),
+    ("its steps", [call("a", "Standup"), thought("t")], "1 step"),
+    ("its reply", [thought("t"), replyBlock("r", "On it")], "Reply cost"),
+    ("its note", [thought("t")], "Reply cost"),
   ]) {
     testWidgets("a turn cut off keeps its cost with $where while the message "
         "that goes on from it is on its way", (tester) async {
@@ -527,8 +527,12 @@ void main() {
       // The chat runs as soon as the message is on its way.
       await pumpChat(tester, [...before, send], run: RunView.queued);
       expect(find.text("Sending"), findsNothing);
-      expect(find.text("$figure 167 credits"), findsOne);
-      expect(find.textContaining("167 credits"), findsOne);
+      final estimate = find.text(figure);
+      expect(estimate, findsOne);
+      expect(find.textContaining("167 credits"), findsNothing);
+      await tester.tap(estimate);
+      await tester.pump();
+      expect(find.textContaining("About 167 credits"), findsOne);
     });
   }
 

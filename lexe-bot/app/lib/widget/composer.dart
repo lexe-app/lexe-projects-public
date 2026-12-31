@@ -1024,6 +1024,7 @@ class ComposerState extends State<Composer> {
       _ => ModelPicker(
         model: pending ?? model,
         name: store.modelName(pending ?? model),
+        showRelativePrice: false,
         teeOnly: teeRequired(home, prefs),
         chooseTee: chooseTee,
         switching: switching,

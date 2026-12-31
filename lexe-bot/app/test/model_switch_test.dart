@@ -7,7 +7,7 @@ import 'package:lexe_bot/models.dart' show relativePrice;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/composer.dart' show sendMessage;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
-import 'package:lexe_bot/widget/models.dart' show ModelPicker;
+import 'package:lexe_bot/widget/models.dart' show ModelPicker, pricesItem;
 
 import 'fake.dart' show drawUntil;
 import 'fixtures.dart' show TestStore, chatView;
@@ -128,58 +128,54 @@ rs.ChatView choiceView({
 );
 
 void main() {
-  testWidgets(
-    "lists only the home’s rows with catalog names, prices and reasons",
-    (tester) async {
-      final semantics = tester.ensureSemantics();
-      final (:store, :sent) = await openGarden(tester);
-      final options = store.chat.value!.modelChoices;
-      final offered = bayOption(store);
-      final disabled = options.firstWhere(
-        (option) => option.unavailable != null,
-      );
-      final disabledName = store.modelName(disabled.model);
-      expect(find.bySemanticsLabel(RegExp(r'^Model: ')), findsOne);
-      expect(tester.getSize(choicePicker).height, greaterThanOrEqualTo(44));
-      await openMenu(tester);
-      final menu = find.byType(MenuItemButton);
-      expect(menu, findsNWidgets(options.length));
-      for (final (index, option) in options.indexed) {
-        expect(
-          find.descendant(
-            of: menu.at(index),
-            matching: find.text(store.modelName(option.model)),
-          ),
-          findsOne,
-        );
-        expect(tester.getSize(menu.at(index)).height, greaterThanOrEqualTo(44));
-      }
-      final bay = find.widgetWithText(MenuItemButton, bayName);
-      final price = store.models.value.singleWhere(
-        (m) => m.id == offered.model,
-      );
-      expect(
-        find.descendant(of: bay, matching: find.text(relativePrice(price)!)),
-        findsOne,
-      );
-      expect(find.bySemanticsLabel(RegExp(unchecked)), findsWidgets);
-      final unavailable = find.widgetWithText(MenuItemButton, disabledName);
-      expect(tester.widget<MenuItemButton>(unavailable).onPressed, isNull);
+  testWidgets("lists only the home’s rows with catalog names and reasons", (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final (:store, :sent) = await openGarden(tester);
+    final options = store.chat.value!.modelChoices;
+    final offered = bayOption(store);
+    final disabled = options.firstWhere((option) => option.unavailable != null);
+    final disabledName = store.modelName(disabled.model);
+    expect(find.bySemanticsLabel(RegExp(r'^Model: ')), findsOne);
+    expect(tester.getSize(choicePicker).height, greaterThanOrEqualTo(44));
+    await openMenu(tester);
+    final menu = find.byType(MenuItemButton);
+    expect(menu, findsNWidgets(options.length + 1));
+    expect(find.widgetWithText(MenuItemButton, pricesItem), findsOne);
+    for (final (index, option) in options.indexed) {
       expect(
         find.descendant(
-          of: unavailable,
-          matching: find.text(disabled.unavailable!),
+          of: menu.at(index),
+          matching: find.text(store.modelName(option.model)),
         ),
         findsOne,
       );
-      await tester.tap(unavailable);
-      await tester.pump();
-      expect(find.text(warningTitle), findsNothing);
-      expect(sent.whereType<rs.ChooseModelIntent>(), isEmpty);
-      noRetentionClaims();
-      semantics.dispose();
-    },
-  );
+      expect(tester.getSize(menu.at(index)).height, greaterThanOrEqualTo(44));
+    }
+    final bay = find.widgetWithText(MenuItemButton, bayName);
+    final price = store.models.value.singleWhere((m) => m.id == offered.model);
+    expect(
+      find.descendant(of: bay, matching: find.text(relativePrice(price)!)),
+      findsNothing,
+    );
+    expect(find.bySemanticsLabel(RegExp(unchecked)), findsWidgets);
+    final unavailable = find.widgetWithText(MenuItemButton, disabledName);
+    expect(tester.widget<MenuItemButton>(unavailable).onPressed, isNull);
+    expect(
+      find.descendant(
+        of: unavailable,
+        matching: find.text(disabled.unavailable!),
+      ),
+      findsOne,
+    );
+    await tester.tap(unavailable);
+    await tester.pump();
+    expect(find.text(warningTitle), findsNothing);
+    expect(sent.whereType<rs.ChooseModelIntent>(), isEmpty);
+    noRetentionClaims();
+    semantics.dispose();
+  });
 
   testWidgets(
     "uses each option’s exposure and availability without catalog guesses",
@@ -203,7 +199,7 @@ void main() {
       ]);
       await tester.pump();
       await openMenu(tester);
-      expect(find.byType(MenuItemButton), findsNWidgets(3));
+      expect(find.byType(MenuItemButton), findsNWidgets(4));
       for (final (id, label) in [
         ("listed-tee", "In a TEE"),
         ("listed-outside", "Outside a TEE"),
@@ -598,7 +594,9 @@ void main() {
           expect(text.selectionOverlay?.toolbarIsVisible ?? false, isFalse);
           expect(text.textEditingValue.selection, selection);
 
-          final last = find.byType(MenuItemButton).last;
+          final last = label == "model"
+              ? find.widgetWithText(MenuItemButton, bayName)
+              : find.byType(MenuItemButton).last;
           final scroll = find.ancestor(
             of: last,
             matching: find.byType(Scrollable),

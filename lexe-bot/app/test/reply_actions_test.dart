@@ -115,7 +115,7 @@ void main() {
     (tester) async {
       tester.platformDispatcher.textScaleFactorTestValue = 3.12;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await pump(tester);
+      await pump(tester, cost: searched);
       for (final label in [
         "Copy reply",
         "Regenerate reply",
@@ -129,11 +129,24 @@ void main() {
         expect(size.width, greaterThanOrEqualTo(44), reason: label);
         expect(size.height, greaterThanOrEqualTo(44), reason: label);
       }
+      final cost = find.widgetWithText(TextButton, "Reply cost");
+      expect(tester.getSize(cost).height, greaterThanOrEqualTo(44));
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.iOS,
       TargetPlatform.android,
     }),
+  );
+
+  testWidgets(
+    "keeps Reply cost as short as the desktop reply icons",
+    (tester) async {
+      await pump(tester, cost: searched);
+      final figure = find.widgetWithText(TextButton, "Reply cost");
+      expect(tester.getSize(figure).height, 32);
+      expect(tester.getSize(copyOf("That's all")).height, 32);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
 
   testWidgets("show under the chat's last reply, and under another on a tap "
@@ -227,9 +240,9 @@ void main() {
     expect(find.text("deepseek-v4.1-flash"), findsNothing);
   });
 
-  testWidgets("say what a request with no steps cost after the model, as "
-      "plain text with no web search", (tester) async {
-    final semantics = tester.ensureSemantics();
+  testWidgets("opens the cost estimate even when there were no searches", (
+    tester,
+  ) async {
     const cost = CostView(
       credits: "7 credits",
       searches: 0,
@@ -237,28 +250,18 @@ void main() {
       modelCredits: "7",
     );
     final t = await pump(tester, cost: cost);
-    final figure = find.text("about 7 credits");
-    expect(figure, findsOne);
-    final model = find.text("deepseek-v4.1-flash").last;
-    expect(tester.getTopRight(model).dx < tester.getTopLeft(figure).dx, isTrue);
-    expect(
-      tester.getSemantics(find.bySemanticsLabel("about 7 credits")),
-      isSemantics(
-        isButton: false,
-        hasExpandedState: false,
-        hasTapAction: false,
-        isFocusable: false,
-      ),
-    );
-    expect(
-      find.ancestor(of: figure, matching: find.byType(InkWell)),
-      findsNothing,
-    );
-
+    final figure = find.text("Reply cost");
+    expect(find.text("About 7 credits."), findsNothing);
     await tester.tap(figure);
     await tester.pumpAndSettle();
-    expect(figure, findsOne);
-    expect(find.byType(CostSplit), findsNothing);
+    expect(find.text("About 7 credits."), findsOne);
+    expect(
+      find.text(
+        "Rereading the chat can cost more when the model can't reuse earlier work.",
+      ),
+      findsOne,
+    );
+    expect(find.textContaining("for the model"), findsNothing);
 
     // A call logged after the turn, as its title's, raises the figure in
     // place.
@@ -271,17 +274,16 @@ void main() {
     final message = userBlock("u2", "And?", cost: raised);
     t.apply(BlocksUpdate(chat: "a", blocks: [message]));
     await tester.pumpAndSettle();
-    expect(find.text("about 8 credits"), findsOne);
-    semantics.dispose();
+    expect(find.text("About 8 credits."), findsOne);
   });
 
   testWidgets("say what a request with web searches cost, and open to its "
       "split", (tester) async {
     final semantics = tester.ensureSemantics();
     final t = await pump(tester, cost: searched);
-    final figure = find.text("about 167 credits");
+    final figure = find.text("Reply cost");
     expect(
-      tester.getSemantics(find.bySemanticsLabel("about 167 credits")),
+      tester.getSemantics(find.bySemanticsLabel("Reply cost")),
       isSemantics(
         isButton: true,
         hasExpandedState: true,
@@ -292,7 +294,11 @@ void main() {
 
     await tester.tap(figure);
     await tester.pumpAndSettle();
-    expect(find.text("150 for 2 web searches, 17 for the model"), findsOne);
+    expect(find.text("About 167 credits, including 2 web searches."), findsOne);
+    expect(
+      find.text("150 credits for searches and 17 for the model."),
+      findsOne,
+    );
 
     // A call logged after the turn, as its title's, raises the figure and
     // its split in place.
@@ -305,8 +311,11 @@ void main() {
     final message = userBlock("u2", "And?", cost: raised);
     t.apply(BlocksUpdate(chat: "a", blocks: [message]));
     await tester.pumpAndSettle();
-    expect(find.text("150 for 2 web searches, 20 for the model"), findsOne);
-    await tester.tap(find.text("about 170 credits"));
+    expect(
+      find.text("150 credits for searches and 20 for the model."),
+      findsOne,
+    );
+    await tester.tap(find.text("Reply cost"));
     await tester.pumpAndSettle();
     expect(find.byType(CostSplit), findsNothing);
     semantics.dispose();
@@ -323,7 +332,7 @@ void main() {
     expect(shown(tester, "That's all"), isFalse);
     await tester.tap(find.text("That's all", findRichText: true));
     await tester.pump();
-    await tester.tap(find.text("about 167 credits"));
+    await tester.tap(find.text("Reply cost"));
     await tester.pumpAndSettle();
     expect(find.byType(CostSplit), findsOne);
 
@@ -332,7 +341,7 @@ void main() {
     await tester.tap(find.text("That's all", findRichText: true));
     await tester.pump();
     expect(shown(tester, "That's all"), isTrue);
-    await tester.tap(find.text("about 167 credits"));
+    await tester.tap(find.text("Reply cost"));
     await tester.pumpAndSettle();
     expect(find.byType(CostSplit), findsNothing);
     expect(shown(tester, "That's all"), isFalse);
@@ -348,9 +357,9 @@ void main() {
     final t = await pump(tester, cost: searched, after: [cut]);
     final figure = find.descendant(
       of: reply("That's all"),
-      matching: find.text("about 167 credits"),
+      matching: find.text("Reply cost"),
     );
-    expect(find.text("about 167 credits"), findsOne);
+    expect(find.text("Reply cost"), findsOne);
     expect(figure, findsOne);
     expect(shown(tester, "That's all"), isTrue);
 

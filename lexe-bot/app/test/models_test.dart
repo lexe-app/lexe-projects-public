@@ -101,6 +101,7 @@ Future<void> openPicker(
           key: UniqueKey(),
           model: models.first.id,
           name: models.first.name,
+          showRelativePrice: false,
           options: ModelOptions(models, null),
           home: home,
           chatLevel: chatLevel,
@@ -210,34 +211,33 @@ void main() {
     expect(modelChoices([qwen], null), [qwen]);
   });
 
-  testWidgets("the chat's picker says why some models are missing, and ends "
-      "each row with its price against the cheapest's", (tester) async {
-    final semantics = tester.ensureSemantics();
-    await openPicker(tester, models);
+  testWidgets(
+    "the chat's picker says why some models are missing, and links to prices",
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      await openPicker(tester, models);
 
-    expect(find.text(modelsCaption), findsOneWidget);
-    expect(find.text("Cheapest"), findsOneWidget);
-    expect(find.text("3.4x the price"), findsOneWidget);
-    expect(find.text("Qwen 3.5 Coder"), findsNothing);
-    // The caption, the models, then how prices work, between rules.
-    final tops = [
-      for (final text in [
-        modelsCaption,
-        "DeepSeek V4.1 Flash 1214",
-        "GLM 5.3",
-        pricesItem,
-      ])
-        tester.getTopLeft(find.text(text).last).dy,
-    ];
-    expect(tops, [...tops]..sort());
-    expect(find.byType(Divider), findsNWidgets(2));
-    // A screen reader hears each row's words as they show.
-    expect(
-      find.bySemanticsLabel(RegExp(r"^GLM 5\.3\s+3\.4x the price$")),
-      findsOneWidget,
-    );
-    semantics.dispose();
-  });
+      expect(find.text(modelsCaption), findsOneWidget);
+      expect(find.text("Cheapest"), findsNothing);
+      expect(find.text("3.4x the price"), findsNothing);
+      expect(find.text("Qwen 3.5 Coder"), findsNothing);
+      // The caption, the models, then how prices work, between rules.
+      final tops = [
+        for (final text in [
+          modelsCaption,
+          "DeepSeek V4.1 Flash 1214",
+          "GLM 5.3",
+          pricesItem,
+        ])
+          tester.getTopLeft(find.text(text).last).dy,
+      ];
+      expect(tops, [...tops]..sort());
+      expect(find.byType(Divider), findsNWidgets(2));
+      // A screen reader hears each row's words as they show.
+      expect(find.bySemanticsLabel(RegExp(r"^GLM 5\.3")), findsOneWidget);
+      semantics.dispose();
+    },
+  );
 
   testWidgets("the chat's picker locks each model as its home sends it, and "
       "says no one else reads the chats only while every lock is closed", (

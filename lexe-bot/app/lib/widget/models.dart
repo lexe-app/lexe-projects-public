@@ -33,6 +33,7 @@ class ModelPicker extends StatelessWidget {
     this.switching = false,
     this.teeOnly = false,
     this.chooseTee = false,
+    this.showRelativePrice = true,
     required this.onSelected,
   });
 
@@ -54,6 +55,9 @@ class ModelPicker extends StatelessWidget {
   final bool switching;
   final bool teeOnly;
   final bool chooseTee;
+
+  /// Shows the relative price badges used in Settings' picker.
+  final bool showRelativePrice;
   final ValueChanged<String> onSelected;
 
   @override
@@ -115,7 +119,11 @@ class ModelPicker extends StatelessWidget {
       key: ValueKey((choice.id, this.options.free)),
       checked: enabled && choice.id == this.model,
       onPick: enabled ? () => this.onSelected(choice.id) : null,
-      child: ModelChoice(model: choice, level: level),
+      child: ModelChoice(
+        model: choice,
+        level: level,
+        showRelativePrice: this.showRelativePrice,
+      ),
     );
   }
 }
@@ -123,10 +131,18 @@ class ModelPicker extends StatelessWidget {
 /// `model` in a picker: its name and the lock of `level`, if known, then at
 /// the row's end its plan requirement or relative price.
 class ModelChoice extends StatelessWidget {
-  const ModelChoice({super.key, required this.model, this.level});
+  const ModelChoice({
+    super.key,
+    required this.model,
+    this.level,
+    this.showRelativePrice = true,
+  });
 
   final ModelView model;
   final PrivacyLevelView? level;
+
+  /// Shows the relative price when the model has no plan requirement.
+  final bool showRelativePrice;
 
   @override
   Widget build(BuildContext context) {
@@ -142,7 +158,9 @@ class ModelChoice extends StatelessWidget {
               LevelGlyph(level: level),
             ],
           );
-    final cost = this.model.withPlan ?? relativePrice(this.model);
+    final cost =
+        this.model.withPlan ??
+        (this.showRelativePrice ? relativePrice(this.model) : null);
     if (cost == null) return text;
     // Where the row has no room for both, as with a long name or at a large
     // text size, the price goes under the name.

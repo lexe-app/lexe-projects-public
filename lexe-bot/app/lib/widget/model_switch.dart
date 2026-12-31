@@ -1,9 +1,11 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
+import 'package:lexe_bot/models.dart' show hasPrices;
 import 'package:lexe_bot/level.dart' show modelExposure;
 import 'package:lexe_bot/privacy.dart' show modelChoiceUnavailable;
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
-import 'package:lexe_bot/widget/models.dart' show ModelChoice;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/widget/models.dart'
+    show ModelChoice, openModelPrices, pricesItem;
 import 'package:lexe_bot/widget/pick_menu.dart'
     show PickMenu, PickRow, PickWaits;
 
@@ -39,6 +41,15 @@ class ChatModelPicker extends StatelessWidget {
       waits: this.switching ? PickWaits.named : null,
       children: [
         for (final option in this.options) this.row(context, option, catalog),
+        if (hasPrices(this.models)) ...[
+          const Divider(height: Space.s200),
+          MenuItemButton(
+            style: PickMenu.itemStyle(context),
+            onPressed: () => openModelPrices(context, this.models),
+            leadingIcon: const Icon(LxIcons.credits, size: 18),
+            child: const Text(pricesItem),
+          ),
+        ],
       ],
     );
   }
@@ -69,7 +80,7 @@ class ChatModelPicker extends StatelessWidget {
             if (model == null)
               Text(option.model)
             else
-              ModelChoice(model: model),
+              ModelChoice(model: model, showRelativePrice: false),
             Text(modelExposure(option.level), style: detail),
             if (reason != null) Text(reason, style: detail),
           ],

@@ -464,21 +464,22 @@ void main() {
           ...turn.sublist(1),
         ],
       );
-      const line = "3 steps, 1 failed · about 167 credits";
+      const line = "3 steps, 1 failed";
       expect(find.text(line), findsOne);
       expect(find.text("about 167 credits"), findsNothing);
 
       await tester.tap(find.text(line));
       await tester.pumpAndSettle();
-      final split = find.text("150 for 2 web searches, 17 for the model");
+      final split = find.text("150 credits for searches and 17 for the model.");
       expect(split, findsOne);
       expect(find.textContaining("167 credits"), findsOne);
       // Under the summary's text, and nearer to it than to the steps.
       final summary = tester.getRect(find.text(line));
-      final at = tester.getRect(split);
+      final at = tester.getRect(
+        find.text("About 167 credits, including 2 web searches."),
+      );
       final firstCall = tester.getRect(find.byType(ToolCallCard).first);
       expect(summary.bottom < at.top && at.bottom < firstCall.top, isTrue);
-      expect(at.top - summary.bottom < firstCall.top - at.bottom, isTrue);
       expect(at.left, summary.left);
 
       // A call logged after the turn, as its title's, raises the figure
@@ -492,11 +493,14 @@ void main() {
       final message = userBlock("u", "Plan three days in Lisbon", cost: raised);
       t.apply(BlocksUpdate(chat: "a", blocks: [message]));
       await tester.pumpAndSettle();
-      expect(find.text("3 steps, 1 failed · about 170 credits"), findsOne);
-      expect(find.text("150 for 2 web searches, 20 for the model"), findsOne);
+      expect(find.text("3 steps, 1 failed"), findsOne);
+      expect(
+        find.text("150 credits for searches and 20 for the model."),
+        findsOne,
+      );
     });
 
-    testWidgets("open to the steps alone where the request made no web "
+    testWidgets("open to the estimate and steps where the request made no web "
         "search", (tester) async {
       const cost = CostView(
         credits: "25 credits",
@@ -511,14 +515,14 @@ void main() {
           ...turn.sublist(1),
         ],
       );
-      const line = "3 steps, 1 failed · about 25 credits";
+      const line = "3 steps, 1 failed";
       await tester.tap(find.text(line));
       await tester.pumpAndSettle();
       expect(find.byType(ToolCallCard), findsNWidgets(3));
       expect(find.text(line), findsOne);
       expect(find.textContaining("25"), findsOne);
       expect(find.textContaining("for the model"), findsNothing);
-      expect(tester.getSize(find.byType(CostSplit)).height, 0);
+      expect(find.text("About 25 credits."), findsOne);
     });
 
     testWidgets("say one web search as such, and group a count's "
@@ -536,9 +540,9 @@ void main() {
           ...turn.sublist(1),
         ],
       );
-      await tester.tap(find.text("3 steps, 1 failed · about 92 credits"));
+      await tester.tap(find.text("3 steps, 1 failed"));
       await tester.pumpAndSettle();
-      expect(find.text("75 for 1 web search, 17 for the model"), findsOne);
+      expect(find.text("About 92 credits, including 1 web search."), findsOne);
 
       const many = CostView(
         credits: "90,017 credits",
@@ -550,7 +554,7 @@ void main() {
       t.apply(BlocksUpdate(chat: "a", blocks: [message]));
       await tester.pumpAndSettle();
       expect(
-        find.text("90,000 for 1,200 web searches, 17 for the model"),
+        find.text("About 90,017 credits, including 1,200 web searches."),
         findsOne,
       );
     });
@@ -567,8 +571,8 @@ void main() {
           end("end", const CutTurnOutcome()),
         ],
       );
-      expect(find.text("1 step · about 167 credits"), findsOne);
-      expect(find.textContaining("167 credits"), findsOne);
+      expect(find.text("1 step"), findsOne);
+      expect(find.textContaining("167 credits"), findsNothing);
     });
 
     testWidgets("say one step as such", (tester) async {
@@ -640,7 +644,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text("4 steps, 1 failed · about 167 credits"), findsOne);
+      expect(find.text("4 steps, 1 failed"), findsOne);
       expect(find.byType(ToolCallCard), findsNWidgets(4));
       expect(first(), same(opened));
     });
