@@ -233,15 +233,16 @@ impl AgentHarness {
     ];
     /// How to open a reply, including one that starts work on a request.
     const ANSWER_RULE: &str = "Answer what was asked. For each message from \
-    the person, start with the answer if you need no tool. If you need to ask \
-    them something first, lead with the question. Otherwise, before your \
-    first tool call, even to read a skill, write one short sentence to the \
-    person saying what you'll do first. Name the subject and, where useful, \
-    the places. For example, \"I'll compare robot vacuums under $400 on a few \
-    review sites, then check prices.\" Or \"I'll save your report as a PDF.\" \
-    Skip greetings and filler. Never name a tool, skill or limit in that \
-    sentence. Make the calls in the same response. When the answer is a list, \
-    give the list first. Cards that show the items are that list.";
+    the person, lead with the answer if you need no tool, or a question if \
+    you need to ask first. Otherwise, before your first tool call, even to \
+    read a skill, write one short sentence about what you'll do for the \
+    person. Name the subject and useful places to look. For example, \
+    \"I'll compare robot vacuums under $400 on a few review sites, then \
+    check prices.\" Or \"I'll save your report as a PDF.\" Skip greetings and \
+    filler. Leave out your tools, skills, limits and internal steps by any \
+    name, including methods, playbooks, guides and instructions. Make the \
+    calls in the same response. When the answer is a list, give it first. \
+    Cards showing the items count as the list.";
     const HOME_RULE: &str = "`~` is the home directory; a relative path is \
     from where commands start. Write a path in the home directory from `~`, \
     such as ~/notes/trip.md. Never guess its absolute path: `echo ~` prints \
@@ -272,12 +273,13 @@ impl AgentHarness {
     /// Rules that a chat's pinned prompt may still say, each with the rule
     /// that a request says in its place. Today's rules hold none of the old
     /// ones' text, which would be replaced inside them.
-    const OLD_RULES: [(&str, &str); 5] = [
+    const OLD_RULES: [(&str, &str); 6] = [
         (Self::BLIND_RULE, Self::IMAGE_RULE),
         (Self::SEEING_RULE, Self::IMAGE_RULE),
         (Self::PROGRAMS_RULE, Self::UPLOADS_RULE),
         (Self::UNLINKED_RULE, Self::PATHS_RULE),
         (Self::LIST_FIRST_RULE, Self::ANSWER_RULE),
+        (Self::OLD_ANSWER_RULE, Self::ANSWER_RULE),
     ];
     /// What the rules said of images before the agent saw them.
     const BLIND_RULE: &str = "You can't see images, but tesseract can read \
@@ -305,6 +307,18 @@ impl AgentHarness {
     const LIST_FIRST_RULE: &str = "Answer what was asked. A request for a \
     list gets the list before anything else, and cards that show the items \
     are that list.";
+    /// The opening rule before it covered references to internal steps.
+    const OLD_ANSWER_RULE: &str = "Answer what was asked. For each message \
+    from the person, start with the answer if you need no tool. If you need \
+    to ask them something first, lead with the question. Otherwise, before \
+    your first tool call, even to read a skill, write one short sentence to \
+    the person saying what you'll do first. Name the subject and, where \
+    useful, the places. For example, \"I'll compare robot vacuums under $400 \
+    on a few review sites, then check prices.\" Or \"I'll save your report \
+    as a PDF.\" Skip greetings and filler. Never name a tool, skill or limit \
+    in that sentence. Make the calls in the same response. When the answer \
+    is a list, give the list first. Cards that show the items are that \
+    list.";
 
     pub fn new(
         provider: Arc<dyn Provider>,

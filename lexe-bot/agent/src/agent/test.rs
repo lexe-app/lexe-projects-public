@@ -2316,17 +2316,17 @@ fn the_prompt_lists_the_tools_and_their_rules() {
          message before the call: what you did and found, the figures and \
          the links. The question itself is one or two short sentences. Ask \
          one question at a time.",
-        "Answer what was asked. For each message from the person, start with \
-         the answer if you need no tool. If you need to ask them something \
-         first, lead with the question. Otherwise, before your first tool \
-         call, even to read a skill, write one short sentence to the person \
-         saying what you'll do first. Name the subject and, where useful, the \
-         places. For example, \"I'll compare robot vacuums under $400 on a \
-         few review sites, then check prices.\" Or \"I'll save your report as \
-         a PDF.\" Skip greetings and filler. Never name a tool, skill or \
-         limit in that sentence. Make the calls in the same response. When \
-         the answer is a list, give the list first. Cards that show the items \
-         are that list.",
+        "Answer what was asked. For each message from the person, lead with \
+         the answer if you need no tool, or a question if you need to ask \
+         first. Otherwise, before your first tool call, even to read a \
+         skill, write one short sentence about what you'll do for the \
+         person. Name the subject and useful places to look. For example, \
+         \"I'll compare robot vacuums under $400 on a few review sites, then \
+         check prices.\" Or \"I'll save your report as a PDF.\" Skip greetings \
+         and filler. Leave out your tools, skills, limits and internal steps \
+         by any name, including methods, playbooks, guides and instructions. \
+         Make the calls in the same response. When the answer is a list, give \
+         it first. Cards showing the items count as the list.",
         "Say nothing of your own tools, skills, connections or limits unless \
          the user asks, or must act on it.",
         "Give a price as the page shows it, with the site that showed it, \
@@ -2369,8 +2369,7 @@ fn the_prompt_lists_the_tools_and_their_rules() {
     assert_eq!(request.cache_key, Some(turn.path[0].id.to_string()));
 }
 
-/// A chat pinned with old image, file or list rules gets today's in their
-/// place. The rest of its prompt goes as pinned.
+/// A request uses today's rules in place of old rules in a pinned prompt.
 #[test]
 fn a_chat_pinned_before_today_gets_the_new_rules() {
     // The rules, as chats were pinned with them.
@@ -2429,10 +2428,12 @@ fn a_chat_pinned_before_today_gets_the_new_rules() {
     let list = "Answer what was asked. A request for a list gets the list \
                 before anything else, and cards that show the items are that \
                 list.";
-    let pinned = system(format!("<rules>\n- {list}\n</rules>"));
     let answer = AgentHarness::ANSWER_RULE;
-    let text = format!("<rules>\n- {answer}\n</rules>");
-    assert_eq!(pinned, Message::System { text });
+    for old in [list, AgentHarness::OLD_ANSWER_RULE] {
+        let pinned = system(format!("<rules>\n- {old}\n</rules>"));
+        let text = format!("<rules>\n- {answer}\n</rules>");
+        assert_eq!(pinned, Message::System { text });
+    }
 
     let other = "<rules>\n- Be brief\n</rules>".to_owned();
     let text = other.clone();
