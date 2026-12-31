@@ -27,6 +27,7 @@ let {
   credits,
   value,
   switching = false,
+  prompt,
   label,
   field = false,
   home = null,
@@ -39,6 +40,7 @@ let {
   /** The picked model's id. */
   value: string | null;
   switching?: boolean;
+  prompt?: string;
   label: string;
   /** Drawn as a form's field, in place of the composer's quiet pill. */
   field?: boolean;
@@ -97,9 +99,9 @@ let explaining = $state(false);
 
 <PickMenu
   {label}
-  {picked}
+  picked={prompt ?? picked}
   {field}
-  caption={allClosed ? CAPTION : null}
+  caption={!prompt && allClosed ? CAPTION : null}
   disabled={!models.length}
   waits={switching ? "named" : null}
 >

@@ -147,3 +147,29 @@ export function options(view: Controls, mode: Mode | "chat") {
     defaultsDisabled: free || !credits,
   };
 }
+
+/** A home's route and the exact next model determine eligibility.
+ * The chat's history and the picker's fallback can both differ.
+ */
+export function sendHold(
+  home: HomeView | undefined,
+  settings: SettingsView | null,
+  models: ModelView[],
+  choice: string | null | undefined,
+) {
+  if (!home?.enforces_tee_only) return null;
+  const prefs = settings?.privacy;
+  if (prefs && !prefs.tee_only) {
+    const pending = pendingEdit(prefs);
+    if (pending?.kind !== "tee_only" || !pending.value) return null;
+  }
+  if (!home.level) return "waiting";
+  if (home.level !== "tee") return "route";
+
+  const id = choice ?? settings?.model;
+  const matches = models.filter((model) =>
+    id == null ? model.default : model.id === id,
+  );
+  if (matches.length !== 1) return "unknown";
+  return matches[0].level === "tee" ? null : "model";
+}

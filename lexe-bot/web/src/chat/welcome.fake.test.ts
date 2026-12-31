@@ -96,7 +96,7 @@ async function start(scenario: FakeScenario) {
       .querySelector(`[aria-label^="${label}"]`)
       ?.getAttribute("aria-busy") === "true";
   /**
-   * Picks `name` in the composer's picker labelled `label`, once it names
+   * Picks `name` in the picker labelled `label`, once it names
    * its pick and waits on nothing.
    */
   const choose = async (name: string, label = "Model") => {
@@ -957,6 +957,7 @@ describe("account privacy, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { views, sent, show, picker, dispatch } = await start("signed_in");
+    await until(() => expect(views.settings?.privacy?.seen).toBeTruthy());
     // Even a saved unlocked choice from another device must stay dormant.
     for (const change of [
       { kind: "tee_only", value: false },
@@ -1057,5 +1058,96 @@ describe("account privacy, on the fake", () => {
       );
     });
     expect(memory().checked).toBe(false);
+  });
+
+  async function heldDraft() {
+    const app = await start("privacy_lock");
+    const { views, dispatch, flushSync, sent, page } = app;
+    const weekend = () => views.chats.find((c) => c.title === "Weekend plans");
+    await until(() => expect(weekend()).toBeDefined());
+    const chat = weekend()!.id;
+    dispatch({ kind: "open_chat", chat });
+    const send = () =>
+      page().querySelector<HTMLButtonElement>('[aria-label="Send"]')!;
+    await until(() => {
+      flushSync();
+      expect(views.chat?.recorded_model).toBe("bay");
+      expect(views.chat?.model_selection_seen).toBeTruthy();
+      expect(words(page())).toContain("This model runs outside a TEE.");
+      expect(words(page())).toContain("Choose a TEE model");
+      expect(app.control("Turn off TEE models only")).toBeDefined();
+    });
+    const box = draft();
+    flushSync();
+    expect(send().disabled).toBe(true);
+    send().click();
+    enter(box);
+    flushSync();
+    expect(sent("send")).toEqual([]);
+    expect(box.value).toBe("My draft");
+    return { ...app, chat, send };
+  }
+
+  it("keeps the draft until a TEE choice is confirmed and Send is pressed again", {
+    timeout: 30_000,
+  }, async () => {
+    const { chat, views, sent, send, choose, flushSync } = await heldDraft();
+    await choose("GLM 5.3");
+    await until(() => {
+      flushSync();
+      expect(views.chat?.recorded_model).toBe("glm-5.3");
+      expect(send().disabled).toBe(false);
+    });
+    expect(views.chat?.level).toBe("zdr");
+    expect(sent("select_model")).toMatchObject([{ chat, model: "glm-5.3" }]);
+    expect(sent("send")).toEqual([]);
+    send().click();
+    expect(sent("send")).toMatchObject([{ chat, text: "My draft" }]);
+  });
+
+  it("links to Settings without unlocking or losing the draft", {
+    timeout: 30_000,
+  }, async () => {
+    const { chat, views, show, control, sent, send, flushSync } =
+      await heldDraft();
+    control("Turn off TEE models only")!.click();
+    expect(location.pathname).toBe("/settings/agent");
+    expect(sent("set_privacy")).toEqual([]);
+    show(settings);
+    expect(lock()?.checked).toBe(true);
+    lock()!.click();
+    show({ page: "chat", chat });
+    await until(() => {
+      flushSync();
+      expect(views.settings?.privacy?.tee_only).toBe(false);
+      expect(send().disabled).toBe(false);
+    });
+    expect(sent("send")).toEqual([]);
+    const box = document.querySelector<HTMLTextAreaElement>("#composer-text")!;
+    expect(box.value).toBe("My draft");
+    enter(box);
+    expect(sent("send")).toMatchObject([{ chat, text: "My draft" }]);
+  });
+
+  it("points to another home when changing the model cannot help", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, dispatch, page, sent, flushSync } =
+      await start("privacy_lock");
+    const laptop = () => views.homes.find((h) => h.kind === "machine");
+    await until(() => expect(laptop()?.enforces_tee_only).toBe(true));
+    dispatch({ kind: "select_home", home: laptop()!.id });
+    await until(() => {
+      flushSync();
+      expect(words(page())).toContain(
+        "Start a new chat on a home that uses a TEE.",
+      );
+    });
+    expect(words(page())).not.toContain("Choose a TEE model");
+    expect(words(page())).toContain("Turn off TEE models only");
+    const box = draft();
+    enter(box);
+    expect(sent("send")).toEqual([]);
+    expect(box.value).toBe("My draft");
   });
 });

@@ -8,10 +8,15 @@ import { views } from "../lib/views.svelte";
 import { creditsView, freeView } from "../test/credits";
 import { sizeMessageList } from "../test/list";
 import { render } from "../test/mount.svelte";
-import { bay, birch, initial, pine } from "../test/privacy/data";
+import { bay, birch, initial, pine, settings } from "../test/privacy/data";
 import FixtureShell from "../test/privacy/FixtureShell.svelte";
 import ChatPrivacy from "./ChatPrivacy.svelte";
-import { allHomesEnforce, type Controls, type Request } from "./controls";
+import {
+  allHomesEnforce,
+  type Controls,
+  type Request,
+  sendHold,
+} from "./controls";
 import PrivacySettings from "./PrivacySettings.svelte";
 
 vi.mock(
@@ -35,6 +40,18 @@ it("requires a report from every visible home", () => {
     allHomesEnforce([enforcing, { ...home, enforces_tee_only: false }]),
   ).toBe(false);
   expect(allHomesEnforce([enforcing])).toBe(true);
+});
+
+it("checks the destination and exact choice even with a missing home or listing", () => {
+  const enforcing = { ...initial.home!, enforces_tee_only: true };
+  const locked = { ...settings, privacy: initial.preferences };
+  const models = [birch];
+  expect(sendHold(enforcing, locked, models, "missing")).toBe("unknown");
+  expect(sendHold(enforcing, locked, models, birch.id)).toBeNull();
+  expect(sendHold(initial.home!, locked, models, "missing")).toBeNull();
+  expect(
+    sendHold({ ...enforcing, level: null }, locked, models, birch.id),
+  ).toBe("waiting");
 });
 
 const unlocked: Controls = {

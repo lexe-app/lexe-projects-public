@@ -391,6 +391,7 @@ let welcomeTitle = $state<HTMLElement>();
 let planShown = false;
 let composer = $state<HTMLElement>();
 let composerView = $state<Composer>();
+const held = $derived(composerView?.sendHeld() ?? false);
 /** Whether a halted home's notice showed, as of the last change. */
 let haltShown = false;
 /** The free tier's limit, in the composer's place. */
@@ -737,7 +738,7 @@ $effect.pre(() => {
               ? tryAgainFrom(blocks, at)
               : null}
             oncontinue={at === blocks.length - 1 ? () => goOn(block) : null}
-            sends={!freeOut}
+            sends={!freeOut && !held}
           />
         {/snippet}
         <VirtualList
@@ -885,6 +886,7 @@ $effect.pre(() => {
               <button
                 type="button"
                 class="secondary"
+                disabled={held}
                 onclick={() => sendMessage({ chat: null, text, model: null, ...composerView?.picks() }, drawn)}
               >
                 {text}
@@ -892,7 +894,7 @@ $effect.pre(() => {
             </li>
           {/each}
         </ul>
-        {#if opening && home && drawn}
+        {#if opening && home && drawn && !held}
           {#key JSON.stringify(drawn)}
             <ConnectLine
               {home}

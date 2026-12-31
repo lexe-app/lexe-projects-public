@@ -5,7 +5,14 @@ import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { demoBuild } from "../lib/demo";
 import { onFree } from "../lib/models";
 import { dispatch, setSettings, showDemoReply, views } from "../lib/views.svelte";
-import { accountControls, unlockedDefault } from "../privacy/controls";
+import {
+  accountControls,
+  LOCK_SWITCH,
+  sendHold,
+  unlockedDefault,
+} from "../privacy/controls";
+import { openSettings } from "../settings/open";
+import { settingsPath } from "../settings/sections";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { drawn, measured } from "./attached";
@@ -111,7 +118,21 @@ const pendingModel = $derived(
   choice?.outcome.kind === "pending" ? choice.model : null,
 );
 const switching = $derived(pendingModel !== null);
-const canSend = $derived(!switching && draft.sendable);
+const hold = $derived(
+  sendHold(
+    home,
+    views.settings,
+    views.models,
+    chat ? chat.recorded_model : newChatModel,
+  ),
+);
+const chooseTee = $derived(hold === "model" || hold === "unknown");
+const canSend = $derived(!hold && !switching && draft.sendable);
+
+/** Other ways to send on this page follow the same lock. */
+export function sendHeld() {
+  return hold !== null;
+}
 
 const listed = $derived(views.models.find((m) => m.id === model));
 /** Whether `model` sees images. One that isn't listed doesn't. */
@@ -420,6 +441,26 @@ $effect(() => {
       The chat changed since you chose a model. Choose again.
     </p>
   {/if}
+  {#if hold && !switching}
+    <p class="note" role="status">
+      {#if hold === "route"}
+        {home?.name} sends messages outside a TEE. Start a new chat on a home
+        that uses a TEE.
+      {:else if hold === "waiting"}
+        Waiting for {home?.name} to report how it connects to models.
+      {:else if hold === "unknown"}
+        We can’t tell if this model runs in a TEE.
+      {:else}
+        This model runs outside a TEE. TEE models only is on.
+      {/if}
+      {#if privacy && hold !== "waiting"}
+        <a
+          href={settingsPath("agent")}
+          onclick={(e) => openSettings(e, "agent", { id: LOCK_SWITCH })}
+        >Turn off TEE models only</a>
+      {/if}
+    </p>
+  {/if}
   <div class="bar">
     <div class="tools">
       {#if !demoBuild}
@@ -434,7 +475,10 @@ $effect(() => {
         </button>
         <input bind:this={picker} type="file" multiple hidden onchange={onpick} />
         <ModelPicker
-          models={views.models}
+          models={home?.enforces_tee_only && (views.settings?.privacy?.tee_only || hold)
+            ? views.models.filter((m) => m.level === "tee")
+            : views.models}
+          prompt={chooseTee && !switching ? "Choose a TEE model" : undefined}
           credits={views.credits}
           value={pendingModel ?? model}
           {switching}
