@@ -16,7 +16,9 @@ import 'package:image_picker_android/image_picker_android.dart'
     show ImagePickerAndroid;
 import 'package:image_picker_platform_interface/image_picker_platform_interface.dart'
     show ImagePickerPlatform;
-import 'package:lexe_bot/privacy.dart' show SendHold, teeRequired;
+import 'package:lexe_bot/level.dart' show modelExposure;
+import 'package:lexe_bot/privacy.dart'
+    show SendHold, modelChoiceUnavailable, teeRequired;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart'
     show
@@ -34,6 +36,8 @@ import 'package:lexe_bot/widget/components.dart'
     show ErrorLine, Spinner, isApple, isDesktop;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste;
+import 'package:lexe_bot/widget/model_switch.dart'
+    show ChatModelPicker, ModelSwitchWarning;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 import 'package:mime/mime.dart' show lookupMimeType;
 
@@ -102,6 +106,13 @@ bool sendMessage(
   List<rs.AttachmentView> attachments = const [],
 }) {
   if (store.sendHold(chat) != null) return false;
+  final open = store.chat.value;
+  if (open != null &&
+      open.id == chat &&
+      open.modelChoices.isNotEmpty &&
+      open.modelSelection?.outcome is rs.PendingModelSelectionOutcome) {
+    return false;
+  }
   final picks = chat == null ? store.takeNewChatPicks() : null;
   store.dispatch(
     chat == null && opening != null
@@ -183,6 +194,8 @@ class Composer extends StatefulWidget {
 final int _maxBytes = maxAttachmentBytes();
 final int _maxFiles = maxAttachments();
 
+enum _ModelRequestKind { legacy, choice, completed }
+
 class ComposerState extends State<Composer> {
   final TextEditingController controller = TextEditingController();
   final FocusNode focusNode = FocusNode(debugLabel: "Composer");
@@ -194,10 +207,11 @@ class ComposerState extends State<Composer> {
 
   bool _pickingAttachment = false;
 
-  // The log keeps the last choice across visits. Show a problem only for
-  // a pick made here, but hold Send for any pending choice.
-  // On a retry the previous refusal can name the same model.
-  ({String model, rs.ModelSelectionView? before})? modelRequest;
+  // Compare with the prior choice on a retry and with the finished choice
+  // after it completes. Only show the outcomes of a pick made on this visit.
+  ({String model, rs.ModelSelectionView? selection, _ModelRequestKind kind})?
+  _modelRequest;
+  VoidCallback? cancelModelWarning;
 
   rs.ChatView? get openChat {
     final chat = this.widget.store.chat.value;
@@ -235,11 +249,12 @@ class ComposerState extends State<Composer> {
   void didUpdateWidget(Composer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chat != this.widget.chat) {
+      this.cancelModelWarning?.call();
       final oldKey = oldWidget.chat ?? "";
       this.widget.store.files(oldKey).removeListener(this.onFilesChanged);
       this.widget.store.files(this.draftKey).addListener(this.onFilesChanged);
       this.refused = const [];
-      this.modelRequest = null;
+      this._modelRequest = null;
       this.setText(this.widget.store.drafts[this.draftKey] ?? "");
       // Focus in one chat is focus in the next.
       this.onFocusChanged();
@@ -248,6 +263,7 @@ class ComposerState extends State<Composer> {
 
   @override
   void dispose() {
+    this.cancelModelWarning?.call();
     this.composerTexts.cancel().ignore();
     this.widget.store.chat.removeListener(this.onChatChanged);
     if (!this.widget.store.isClosed) {
@@ -265,14 +281,24 @@ class ComposerState extends State<Composer> {
   // A rename can turn Done into Changed before the next frame.
   void onChatChanged() {
     final chat = this.openChat;
-    final request = this.modelRequest;
+    final request = this._modelRequest;
     final choice = chat?.modelSelection;
     if (chat == null) {
-      this.modelRequest = null;
-    } else if (request != null && choice != request.before) {
-      this.modelRequest = choice?.outcome is rs.DoneModelSelectionOutcome
-          ? null
-          : (model: request.model, before: null);
+      this._modelRequest = null;
+    } else if (request != null && choice != request.selection) {
+      this._modelRequest = switch (request.kind) {
+        _ModelRequestKind.completed => null,
+        _ModelRequestKind.choice
+            when choice?.model == request.model &&
+                choice?.outcome is rs.DoneModelSelectionOutcome =>
+          (
+            model: request.model,
+            selection: choice,
+            kind: _ModelRequestKind.completed,
+          ),
+        _ when choice?.outcome is rs.DoneModelSelectionOutcome => null,
+        _ => (model: request.model, selection: null, kind: request.kind),
+      };
     }
     this.setState(() {});
   }
@@ -338,7 +364,7 @@ class ComposerState extends State<Composer> {
     if (!sent) return;
     this.widget.store.clearFiles(this.draftKey);
     this.setState(() {
-      this.modelRequest = null;
+      this._modelRequest = null;
       this.refused = const [];
     });
     this.setText("");
@@ -507,6 +533,7 @@ class ComposerState extends State<Composer> {
   }) {
     if (!this.mounted ||
         this.widget.chat != chat ||
+        (this.openChat?.modelChoices.isNotEmpty ?? false) ||
         this.pendingModel != null) {
       return;
     }
@@ -524,12 +551,18 @@ class ComposerState extends State<Composer> {
     if (chat != null) {
       if (seen != null && target.level == rs.PrivacyLevelView.tee) {
         final before = this.openChat?.modelSelection;
-        this.setState(() => this.modelRequest = (model: model, before: before));
+        this.setState(() {
+          this._modelRequest = (
+            model: model,
+            selection: before,
+            kind: _ModelRequestKind.legacy,
+          );
+        });
         store.dispatch(
           rs.SelectModelIntent(chat: chat, model: model, seen: seen),
         );
       } else {
-        this.setState(() => this.modelRequest = null);
+        this.setState(() => this._modelRequest = null);
         store.dispatch(rs.SetModelIntent(chat: chat, model: model));
       }
     } else {
@@ -538,6 +571,100 @@ class ComposerState extends State<Composer> {
       if (!free) this.rememberModel(model, privacy);
     }
     if (isDesktop) this.focusNode.requestFocus();
+  }
+
+  Future<void> chooseModel(String chat, rs.ModelChoiceOption option) async {
+    if (!this.mounted || this.cancelModelWarning != null) return;
+    final store = this.widget.store;
+    final restrictions = store.settings.value?.privacy?.inForce;
+
+    bool current() =>
+        this.mounted &&
+        this.widget.store == store &&
+        this.widget.chat == chat &&
+        this.pendingModel == null &&
+        store.settings.value?.privacy?.inForce == restrictions &&
+        (this.openChat?.modelChoices.contains(option) ?? false) &&
+        modelChoiceUnavailable(
+              option,
+              teeOnly: restrictions?.teeOnly ?? false,
+            ) ==
+            null;
+
+    final seen = option.seen;
+    if (seen == null || !current()) return;
+    var warning = rs.ModelChoiceWarning.none;
+    if (option.warns && option.level != rs.PrivacyLevelView.tee) {
+      final confirmed = await this.confirmModelSwitch(
+        option,
+        sharedMemory: restrictions?.nonTeeMemoryAllowed ?? false,
+        current: current,
+      );
+      if (confirmed == null || !current()) return;
+      warning = confirmed;
+    }
+
+    final before = this.openChat?.modelSelection;
+    this.setState(() {
+      this._modelRequest = (
+        model: option.model,
+        selection: before,
+        kind: _ModelRequestKind.choice,
+      );
+    });
+    store.dispatch(
+      rs.ChooseModelIntent(
+        chat: chat,
+        model: option.model,
+        seen: seen,
+        warning: warning,
+      ),
+    );
+  }
+
+  Future<rs.ModelChoiceWarning?> confirmModelSwitch(
+    rs.ModelChoiceOption option, {
+    required bool sharedMemory,
+    required bool Function() current,
+  }) async {
+    final store = this.widget.store;
+    final navigator = Navigator.of(this.context, rootNavigator: true);
+    final route = DialogRoute<rs.ModelChoiceWarning>(
+      context: this.context,
+      barrierColor: DialogTheme.of(this.context).barrierColor ?? Colors.black54,
+      themes: InheritedTheme.capture(from: this.context, to: navigator.context),
+      builder: (context) => ModelSwitchWarning(
+        name: store.modelName(option.model),
+        level: option.level,
+        sharedMemory: sharedMemory,
+      ),
+    );
+    var cancelled = false;
+    void cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      // The chat can change while the composer rebuilds or is disposed.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (route.isActive) navigator.removeRoute(route);
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+
+    void recheck() {
+      if (!current()) cancel();
+    }
+
+    this.cancelModelWarning = cancel;
+    store.chat.addListener(recheck);
+    store.settings.addListener(recheck);
+    try {
+      final warning = await navigator.push(route);
+      return !cancelled && current() ? warning : null;
+    } finally {
+      store.settings.removeListener(recheck);
+      store.chat.removeListener(recheck);
+      this.cancelModelWarning = null;
+    }
   }
 
   void rememberModel(String model, rs.PrivacyView? privacy) {
@@ -729,29 +856,44 @@ class ComposerState extends State<Composer> {
   }
 
   Widget? modelNotice(BuildContext context) {
-    final choice = this.openChat?.modelSelection;
-    if (choice == null) return null;
-    final request = this.modelRequest;
-    if (choice.outcome is! rs.PendingModelSelectionOutcome &&
-        (choice.model != request?.model || choice == request?.before)) {
+    final chat = this.openChat;
+    final choice = chat?.modelSelection;
+    if (chat == null || choice == null) return null;
+    final request = this._modelRequest;
+    final completed = request?.kind == _ModelRequestKind.completed;
+    final pickedHere =
+        request?.model == choice.model &&
+        (completed
+            ? choice == request?.selection
+            : choice != request?.selection);
+    if (!pickedHere && choice.outcome is! rs.PendingModelSelectionOutcome) {
       return null;
     }
     final style = Fonts.fontUI.copyWith(
       color: LxPalette.of(context).fgSecondary,
       fontSize: Fonts.size100,
     );
-    return switch (choice.outcome) {
-      rs.PendingModelSelectionOutcome() => Text(
-        "Switching model…",
-        style: style,
-      ),
-      rs.RefusedModelSelectionOutcome(:final message) => ErrorLine(message),
-      rs.ChangedModelSelectionOutcome() => Text(
-        "The chat changed since you chose a model. Choose again.",
-        style: style,
-      ),
-      rs.DoneModelSelectionOutcome() => null,
-    };
+    switch (choice.outcome) {
+      case rs.PendingModelSelectionOutcome():
+        return Text("Switching model…", style: style);
+      case rs.RefusedModelSelectionOutcome(:final message):
+        return ErrorLine(message);
+      case rs.ChangedModelSelectionOutcome():
+        return Text(
+          "The chat changed since you chose a model. Choose again.",
+          style: style,
+        );
+      case rs.DoneModelSelectionOutcome():
+        if (!completed) return null;
+        final name = this.widget.store.modelName(choice.model);
+        final option = chat.modelChoices
+            .where((option) => option.model == choice.model)
+            .firstOrNull;
+        final exposure = option == null
+            ? ""
+            : " · ${modelExposure(option.level)}";
+        return Text("Switched to $name$exposure", style: style);
+    }
   }
 
   /// A file in the composer: a picture's tile, unless it failed to upload
@@ -853,8 +995,41 @@ class ComposerState extends State<Composer> {
     final home = store.destination(id);
     final options = store.modelOptions;
     final privacy = store.privacyControls;
+    final prefs = store.settings.value?.privacy;
     final hold = this.hold;
-    final choose = hold == SendHold.unknown || hold == SendHold.model;
+    final switching = pending != null;
+    final chooseTee =
+        !switching && (hold == SendHold.unknown || hold == SendHold.model);
+    final modelPicker = switch (chat) {
+      rs.ChatView(:final id, modelChoices: final choices)
+          when choices.isNotEmpty =>
+        ChatModelPicker(
+          options: choices,
+          models: store.models.value,
+          model: pending ?? chat.model,
+          teeOnly: prefs?.inForce.teeOnly ?? false,
+          chooseTee: chooseTee,
+          switching: switching,
+          onSelected: (pick) => unawaited(this.chooseModel(id, pick)),
+        ),
+      _ => ModelPicker(
+        model: pending ?? model,
+        name: store.modelName(pending ?? model),
+        teeOnly: teeRequired(home, prefs),
+        chooseTee: chooseTee,
+        switching: switching,
+        options: options,
+        home: home,
+        chatLevel: chat?.level,
+        onSelected: (pick) => this.pickModel(
+          pick,
+          id,
+          free: options.free,
+          privacy: privacy,
+          seen: chat?.modelSelectionSeen,
+        ),
+      ),
+    };
     return Row(
       children: [
         IconButton(
@@ -870,25 +1045,7 @@ class ComposerState extends State<Composer> {
               builder: (context, room) => Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Flexible(
-                    child: ModelPicker(
-                      model: pending ?? model,
-                      name: store.modelName(pending ?? model),
-                      teeOnly: teeRequired(home, store.settings.value?.privacy),
-                      chooseTee: choose && pending == null,
-                      switching: pending != null,
-                      options: options,
-                      home: home,
-                      chatLevel: chat?.level,
-                      onSelected: (pick) => this.pickModel(
-                        pick,
-                        id,
-                        free: options.free,
-                        privacy: privacy,
-                        seen: chat?.modelSelectionSeen,
-                      ),
-                    ),
-                  ),
+                  Flexible(child: modelPicker),
                   ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: room.maxWidth / 2),
                     child: EffortPicker(

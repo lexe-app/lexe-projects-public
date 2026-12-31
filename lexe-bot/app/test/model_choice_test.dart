@@ -9,6 +9,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/model_switch.dart' show ChatModelPicker;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
 import 'composer_test.dart' show desktop;
@@ -25,7 +26,11 @@ const pending = rs.PendingModelSelectionOutcome();
 const refusal = rs.RefusedModelSelectionOutcome(message: refused);
 
 final picker = find.byType(ModelPicker);
-final spinner = find.descendant(of: picker, matching: find.byType(Spinner));
+final choicePicker = find.byType(ChatModelPicker);
+final spinner = find.descendant(
+  of: choicePicker,
+  matching: find.byType(Spinner),
+);
 final send = find.widgetWithIcon(IconButton, LxIcons.send);
 final field = find.byType(TextField);
 
@@ -77,11 +82,34 @@ Future<({ClientStore store, List<rs.Intent> sent, String chat})> open(
 }
 
 Future<void> choose(WidgetTester tester) async {
-  await tester.tap(picker);
+  await tester.tap(choicePicker.evaluate().isNotEmpty ? choicePicker : picker);
   await tester.pumpAndSettle();
   await tester.tap(find.widgetWithText(MenuItemButton, "GLM 5.3"));
   await tester.pump();
 }
+
+rs.ChatView withChoices(rs.ChatView chat, List<rs.ModelChoiceOption> options) =>
+    rs.ChatView(
+      id: chat.id,
+      home: chat.home,
+      title: chat.title,
+      model: chat.model,
+      recordedModel: chat.recordedModel,
+      effort: chat.effort,
+      askedEffort: chat.askedEffort,
+      modelSelectionSeen: chat.modelSelectionSeen,
+      modelChoices: options,
+      modelSelection: chat.modelSelection,
+      run: chat.run,
+      waitingSince: chat.waitingSince,
+      modelQuiet: chat.modelQuiet,
+      cost: chat.cost,
+      pending: chat.pending,
+      held: chat.held,
+      browser: chat.browser,
+      bot: chat.bot,
+      level: chat.level,
+    );
 
 void reads(WidgetTester tester, String line) {
   final node = tester.getSemantics(find.text(line));
@@ -111,7 +139,8 @@ void main() {
       if (scenario == "connections_none") {
         expect(store.chat.value!.modelSelectionSeen, isNull);
       } else {
-        // The fake normally lists only TEE models.
+        // A home can send only the legacy snapshot.
+        store.chat.value = withChoices(store.chat.value!, []);
         store.models.value = [direct];
         await tester.pump();
       }
@@ -121,8 +150,27 @@ void main() {
         rs.SetModelIntent(chat: chat, model: "glm-5.3"),
       ]);
       expect(sent.whereType<rs.SelectModelIntent>(), isEmpty);
+      expect(sent.whereType<rs.ChooseModelIntent>(), isEmpty);
     });
   }
+
+  testWidgets("sends SelectModel with only the legacy snapshot", (
+    tester,
+  ) async {
+    final (:store, :sent, :chat) = await open(tester, "model_choice_slow");
+    final view = store.chat.value!;
+    store.chat.value = withChoices(view, []);
+    await tester.pump();
+    await choose(tester);
+    expect(sent.whereType<rs.SelectModelIntent>(), [
+      rs.SelectModelIntent(
+        chat: chat,
+        model: "glm-5.3",
+        seen: view.modelSelectionSeen!,
+      ),
+    ]);
+    expect(sent.whereType<rs.ChooseModelIntent>(), isEmpty);
+  });
 
   for (final (name, outcome, line) in const [
     ("done", rs.DoneModelSelectionOutcome(), null),
@@ -138,18 +186,18 @@ void main() {
     ) async {
       final semantics = tester.ensureSemantics();
       final (:store, :sent, :chat) = await open(tester, scenario);
-      final original = tester.widget<ModelPicker>(picker);
-      final seen = store.chat.value!.modelSelectionSeen!;
+      final original = tester.widget<ChatModelPicker>(choicePicker);
+      final option = original.options.singleWhere((o) => o.model == "glm-5.3");
       await choose(tester);
       await waitForChoice(tester, store, pending);
       reads(tester, switching);
       expect(find.bySemanticsLabel("Model: GLM 5.3\nLoading"), findsOne);
       expect(find.byTooltip("Model: GLM 5.3"), findsOne);
-      await tester.tap(picker);
+      await tester.tap(choicePicker);
       await tester.pump();
       expect(find.byType(MenuItemButton), findsNothing);
       // A row tapped before the picker closed can still deliver its pick.
-      original.onSelected("glm-5.3");
+      original.onSelected(option);
       expect(canSend(tester), isFalse);
       await tester.tap(send);
       await tester.showKeyboard(field);
@@ -162,12 +210,19 @@ void main() {
         store.dispatch(rs.RenameIntent(chat: chat, title: "During the switch"));
       }
       await waitForChoice(tester, store, outcome);
-      expect(sent.whereType<rs.SelectModelIntent>(), [
-        rs.SelectModelIntent(chat: chat, model: "glm-5.3", seen: seen),
+      expect(sent.whereType<rs.ChooseModelIntent>(), [
+        rs.ChooseModelIntent(
+          chat: chat,
+          model: "glm-5.3",
+          seen: option.seen!,
+          warning: rs.ModelChoiceWarning.none,
+        ),
       ]);
+      expect(sent.whereType<rs.SelectModelIntent>(), isEmpty);
       expect(sent.whereType<rs.SetModelIntent>(), isEmpty);
       expect(find.text(switching), findsNothing);
       if (line == null) {
+        reads(tester, "Switched to GLM 5.3 · In a TEE");
         expect(store.chat.value!.model, "glm-5.3");
         expect(find.byTooltip("Model: GLM 5.3"), findsOne);
         store.dispatch(rs.RenameIntent(chat: chat, title: "After the switch"));
@@ -179,7 +234,10 @@ void main() {
         expect(find.text(changed), findsNothing);
       } else {
         reads(tester, line);
-        expect(tester.widget<ModelPicker>(picker).model, original.model);
+        expect(
+          tester.widget<ChatModelPicker>(choicePicker).model,
+          original.model,
+        );
       }
       expect(sent.whereType<rs.SendIntent>(), isEmpty);
       expect(find.text(draft), findsOne);
@@ -221,15 +279,38 @@ void main() {
     });
   }
 
+  testWidgets("leaving a chat clears its completed switch notice", (
+    tester,
+  ) async {
+    final (:store, :chat, sent: _) = await open(tester, "model_choice_slow");
+    const done = rs.DoneModelSelectionOutcome();
+    final notice = find.text("Switched to GLM 5.3 · In a TEE");
+    await choose(tester);
+    await waitForChoice(tester, store, done);
+    expect(notice, findsOne);
+
+    final other = store.chats.value.firstWhere((item) => item.id != chat);
+    store.openChat(other.id);
+    await drawUntil(tester, () => store.chat.value?.id == other.id);
+    expect(notice, findsNothing);
+    await mount(tester, store);
+    store.openChat(chat);
+    await waitForChoice(tester, store, done);
+    expect(store.chat.value?.id, chat);
+    await mount(tester, store);
+    expect(notice, findsNothing);
+  });
+
   testWidgets("retrying the same model clears the old refusal", (tester) async {
     final (:store, :sent, chat: _) = await open(tester, "model_choice_refused");
     await choose(tester);
     await waitForChoice(tester, store, refusal);
     expect(find.text(refused), findsOne);
 
-    tester.widget<ModelPicker>(picker).onSelected("glm-5.3");
+    final choice = tester.widget<ChatModelPicker>(choicePicker);
+    choice.onSelected(choice.options.singleWhere((o) => o.model == "glm-5.3"));
     await tester.pump();
-    expect(sent.whereType<rs.SelectModelIntent>(), hasLength(2));
+    expect(sent.whereType<rs.ChooseModelIntent>(), hasLength(2));
     expect(find.text(refused), findsNothing);
     await waitForChoice(tester, store, pending);
     await waitForChoice(tester, store, refusal);

@@ -27,6 +27,7 @@ class PickMenu extends StatefulWidget {
     this.caption,
     this.enabled = true,
     this.waits,
+    this.touchTarget = false,
     required this.children,
   });
 
@@ -42,6 +43,7 @@ class PickMenu extends StatefulWidget {
 
   /// What it waits on, if it waits.
   final PickWaits? waits;
+  final bool touchTarget;
 
   /// The menu's items, mostly [PickRow]s.
   final List<Widget> children;
@@ -163,7 +165,12 @@ class _PickMenuState extends State<PickMenu> {
             iconColor: p.fgSecondary,
             disabledForegroundColor: p.fgTertiary,
             disabledIconColor: p.fgTertiary,
-            minimumSize: const Size(0, 32),
+            minimumSize: this.widget.touchTarget
+                ? const Size.square(kMinInteractiveDimension)
+                : const Size(0, 32),
+            visualDensity: this.widget.touchTarget
+                ? VisualDensity.standard
+                : null,
             padding: const EdgeInsets.symmetric(horizontal: Space.s200),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(LxRadius.r200),
@@ -222,6 +229,7 @@ class PickRow extends StatelessWidget {
     required this.checked,
     required this.onPick,
     required this.child,
+    this.touchTarget = false,
   });
 
   final bool checked;
@@ -229,11 +237,17 @@ class PickRow extends StatelessWidget {
   /// None if it can't be picked.
   final VoidCallback? onPick;
   final Widget child;
+  final bool touchTarget;
 
   @override
   Widget build(BuildContext context) => MenuItemButton(
     onPressed: this.onPick,
-    style: PickMenu.itemStyle(context),
+    style: PickMenu.itemStyle(context).copyWith(
+      minimumSize: this.touchTarget
+          ? const WidgetStatePropertyAll(Size.square(kMinInteractiveDimension))
+          : null,
+      visualDensity: this.touchTarget ? VisualDensity.standard : null,
+    ),
     leadingIcon: Visibility.maintain(
       visible: this.checked,
       child: const Icon(LxIcons.check, size: 18),

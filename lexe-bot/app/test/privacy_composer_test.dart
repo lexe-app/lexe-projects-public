@@ -17,7 +17,8 @@ import 'composer_test.dart' show desktop;
 import 'edit_message_test.dart' as editing;
 import 'fake.dart' show drawUntil;
 import 'fixtures.dart' show TestStore, homeAt, homes, suggestions;
-import 'model_choice_test.dart' show canSend, draft, field, picker, send;
+import 'model_choice_test.dart'
+    show canSend, choicePicker, draft, field, picker, send;
 import 'model_setting_test.dart' show showNewChat;
 import 'privacy_settings_test.dart'
     show Account, account, bay, edit, lateReply, lock, press, unlock;
@@ -210,7 +211,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(store.privacyControls!.seen, seen);
-    expect(tester.widget<ModelPicker>(picker).teeOnly, isTrue);
+    expect(choicePicker, findsOne);
     await heldDraft(tester, app);
     await showPrivacy();
     await drawUntil(
@@ -233,9 +234,10 @@ void main() {
   ) async {
     final (:store, :sent) = await weekend(tester, const Size(360, 780));
     final chat = store.chat.value!;
-    await tester.tap(picker);
+    await tester.tap(choicePicker);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(MenuItemButton, "Bay Pro"), findsNothing);
+    final bay = find.widgetWithText(MenuItemButton, "Bay Pro");
+    expect(tester.widget<MenuItemButton>(bay).onPressed, isNull);
     await tester.tap(find.widgetWithText(MenuItemButton, "GLM 5.3"));
     await tester.pump();
     expect(canSend(tester), isFalse);
@@ -245,11 +247,13 @@ void main() {
       what: "the confirmed TEE choice and enabled Send",
       within: lateReply,
     );
-    expect(sent.whereType<rs.SelectModelIntent>(), [
-      rs.SelectModelIntent(
+    final option = chat.modelChoices.singleWhere((o) => o.model == "glm-5.3");
+    expect(sent.whereType<rs.ChooseModelIntent>(), [
+      rs.ChooseModelIntent(
         chat: chat.id,
         model: "glm-5.3",
-        seen: chat.modelSelectionSeen!,
+        seen: option.seen!,
+        warning: rs.ModelChoiceWarning.none,
       ),
     ]);
     expect(store.chat.value!.level, rs.PrivacyLevelView.zdr);

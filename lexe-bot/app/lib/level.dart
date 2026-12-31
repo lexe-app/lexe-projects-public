@@ -3,10 +3,13 @@
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ChatView,
         DirectEnclaveCheckView,
+        DoneModelSelectionOutcome,
         EnclaveCheckView,
         HomeKind,
         HomeView,
+        ModelSelectionTarget,
         ModelView,
         PrivacyLevelView,
         VerifiedEnclaveCheckView;
@@ -25,6 +28,13 @@ const _tools =
 String readers(PrivacyLevelView level) => level == PrivacyLevelView.tee
     ? "Only you"
     : "You, and whoever runs the model";
+
+String modelExposure(PrivacyLevelView? level) => switch (level) {
+  PrivacyLevelView.tee => "In a TEE",
+  PrivacyLevelView.zdr => "Outside a TEE",
+  PrivacyLevelView.unchecked => "Outside a TEE · Unchecked route",
+  null => "Exposure unknown",
+};
 
 /// The level of a turn with `model` on `home`, in a chat at `chat` if it has
 /// a level, as the home would record it: the least private of the three.
@@ -46,10 +56,35 @@ PrivacyLevelView _lessPrivate(PrivacyLevelView a, PrivacyLevelView b) =>
     a.index > b.index ? a : b;
 
 /// "Who can read this chat" of a chat at `level` on `home`.
-Sheet whoCanRead(PrivacyLevelView level, HomeView? home, {DateTime? now}) {
+Sheet whoCanRead(
+  PrivacyLevelView level,
+  HomeView? home, {
+  ChatView? chat,
+  DateTime? now,
+}) {
   final name = home?.name ?? "The chat's home";
   final answer = "${readers(level)}.";
   if (level != PrivacyLevelView.tee) {
+    final choice = chat?.modelSelection;
+    final switched =
+        choice != null &&
+        choice.outcome is DoneModelSelectionOutcome &&
+        choice.target != ModelSelectionTarget.tee;
+    if ((chat?.modelChoices.isNotEmpty ?? false) || switched) {
+      return (
+        answer: switched
+            ? "This chat was switched to a model outside a TEE, "
+                  "so its history may have been read there."
+            : "This chat is recorded as outside a TEE, "
+                  "so its history may have been read there.",
+        lines: [
+          "That includes attachments, summaries, tool results and any "
+              "memories quoted in them.",
+          "Switching to a TEE model or relocking can’t undo earlier sharing.",
+        ],
+        verification: false,
+      );
+    }
     // An unchecked chat on a home that now checks went unchecked before.
     final sends =
         level != PrivacyLevelView.unchecked ||

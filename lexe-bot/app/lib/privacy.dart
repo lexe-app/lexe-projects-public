@@ -44,6 +44,17 @@ List<rs.ModelView> privacyModels(
 bool teeRequired(rs.HomeView? home, rs.PrivacyView? prefs) =>
     home?.enforcesTeeOnly == true && (prefs?.inForce.teeOnly ?? true);
 
+String? modelChoiceUnavailable(
+  rs.ModelChoiceOption option, {
+  required bool teeOnly,
+}) {
+  if (option.unavailable case final reason?) return reason;
+  if (teeOnly && option.level != rs.PrivacyLevelView.tee) {
+    return "TEE models only is on.";
+  }
+  return option.seen == null ? "Unavailable on this home." : null;
+}
+
 enum SendHold { waiting, route, unknown, model }
 
 /// The picker can show a fallback, and the chat level describes past turns.

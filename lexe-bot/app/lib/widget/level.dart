@@ -79,17 +79,14 @@ class _WhoCanRead extends StatelessWidget {
     builder: (context, _) {
       final open = this.store.chat.value;
       final chat = open != null && open.id == this.chat.id ? open : this.chat;
-      return this.dialog(
-        context,
-        chat.level ?? this.level,
-        this.store.home(chat.home),
-      );
+      return this.dialog(context, chat, this.store.home(chat.home));
     },
   );
 
-  Widget dialog(BuildContext context, PrivacyLevelView level, HomeView? home) {
+  Widget dialog(BuildContext context, ChatView chat, HomeView? home) {
     final p = LxPalette.of(context);
-    final sheet = whoCanRead(level, home);
+    final level = chat.level ?? this.level;
+    final sheet = whoCanRead(level, home, chat: chat);
     final answer = Fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size400,
@@ -102,6 +99,7 @@ class _WhoCanRead extends StatelessWidget {
     );
     final navigator = Navigator.of(context);
     return AlertDialog(
+      scrollable: true,
       // The question is quieter than its answer, which the dialog opened for.
       title: Text(
         "Who can read this chat",
