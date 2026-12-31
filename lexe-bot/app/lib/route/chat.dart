@@ -747,7 +747,10 @@ class ChatHeader extends StatelessWidget {
                             Flexible(
                               child: Text(
                                 chat?.title ?? "New chat",
-                                maxLines: 1,
+                                maxLines: 2,
+                                textScaler: MediaQuery.textScalerOf(
+                                  context,
+                                ).clamp(maxScaleFactor: 1.5),
                                 overflow: TextOverflow.ellipsis,
                                 style: Fonts.fontUI.copyWith(
                                   color: p.foreground,
