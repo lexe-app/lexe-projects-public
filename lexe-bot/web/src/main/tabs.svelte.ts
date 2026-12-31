@@ -136,6 +136,31 @@ export function panelBeside(tabs: ChatTabs): boolean {
   return wide.current && panelShown(tabs);
 }
 
+/** The least width of the chat beside the panel, in px, as `Main` has it. */
+export const CHAT_MIN = 360;
+
+/**
+ * The least width of the panel beside a chat, in px, as its handle keeps it:
+ * room for a file's path on one line, and a table of three columns.
+ */
+export const PANEL_MIN = 400;
+
+/**
+ * The width under which a drag of the panel's handle, let go, hides the
+ * panel, in px: the width the pointer would give it, as the panel itself
+ * stays at `PANEL_MIN`.
+ */
+export const PANEL_HIDES = 240;
+
+/**
+ * The panel's width beside a chat, in px, as a drag or the keyboard last set
+ * it: one for every chat, until the page reloads. Null for its share of the
+ * room until then.
+ */
+export const panelWidth = $state<{ current: number | null }>({
+  current: null,
+});
+
 /**
  * Shows `tabs`' panel as it was. In a narrow window it covers the chat as a
  * step in the history, which Back takes away.

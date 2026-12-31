@@ -13,6 +13,7 @@ import {
 import { views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import type { IconName } from "../ui/icons";
+import PanelHandle from "./PanelHandle.svelte";
 import TabsButton from "./TabsButton.svelte";
 import {
   chatShown,
@@ -27,8 +28,8 @@ import {
 
 /**
  * The panel that shows a chat's tabs: beside the chat where the window has
- * the room, else over it, full screen. A page opened from Files shows in a
- * dialog over Files instead.
+ * the room, at the width its handle sets, else over it, full screen. A page
+ * opened from Files shows in a dialog over Files instead.
  */
 
 const id = $props.id();
@@ -242,6 +243,9 @@ function onkeydown(e: KeyboardEvent) {
     }}
     {onkeydown}
   >
+    {#if beside}
+      <PanelHandle {tabs} />
+    {/if}
     <div class="strip-row">
       {#if !beside}
         <button type="button" class="ghost sm back" onclick={toComposer}>
@@ -360,8 +364,10 @@ function onkeydown(e: KeyboardEvent) {
     flex-direction: column;
   }
 
+  /* Its handle reaches over the chat's edge. */
   .page-dialog.pane {
-    position: static;
+    position: relative;
+    overflow: visible;
     width: auto;
     height: 100%;
     min-width: 0;
@@ -562,12 +568,19 @@ function onkeydown(e: KeyboardEvent) {
     }
   }
 
+  /* Its own layers, as a file's sticky bars, stay under the handle. */
   .view {
     display: flex;
     flex: 1;
     flex-direction: column;
     min-height: 0;
     overflow: clip;
+    isolation: isolate;
+  }
+
+  /* Faded while a drag let go there would hide the panel. */
+  .tabs-panel:has(> :global(.handle.hides)) > :is(.strip-row, .view) {
+    opacity: 0.35;
   }
 
   /* A table's words stay whole in the panel: its columns are as wide as

@@ -10,7 +10,14 @@ import { chatPath, navigate } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import SidePane from "./SidePane.svelte";
-import { guardTab, hidePanel, openTab, showPanel, tabsOf } from "./tabs.svelte";
+import {
+  guardTab,
+  hidePanel,
+  openTab,
+  panelWidth,
+  showPanel,
+  tabsOf,
+} from "./tabs.svelte";
 
 type HappyDom = {
   happyDOM: { setViewport(viewport: { width: number }): void };
@@ -21,6 +28,8 @@ const originalWidth = window.innerWidth;
 afterEach(() => {
   guardTab(null);
   document.documentElement.style.removeProperty("font-size");
+  panelWidth.current = null;
+  vi.restoreAllMocks();
   happyDOM.setViewport({ width: originalWidth });
   views.chat = null;
   views.homes = [];
@@ -181,6 +190,90 @@ describe("the panel beside a chat", () => {
     flushSync();
     expect(tabs()).toEqual(["a.html", "b.html*"]);
     expect(history.length).toBe(steps + 1);
+  });
+
+  it("takes the width its handle sets; let go too narrow, it hides", () => {
+    const { panel, page, target } = show("d1");
+    page("~/a.html");
+    // The layout happy-dom has not: the panel, 600px wide at first, and the
+    // chat share 1200px.
+    target.appendChild(document.createElement("main")).id = "main";
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const width = panelWidth.current ?? 600;
+        if (this.matches("dialog.tabs-panel")) return { width } as DOMRect;
+        if (this.id === "main") return { width: 1200 - width } as DOMRect;
+        return { width: 0 } as DOMRect;
+      },
+    );
+    const handle = () =>
+      document.querySelector<HTMLElement>("[role=separator]")!;
+    const pointer = (type: string, clientX: number) => {
+      handle().dispatchEvent(
+        new PointerEvent(type, { bubbles: true, button: 0, clientX }),
+      );
+      flushSync();
+    };
+    const value = () => handle().getAttribute("aria-valuenow");
+
+    // Pressed and let go, it changes nothing.
+    pointer("pointerdown", 700);
+    pointer("pointerup", 700);
+    expect(panel()).not.toBeNull();
+    expect(panelWidth.current).toBeNull();
+
+    // Dragged left, the panel widens, as far as the chat keeps 360px.
+    pointer("pointerdown", 700);
+    pointer("pointermove", 600);
+    expect(panelWidth.current).toBe(700);
+    pointer("pointermove", 0);
+    expect(panelWidth.current).toBe(840);
+    pointer("pointermove", 600);
+    pointer("pointerup", 600);
+    expect(value()).toBe("700");
+
+    // Taken over by the browser, a drag is undone.
+    pointer("pointerdown", 600);
+    pointer("pointermove", 900);
+    expect(panelWidth.current).toBe(400);
+    pointer("pointercancel", 900);
+    expect(value()).toBe("700");
+
+    // The arrow keys move it too: the chat keeps 360px, the panel 400px.
+    const key = (key: string) => {
+      handle().dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key }),
+      );
+      flushSync();
+    };
+    key("ArrowLeft");
+    expect(panelWidth.current).toBe(716);
+    key("ArrowRight");
+    expect(panelWidth.current).toBe(700);
+    for (let i = 0; i < 40; i++) key("ArrowRight");
+    expect(panelWidth.current).toBe(400);
+    expect(panel()).not.toBeNull();
+    for (let i = 0; i < 40; i++) key("ArrowLeft");
+    expect(panelWidth.current).toBe(840);
+    for (let i = 0; i < 9; i++) key("ArrowRight");
+    expect(panelWidth.current).toBe(696);
+
+    // Dragged past 400px, it stays there. Let go where the pointer would
+    // leave it under 240px, it hides, its tabs kept, at the width it had.
+    pointer("pointerdown", 500);
+    pointer("pointermove", 900);
+    expect(panelWidth.current).toBe(400);
+    expect(handle().classList).not.toContain("hides");
+    pointer("pointermove", 1000);
+    expect(panelWidth.current).toBe(400);
+    expect(handle().classList).toContain("hides");
+    pointer("pointerup", 1000);
+    expect(panel()).toBeNull();
+    expect(tabsOf("d1").tabs).toHaveLength(1);
+    expect(panelWidth.current).toBe(696);
+    showPanel(tabsOf("d1"));
+    flushSync();
+    expect(value()).toBe("696");
   });
 
   it("keeps each chat's tabs, for when it shows again", () => {

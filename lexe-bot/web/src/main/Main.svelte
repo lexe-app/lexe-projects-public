@@ -25,6 +25,7 @@ import DemoBar from "./DemoBar.svelte";
 import Sidebar from "./Sidebar.svelte";
 import SidePane from "./SidePane.svelte";
 import SyncBanner from "./SyncBanner.svelte";
+import { panelWidth } from "./tabs.svelte";
 
 /**
  * The signed-in app: the sidebar beside the page the route names. On a
@@ -146,7 +147,12 @@ function back() {
 
 <a class="skip-link" href="#main">Skip to content</a>
 {#if demoBuild}<DemoBar />{/if}
-<div class={["main", narrow.current && "narrow", demoBuild && "demo", settingsWindow && "settings-window"]}>
+<div
+  class={["main", narrow.current && "narrow", demoBuild && "demo", settingsWindow && "settings-window"]}
+  style:--w-panel={panelWidth.current === null
+    ? null
+    : `${panelWidth.current}px`}
+>
   {#snippet sidebar(onclose?: () => void)}
     <Sidebar
       {account}
@@ -240,9 +246,12 @@ function back() {
     height: auto;
   }
 
-  /* The panel beside the chat, at its share of the room. */
+  /* The panel beside the chat: its share of the room, else the width its
+     handle sets, as far as the chat keeps CHAT_MIN (360px). */
   .main:not(.settings-window):has(> :global(.page-dialog.pane)) {
-    grid-template-columns: var(--w-sidebar) minmax(360px, 2fr) minmax(0, 3fr);
+    grid-template-columns:
+      var(--w-sidebar) minmax(360px, 2fr)
+      minmax(0, var(--w-panel, 3fr));
     grid-template-rows: minmax(0, 1fr);
   }
 
