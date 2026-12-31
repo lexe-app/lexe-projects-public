@@ -5,7 +5,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatSummary,
-        CreditsView,
         ExportParts,
         HaltView,
         HitsSearchView,
@@ -15,14 +14,19 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:lexe_bot/credits.dart'
-    show creditLine, freeTimeEnding, needsPlan, standing;
+import 'package:lexe_bot/credits.dart' show needsPlan, standing;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show SectionLabel, Spinner, confirmForGood, isApple, isDesktop;
+    show
+        SectionLabel,
+        Spinner,
+        confirmForGood,
+        isApple,
+        isDesktop,
+        phoneIconTarget;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart' show HomeLine, haltOf;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted, inFirstSync;
@@ -956,101 +960,47 @@ Future<void> deleteChat(
   if (confirmed) dispatch(rs.DeleteIntent(chat: chat));
 }
 
-/// The account's [creditLine], in the error color while it is out of credit
-/// off the free tier; a tap does `onTap`, such as opening the credit page.
+/// The Chats footer's link to Credits.
 class CreditsLabel extends StatelessWidget {
-  const CreditsLabel({super.key, required this.credits, this.onTap});
+  const CreditsLabel({super.key, required this.credits, required this.onTap});
 
-  final ValueListenable<CreditsView?> credits;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    return ValueListenableBuilder(
-      valueListenable: this.credits,
-      builder: (context, credits, _) {
-        if (credits == null) return const SizedBox.shrink();
-        final out = credits.outOfCredit && credits.free == null;
-        final color = out ? p.error : p.fgSecondary;
-        final label = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(LxIcons.credits, size: 16, color: color),
-            const SizedBox(width: Space.s100),
-            Flexible(
-              child: Text(
-                creditLine(credits),
-                // The free tier's line, such as "62 free credits left today",
-                // is too long for one line of the desktop's sidebar.
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Fonts.fontUI.copyWith(
-                  color: color,
-                  fontSize: Fonts.size200,
-                  fontFeatures: [Fonts.featTabularNumbers],
-                ),
-              ),
-            ),
-          ],
-        );
-        final onTap = this.onTap;
-        if (onTap == null) return label;
-        return Align(
-          alignment: Alignment.centerLeft,
-          heightFactor: 1,
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(LxRadius.r200),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: Space.s100,
-                vertical: Space.s200,
-              ),
-              child: label,
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// In the last days of a plan Lexe gave, the line that says when it ends, by
-/// the credit line; a tap does `onTap`, such as opening the credit page.
-class FreeTimeEnding extends StatelessWidget {
-  const FreeTimeEnding({super.key, required this.credits, required this.onTap});
-
-  final ValueListenable<CreditsView?> credits;
+  final ValueListenable<rs.CreditsView?> credits;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    return ValueListenableBuilder(
-      valueListenable: this.credits,
-      builder: (context, credits, _) {
-        final words = freeTimeEnding(credits);
-        if (words == null) return const SizedBox.shrink();
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: InkWell(
-            onTap: this.onTap,
-            borderRadius: BorderRadius.circular(LxRadius.r200),
-            child: Padding(
-              padding: const EdgeInsets.all(Space.s100),
-              child: Text(
-                words,
-                style: Fonts.fontUI.copyWith(
-                  color: p.foreground,
-                  fontSize: Fonts.size200,
-                  height: 1.4,
-                ),
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: this.credits,
+    builder: (context, credits, _) {
+      if (credits == null) return const SizedBox.shrink();
+      final p = LxPalette.of(context);
+      final target = isDesktop
+          ? const ButtonStyle(
+              minimumSize: WidgetStatePropertyAll(Size.zero),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              visualDensity: VisualDensity.standard,
+            )
+          : phoneIconTarget;
+      return Align(
+        alignment: Alignment.centerLeft,
+        heightFactor: 1,
+        child: TextButton.icon(
+          onPressed: this.onTap,
+          style: target.merge(
+            TextButton.styleFrom(
+              foregroundColor: p.fgSecondary,
+              padding: EdgeInsets.symmetric(
+                horizontal: Space.s100,
+                vertical: isDesktop ? Space.s200 : 0,
               ),
+              textStyle: isDesktop
+                  ? Fonts.fontUI.copyWith(fontSize: Fonts.size200)
+                  : null,
             ),
           ),
-        );
-      },
-    );
-  }
+          icon: const Icon(LxIcons.credits, size: 16),
+          label: const Text("Credits"),
+        ),
+      );
+    },
+  );
 }

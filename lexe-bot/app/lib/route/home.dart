@@ -17,8 +17,7 @@ import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
-import 'package:lexe_bot/widget/chats.dart'
-    show ChatsList, CreditsLabel, FreeTimeEnding;
+import 'package:lexe_bot/widget/chats.dart' show ChatsList, CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, Spinner, isApple, isDesktop;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
@@ -222,10 +221,6 @@ class _SidebarFooter extends StatelessWidget {
             if (this.store.sendFeedback case final send?)
               _FeedbackRow(store: this.store, send: send),
             SyncOfflineLine(session: this.store.session),
-            FreeTimeEnding(
-              credits: this.store.credits,
-              onTap: this.commands.credits,
-            ),
             Row(
               children: [
                 Expanded(
@@ -386,7 +381,6 @@ class _NarrowHome extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 SyncOfflineLine(session: store.session),
-                FreeTimeEnding(credits: store.credits, onTap: commands.credits),
                 Row(
                   children: [
                     Expanded(

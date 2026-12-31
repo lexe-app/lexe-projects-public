@@ -87,6 +87,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WhyOut,
         dollarWords,
         topUpCreditWords;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -489,26 +490,43 @@ void main() {
     });
   });
 
-  testWidgets("the credit line is in the error color while out of credit, "
-      "but on the free tier", (tester) async {
-    final credits = ValueNotifier<CreditsView?>(creditsView(WhyOut.usedUp));
-    addTearDown(credits.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: LxTheme.light(),
-        home: Scaffold(body: CreditsLabel(credits: credits)),
-      ),
-    );
-    final p = LxPalette.of(tester.element(find.byType(CreditsLabel)));
-    Color? color(String line) =>
-        tester.widget<Text>(find.text(line)).style?.color;
-    expect(color("Out of credits"), p.error);
+  testWidgets(
+    "the Chats footer only shows the Credits link",
+    (tester) async {
+      final credits = ValueNotifier<CreditsView?>(creditsView(WhyOut.usedUp));
+      addTearDown(credits.dispose);
+      var opened = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: CreditsLabel(credits: credits, onTap: () => opened = true),
+          ),
+        ),
+      );
+      expect(find.text("Credits"), findsOne);
+      expect(find.text("Out of credits"), findsNothing);
+      final link = find.widgetWithText(TextButton, "Credits");
+      final height = tester.getSize(link).height;
+      if (defaultTargetPlatform == TargetPlatform.macOS) {
+        expect(height, 34);
+      } else {
+        expect(height, greaterThanOrEqualTo(44));
+      }
 
-    final free = freeView("0 free credits left today");
-    credits.value = creditsView(WhyOut.daySpent, free: free);
-    await tester.pump();
-    expect(color("0 free credits left today"), p.fgSecondary);
-  });
+      final free = freeView("0 free credits left today");
+      credits.value = creditsView(WhyOut.daySpent, free: free);
+      await tester.pump();
+      expect(find.text("0 free credits left today"), findsNothing);
+      await tester.tap(find.text("Credits"));
+      expect(opened, isTrue);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+      TargetPlatform.macOS,
+    }),
+  );
 
   group("a plan Lexe gave", () {
     /// A plan Lexe gave that ends `days` from today.
@@ -577,18 +595,14 @@ void main() {
       expect(free, findsOneWidget);
     });
 
-    testWidgets("says by the credit line when it ends, which leads to the "
-        "credit page", (tester) async {
-      final plan = endsIn(3);
-      await pumpWide(tester, [chatSummary("a", "Look at my notes")], plan);
-      final ends = date_format.formatDay(day(3) * 1000);
-      final line = find.text(
-        "Your free plan ends $ends. Add a payment method to keep the plan.",
-      );
-      expect(line, findsOneWidget);
-      await tester.tap(line);
+    testWidgets("leaves the free plan ending out of the Chats footer", (
+      tester,
+    ) async {
+      await pumpWide(tester, [chatSummary("a", "Look at my notes")], endsIn(3));
+      expect(find.textContaining("Your free plan ends"), findsNothing);
+      await tester.tap(within(CreditsLabel, "Credits"));
       await tester.pumpAndSettle();
-      expect(find.byType(CreditsPage), findsOneWidget);
+      expect(find.byType(CreditsPage), findsOne);
     });
 
     testWidgets("says so by a new chat's greeting in place of saying it is "
@@ -602,8 +616,7 @@ void main() {
       t.apply(CreditsUpdate(credits: creditsView(null, plan: endsIn(3))));
       await tester.pump();
       expect(free, findsNothing);
-      // By the greeting, and by the credit line.
-      expect(ending, findsNWidgets(2));
+      expect(ending, findsOne);
       expect(find.byType(CreditsLabel), findsOneWidget);
     });
   });
