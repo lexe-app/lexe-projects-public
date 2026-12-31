@@ -2903,6 +2903,12 @@ pub enum NewChatView {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct MemoryView {
+    /// Whether this device can edit, add or clear notes. A machine home
+    /// can require pairing even when its notes are already here. Absent
+    /// when read-only and in snapshots from before this field existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub can_edit: bool,
     /// The notes as one text, a line each. Empty until someone writes it,
     /// and once cleared.
     // TODO(ai): Remove once the web and the app show a home's memory as

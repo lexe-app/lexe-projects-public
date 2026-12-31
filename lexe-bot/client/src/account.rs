@@ -2507,13 +2507,15 @@ impl AccountState {
     /// Refuses a request to `home`, or a change of its memory, while this
     /// device isn't paired with it, as the home would.
     pub fn refuse_unpaired(&self, home: &HomeId) -> Result<(), ErrorView> {
-        match self.home_states.get(home) {
-            Some(HomeState::Unpaired { .. }) => {
-                let name = self.model.home(home).map(|home| home.name.as_str());
-                Err(ErrorView::unpaired(name.unwrap_or("this computer")))
-            }
-            _ => Ok(()),
+        if self.needs_pairing(home) {
+            let name = self.model.home(home).map(|home| home.name.as_str());
+            return Err(ErrorView::unpaired(name.unwrap_or("this computer")));
         }
+        Ok(())
+    }
+
+    fn needs_pairing(&self, home: &HomeId) -> bool {
+        matches!(self.home_states.get(home), Some(HomeState::Unpaired { .. }))
     }
 
     /// What the agent is doing in `chat`: as its home reports it, or else
@@ -2805,13 +2807,9 @@ impl AccountState {
     /// `home`, unless it is retired.
     pub fn known_home(&self, home: &str) -> Result<HomeId, ErrorView> {
         let id = helpers::parse_id::<HomeId>(home)?;
-        match self.home(&id) {
-            Some(home) if !home.retired => Ok(id),
-            _ => {
-                let message = "That home doesn't exist";
-                Err(ErrorView::new(ErrorKind::Other, message))
-            }
-        }
+        self.active_home(&id).map(|_| id).ok_or_else(|| {
+            ErrorView::new(ErrorKind::Other, "That home doesn't exist")
+        })
     }
 
     /// `home`'s connection `connection`, unless disconnected.
@@ -3706,7 +3704,18 @@ impl AccountState {
 
     /// One of [`Self::homes`].
     pub fn home(&self, id: &HomeId) -> Option<&Home> {
-        self.homes().into_iter().find(|home| home.home == *id)
+        self.outbox
+            .iter()
+            .rev()
+            .find_map(|mine| match &mine.record.body {
+                Body::Home(home) if home.home == *id => Some(home),
+                _ => None,
+            })
+            .or_else(|| self.model.home(id))
+    }
+
+    fn active_home(&self, id: &HomeId) -> Option<&Home> {
+        self.home(id).filter(|home| !home.retired)
     }
 
     /// When a cloud home with no computer gets a new one: by the plan, not
@@ -5055,6 +5064,8 @@ impl AccountState {
             None => Default::default(),
         };
         MemoryView {
+            can_edit: self.active_home(home).is_some()
+                && !self.needs_pairing(home),
             text,
             entries,
             len,

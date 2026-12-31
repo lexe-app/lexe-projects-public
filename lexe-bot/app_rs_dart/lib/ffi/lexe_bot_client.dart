@@ -8480,12 +8480,14 @@ class FfiConverterMemoryEntryView {
 }
 
 class MemoryView {
+  final bool canEdit;
   final String text;
   final List<MemoryEntryView> entries;
   final int len;
   final int maxLen;
   final ChangeView? changed;
   const MemoryView({
+    this.canEdit = false,
     required this.text,
     required this.entries,
     required this.len,
@@ -8496,6 +8498,7 @@ class MemoryView {
   operator ==(other) =>
       identical(this, other) ||
       other is MemoryView &&
+          canEdit == other.canEdit &&
           text == other.text &&
           _uniffiDeepEquals(entries, other.entries) &&
           len == other.len &&
@@ -8503,7 +8506,7 @@ class MemoryView {
           changed == other.changed;
   @override
   get hashCode =>
-      (text, _uniffiDeepHash(entries), len, maxLen, changed).hashCode;
+      (canEdit, text, _uniffiDeepHash(entries), len, maxLen, changed).hashCode;
 }
 
 class FfiConverterMemoryView {
@@ -8513,6 +8516,11 @@ class FfiConverterMemoryView {
 
   static LiftRetVal<MemoryView> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
+    final canEdit_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final canEdit = canEdit_lifted.value;
+    new_offset += canEdit_lifted.bytesRead;
     final text_lifted = FfiConverterString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -8540,6 +8548,7 @@ class FfiConverterMemoryView {
     new_offset += changed_lifted.bytesRead;
     return LiftRetVal(
       MemoryView(
+        canEdit: canEdit,
         text: text,
         entries: entries,
         len: len,
@@ -8552,6 +8561,7 @@ class FfiConverterMemoryView {
 
   static RustBuffer lower(MemoryView value) {
     final total_length =
+        FfiConverterBool.allocationSize(value.canEdit) +
         FfiConverterString.allocationSize(value.text) +
         FfiConverterSequenceMemoryEntryView.allocationSize(value.entries) +
         FfiConverterUInt32.allocationSize(value.len) +
@@ -8565,6 +8575,10 @@ class FfiConverterMemoryView {
 
   static int write(MemoryView value, Uint8List buf) {
     int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterBool.write(
+      value.canEdit,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterString.write(
       value.text,
       Uint8List.view(buf.buffer, new_offset),
@@ -8589,7 +8603,8 @@ class FfiConverterMemoryView {
   }
 
   static int allocationSize(MemoryView value) {
-    return FfiConverterString.allocationSize(value.text) +
+    return FfiConverterBool.allocationSize(value.canEdit) +
+        FfiConverterString.allocationSize(value.text) +
         FfiConverterSequenceMemoryEntryView.allocationSize(value.entries) +
         FfiConverterUInt32.allocationSize(value.len) +
         FfiConverterUInt32.allocationSize(value.maxLen) +

@@ -2456,6 +2456,12 @@ last_came_up: number | null, };
  */
 export type MemoryView = { 
 /**
+ * Whether this device can edit, add or clear notes. A machine home
+ * can require pairing even when its notes are already here. Absent
+ * when read-only and in snapshots from before this field existed.
+ */
+can_edit?: boolean, 
+/**
  * The notes as one text, a line each. Empty until someone writes it,
  * and once cleared.
  */
