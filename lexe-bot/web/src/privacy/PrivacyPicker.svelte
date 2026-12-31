@@ -1,7 +1,5 @@
 <script lang="ts">
 import type { ModelView } from "../../wasm/lexe_bot_wasm.js";
-import LevelLock from "../chat/LevelLock.svelte";
-import { turnLevel } from "../chat/level";
 import PickMenu from "../chat/PickMenu.svelte";
 import PickRow from "../chat/PickRow.svelte";
 import { relativePrice } from "../lib/format";
@@ -15,38 +13,26 @@ let {
   onlast,
 }: {
   view: Controls;
-  mode: Mode | "chat";
+  mode: Mode;
   label: string;
   onpick: (snapshot: Controls, model: ModelView) => void;
   onlast?: (snapshot: Controls) => void;
 } = $props();
 
 const rows = $derived(options(view, mode));
-const field = $derived(mode !== "chat");
-const last = $derived(field && rows.value === null);
+const last = $derived(rows.value === null);
 const picked = $derived(
   last ? "Last used" : (rows.selected?.name ?? "Unavailable model"),
 );
 const groups = [
   { level: "tee", name: "TEE" },
-  { level: "zdr", name: "Non-TEE" },
+  { level: "zdr", name: "Outside a TEE" },
 ] as const;
 </script>
 
 {#key view}
   {@const snapshot = view}
-  <PickMenu
-    {label}
-    {picked}
-    {field}
-    disabled={field ? rows.defaultsDisabled : !rows.listed.length}
-  >
-    {#if !field && view.preferences.in_force.tee_only && rows.selected?.level === "zdr"}
-      <p class="caption">
-        {rows.selected.name}
-        is a non-TEE model. TEE models only is on.
-      </p>
-    {/if}
+  <PickMenu {label} {picked} field disabled={rows.defaultsDisabled}>
     {#if onlast}
       <PickRow
         name="Last used"
@@ -61,18 +47,12 @@ const groups = [
           <legend>{group.name}</legend>
           {#each models as model (model.id)}
             {@const disabled = !rows.available.includes(model)}
-            {@const level = field
-              ? null
-              : turnLevel(model, view.home, view.chat?.level)}
             <PickRow
               name={model.name}
               checked={!disabled && rows.value === model.id}
               {disabled}
               onpick={() => onpick(snapshot, model)}
             >
-              {#if level}
-                <LevelLock {level} />
-              {/if}
               {#if model.with_plan}
                 <span class="cost">{model.with_plan}</span>
               {:else if model.relative_cost !== null}
@@ -82,10 +62,7 @@ const groups = [
           {/each}
           {#if group.level === "zdr"}
             <p class="caption">
-              {models.map((m) => m.name).join(", ")}
-              {models.length === 1 ? "uses" : "use"}
-              zero data retention (ZDR). The host can read the chat. It promises
-              to keep nothing, except flagged content.
+              The model’s host can read the chat when it runs outside a TEE.
             </p>
           {/if}
         </fieldset>

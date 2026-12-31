@@ -36,11 +36,22 @@ $effect(() => {
   void title;
   safe.focus();
 });
+
+function keepFocus(event: KeyboardEvent) {
+  if (event.key !== "Tab") return;
+  const controls = dialog.querySelectorAll<HTMLElement>(
+    "button:not(:disabled), input:not(:disabled)",
+  );
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  if (document.activeElement !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first)?.focus();
+}
 </script>
 
 <svelte:window onpopstate={oncancel} />
 
-<!-- biome-ignore lint/a11y/useKeyWithClickEvents: Escape also cancels. -->
 <dialog
   bind:this={dialog}
   aria-labelledby="{id}-title"
@@ -48,6 +59,7 @@ $effect(() => {
   onclick={(event) => {
     if (event.target === dialog) oncancel();
   }}
+  onkeydown={keepFocus}
   {oncancel}
 >
   <div class="panel">

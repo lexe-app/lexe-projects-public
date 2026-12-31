@@ -8,12 +8,14 @@ let {
   checked,
   disabled = false,
   onpick,
+  detail,
   children,
 }: {
   name: string;
   checked: boolean;
   disabled?: boolean;
   onpick: () => void;
+  detail?: Snippet;
   /** What follows the name. */
   children?: Snippet;
 } = $props();
@@ -27,7 +29,14 @@ let {
   onclick={onpick}
 >
   <Icon name="check" size={16} />
-  <span class="name">{name}</span>
+  {#if detail}
+    <span class="description">
+      <span class="name">{name}</span>
+      {@render detail()}
+    </span>
+  {:else}
+    <span class="name">{name}</span>
+  {/if}
   {@render children?.()}
 </button>
 
@@ -41,5 +50,11 @@ let {
     line-height: 1.25;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  .description {
+    display: grid;
+    gap: var(--space-1);
+    min-width: 0;
   }
 </style>

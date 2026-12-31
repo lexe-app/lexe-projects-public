@@ -22,6 +22,7 @@ let {
   align = "end",
   disabled = false,
   busy = false,
+  button = $bindable(),
   children,
 }: {
   label: string;
@@ -38,12 +39,12 @@ let {
    * and does nothing, but isn't disabled, so that the focus stays on it.
    */
   busy?: boolean;
+  button?: HTMLButtonElement;
   children: Snippet;
 } = $props();
 
 let open = $state(false);
 let root: HTMLElement;
-let button: HTMLButtonElement;
 let menu = $state<HTMLElement>();
 let up = $state(false);
 /** How far the menu moves sideways, in pixels, to stay inside the page. */
@@ -61,8 +62,10 @@ async function show() {
   await tick();
   keepInside();
   await place();
-  const checked = menu?.querySelector<HTMLElement>('[aria-checked="true"]');
-  (checked ?? items()[0])?.focus();
+  const checked = menu?.querySelector<HTMLElement>(
+    '[aria-checked="true"]:not(:disabled)',
+  );
+  (checked ?? items()[0] ?? menu)?.focus();
 }
 
 /**
@@ -113,7 +116,7 @@ function fits(el: HTMLElement): boolean {
 
 function hide({ refocus = true } = {}) {
   open = false;
-  if (refocus) button.focus();
+  if (refocus) button?.focus();
 }
 
 /** Arrow keys move between items; Escape closes; Tab leaves. */

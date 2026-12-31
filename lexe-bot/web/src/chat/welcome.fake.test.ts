@@ -593,13 +593,12 @@ describe("a model picked on a new chat's page, on the fake", () => {
 });
 
 describe("an open chat's model choice, on the fake", () => {
-  async function open(scenario: FakeScenario) {
+  async function open(scenario: FakeScenario, title = "Three days in Lisbon") {
     const app = await start(scenario);
     const { views, dispatch, page, flushSync } = app;
-    const trip = () =>
-      views.chats.find((c) => c.title === "Three days in Lisbon");
-    await until(() => expect(trip()).toBeDefined());
-    const chat = trip()!.id;
+    const saved = () => views.chats.find((c) => c.title === title);
+    await until(() => expect(saved()).toBeDefined());
+    const chat = saved()!.id;
     dispatch({ kind: "open_chat", chat });
     await until(() => {
       flushSync();
@@ -627,12 +626,14 @@ describe("an open chat's model choice, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { views, chat, sent, choose } = await open("connections_none");
+    expect(views.chat?.model_choices).toBeUndefined();
     expect(views.chat?.model_selection_seen).toBeUndefined();
     await choose("GLM 5.3");
     expect(sent("set_model")).toEqual([
       { kind: "set_model", chat, model: "glm-5.3" },
     ]);
     expect(sent("select_model")).toEqual([]);
+    expect(sent("choose_model")).toEqual([]);
     await until(() => expect(views.chat?.model).toBe("glm-5.3"));
   });
 
@@ -641,6 +642,7 @@ describe("an open chat's model choice, on the fake", () => {
   }, async () => {
     const { views, chat, sent, choose } = await open("model_choice_slow");
     expect(views.chat?.model_selection_seen).toBeTruthy();
+    views.chat = { ...views.chat!, model_choices: undefined };
     // The fake's catalog normally lists only enclave models.
     views.models = views.models.map((m) =>
       m.id === "glm-5.3" ? { ...m, level: "zdr" } : m,
@@ -650,6 +652,22 @@ describe("an open chat's model choice, on the fake", () => {
       { kind: "set_model", chat, model: "glm-5.3" },
     ]);
     expect(sent("select_model")).toEqual([]);
+    expect(sent("choose_model")).toEqual([]);
+  });
+
+  it("keeps select_model for a TEE target with only the legacy snapshot", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, chat, page, sent, choose } = await open("model_choice_slow");
+    const seen = views.chat!.model_selection_seen;
+    expect(seen).toBeTruthy();
+    views.chat = { ...views.chat!, model_choices: undefined };
+    await choose("GLM 5.3");
+    expect(page().querySelector("dialog")).toBeNull();
+    expect(sent("choose_model")).toEqual([]);
+    expect(sent("select_model")).toEqual([
+      { kind: "select_model", chat, model: "glm-5.3", seen },
+    ]);
   });
 
   it("still holds Send when mounted during a switch", {
@@ -697,7 +715,9 @@ describe("an open chat's model choice, on the fake", () => {
         enter,
       } = await open(scenario);
       const original = picker("Model");
-      const seen = views.chat!.model_selection_seen;
+      const seen = views.chat!.model_choices?.find(
+        (m) => m.model === "glm-5.3",
+      )?.seen;
       expect(seen).toBeTruthy();
       await choose("GLM 5.3");
       const result = () => views.chat?.model_selection?.outcome;
@@ -729,9 +749,10 @@ describe("an open chat's model choice, on the fake", () => {
         expect(waits("Model")).toBe(false);
       });
       expect(words(composer())).not.toContain("Switching model…");
-      expect(sent("select_model")).toEqual([
-        { kind: "select_model", chat, model: "glm-5.3", seen },
+      expect(sent("choose_model")).toEqual([
+        { kind: "choose_model", chat, model: "glm-5.3", seen, warning: "none" },
       ]);
+      expect(sent("select_model")).toEqual([]);
       expect(sent("set_model")).toEqual([]);
       expect(sent("send")).toEqual([]);
       expect(box().value).toBe("My draft");
@@ -787,6 +808,125 @@ describe("an open chat's model choice, on the fake", () => {
       }
     });
   }
+
+  async function direct() {
+    const app = await open("privacy_model_choice", "A garden plan");
+    const bay = () =>
+      app.views.chat?.model_choices?.find((m) => m.model === "bay");
+    await until(() => {
+      expect(bay()?.level).toBe("unchecked");
+      expect(bay()?.seen).toBeTruthy();
+      expect(bay()?.warns).toBe(true);
+      expect(app.views.blocks.chat).toBe(app.chat);
+      expect(app.views.blocks.items.length).toBeGreaterThan(0);
+    });
+    expect(app.views.chat?.level).toBe("tee");
+    return { ...app, bay };
+  }
+
+  for (const skip of [false, true]) {
+    it(`keeps the draft and records a direct switch with suppression ${skip}`, {
+      timeout: 30_000,
+    }, async () => {
+      const app = await direct();
+      const { chat, views, sent, choose, control, flushSync, page, box, send } =
+        app;
+      const option = app.bay()!;
+      const blocks = views.blocks.items;
+      await choose("Bay Pro");
+      expect(words(page())).toContain("Switch this chat to Bay Pro?");
+      expect(words(page())).not.toMatch(/\bZDR\b|zero data retention/i);
+      expect(sent("choose_model")).toEqual([]);
+      control("Cancel")!.click();
+      flushSync();
+      expect(sent("choose_model")).toEqual([]);
+      expect(box().value).toBe("My draft");
+      expect(views.chat?.level).toBe("tee");
+
+      await choose("Bay Pro");
+      if (skip)
+        page()
+          .querySelector<HTMLInputElement>("dialog input[type=checkbox]")!
+          .click();
+      control("Switch model")!.click();
+      flushSync();
+      expect(sent("choose_model")).toEqual([
+        {
+          kind: "choose_model",
+          chat,
+          model: "bay",
+          seen: option.seen,
+          warning: skip ? "confirmed_and_suppress" : "confirmed",
+        },
+      ]);
+      await until(() => {
+        flushSync();
+        expect(views.chat?.model_selection?.outcome.kind).toBe("pending");
+        expect(words(page())).toContain("Switching model…");
+        expect(send().disabled).toBe(true);
+      });
+      app.enter();
+      expect(sent("send")).toEqual([]);
+      expect(box().value).toBe("My draft");
+
+      await until(() => {
+        flushSync();
+        expect(views.chat?.model).toBe("bay");
+        expect(views.chat?.level).toBe("unchecked");
+        expect(send().disabled).toBe(false);
+        if (skip) {
+          expect(views.settings?.privacy?.in_force.warn_on_switch).toBe(false);
+          expect(views.chat?.model_selection).toBeUndefined();
+        } else {
+          expect(views.chat?.model_selection?.outcome.kind).toBe("done");
+        }
+      });
+      expect(sent("send")).toEqual([]);
+      expect(views.blocks.items).toEqual(blocks);
+      expect(box().value).toBe("My draft");
+      const lock =
+        page().querySelector<HTMLButtonElement>(".chat-head .level")!;
+      expect(words(lock)).toBe("Outside a TEE");
+      lock.click();
+      flushSync();
+      expect(words(page().querySelector("dialog"))).toContain(
+        skip
+          ? "This chat is recorded as outside a TEE, so its history may have been read there."
+          : "This chat was switched to a model outside a TEE, so its history may have been read there.",
+      );
+      expect(words(page())).not.toMatch(/\bZDR\b|zero data retention/i);
+      control("Close")!.click();
+      flushSync();
+      expect(document.activeElement).toBe(lock);
+      if (!skip) {
+        send().click();
+        expect(sent("send")).toMatchObject([{ chat, text: "My draft" }]);
+      }
+    });
+  }
+
+  it("closes a direct switch warning as soon as the account is relocked", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, choose, control, dispatch, page, sent, flushSync, box } =
+      await direct();
+    await choose("Bay Pro");
+    const confirm = control("Switch model")!;
+    expect(confirm).toBeDefined();
+    dispatch({
+      kind: "set_privacy",
+      seen: views.settings!.privacy!.seen,
+      change: { kind: "tee_only", value: true },
+    });
+    await until(() => {
+      flushSync();
+      expect(views.settings?.privacy?.in_force.tee_only).toBe(true);
+      expect(page().querySelector("dialog")).toBeNull();
+    });
+    confirm.click();
+    expect(sent("choose_model")).toEqual([]);
+    expect(box().value).toBe("My draft");
+  });
 });
 
 describe("an effort picked in the composer, on the fake", () => {
@@ -1145,7 +1285,8 @@ describe("account privacy, on the fake", () => {
     await until(() => {
       const models = [...document.querySelectorAll('[role="menuitemradio"]')];
       expect(models.some((row) => words(row)?.includes("GLM 5.3"))).toBe(true);
-      expect(models.some((row) => words(row)?.includes("Bay Pro"))).toBe(false);
+      const bay = models.find((row) => words(row)?.includes("Bay Pro"));
+      expect(bay).toHaveProperty("disabled", true);
     });
 
     show(settings);
@@ -1196,7 +1337,9 @@ describe("account privacy, on the fake", () => {
       expect(send().disabled).toBe(false);
     });
     expect(views.chat?.level).toBe("zdr");
-    expect(sent("select_model")).toMatchObject([{ chat, model: "glm-5.3" }]);
+    expect(sent("choose_model")).toMatchObject([
+      { chat, model: "glm-5.3", warning: "none" },
+    ]);
     expect(sent("send")).toEqual([]);
     send().click();
     expect(sent("send")).toMatchObject([{ chat, text: "My draft" }]);

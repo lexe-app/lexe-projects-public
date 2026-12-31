@@ -5,8 +5,10 @@ import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { demoBuild } from "../lib/demo";
 import { onFree } from "../lib/models";
 import { dispatch, setSettings, showDemoReply, views } from "../lib/views.svelte";
+import ChatPrivacy from "../privacy/ChatPrivacy.svelte";
 import {
   accountControls,
+  type ChooseModel,
   LOCK_SWITCH,
   sendHold,
   teeRequired,
@@ -133,7 +135,7 @@ const canSend = $derived(!hold && !switching && draft.sendable);
 
 /** Other ways to send on this page follow the same lock. */
 export function sendHeld() {
-  return hold !== null;
+  return hold !== null || (chat?.model_choices !== undefined && switching);
 }
 
 const listed = $derived(views.models.find((m) => m.id === model));
@@ -182,6 +184,11 @@ $effect(() => {
 $effect(() => {
   if (choice?.outcome.kind === "done") requestedModel = null;
 });
+
+function chooseModel(intent: ChooseModel) {
+  requestedModel = intent.model;
+  dispatch(intent);
+}
 
 /**
  * A Free pick belongs to this chat alone. Keep the stored choice for
@@ -479,19 +486,34 @@ $effect(() => {
           <Icon name="paperclip" size={18} />
         </button>
         <input bind:this={picker} type="file" multiple hidden onchange={onpick} />
-        <ModelPicker
-          models={locked
-            ? views.models.filter((m) => m.level === "tee")
-            : views.models}
-          prompt={chooseTee && !switching ? "Choose a TEE model" : undefined}
-          credits={views.credits}
-          value={pendingModel ?? model}
-          {switching}
-          label="Model"
-          home={home ?? null}
-          chatLevel={chat?.level ?? null}
-          onpick={pick}
-        />
+        {@const prompt =
+          chooseTee && !switching ? "Choose a TEE model" : undefined}
+        {#if chat?.model_choices}
+          <ChatPrivacy
+            chat={chat.id}
+            options={chat.model_choices}
+            models={views.models}
+            value={pendingModel ?? model}
+            {prompt}
+            {switching}
+            restrictions={views.settings?.privacy?.in_force}
+            onchoose={chooseModel}
+          />
+        {:else}
+          <ModelPicker
+            models={locked
+              ? views.models.filter((m) => m.level === "tee")
+              : views.models}
+            {prompt}
+            credits={views.credits}
+            value={pendingModel ?? model}
+            {switching}
+            label="Model"
+            home={home ?? null}
+            chatLevel={chat?.level ?? null}
+            onpick={pick}
+          />
+        {/if}
         <EffortPicker
           {efforts}
           value={effort}

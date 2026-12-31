@@ -1,131 +1,169 @@
 <script lang="ts">
-import type { ModelView } from "../../wasm/lexe_bot_wasm.js";
-import { type Controls, options, type Request } from "./controls";
+import type {
+  ModelChoiceOption,
+  ModelView,
+  PrivacyRestrictionsView,
+} from "../../wasm/lexe_bot_wasm.js";
+import PickMenu from "../chat/PickMenu.svelte";
+import PickRow from "../chat/PickRow.svelte";
+import { relativePrice } from "../lib/format";
+import type { ChooseModel } from "./controls";
 import PrivacyDialog from "./PrivacyDialog.svelte";
-import PrivacyPicker from "./PrivacyPicker.svelte";
 
 let {
-  view,
-  onrequest,
-  blocked,
-  ondismiss,
+  chat,
+  options,
+  models,
+  value,
+  prompt,
+  switching,
+  restrictions,
+  onchoose,
 }: {
-  view: Controls;
-  onrequest: Request;
-  /** The owner reports a send blocked by TEE models only on this snapshot. */
-  blocked: Controls | null;
-  ondismiss: () => void;
+  chat: string;
+  options: ModelChoiceOption[];
+  models: ModelView[];
+  value: string | null;
+  prompt?: string;
+  switching: boolean;
+  restrictions?: PrivacyRestrictionsView;
+  onchoose: (choice: ChooseModel) => void;
 } = $props();
 
-type Warning = { snapshot: Controls; target: ModelView; skip: boolean };
-let warning = $state.raw<Warning | null>(null);
-let choosing = $state.raw<Controls | null>(null);
+const exposure = {
+  tee: "In a TEE",
+  zdr: "Outside a TEE",
+  unchecked: "Outside a TEE · Unchecked route",
+  unknown: "Exposure unknown",
+};
+const nextMessage = {
+  tee: "Your next message goes only to a model in checked secure hardware.",
+  zdr: "The model’s host can read your next message outside a TEE.",
+  unchecked:
+    "Whoever runs the model can read your next message. This home connects directly without checking the route.",
+  unknown: "We can’t tell who can read your next message on this route.",
+};
 
-const choices = $derived(options(view, "chat"));
-const current = $derived(choices.selected);
+let button = $state<HTMLButtonElement>();
+type Choice = Omit<ChooseModel, "warning">;
+let warning = $state.raw<Choice | null>(null);
+let skip = $state(false);
 
-function pick(snapshot: Controls, target: ModelView, confirmed?: Warning) {
-  if (view !== snapshot || !view.chat) return;
-  if (!choices.available.includes(target)) return;
+const catalog = $derived(new Map(models.map((model) => [model.id, model])));
+const picked = $derived(
+  value ? (catalog.get(value)?.name ?? value) : "Default model",
+);
+const warned = $derived.by(() => {
+  const pending = warning;
+  if (!pending || pending.chat !== chat) return;
+  return options.find(
+    (option) =>
+      option.model === pending.model &&
+      option.seen === pending.seen &&
+      option.warns &&
+      !unavailable(option),
+  );
+});
 
-  const choice = { chat: view.chat.id, model: target.id };
-  if (target.level === "tee") {
-    onrequest(view, { kind: "tee", ...choice });
-  } else if (!view.preferences.in_force.warn_on_switch) {
-    onrequest(view, { kind: "warningOff", ...choice });
-  } else if (confirmed) {
-    onrequest(view, { kind: "confirmed", ...choice, skip: confirmed.skip });
+function unavailable(option: ModelChoiceOption): string | null {
+  if (option.unavailable !== null) return option.unavailable;
+  if (restrictions?.tee_only && option.level !== "tee") {
+    return "TEE models only is on.";
+  }
+  return option.seen === null ? "Unavailable on this home." : null;
+}
+
+function pick(model: string, seen: string | null) {
+  const option = options.find((option) => option.model === model);
+  if (
+    !option ||
+    seen === null ||
+    option.seen !== seen ||
+    unavailable(option) ||
+    switching
+  )
+    return;
+  const choice: Choice = { kind: "choose_model", chat, model, seen };
+  if (option.level === "tee" || !option.warns) {
+    onchoose({ ...choice, warning: "none" });
   } else {
-    warning = { snapshot, target, skip: false };
+    skip = false;
+    warning = choice;
   }
 }
 
-function confirm(pending: Warning) {
-  if (warning !== pending) return;
+function dismiss() {
   warning = null;
-  pick(pending.snapshot, pending.target, pending);
 }
 
-function dismiss() {
-  choosing = null;
-  ondismiss();
+function confirm(pending: Choice) {
+  if (warning !== pending || !warned || switching) return;
+  onchoose({
+    ...pending,
+    warning: skip ? "confirmed_and_suppress" : "confirmed",
+  });
+  dismiss();
 }
+
+// Discard the confirmation when its option changes, even if it later comes back.
+$effect(() => {
+  if (warning && (!warned || switching)) dismiss();
+});
 </script>
 
-<PrivacyPicker {view} label="Model" mode="chat" onpick={pick} />
-
-{#if blocked === view && view.chat && view.preferences.in_force.tee_only}
-  <PrivacyDialog
-    title={choosing === view ? "Choose a TEE model" : "Message not sent"}
-    cancel="Dismiss"
-    oncancel={dismiss}
-  >
-    {#if choosing === view}
-      {#each choices.available as model (model.id)}
-        <button
-          type="button"
-          class="secondary"
-          onclick={() => {
-            if (blocked !== view) return;
-            pick(blocked, model);
-            dismiss();
-          }}
-        >
-          {model.name}
-        </button>
-      {:else}
-        <p>No TEE model is available. Your draft is still here.</p>
-      {/each}
-    {:else}
-      <p>
-        {#if current?.level === "zdr"}
-          This chat uses {current.name}, a non-TEE model. TEE models only is on.
-        {:else}
-          This chat’s model is unavailable or hasn’t been checked.
+<PickMenu
+  label="Model"
+  picked={prompt ?? picked}
+  waits={switching ? "named" : null}
+  touchTarget
+  bind:button
+>
+  {#each options as option (option.model)}
+    {@const model = catalog.get(option.model)}
+    {@const reason = unavailable(option)}
+    <PickRow
+      name={model?.name ?? option.model}
+      checked={option.model === value}
+      disabled={reason !== null}
+      onpick={() => pick(option.model, option.seen)}
+    >
+      {#snippet detail()}
+        <span class="detail">{exposure[option.level ?? "unknown"]}</span>
+        {#if reason}
+          <span class="detail">{reason}</span>
         {/if}
-        You can still read this chat. Your draft won’t send automatically.
-      </p>
-      <button type="button" onclick={() => (choosing = view)}>
-        Choose a TEE model
-      </button>
-      {#if current?.level === "zdr"}
-        <button
-          type="button"
-          class="secondary"
-          onclick={() => {
-            if (blocked !== view) return;
-            onrequest(view, { kind: "tee_only", value: false });
-            dismiss();
-          }}
-        >
-          Turn off TEE models only
-        </button>
+      {/snippet}
+      {#if model?.with_plan}
+        <span class="cost">{model.with_plan}</span>
+      {:else if model?.relative_cost != null}
+        <span class="cost">{relativePrice(model.relative_cost)}</span>
       {/if}
-    {/if}
-  </PrivacyDialog>
-{:else if warning && warning.snapshot === view}
+    </PickRow>
+  {:else}
+    <p class="caption">No model choices available.</p>
+  {/each}
+</PickMenu>
+
+{#if warned && warning && !switching}
   {@const pending = warning}
   <PrivacyDialog
-    title="Switch this chat to {pending.target.name}?"
+    title="Switch this chat to {catalog.get(warned.model)?.name ??
+      warned.model}?"
     cancel="Cancel"
-    oncancel={() => (warning = null)}
+    opener={button}
+    oncancel={dismiss}
   >
+    <p>{nextMessage[warned.level ?? "unknown"]}</p>
     <p>
-      On your next message, the host of {pending.target.name} can read this
-      chat’s history, attachments and tool results, including memories quoted
-      earlier, even if memory access is off.
+      Your next message can include this chat’s history, attachments, summaries
+      and tool results, including memories quoted in them.
+      {#if restrictions?.non_tee_memory_allowed}
+        It can also include new shared memory.
+      {/if}
     </p>
-    <p>
-      The host promises zero data retention (ZDR), but may keep content its
-      safety checks flag. Switching back can’t undo what you share.
-    </p>
+    <p>Switching back can’t undo what you send.</p>
     <label class="check">
-      <input
-        type="checkbox"
-        checked={pending.skip}
-        onchange={(event) =>
-          (warning = { ...pending, skip: event.currentTarget.checked })}
-      >
+      <input type="checkbox" bind:checked={skip}>
       Don’t show again
     </label>
     {#snippet actions()}
@@ -135,3 +173,28 @@ function dismiss() {
     {/snippet}
   </PrivacyDialog>
 {/if}
+
+<style>
+.detail,
+.cost {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: normal;
+}
+
+.detail {
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.cost {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.check {
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+</style>

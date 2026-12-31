@@ -2,6 +2,7 @@ import type {
   ChatView,
   CreditsView,
   HomeView,
+  Intent,
   ModelChoiceView,
   ModelView,
   PrivacyChangeView,
@@ -72,12 +73,9 @@ export type AccountChange =
   | PrivacyChangeView
   | { kind: "locked_model"; model: string | null };
 
-type Change =
-  | AccountChange
-  | { kind: "tee" | "warningOff"; chat: string; model: string }
-  | { kind: "confirmed"; chat: string; model: string; skip: boolean };
+export type ChooseModel = Extract<Intent, { kind: "choose_model" }>;
 
-export type Request<T extends Change = Change> = (
+export type Request<T extends AccountChange | ChooseModel = AccountChange> = (
   view: Controls,
   change: T,
 ) => void;
@@ -101,17 +99,10 @@ function fixedModel(prefs: PrivacyView, mode: Mode) {
 }
 
 /** Apply the picker's display rules to the owner's list of choices. */
-export function options(view: Controls, mode: Mode | "chat") {
-  const { models, preferences, credits, chat, eligible } = view;
-  const value = mode === "chat" ? chat?.model : fixedModel(preferences, mode);
-  const locked =
-    mode === "chat" ? preferences.in_force.tee_only : mode === "locked";
+export function options(view: Controls, mode: Mode) {
+  const { models, preferences, credits, eligible } = view;
+  const value = fixedModel(preferences, mode);
   const free = onFree(models, credits);
-  const allowed = models.filter((m) => m.with_plan === null);
-  const single =
-    free && allowed.length === 1 && allowed[0].level === "tee"
-      ? allowed[0].id
-      : undefined;
 
   const ids = new Set<string>();
   const duplicates = new Set<string>();
@@ -123,13 +114,13 @@ export function options(view: Controls, mode: Mode | "chat") {
   const known = (m: ModelView) =>
     !!m.id && !duplicates.has(m.id) && (m.level === "tee" || m.level === "zdr");
   const selected = models.find((m) => m.id === value && known(m));
-  const listed = choices(models, value ?? null, single).filter(
-    (m) => known(m) && (!locked || m.level === "tee"),
+  const listed = choices(models, value).filter(
+    (m) => known(m) && (mode !== "locked" || m.level === "tee"),
   );
   const selectable = (model: ModelView) =>
     !!credits &&
     model.with_plan === null &&
-    (!free || (mode === "chat" && model.id === single)) &&
+    !free &&
     eligible.includes(model.id);
 
   return {

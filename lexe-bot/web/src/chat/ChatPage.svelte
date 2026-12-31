@@ -53,6 +53,7 @@ import {
   wakeLabel,
   wakeNote,
 } from "../main/homes";
+import HistoryDialog from "../privacy/HistoryDialog.svelte";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
 import { openSettings } from "../settings/open";
 import { ADD_EMAIL, settingsPath } from "../settings/sections";
@@ -386,6 +387,15 @@ let renaming = $state(false);
 let reading = $state(false);
 /** The header's lock, which opens it and takes focus back. */
 let lock = $state<HTMLButtonElement>();
+const switchedOutside = $derived(
+  chat?.model_selection?.outcome.kind === "done" &&
+    chat.model_selection.target !== "tee",
+);
+const exposedHistory = $derived(
+  !!chat?.level &&
+    chat.level !== "tee" &&
+    (chat.model_choices !== undefined || switchedOutside),
+);
 let welcomeTitle = $state<HTMLElement>();
 /** Whether the plan showed, as of the last change. */
 let planShown = false;
@@ -589,12 +599,15 @@ $effect.pre(() => {
         <button
           bind:this={lock}
           type="button"
-          class="ghost icon sm level"
+          class={["ghost sm level", exposedHistory ? "exposed" : "icon"]}
           aria-label="Who can read this chat: {readers(chat.level)}"
           title="Who can read this chat"
           onclick={() => (reading = true)}
         >
           <Icon name={levelIcon(chat.level)} size={16} />
+          {#if exposedHistory}
+            Outside a TEE
+          {/if}
         </button>
       {/if}
       {#if bot && !bot.page}
@@ -960,7 +973,13 @@ $effect.pre(() => {
     </div>
   {/if}
 
-  {#if reading && chat?.level}
+  {#if reading && exposedHistory}
+    <HistoryDialog
+      switched={switchedOutside}
+      opener={lock}
+      onclose={() => (reading = false)}
+    />
+  {:else if reading && chat?.level}
     <WhoCanRead
       level={chat.level}
       {home}
@@ -1044,6 +1063,13 @@ $effect.pre(() => {
   .level {
     position: relative;
     color: inherit;
+  }
+
+  .exposed {
+    flex: none;
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+    font-weight: var(--fw-label);
   }
 
   /* Quieter than the title it follows, until hovered. */

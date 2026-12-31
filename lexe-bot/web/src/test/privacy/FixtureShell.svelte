@@ -5,7 +5,12 @@ import { draftOf } from "../../chat/drafts.svelte";
 import { parseRoute, router } from "../../lib/router.svelte";
 import { views } from "../../lib/views.svelte";
 import Main from "../../main/Main.svelte";
-import type { Controls, Request } from "../../privacy/controls";
+import type {
+  AccountChange,
+  ChooseModel,
+  Controls,
+  Request,
+} from "../../privacy/controls";
 import { setAdapter } from "./adapter";
 import {
   account,
@@ -70,7 +75,7 @@ function changePreference(change: PrivacyChangeView) {
   };
 }
 
-const request: Request = (snapshot, change) => {
+const request: Request<AccountChange | ChooseModel> = (snapshot, change) => {
   if (snapshot !== view) return;
   switch (change.kind) {
     case "locked_model":
@@ -86,12 +91,10 @@ const request: Request = (snapshot, change) => {
     case "unlocked_model":
       changePreference(change);
       break;
-    case "tee":
-    case "confirmed":
-    case "warningOff":
+    case "choose_model":
       if (change.chat !== chat?.id) return;
       selected[change.chat] = change.model;
-      if (change.kind === "confirmed" && change.skip) {
+      if (change.warning === "confirmed_and_suppress") {
         changePreference({ kind: "warn_on_switch", value: false });
       }
       break;

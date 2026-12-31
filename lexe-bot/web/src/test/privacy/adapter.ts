@@ -1,9 +1,14 @@
 import { createContext } from "svelte";
-import type { Controls, Request } from "../../privacy/controls";
+import type {
+  AccountChange,
+  ChooseModel,
+  Controls,
+  Request,
+} from "../../privacy/controls";
 
 export const [getAdapter, setAdapter] = createContext<{
   readonly view: Controls;
   readonly blocked: Controls | null;
-  request: Request;
+  request: Request<AccountChange | ChooseModel>;
   dismiss: () => void;
 }>();

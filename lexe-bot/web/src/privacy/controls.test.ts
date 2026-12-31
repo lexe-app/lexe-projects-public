@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, tick } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ModelView } from "../../wasm/lexe_bot_wasm.js";
+import type { ModelChoiceOption, ModelView } from "../../wasm/lexe_bot_wasm.js";
 import { forgetDrafts } from "../chat/drafts.svelte";
 import { navigate } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
@@ -9,10 +9,13 @@ import { creditsView, freeView } from "../test/credits";
 import { sizeMessageList } from "../test/list";
 import { render } from "../test/mount.svelte";
 import { bay, birch, initial, pine, settings } from "../test/privacy/data";
+import FixtureBlockedSend from "../test/privacy/FixtureBlockedSend.svelte";
 import FixtureShell from "../test/privacy/FixtureShell.svelte";
 import ChatPrivacy from "./ChatPrivacy.svelte";
 import {
+  type AccountChange,
   allHomesEnforce,
+  type ChooseModel,
   type Controls,
   type Request,
   sendHold,
@@ -23,7 +26,6 @@ vi.mock(
   "../chat/ModelPicker.svelte",
   () => import("../test/privacy/FixturePicker.svelte"),
 );
-vi.mock("../chat/WhoCanRead.svelte", () => import("./HistoryDialog.svelte"));
 
 sizeMessageList();
 afterEach(() => {
@@ -95,98 +97,140 @@ async function choose(model: ModelView, label?: string) {
   click(rows()[names().indexOf(model.name)]);
 }
 
-function show(view = unlocked) {
-  const onrequest = vi.fn<Request>();
+const options: ModelChoiceOption[] = [
+  {
+    model: birch.id,
+    level: "tee",
+    seen: "seen-birch",
+    warns: false,
+    unavailable: null,
+  },
+  {
+    model: bay.id,
+    level: "unchecked",
+    seen: "seen-bay",
+    warns: true,
+    unavailable: null,
+  },
+  {
+    model: pine.id,
+    level: "zdr",
+    seen: null,
+    warns: false,
+    unavailable: "This home can’t switch to Pine Plus.",
+  },
+  {
+    model: "missing",
+    level: null,
+    seen: null,
+    warns: false,
+    unavailable: "This model’s route is unknown.",
+  },
+];
+
+function show(restrictions = unlocked.preferences.in_force) {
+  const onchoose = vi.fn<(intent: ChooseModel) => void>();
   const page = render(ChatPrivacy, {
-    view,
-    blocked: null,
-    onrequest,
-    ondismiss: vi.fn(),
+    chat: "b2",
+    options,
+    models: unlocked.models,
+    value: birch.id,
+    switching: false,
+    restrictions,
+    onchoose,
   });
-  return { ...page, onrequest };
+  return { ...page, onchoose };
 }
 
 const skip = () =>
   document.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
 
 describe("Switching this chat", () => {
-  it("restores a switch warning while the edit is queued", async () => {
-    const prefs = unlocked.preferences;
-    const page = show({
-      ...unlocked,
-      preferences: {
-        ...prefs,
-        warn_on_switch: false,
-        last_edit: {
-          change: { kind: "warn_on_switch", value: true },
-          outcome: { kind: "pending" },
-        },
-      },
-    });
-    await choose(bay);
-    expect(page.text()).toContain("Switch this chat to Bay Pro?");
-    expect(page.onrequest).not.toHaveBeenCalled();
-  });
-
-  it("explains why a non-TEE choice is excluded during a queued re-lock", async () => {
-    const prefs = unlocked.preferences;
-    const page = show({
-      ...unlocked,
-      chat: { ...unlocked.chat!, model: bay.id, level: "zdr" },
-      preferences: {
-        ...prefs,
-        asked: { ...prefs.asked, tee_only: true },
-        in_force: { ...prefs.in_force, tee_only: true },
-        last_edit: {
-          change: { kind: "tee_only", value: true },
-          outcome: { kind: "pending" },
-        },
-      },
-    });
-    await open();
-    expect(names()).toEqual([birch.name, pine.name]);
-    expect(page.text()).toContain(
-      "Bay Pro is a non-TEE model. TEE models only is on.",
-    );
-  });
-
-  it("explains the switch and discards a cancelled opt-out", async () => {
+  it("uses each option’s home exposure and reason, with names and prices from the catalog", async () => {
     const page = show();
     await open();
-    expect(names()).toEqual([birch.name, pine.name, bay.name]);
-    const groups = [...document.querySelectorAll("fieldset")];
-    expect(groups.map((g) => g.querySelector("legend")?.textContent)).toEqual([
-      "TEE",
-      "Non-TEE",
+    expect(names()).toEqual([birch.name, bay.name, pine.name, "missing"]);
+    const [tee, unchecked, outside, unknown] = rows();
+    expect(tee.textContent).toContain("In a TEE");
+    expect(unchecked.textContent).toContain("Outside a TEE · Unchecked route");
+    expect(unchecked.querySelector(".cost")?.textContent).toBe("4x the price");
+    expect(outside.textContent).toContain("Outside a TEE");
+    expect(outside.textContent).toContain(options[2].unavailable);
+    expect(unknown.textContent).toContain("Exposure unknown");
+    expect(unknown.textContent).toContain(options[3].unavailable);
+    for (const row of [outside, unknown]) {
+      expect(row.disabled).toBe(true);
+      click(row);
+    }
+    expect(page.onchoose).not.toHaveBeenCalled();
+    expect(page.text()).not.toMatch(/\bZDR\b|zero data retention/i);
+  });
+
+  it("uses the exact option snapshot for a TEE model or a pick with warnings off", async () => {
+    const page = show();
+    await choose(birch);
+    page.set({ options: [options[0], { ...options[1], warns: false }] });
+    await choose(bay);
+    expect(page.onchoose.mock.calls.flat()).toEqual([
+      {
+        kind: "choose_model",
+        chat: "b2",
+        model: birch.id,
+        seen: "seen-birch",
+        warning: "none",
+      },
+      {
+        kind: "choose_model",
+        chat: "b2",
+        model: bay.id,
+        seen: "seen-bay",
+        warning: "none",
+      },
     ]);
-    expect(groups[1].textContent).toContain("ZDR");
-    expect(groups[1].textContent).toContain("host can read");
-    click(rows()[2]);
-    expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
+    expect(document.querySelector("dialog")).toBeNull();
+  });
+
+  it("describes a direct route and only names new shared memory with consent", async () => {
+    const page = show();
+    await choose(bay);
+    expect(document.activeElement).toBe(page.control("Cancel"));
     expect(page.text()).toContain("Switch this chat to Bay Pro?");
     for (const words of [
-      "history",
-      "attachments",
+      "Whoever runs the model can read your next message.",
+      "without checking the route",
+      "history, attachments, summaries and tool results",
       "memories quoted",
-      "can’t undo",
+      "Switching back can’t undo what you send.",
     ]) {
       expect(page.text()).toContain(words);
     }
-
+    expect(page.text()).not.toContain("new shared memory");
+    expect(page.text()).not.toMatch(/\bZDR\b|zero data retention/i);
     click(skip());
     page.click("Cancel");
-    expect(page.onrequest).not.toHaveBeenCalled();
+    expect(page.onchoose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger());
     expect(trigger().textContent?.trim()).toBe(birch.name);
+
+    page.set({
+      restrictions: {
+        ...unlocked.preferences.in_force,
+        non_tee_memory_allowed: true,
+      },
+    });
     await choose(bay);
     expect(skip().checked).toBe(false);
+    expect(page.text()).toContain("It can also include new shared memory.");
     page.click("Switch model");
-    expect(page.onrequest.mock.calls.map(([, change]) => change)).toEqual([
-      { kind: "confirmed", chat: "b2", model: bay.id, skip: false },
+    expect(page.onchoose.mock.calls.flat()).toEqual([
+      {
+        kind: "choose_model",
+        chat: "b2",
+        model: bay.id,
+        seen: "seen-bay",
+        warning: "confirmed",
+      },
     ]);
-    // The owner hasn't accepted it.
-    expect(trigger().textContent?.trim()).toBe(birch.name);
-    await choose(bay);
-    expect(skip().checked).toBe(false);
   });
 
   it("closes the warning on Back without saving the checkbox", async () => {
@@ -196,103 +240,56 @@ describe("Switching this chat", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
     flushSync();
     expect(document.querySelector("dialog")).toBeNull();
-    expect(page.onrequest).not.toHaveBeenCalled();
+    expect(page.onchoose).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(trigger());
   });
 
-  it("ignores a stale chat, model, history, setting or offer", async () => {
+  it("invalidates an open warning when its chat, snapshot, offer or lock changes", async () => {
     const page = show();
     for (const change of [
-      { chat: { ...unlocked.chat!, id: "c3" } },
-      { chat: { ...unlocked.chat!, model: pine.id } },
-      { chat: { ...unlocked.chat! } },
-      { preferences: initial.preferences },
-      { eligible: [birch.id] },
-      { models: [birch, { ...bay, with_plan: "With a plan" }] },
+      { chat: "c3" },
+      { options: [options[0], { ...options[1], seen: "new-snapshot" }] },
+      { options: [options[0]] },
+      { restrictions: initial.preferences.in_force },
     ]) {
       await choose(bay);
       click(skip());
       const confirm = page.control("Switch model");
-      page.set({ view: { ...unlocked, ...change } });
+      page.set(change);
       expect(document.querySelector("dialog")).toBeNull();
+      expect(document.activeElement).toBe(trigger());
       click(confirm);
-      expect(page.onrequest).not.toHaveBeenCalled();
-      page.set({ view: { ...unlocked } });
+      expect(page.onchoose).not.toHaveBeenCalled();
+      page.set({
+        chat: "b2",
+        options,
+        restrictions: unlocked.preferences.in_force,
+      });
     }
   });
 
-  it("does not offer to unlock an unchecked model", () => {
+  it("does not offer to unlock an unchecked model in the blocked-send dialog", () => {
     const view: Controls = {
       ...initial,
       models: [birch, { ...bay, level: "unchecked" }],
     };
-    const onrequest = vi.fn<Request>();
-    // Keep a single snapshot identity through render's reactive props.
-    const props = Object.freeze({
+    const onrequest = vi.fn<Request<AccountChange | ChooseModel>>();
+    const page = render(FixtureBlockedSend, {
       view,
-      blocked: view,
       onrequest,
       ondismiss: vi.fn(),
     });
-    const page = render(ChatPrivacy, props);
     expect(page.text()).toContain("hasn’t been checked");
     expect(page.text()).not.toContain("Turn off TEE models only");
     page.click("Choose a TEE model");
     page.click(birch.name);
     expect(onrequest.mock.calls[0][1]).toEqual({
-      kind: "tee",
+      kind: "choose_model",
       chat: "a1",
       model: birch.id,
+      seen: view.preferences.seen,
+      warning: "none",
     });
-  });
-
-  it("keeps a Free pick local to this chat", async () => {
-    const plan = { ...bay, with_plan: "With a plan" };
-    const view = { ...unlocked, models: [birch, plan] };
-    const page = show(view);
-    await open();
-    expect(rows()[1].disabled).toBe(true);
-    click(rows()[1]);
-    expect(page.onrequest).not.toHaveBeenCalled();
-    click(rows()[0]);
-    expect(page.onrequest.mock.calls[0][1]).toEqual({
-      kind: "tee",
-      chat: "b2",
-      model: birch.id,
-    });
-    page.leave();
-
-    render(PrivacySettings, { view, onrequest: page.onrequest });
-    expect(trigger("When TEE models only is on").disabled).toBe(true);
-    expect(trigger("When TEE models only is off").disabled).toBe(true);
-  });
-
-  it("excludes unknown, unchecked or ambiguous choices", async () => {
-    const unknown = { ...pine, level: "future" } as unknown as ModelView;
-    const unchecked = { ...bay, level: "unchecked" } as const;
-    const page = show({
-      ...unlocked,
-      models: [birch, unknown, unchecked],
-      eligible: [],
-      chat: { ...unlocked.chat!, model: "missing" },
-    });
-    expect(trigger().textContent?.trim()).toBe("Unavailable model");
-    await open();
-    expect(names()).toEqual([birch.name]);
-    expect(rows()[0].disabled).toBe(true);
-    for (const change of [
-      { credits: null },
-      { credits: creditsView(null, { free: freeView("Free") }) },
-      {
-        models: [birch, bay, { ...bay, level: "tee" } as const],
-        eligible: [bay.id],
-      },
-    ]) {
-      page.set({ view: { ...unlocked, ...change } });
-      await open();
-      expect(rows().every((r) => r.disabled)).toBe(true);
-    }
-    expect(page.onrequest).not.toHaveBeenCalled();
   });
 });
 
@@ -331,6 +328,18 @@ describe("Offline Settings and chat", () => {
     expect(only.checked).toBe(false);
   });
 
+  it("keeps defaults disabled on Free", () => {
+    render(PrivacySettings, {
+      view: {
+        ...unlocked,
+        credits: creditsView(null, { free: freeView("Free") }),
+      },
+      onrequest: vi.fn<Request>(),
+    });
+    expect(trigger("When TEE models only is on").disabled).toBe(true);
+    expect(trigger("When TEE models only is off").disabled).toBe(true);
+  });
+
   it("preserves defaults and exposed history on relock", async () => {
     const page = shell("/settings/agent");
     const locked = "When TEE models only is on";
@@ -361,14 +370,12 @@ describe("Offline Settings and chat", () => {
     await open();
     expect(names()).toEqual([birch.name, pine.name]);
     for (const row of rows()) {
-      expect(row.querySelector(".level")?.textContent).toContain(
-        "whoever runs the model",
-      );
+      expect(row.textContent).toContain("In a TEE");
     }
     click(rows()[0]);
     expect(views.chat?.level).toBe("zdr");
     click(page.target.querySelector<HTMLButtonElement>("button.level")!);
-    expect(page.text()).toContain("can’t undo earlier sharing");
+    expect(page.text()).toContain("Nothing was checked there.");
   });
 
   it("asks again until an explicit opt-out and after restore", async () => {

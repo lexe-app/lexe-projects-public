@@ -86,7 +86,7 @@ function pick(snapshot: Controls, mode: Mode, model: string | null) {
 
   <div>
     <div class="setting">
-      <label for="{id}-memory">Non-TEE access to memory</label>
+      <label for="{id}-memory">Memory access outside a TEE</label>
       <Switch
         id="{id}-memory"
         checked={asked.non_tee_memory}
@@ -97,8 +97,8 @@ function pick(snapshot: Controls, mode: Mode, model: string | null) {
       />
     </div>
     <p class="hint" id="{id}-detail">
-      Let non-TEE models read and change memory. This requires memory on and TEE
-      models only off. A chat can still quote earlier memories.
+      Let models outside a TEE read and change memory. This requires memory on
+      and TEE models only off. A chat can still quote earlier memories.
     </p>
   </div>
 

@@ -16,6 +16,8 @@ let {
   field = false,
   disabled = false,
   waits = null,
+  touchTarget = false,
+  button = $bindable(),
   children,
 }: {
   label: string;
@@ -31,13 +33,15 @@ let {
    * unseen and unsaid, so that the button is as wide as it is likely to be.
    */
   waits?: "named" | "unnamed" | null;
+  touchTarget?: boolean;
+  button?: HTMLButtonElement;
   children: Snippet;
 } = $props();
 
 const unnamed = $derived(waits === "unnamed");
 </script>
 
-<div class={["picker", field && "boxed"]}>
+<div class={["picker", field && "boxed", touchTarget && "touch-target"]}>
   <Menu
     {label}
     triggerLabel={unnamed ? label : `${label}: ${picked}`}
@@ -45,6 +49,7 @@ const unnamed = $derived(waits === "unnamed");
     align="start"
     {disabled}
     busy={waits !== null}
+    bind:button
   >
     {#snippet trigger()}
       <span
@@ -61,7 +66,7 @@ const unnamed = $derived(waits === "unnamed");
     {/snippet}
     {#if caption}
       <p class="caption">{caption}</p>
-      <hr />
+      <hr>
     {/if}
     {@render children()}
   </Menu>
@@ -141,6 +146,11 @@ const unnamed = $derived(waits === "unnamed");
     max-width: min(22rem, calc(100vw - 2rem));
   }
 
+  .touch-target :global(.items) {
+    max-height: min(50dvh, 24rem);
+    overflow-y: auto;
+  }
+
   /* Grows for a name on two lines. */
   .picker :global(.items [role="menuitemradio"]) {
     height: auto;
@@ -163,6 +173,10 @@ const unnamed = $derived(waits === "unnamed");
   }
 
   @media (max-width: 639px) {
+    .touch-target :global(.pick) {
+      min-height: 2.75rem;
+    }
+
     .picker :global(.items [role="menuitemradio"]) {
       min-height: 2.75rem;
     }
