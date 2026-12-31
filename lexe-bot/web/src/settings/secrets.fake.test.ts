@@ -37,6 +37,18 @@ sizeMessageList();
 async function start(scenario: FakeScenario = "secrets_kept") {
   const app = await startApp(scenario, "/settings/homes");
   const { views, target, flushSync } = app;
+  const { navigate } = await import("../lib/router.svelte");
+  const { detailPath } = await import("./places");
+  const openHome = async (name: string) => {
+    await until(() =>
+      expect(views.homes.some((home) => home.name === name)).toBe(true),
+    );
+    navigate(
+      detailPath(`home/${views.homes.find((home) => home.name === name)!.id}`),
+    );
+    flushSync();
+  };
+  await openHome("Cloud");
   const block = (name: string) => {
     const home = views.homes.find((h) => h.name === name);
     return target.querySelector<HTMLElement>(`#secrets-${home?.id}`);
@@ -112,6 +124,7 @@ async function start(scenario: FakeScenario = "secrets_kept") {
   };
   return {
     ...app,
+    openHome,
     block,
     sent,
     cloud,
@@ -133,7 +146,7 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
   it("lists each by name, its uses and sites, while the home sleeps", {
     timeout: 30_000,
   }, async () => {
-    const { block, listed, cloud, views } = await start();
+    const { block, listed, cloud, views, openHome } = await start();
     expect(views.homes.find((h) => h.name === "Cloud")?.state.kind).toBe(
       "asleep",
     );
@@ -143,6 +156,7 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
       ["shop-password", "In pages on accounts.shop.example"],
       ["weather-key", "In requests to api.weather.example"],
     ]);
+    await openHome("Work laptop");
     expect(words(block("Work laptop"))).toBe(
       "Secrets Only Cloud keeps secrets.",
     );

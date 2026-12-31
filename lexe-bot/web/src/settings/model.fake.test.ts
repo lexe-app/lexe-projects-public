@@ -41,12 +41,16 @@ async function start() {
   const target = document.body.appendChild(document.createElement("div"));
   const mountOn = (route: Route) =>
     mount(Main, { target, props: { route, account } });
+  const { navigate } = await import("../lib/router.svelte");
+  const detail = "/settings?detail=model";
+  navigate(detail, { replace: true });
   let shown = mountOn({ page: "settings", section: "agent" });
   unmountApp = () => unmount(shown);
   flushSync();
   /** Shows the page of `route`, in place of the one shown. */
   const show = (route: Route) => {
     unmount(shown);
+    navigate(route.page === "settings" ? detail : "/", { replace: true });
     shown = mountOn(route);
     flushSync();
   };

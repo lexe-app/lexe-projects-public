@@ -1,17 +1,16 @@
 <script lang="ts">
-import type { PrivacyChangeView } from "../../../wasm/lexe_bot_wasm.js";
+import type { Client, Intent, PrivacyChangeView, SettingsOverview } from "../../../wasm/lexe_bot_wasm.js";
 import { composerKey } from "../../chat/composer";
 import { draftOf } from "../../chat/drafts.svelte";
 import { parseRoute, router } from "../../lib/router.svelte";
-import { views } from "../../lib/views.svelte";
+import { connect, views } from "../../lib/views.svelte";
 import Main from "../../main/Main.svelte";
 import type {
   AccountChange,
   ChooseModel,
-  Controls,
   Request,
 } from "../../privacy/controls";
-import { setAdapter } from "./adapter";
+import { type FixtureControls, setAdapter } from "./adapter";
 import {
   account,
   bay,
@@ -27,14 +26,32 @@ import {
 // Main renders synthetic views. No client subscribes or receives intents.
 views.session = { kind: "ready", account };
 views.credits = initial.credits;
-views.settings = settings;
 views.chats = chats;
-views.homes = [home];
+views.homes = [{ ...home, enforces_tee_only: true }];
 views.models = initial.models;
 
 let preferences = $state.raw(initial.preferences);
+const overview: SettingsOverview = {
+  cards: [{ kind: "agent", title: "Agent", rows: [{ item: { kind: "privacy" }, label: "Privacy", value: null }] }],
+  attention: [],
+  blocked_notifications: { label: "Allow notifications in your browser", target: { kind: "notifications" } },
+};
+$effect.pre(() => { views.settings = { ...settings, privacy: preferences, overview }; });
+connect({
+  subscribe() {},
+  dispatch(intent: Intent) {
+    if (intent.kind === "set_privacy") changePreference(intent.change);
+    else if (intent.kind === "set_settings") {
+      preferences = {
+        ...preferences,
+        locked_model: intent.model,
+        locked_model_fixed: intent.model_fixed,
+      };
+    }
+  },
+} as unknown as Client);
 const selected = $state<Record<string, string>>({ a1: bay.id, b2: birch.id });
-let blocked = $state.raw<Controls | null>(null);
+let blocked = $state.raw<FixtureControls | null>(null);
 
 const path = $derived(parseRoute(router.path));
 const summary = $derived(
@@ -46,7 +63,7 @@ const route = $derived(
     : ({ page: "settings", section: "agent" } as const),
 );
 const chat = $derived(summary && conversation(summary, selected[summary.id]));
-const view = $derived<Controls>({
+const view = $derived<FixtureControls>({
   ...initial,
   preferences,
   chat: chat ?? null,

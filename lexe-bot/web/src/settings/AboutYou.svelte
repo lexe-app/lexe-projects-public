@@ -24,7 +24,14 @@ import OptionList from "./OptionList.svelte";
  * zone, picked by country, then, where its clocks differ, by place, and
  * saved as it is picked. Settings gives it its card, title and intro.
  */
-let { about }: { about: AboutView } = $props();
+let {
+  about,
+  field,
+}: {
+  about: AboutView;
+  /** Which field a detail page shows. Omit to show both. */
+  field?: "name" | "time_zone";
+} = $props();
 
 const kept = $derived(about.name ?? "");
 /** The user's name, while it differs from what is kept. */
@@ -39,9 +46,9 @@ let saved = $state<"name" | "tz" | null>(null);
 let sent: string | null = null;
 const changed = $derived(
   [
-    agentChanged("name", about.name_changed),
-    agentChanged("time zone", about.tz_changed),
-  ].filter((line) => line !== null),
+    field !== "time_zone" && agentChanged("name", about.name_changed),
+    field !== "name" && agentChanged("time zone", about.tz_changed),
+  ].filter((line) => !!line),
 );
 
 // Edits that come to what is kept are no edits, as once a save is kept.
@@ -116,6 +123,7 @@ function setTz(tz: string | null) {
 </script>
 
 <div class="about">
+  {#if field !== "time_zone"}
   <div class="name">
     <label class="field">
       <span class="label">Name</span>
@@ -141,6 +149,8 @@ function setTz(tz: string | null) {
       </p>
     {/if}
   </div>
+  {/if}
+  {#if field !== "name"}
   <fieldset class="choice">
     <legend>Time zone</legend>
     <OptionList
@@ -207,6 +217,7 @@ function setTz(tz: string | null) {
       </p>
     {/if}
   </fieldset>
+  {/if}
   {#if changed.length}
     <div class="changed">
       {#each changed as line (line)}<p class="hint">{line}</p>{/each}

@@ -13,9 +13,12 @@ import { demoBuild } from "../lib/demo";
 import { navigate, type Route } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import RoutinesPage from "../routines/RoutinesPage.svelte";
+import CloudKey from "../settings/CloudKey.svelte";
 import DebugPage from "../settings/DebugPage.svelte";
 import DeleteAccount from "../settings/DeleteAccount.svelte";
-import SettingsPage from "../settings/SettingsPage.svelte";
+import { settingsBack } from "../settings/places";
+import SettingsBack from "../settings/SettingsBack.svelte";
+import SettingsWindow from "../settings/SettingsWindow.svelte";
 import Icon from "../ui/Icon.svelte";
 import AddComputer from "./AddComputer.svelte";
 import DemoBar from "./DemoBar.svelte";
@@ -29,6 +32,12 @@ import SyncBanner from "./SyncBanner.svelte";
  */
 let { route, account }: { route: Route; account: AccountView } = $props();
 
+const backToSettings = $derived(settingsBack());
+const settingsWindow = $derived(
+  route.page === "settings" ||
+    (backToSettings !== null &&
+      ["add", "credits", "bots", "routines", "debug"].includes(route.page)),
+);
 const narrow = new MediaQuery("max-width: 879px");
 let drawerOpen = $state(false);
 /**
@@ -115,7 +124,9 @@ function back() {
 />
 
 {#snippet menuButton()}
-  {#if narrow.current}
+  {#if settingsWindow && backToSettings}
+    <SettingsBack href={backToSettings} />
+  {:else if narrow.current && !settingsWindow}
     <button
       type="button"
       class="ghost icon"
@@ -129,9 +140,13 @@ function back() {
   {/if}
 {/snippet}
 
+{#snippet cloudKey()}
+  <CloudKey />
+{/snippet}
+
 <a class="skip-link" href="#main">Skip to content</a>
 {#if demoBuild}<DemoBar />{/if}
-<div class={["main", narrow.current && "narrow", demoBuild && "demo"]}>
+<div class={["main", narrow.current && "narrow", demoBuild && "demo", settingsWindow && "settings-window"]}>
   {#snippet sidebar(onclose?: () => void)}
     <Sidebar
       {account}
@@ -143,9 +158,9 @@ function back() {
       {onclose}
     />
   {/snippet}
-  {#if !narrow.current}
+  {#if !settingsWindow && !narrow.current}
     <div class="side">{@render sidebar()}</div>
-  {:else if drawerOpen}
+  {:else if !settingsWindow && drawerOpen}
     <div
       class="side drawer"
       bind:this={drawer}
@@ -169,16 +184,15 @@ function back() {
     {/if}
     <div class="page">
       {#if route.page === "settings"}
-        <SettingsPage
+        <SettingsWindow
           section={route.section}
           {account}
-          {menuButton}
           ondelete={() => (deleting = true)}
         />
       {:else if route.page === "routines" && !views.bots}
-        <RoutinesPage {menuButton} />
+        <RoutinesPage {menuButton} {cloudKey} />
       {:else if views.bots && (route.page === "bots" || route.page === "routines")}
-        <BotsPage {menuButton} />
+        <BotsPage {menuButton} {cloudKey} />
       {:else if views.bots && route.page === "bot"}
         <!-- Anew for each bot, so that a form open on one closes. -->
         {#key route.chat}
@@ -226,12 +240,13 @@ function back() {
     height: auto;
   }
 
-  .main:has(> :global(.page-dialog.pane)) {
+  .main:not(.settings-window):has(> :global(.page-dialog.pane)) {
     grid-template-columns: var(--w-sidebar) minmax(24rem, 2fr) minmax(0, 3fr);
     grid-template-rows: minmax(0, 1fr);
   }
 
-  .main.narrow {
+  .main.narrow,
+  .main.settings-window {
     grid-template-columns: 1fr;
   }
 

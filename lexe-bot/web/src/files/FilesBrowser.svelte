@@ -21,8 +21,8 @@ import {
 import { connected, dispatch, sharedLinks, views } from "../lib/views.svelte";
 import { cantReach, homeIcon, homeStatus, pairShown } from "../main/homes";
 import PairForm from "../main/PairForm.svelte";
-import { openSettings } from "../settings/open";
-import { SHARED_LINKS_TITLE, settingsPath } from "../settings/sections";
+import { openSettings, settingsDestination } from "../settings/open";
+import { SHARED_LINKS_TITLE } from "../settings/sections";
 import CopyLink from "../ui/CopyLink.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
@@ -811,7 +811,7 @@ it. -->
                 <span class="title">Shared {copy.file_name}</span>
                 You can stop sharing in
                 <a
-                  href={settingsPath("account")}
+                  href={settingsDestination("account", SHARED_LINKS_TITLE)}
                   onclick={(e) =>
                     openSettings(e, "account", { id: SHARED_LINKS_TITLE })}
                   >Shared links</a

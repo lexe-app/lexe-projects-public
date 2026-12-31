@@ -24,9 +24,9 @@ describe("the files kept on this device", () => {
   }, async () => {
     const { target, shows, views, flushSync } = await startApp(
       "signed_in",
-      "/settings/device",
+      "/settings?detail=copies_of_files",
     );
-    await shows("Files kept on this device");
+    await shows("Copies of files");
     const words = (e: Element | null | undefined) =>
       e?.textContent?.replace(/\s+/g, " ").trim();
     const inputs = [
@@ -52,7 +52,7 @@ describe("the files kept on this device", () => {
     const cache = () =>
       views.session?.kind === "ready" && views.session.account.file_cache;
 
-    expect(named("aria-labelledby")).toEqual(["Files kept on this device"]);
+    expect(group?.getAttribute("aria-label")).toBe("Copies of files");
     expect(checked()).toBe("Up to 100 MB");
     expect(hints()).toEqual([WHY, ROOM]);
     expect(named("aria-describedby")).toEqual([WHY, ROOM]);

@@ -44,12 +44,16 @@ async function start(scenario: FakeScenario = "signed_in") {
   const target = document.body.appendChild(document.createElement("div"));
   const mountOn = (route: Route) =>
     mount(Main, { target, props: { route, account } });
+  const { navigate } = await import("../lib/router.svelte");
+  const detail = "/settings?detail=effort";
+  navigate(detail, { replace: true });
   let shown = mountOn({ page: "settings", section: "agent" });
   unmountApp = () => unmount(shown);
   flushSync();
   /** Shows the page of `route`, in place of the one shown. */
   const show = (route: Route) => {
     unmount(shown);
+    navigate(route.page === "settings" ? detail : "/", { replace: true });
     shown = mountOn(route);
     flushSync();
   };
@@ -91,7 +95,10 @@ async function start(scenario: FakeScenario = "signed_in") {
     flushSync();
   };
   /** The titles of Settings' cards about the agent, in order. */
-  const titles = () => [...target.querySelectorAll(".card > h3")].map(words);
+  const titles = () =>
+    views.settings?.overview?.cards
+      .find((card) => card.kind === "agent")
+      ?.rows.map((row) => row.label) ?? [];
   return {
     views,
     show,
@@ -214,7 +221,7 @@ describe("Settings' effort for new chats, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { titles, picker } = await start("model_quiet");
-    expect(picker(MODEL)).toBeDefined();
+    expect(picker(SETTING)).toBeUndefined();
     expect(titles()).toContain(MODEL);
     expect(titles()).not.toContain(SETTING);
   });

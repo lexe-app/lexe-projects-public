@@ -13,9 +13,11 @@ beforeEach(() => {
 });
 
 describe("keeping this browser unlocked", () => {
-  it("is switched in Settings, beside Lock, and the unlock form follows the core", async () => {
+  it("is switched in Settings and the unlock form follows the core", {
+    timeout: 30_000,
+  }, async () => {
     const { target, text, shows, click, fill, submit, flushSync } =
-      await startApp("signed_in", "/settings/device");
+      await startApp("signed_in", "/settings?detail=keep_browser_unlocked");
     await shows("Keep this browser unlocked");
     expect(text()).toContain(
       "Otherwise, you enter your password each time this page loads.",
@@ -29,6 +31,9 @@ describe("keeping this browser unlocked", () => {
     // Switched off, the core's choice shows on the unlock form.
     box()?.click();
     flushSync();
+    const { navigate } = await import("../lib/router.svelte");
+    navigate("/settings");
+    await shows("Lock");
     click("Lock");
     await shows("Unlock lexe.bot");
     expect(box()?.checked).toBe(false);
@@ -37,6 +42,8 @@ describe("keeping this browser unlocked", () => {
     box()?.click();
     fill("input[autocomplete=current-password]", "a password");
     submit();
+    await shows("Settings");
+    navigate("/settings?detail=keep_browser_unlocked");
     await shows("Otherwise, you enter your password");
     await until(() => {
       flushSync();

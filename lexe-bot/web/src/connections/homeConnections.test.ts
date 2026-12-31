@@ -87,10 +87,13 @@ function cloud(
   } as unknown as HomeView;
 }
 
-function section(home: HomeView) {
+function section(home: HomeView, connectionId?: string) {
   // The steps read the home from the views, as the core gives them.
   update({ kind: "homes", homes: [home] } as Update);
-  const page = render(HomeConnections, { home });
+  const page = render(HomeConnections, {
+    home,
+    place: connectionId ? { kind: "connection", id: connectionId } : undefined,
+  });
   const { target } = page;
   const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
   const buttons = () => [...target.querySelectorAll("button")].map(words);
@@ -137,6 +140,26 @@ function section(home: HomeView) {
 }
 
 describe("a home's connections, in Settings", () => {
+  it("changes grants only after the user edits the connection's choices", () => {
+    const saved = connection();
+    const { click, step, tick } = section(cloud([saved]), saved.id);
+    click("Change");
+    expect(step()).toEqual({
+      prompt: "What can your agent use?",
+      grants: { Mail: true, Calendar: false, Drive: false },
+    });
+    tick("Drive");
+    click("Agree and continue");
+    expect(sent).toEqual([
+      {
+        kind: "connect",
+        home: "cloud",
+        provider: "google",
+        grants: ["mail", "files"],
+      },
+    ]);
+  });
+
   it("shows a connection and its grants, which Disconnect ends", async () => {
     const { lines, buttons, click } = section(cloud([connection()]));
     expect(lines()).toContain("user@example.com");

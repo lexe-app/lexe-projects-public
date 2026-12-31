@@ -6,8 +6,8 @@ import { dayAndTime, plural } from "../lib/format";
 import { hasPrices } from "../lib/models";
 import { router, takeFragment } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
-import { openSettings } from "../settings/open";
-import { ADD_EMAIL, settingsPath } from "../settings/sections";
+import { openSettings, settingsDestination } from "../settings/open";
+import { ADD_EMAIL } from "../settings/sections";
 import Icon from "../ui/Icon.svelte";
 import ExtraCredits from "./ExtraCredits.svelte";
 import MethodsPanel from "./MethodsPanel.svelte";
@@ -177,7 +177,7 @@ async function openPlan(choose: boolean) {
     {#if summary.action === "add_email"}
       <a
         class="button purchase-action"
-        href={settingsPath("account")}
+        href={settingsDestination("account", ADD_EMAIL)}
         onclick={(e) => openSettings(e, "account", { id: ADD_EMAIL })}
       >
         Add email

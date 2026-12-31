@@ -1,5 +1,5 @@
 <script lang="ts">
-import { tick } from "svelte";
+import { type Snippet, tick } from "svelte";
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch, erasesEntries } from "../lib/views.svelte";
 import { confirmDialog } from "../ui/confirm";
@@ -19,9 +19,19 @@ import {
  * the memory last. `on` is the account's switch, off of which no new chat
  * starts with it.
  */
-let { home, on }: { home: HomeView; on: boolean } = $props();
+let {
+  home,
+  on,
+  homeLink,
+}: {
+  home: HomeView;
+  on: boolean;
+  /** A link from the memory back to its home or to pairing it. */
+  homeLink?: Snippet;
+} = $props();
 
 const id = $derived(memoryBlock(home.id));
+const canEdit = $derived(home.memory.can_edit === true);
 const notes = $derived(home.memory.entries);
 const taken = $derived(count(home.memory.len, home.memory.max_len));
 const changed = $derived(changedLine(home.memory.changed));
@@ -42,6 +52,10 @@ keepFocus(
   () => focused,
 );
 
+$effect(() => {
+  if (!canEdit) adding = false;
+});
+
 async function added() {
   adding = false;
   await tick();
@@ -50,7 +64,7 @@ async function added() {
 
 async function clear() {
   if (!(await confirmDialog(clearDialog(home, erasesEntries())))) return;
-  dispatch({ kind: "clear_memory", home: home.id });
+  if (canEdit) dispatch({ kind: "clear_memory", home: home.id });
 }
 </script>
 
@@ -60,26 +74,29 @@ async function clear() {
     {memoryIntro(home)}
     {#if !on}<strong>Memory is off.</strong>{/if}
   </p>
-  <button
-    type="button"
-    class="secondary sm add"
-    disabled={adding}
-    bind:this={addButton}
-    onclick={() => (adding = true)}
-  >
-    Add a memory
-  </button>
-  {#if adding || notes.length}
+  {#if canEdit}
+    <button
+      type="button"
+      class="secondary sm add"
+      disabled={adding}
+      bind:this={addButton}
+      onclick={() => (adding = true)}
+    >
+      Add a memory
+    </button>
+  {/if}
+  {@render homeLink?.()}
+  {#if (canEdit && adding) || notes.length}
     <ul aria-labelledby="{id}-title" bind:this={list}>
-      {#if adding}<MemoryCard {home} onclose={added} />{/if}
+      {#if canEdit && adding}<MemoryCard {home} onclose={added} />{/if}
       {#each notes as note (note.id)}
-        <MemoryCard {home} {note} />
+        <MemoryCard {home} {note} {canEdit} />
       {/each}
     </ul>
   {:else}
     <p class="muted small none">
       Nothing yet. Your agent adds memories as it learns what matters, and
-      you can add one yourself.
+      {#if canEdit}you can add one yourself.{:else}keeps them here.{/if}
     </p>
   {/if}
   {#if changed || taken || notes.length}
@@ -88,7 +105,7 @@ async function clear() {
       {#if taken}
         <p class={["hint", "count", taken.over && "over"]}>{taken.line}</p>
       {/if}
-      {#if notes.length}
+      {#if canEdit && notes.length}
         <button type="button" class="ghost sm end" onclick={clear}>
           Clear
         </button>

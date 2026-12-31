@@ -302,25 +302,25 @@ const PAGES = {
   },
   deposit_kept: {
     scenario: "deposit_kept",
-    path: "/settings",
+    path: "/routines",
     show: away,
   },
   deposit_earlier: {
     scenario: "deposit_earlier",
-    path: "/settings",
+    path: "/routines",
     show: away,
   },
   deposit_failed: {
     scenario: "deposit_failed",
-    path: "/settings",
+    path: "/routines",
     show: waits,
   },
   levels: { scenario: "signed_in", path: "/", show: levels },
   verification: {
     scenario: "signed_in",
-    path: "/settings",
+    path: "/settings?detail=verification",
     show: async ({ page, shot }) => {
-      const section = page.getByRole("region", { name: "Verification" });
+      const section = page.getByRole("main");
       const measurements = section.getByText("Measurements", { exact: true });
       await measurements.first().click();
       const heading = (name) =>
@@ -354,6 +354,10 @@ const PAGES = {
     show: async (ctx) => {
       await sandbox(ctx, /without a sandbox, so it asks/);
       await ctx.page
+        .getByRole("link", { name: "Settings", exact: true })
+        .click();
+      await ctx.page.locator("#approval").click();
+      await ctx.page
         .getByRole("group", { name: "Before the agent changes things" })
         .getByLabel("Go ahead without asking")
         .check();
@@ -366,6 +370,7 @@ const PAGES = {
     scenario: "secrets_kept",
     path: "/settings",
     show: async ({ page, shot }) => {
+      await openHomeSetting(page, "Cloud");
       const secrets = page.locator(".secrets");
       await secrets.scrollIntoViewIfNeeded();
       await shot("list");
@@ -709,10 +714,14 @@ const PAGES = {
       await shot("added");
     },
   },
-  email_adding: { scenario: "email_adding", path: "/settings", show: () => {} },
+  email_adding: {
+    scenario: "email_adding",
+    path: "/settings?detail=email",
+    show: () => {},
+  },
   email_changing: {
     scenario: "email_changing",
-    path: "/settings",
+    path: "/settings?detail=email",
     show: async ({ page, shot }) => {
       const dialog = page.locator("dialog");
       await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -793,7 +802,7 @@ const PAGES = {
     scenario: "signed_in",
     path: "/settings",
     show: async ({ page, shot }) => {
-      await selectNumber(page.locator("dd .account-number"));
+      await selectNumber(page.locator("#account_number .account-number"));
       await shot("settings");
       await page.getByRole("button", { name: "Lock", exact: true }).click();
       await page.getByText("Unlock lexe.bot").waitFor();
@@ -984,8 +993,17 @@ async function waitingChat(ctx) {
   await shot("chat");
 }
 
-/** The laptop's row in Settings, with what its sandbox `line` says. */
+/** Opens a named home's Settings detail. */
+async function openHomeSetting(page, name) {
+  await page
+    .getByRole("region", { name: "Homes" })
+    .getByRole("link", { name: new RegExp(`^${name}\\b`) })
+    .click();
+}
+
+/** The laptop's detail in Settings, with what its sandbox `line` says. */
 async function sandbox({ page, shot }, line) {
+  await openHomeSetting(page, "Work laptop");
   const said = page.getByText(line);
   await said.scrollIntoViewIfNeeded();
   await shot("home");
@@ -1000,6 +1018,7 @@ async function computer(ctx, line) {
   await drawer(ctx);
   if (size === "phone") await page.keyboard.press("Escape");
   await go(page, "/settings");
+  await openHomeSetting(page, "Cloud");
   await page.getByText(line).scrollIntoViewIfNeeded();
   await shot("settings");
   await go(page, "/");
@@ -1131,11 +1150,9 @@ async function selectNumber(shown) {
   if (!/^\d+$/.test(copied)) throw new Error(`Copied "${copied}"`);
 }
 
-/** Settings' button that deletes the account, which its nav names too. */
+/** Settings' button that opens account deletion. */
 function deleteButton(page) {
-  return page
-    .getByRole("region", { name: "Delete account" })
-    .getByRole("button", { name: "Delete account" });
+  return page.getByRole("button", { name: "Delete account", exact: true });
 }
 
 /** Opens the account's deletion from Settings, as `step` if any. */
@@ -1241,6 +1258,7 @@ async function payThenTopUp(ctx) {
 
 /** Removes the laptop from Settings, through the dialog's steps. */
 async function removeHome({ page, shot }, { fails }) {
+  await openHomeSetting(page, "Work laptop");
   await page.getByRole("button", { name: "Remove this home" }).click();
   const dialog = page.locator("dialog[open]");
   await shot("dialog");
@@ -1293,6 +1311,7 @@ async function enterCode(page, code) {
 
 /** Opens Settings' email dialog by its `button`. */
 async function openEmail({ page, shot }, button, step) {
+  await page.locator("#email").click();
   await page.getByRole("button", { name: button }).click();
   const dialog = page.locator("dialog");
   await dialog.waitFor();
@@ -1821,6 +1840,7 @@ async function offerCard(ctx, text) {
  * TickTick's step by a pasted token.
  */
 async function connectors({ page, shot }) {
+  await page.locator("#connect_service").click();
   const name = "Add a service by its address";
   const add = page.getByRole("button", { name }).first();
   await add.scrollIntoViewIfNeeded();
@@ -1842,6 +1862,8 @@ async function connectors({ page, shot }) {
   await failed.scrollIntoViewIfNeeded();
   await shot("failed");
 
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: /^TickTick/ }).click();
   await page.getByRole("button", { name: "Sign in to TickTick again" }).click();
   await page.getByRole("button", { name: "Use an API token instead" }).click();
   await page.getByLabel("API token").scrollIntoViewIfNeeded();
@@ -1877,7 +1899,7 @@ async function connectorAllowed(ctx) {
   }
   await page.getByRole("button", { name: "Account" }).click();
   await page.getByRole("menuitem", { name: "Settings" }).click();
-  await page.getByText("Its tools", { exact: true }).click();
+  await page.getByRole("link", { name: /^HEY/ }).click();
   const allowed = page.getByText("Always allowed");
   await allowed.scrollIntoViewIfNeeded();
   await shot("settings");
@@ -2111,10 +2133,282 @@ async function creditsSimple(out) {
   }
 }
 
+/** Capture the Settings overview and the places it opens on a pictured fake. */
+async function settingsOverview(out) {
+  const layouts = [
+    { width: 1735, height: 1000 },
+    { width: 1440, height: 900 },
+    { width: 1190, height: 796 },
+    { width: 390, height: 844 },
+  ];
+  const server = await createServer({
+    logLevel: "warn",
+    server: { host: "127.0.0.1", port: 5368, strictPort: true },
+    plugins: [
+      {
+        name: "settings-picture-mac-offer",
+        enforce: "pre",
+        // The reference pictures include the Mac download. Simulate the
+        // production gate for these dev-server captures of a fake account.
+        transform(code, id) {
+          if (!/\/(?:settings\/overview\.ts|ui\/MacApp\.svelte)$/.test(id))
+            return;
+          const patched = code.replace('clientKind === "prod"', "true");
+          if (patched === code)
+            throw new Error(`Mac download gate not found in ${id}`);
+          return patched;
+        },
+      },
+    ],
+  });
+  const report = [];
+  let browser;
+  try {
+    if (!server.config.env.DEV || process.env.VITE_LEXE_BOT_CLIENT !== "fake") {
+      throw new Error("Settings captures need fake Vite dev");
+    }
+    await mkdir(out, { recursive: true });
+    await server.listen();
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    browser = await chromium.launch();
+    for (const viewport of layouts) {
+      for (const colorScheme of THEMES) {
+        const phone = viewport.width === 390;
+        const context = await browser.newContext({
+          viewport,
+          colorScheme,
+          locale: "en-US",
+          timezoneId: "America/Los_Angeles",
+          reducedMotion: "reduce",
+          isMobile: phone,
+          hasTouch: phone,
+        });
+        try {
+          await context.route("**/*", (route) =>
+            new URL(route.request().url()).origin === origin
+              ? route.continue()
+              : route.abort(),
+          );
+          const page = await context.newPage();
+          page.setDefaultTimeout(20_000);
+          const errors = [];
+          page.on("pageerror", (e) => errors.push(e.name));
+          await page.clock.setFixedTime(new Date("2026-12-31T20:00:00Z"));
+          await page.goto(`${origin}/settings?fake=signed_in`);
+          const overview = page.locator(".overview").filter({
+            has: page.getByRole("heading", { name: "Settings", exact: true }),
+          });
+          const main = page.getByRole("main");
+          await overview.waitFor();
+          await page.evaluate(async () => {
+            const { picturedSettings } = await import("/src/test/settings.ts");
+            const { views } = await import("/src/lib/views.svelte.ts");
+            // The live fake holds the browser lease. Give each fixture fake
+            // its own lease, as in the unit tests.
+            Object.defineProperty(navigator, "locks", {
+              value: undefined,
+              configurable: true,
+            });
+            try {
+              const fixture = await picturedSettings();
+              views.session = { kind: "ready", account: fixture.account };
+              views.homes = fixture.homes;
+              views.settings = fixture.settings;
+              views.bots = fixture.bots ?? null;
+            } finally {
+              Reflect.deleteProperty(navigator, "locks");
+            }
+          });
+          await overview.getByText("Get lexe.bot for Mac").waitFor();
+          const shot = async (name) => {
+            await page.evaluate(() => document.fonts.ready);
+            const issues = await main.evaluate((element) => {
+              const horizontal = [
+                element,
+                ...element.querySelectorAll(
+                  ".overview, .detail, .sheet, .card",
+                ),
+              ].some((part) => part.scrollWidth > part.clientWidth + 1);
+              return { horizontal, secret: /#k=/.test(element.textContent) };
+            });
+            if (errors.length || issues.horizontal || issues.secret) {
+              throw new Error(
+                `${name} capture failed its page checks: ${JSON.stringify({ ...issues, errors })}`,
+              );
+            }
+            await page.screenshot({
+              path: `${out}/${name}.png`,
+              animations: "disabled",
+            });
+            report.push(name);
+          };
+          const prefix = `settings-${viewport.width}x${viewport.height}-${colorScheme}`;
+          await shot(prefix);
+          const height = await overview.evaluate(
+            (e) => e.scrollHeight - e.clientHeight,
+          );
+          if (phone) {
+            await overview.evaluate(
+              (element) =>
+                (element.scrollTop =
+                  (element.scrollHeight - element.clientHeight) / 2),
+            );
+            await shot(`${prefix}-middle`);
+          }
+          if (height > 0) {
+            await overview.evaluate(
+              (element) => (element.scrollTop = element.scrollHeight),
+            );
+            await shot(`${prefix}-bottom`);
+          }
+          if (!phone && colorScheme === "light" && viewport.width === 1440) {
+            await overview.getByRole("link", { name: "Back to chats" }).click();
+            await page.getByRole("button", { name: "Account" }).click();
+            await page.locator(".account .settings-dot").waitFor();
+            await page.locator("[role=menuitem] .settings-dot").waitFor();
+            await shot("chat-settings-dot");
+            continue;
+          }
+          if (!phone || colorScheme !== "light") continue;
+
+          // Check real keyboard progression through the overview and both
+          // return paths, as well as the row heights on the phone.
+          await overview.getByRole("link", { name: "Back to chats" }).focus();
+          const tabOrder = await overview
+            .locator(".warning, .setting, .version")
+            .evaluateAll((rows) =>
+              rows.map((row) => [row.id, row.getBoundingClientRect().height]),
+            );
+          if (tabOrder.length !== 32)
+            throw new Error(`Unexpected tab order length ${tabOrder.length}`);
+          for (const [id, height] of tabOrder) {
+            if (height < 44)
+              throw new Error(`A Settings row is under 44px: ${id}`);
+            await page.keyboard.press("Tab");
+            await page.waitForFunction(
+              (id) => document.activeElement?.id === id,
+              id,
+            );
+          }
+          const places = await overview
+            .locator("a.setting")
+            .evaluateAll((links) => links.map((link) => link.id));
+          let home = 0;
+          for (const id of places) {
+            const row = overview
+              .locator("[id]")
+              .filter({ visible: true })
+              .and(page.locator(`[id=${JSON.stringify(id)}]`));
+            await row.click();
+            await main
+              .getByRole("link", { name: "Settings", exact: true })
+              .waitFor();
+            const file = id.startsWith("home/")
+              ? ["cloud-home", "laptop-home"][home++]
+              : id.split("/")[0].replaceAll("_", "-");
+            await shot(file);
+            if (id === "privacy") {
+              const picker = page.getByRole("button", {
+                name: /^When TEE models only is off:/,
+              });
+              await picker.click();
+              const menu = page.getByRole("menu", {
+                name: "When TEE models only is off",
+              });
+              await menu.waitFor();
+              const [trigger, items] = await Promise.all([
+                picker.boundingBox(),
+                menu.boundingBox(),
+              ]);
+              if (!trigger || !items || items.y < trigger.y + trigger.height) {
+                throw new Error("The privacy menu overlaps its picker");
+              }
+              await shot("privacy-menu");
+              await page.keyboard.press("Escape");
+            }
+            if (id === "connect_service") {
+              const connect = page.locator(".detail");
+              const options = [
+                ["Google", "connect-google"],
+                ["HEY", "connect-hey"],
+                ["Add a service by its address", "connect-by-address"],
+              ];
+              for (const [name, file] of options) {
+                await connect.getByRole("button", { name }).click();
+                await shot(file);
+                await connect.getByRole("button", { name: "Cancel" }).click();
+              }
+              const homes = await page.evaluate(async () => {
+                const { views } = await import("/src/lib/views.svelte.ts");
+                const homes = views.homes;
+                // This picture shows a new connection, before TickTick was added.
+                views.homes = homes.map((home) => ({
+                  ...home,
+                  connectors: home.connectors.filter(
+                    ({ name }) => name !== "TickTick",
+                  ),
+                }));
+                return homes;
+              });
+              await connect.getByRole("button", { name: /TickTick/ }).click();
+              await shot("connect-ticktick");
+              await page.evaluate(async (homes) => {
+                const { views } = await import("/src/lib/views.svelte.ts");
+                views.homes = homes;
+              }, homes);
+            }
+            await main
+              .getByRole("link", { name: "Settings", exact: true })
+              .click();
+            await page.waitForFunction(
+              (id) => document.activeElement?.id === id,
+              id,
+            );
+          }
+
+          await overview.locator("#name").click();
+          await main
+            .getByRole("heading", { name: "Name", exact: true })
+            .waitFor();
+          await page.goBack();
+          await page.waitForFunction(
+            () => document.activeElement?.id === "name",
+          );
+          for (const [id, file] of [
+            ["sign_out", "sign-out"],
+            ["delete_account", "delete-account"],
+          ]) {
+            await overview.locator(`#${id}`).click();
+            await page.getByRole("dialog").waitFor();
+            await shot(file);
+            await page
+              .getByRole("dialog")
+              .getByRole("button", { name: "Cancel" })
+              .click();
+          }
+        } finally {
+          await context.close();
+        }
+      }
+    }
+    await writeFile(`${out}/report.txt`, `${report.join("\n")}\n`);
+    console.log(
+      `Captured ${report.length} Settings images and checked phone tab order, return focus and row heights`,
+    );
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+}
+
 const [out, ...names] = process.argv.slice(2);
 if (!out) throw new Error("Usage: node scripts/shots.mjs <out> [name...]");
 if (names.length === 1 && names[0] === "credits-simple") {
   await creditsSimple(out);
+  process.exit(0);
+}
+if (names.length === 1 && names[0] === "settings-overview") {
+  await settingsOverview(out);
   process.exit(0);
 }
 await rm(out, { recursive: true, force: true });

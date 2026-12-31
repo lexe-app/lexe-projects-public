@@ -32,6 +32,8 @@ async function start(scenario: FakeScenario, path: string) {
   vi.resetModules();
   history.replaceState(null, "", path);
   const { views } = await startFake(scenario);
+  const { navigate } = await import("../lib/router.svelte");
+  const { detailPath } = await import("../settings/places");
   // The app, after the fake, so that both use the same Svelte and views.
   const { flushSync, mount, unmount } = await import("svelte");
   const App = (await import("../App.svelte")).default;
@@ -40,31 +42,33 @@ async function start(scenario: FakeScenario, path: string) {
   unmountApp = () => unmount(app);
   await until(() => {
     flushSync();
-    expect(target.querySelectorAll(".sidebar .home")).toHaveLength(2);
+    expect(views.homes).toHaveLength(2);
+    if (path === "/")
+      expect(target.querySelectorAll(".sidebar .home")).toHaveLength(2);
+    else expect(target.querySelector(".overview")).not.toBeNull();
   });
 
   const cloud = () => views.homes.find((home) => home.name === "Cloud")!;
-  /** A home's card in Settings. */
-  const card = (name: string) =>
-    [...target.querySelectorAll("main .home")].find(
-      (card) => words(card.querySelector("h3")) === name,
-    )!;
-  return { views, target, flushSync, cloud, card };
+  const card = () => target.querySelector<HTMLElement>(".detail .home")!;
+  const open = (name: string) => {
+    const home = views.homes.find((home) => home.name === name)!;
+    navigate(detailPath(`home/${home.id}`));
+    flushSync();
+  };
+  return { views, target, flushSync, cloud, card, open };
 }
 
 describe("a cloud home's disk, on the fake", () => {
   it("is a row in its card in Settings: how full, in words and a bar", {
     timeout: 30_000,
   }, async () => {
-    const { target, flushSync, cloud, card } = await start(
+    const { target, cloud, card, open } = await start(
       "disk_third_used",
       "/settings/homes",
     );
-    await until(() => {
-      flushSync();
-      expect(card("Cloud").querySelector(".disk")).not.toBeNull();
-    });
-    const disk = card("Cloud").querySelector(".disk")!;
+    open("Cloud");
+    await until(() => expect(card()?.querySelector(".disk")).not.toBeNull());
+    const disk = card().querySelector(".disk")!;
     expect(disk.id).toBe(`disk-${cloud().id}`);
     expect(words(disk.querySelector(".usage"))).toBe(
       "Disk 13 GB of 40 GB used",
@@ -82,21 +86,17 @@ describe("a cloud home's disk, on the fake", () => {
     // No warning short of almost full, and no disk for a machine home.
     expect(disk.querySelector(".callout")).toBeNull();
     expect(target.querySelector(".sidebar .notice")).toBeNull();
-    expect(card("Work laptop").querySelector(".disk")).toBeNull();
+    open("Work laptop");
+    expect(card().querySelector(".disk")).toBeNull();
   });
 
   it("warns beside the row once almost full, in a warning's tone", {
     timeout: 30_000,
   }, async () => {
-    const { flushSync, card } = await start(
-      "disk_almost_full",
-      "/settings/homes",
-    );
-    await until(() => {
-      flushSync();
-      expect(card("Cloud").querySelector(".disk")).not.toBeNull();
-    });
-    const disk = card("Cloud").querySelector(".disk")!;
+    const { card, open } = await start("disk_almost_full", "/settings/homes");
+    open("Cloud");
+    await until(() => expect(card()?.querySelector(".disk")).not.toBeNull());
+    const disk = card().querySelector(".disk")!;
     expect(words(disk.querySelector(".usage"))).toBe(
       "Disk 37 GB of 40 GB used",
     );
@@ -149,7 +149,9 @@ describe("a cloud home's disk, on the fake", () => {
     link.click();
     await until(() => {
       flushSync();
-      expect(location.pathname).toBe("/settings/homes");
+      expect(location.pathname + location.search).toBe(
+        `/settings?detail=home%2F${cloud().id}&action=disk-${cloud().id}`,
+      );
       expect(document.activeElement?.id).toBe(`disk-${cloud().id}`);
     });
     expect(words(document.activeElement?.querySelector(".usage"))).toBe(
@@ -164,7 +166,7 @@ describe("a cloud home's disk, on the fake", () => {
     );
     await until(() => {
       flushSync();
-      expect(target.querySelectorAll("main .home")).toHaveLength(2);
+      expect(target.querySelectorAll("main [id^='home/']")).toHaveLength(2);
     });
     expect(views.homes.map((home) => home.disk)).toEqual([null, null]);
     expect(target.querySelector(".disk, .meter, .notice")).toBeNull();

@@ -48,8 +48,8 @@ describe("the Mac app's offer", () => {
     const { text, link } = await open(
       "prod",
       "signed_in",
-      "/settings/device",
-      "Sign out removes the account",
+      "/settings?detail=mac_download",
+      OFFER,
     );
     expect(text()).toContain(`${OFFER} Download the app`);
     expect(link()?.getAttribute("href")).toBe(
@@ -64,8 +64,8 @@ describe("the Mac app's offer", () => {
     const { text, link } = await open(
       "staging",
       "signed_in",
-      "/settings/device",
-      "Sign out removes the account",
+      "/settings?detail=mac_download",
+      OFFER,
     );
     expect(text()).toContain(STAGING);
     expect(link()?.getAttribute("href")).toBe(STAGING_BUILDS);
@@ -75,7 +75,7 @@ describe("the Mac app's offer", () => {
 
   for (const client of ["fake", "dev"] as const) {
     for (const [scenario, path, words] of [
-      ["signed_in", "/settings/device", "Sign out removes the account"],
+      ["signed_in", "/settings/device", "This device"],
       ["signed_out", "/sign-in", "Forgot your password?"],
     ] as const) {
       it(`leaves ${path} without it on the ${client} client`, async () => {

@@ -133,7 +133,9 @@ describe("the sidebar's drawer, in a narrow window", () => {
 
     lines()[1].querySelector("a")!.click();
     await until(() => expect(drawer()).toBeNull());
-    expect(location.pathname).toBe("/settings/homes");
+    expect(new URLSearchParams(location.search).get("detail")).toBe(
+      `home/${views.homes.find((home) => home.kind === "machine")?.id}`,
+    );
     await until(() =>
       expect(words(document.activeElement)).toBe("Work laptop"),
     );

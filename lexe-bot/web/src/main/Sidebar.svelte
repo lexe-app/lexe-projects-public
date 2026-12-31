@@ -15,16 +15,19 @@ import { chatMarker } from "../chat/run";
 import { openDesktopView } from "../desktop/open";
 import { deleteChat, signOut } from "../lib/actions";
 import { demoBuild, demoStoryPath } from "../lib/demo";
+import { device } from "../lib/device.svelte";
 import {
   botPath,
   chatPath,
   followLink,
   navigate,
+  router,
 } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
-import { navbar } from "../settings/navbar.svelte";
-import { openSettings } from "../settings/open";
+import { notificationPermission } from "../settings/notificationPermission.svelte";
+import { openSettings, settingsDestination } from "../settings/open";
+import { settingsAttention } from "../settings/overview";
 import { homeTitle, settingsPath } from "../settings/sections";
 import { hostFailed } from "../settings/verification";
 import AccountNumber from "../ui/AccountNumber.svelte";
@@ -107,6 +110,11 @@ function storyPath(chat: string): string | null {
  * bots, the Bots page's while no bot's row leads there, for the routines in
  * no bot.
  */
+const attention = $derived(settingsAttention(
+  views.settings?.overview,
+  device.notify && notificationPermission() === "denied",
+));
+const attentionDescription = $derived(attention.length ? "settings-attention" : undefined);
 const routinesLink = $derived(
   !views.bots ? "/routines" : !bots.length && views.routines.length ? "/bots" : null,
 );
@@ -136,8 +144,8 @@ $effect(() => {
   (row ?? links[Math.min(place, links.length - 1)])?.focus();
 });
 
-function go(path: string) {
-  navigate(path);
+function go(path: string, back?: string) {
+  navigate(path, { back });
   onnavigate();
 }
 
@@ -547,7 +555,7 @@ function wake(home: HomeView, button: HTMLElement) {
         <li class="home line">
           <a
             class="button home-row"
-            href={settingsPath("homes")}
+            href={settingsDestination("homes", homeTitle(home))}
             onclick={(e) => showHome(e, homeTitle(home))}
           >
             <Icon name={homeIcon(home)} size={18} />
@@ -662,7 +670,7 @@ function wake(home: HomeView, button: HTMLElement) {
             <div class="under notice">
               <a
                 class="callout warn disk"
-                href={settingsPath("homes")}
+                href={settingsDestination("homes", diskRow(home))}
                 onclick={(e) => showHome(e, diskRow(home))}
               >
                 {home.disk.warning.title}
@@ -709,26 +717,37 @@ function wake(home: HomeView, button: HTMLElement) {
         {FEEDBACK.action}
       </button>
     {/if}
+    {#if attentionDescription}
+      <span id={attentionDescription} hidden>Needs your attention</span>
+    {/if}
     <Menu
       label="Account"
+      triggerDescriptionId={attentionDescription}
       triggerClass="ghost account{page === 'settings' ? ' current' : ''}"
     >
       {#snippet trigger()}
         <span class="avatar"><Icon name="key" size={14} /></span>
         <span class="account-text">
-          <span class="account-label">Account</span>
+          <span class="account-label">
+            Account
+            {#if attention.length}
+              <span class="settings-dot" aria-hidden="true" title="Settings needs your attention"></span>
+            {/if}
+          </span>
           <span class="mono"><AccountNumber number={account.number} /></span>
         </span>
         <Icon name="more" size={18} />
       {/snippet}
-      <!-- With the navbar showing, /settings opens Account, so this goes
-           straight there, and Back has no step in between. -->
       <button
         type="button"
         role="menuitem"
-        onclick={() => go(settingsPath(navbar.shows ? "account" : undefined))}
+        aria-describedby={attentionDescription}
+        onclick={() => go(settingsPath(), page === "chat" ? router.path + router.hash : undefined)}
       >
         <Icon name="settings" size={16} /> Settings
+        {#if attention.length}
+          <span class="settings-dot" aria-hidden="true"></span>
+        {/if}
       </button>
       <button
         type="button"
@@ -746,6 +765,16 @@ function wake(home: HomeView, button: HTMLElement) {
 </nav>
 
 <style>
+  .settings-dot {
+    display: inline-block;
+    width: 0.45rem;
+    height: 0.45rem;
+    margin-inline-start: var(--space-1);
+    border-radius: 50%;
+    background: var(--warn-text);
+    vertical-align: middle;
+  }
+
   .sidebar {
     --glow: var(--sidebar-glow);
     --glow-at: 64% 36% at 100% 46%;

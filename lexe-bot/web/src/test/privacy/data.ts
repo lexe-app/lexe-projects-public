@@ -8,9 +8,9 @@ import type {
   ModelView,
   SettingsView,
 } from "../../../wasm/lexe_bot_wasm.js";
-import type { Controls } from "../../privacy/controls";
 import { creditsView } from "../credits";
 import { verificationView } from "../verification";
+import type { FixtureControls } from "./adapter";
 
 function model(
   id: string,
@@ -179,7 +179,7 @@ export function messages(id: string): Block[] {
   ];
 }
 
-export const initial: Controls = {
+export const initial: FixtureControls = {
   preferences: {
     tee_only: true,
     non_tee_memory: false,

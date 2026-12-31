@@ -14,10 +14,13 @@ import { DROP_EDITS, daysLine, deleteDialog } from "./memory";
 let {
   home,
   note = null,
+  canEdit = true,
   onclose,
 }: {
   home: HomeView;
   note?: MemoryEntryView | null;
+  /** Whether this home currently accepts edits to its memory. */
+  canEdit?: boolean;
   onclose?: () => void;
 } = $props();
 
@@ -41,6 +44,10 @@ let editButton = $state<HTMLButtonElement>();
 // Editing ends once the memory shows what was saved, so that a refused save
 // keeps the user's text.
 $effect(() => {
+  if (!canEdit) {
+    draft = sent = null;
+    return;
+  }
   if (sent === null) return;
   const kept = note
     ? note.text === sent
@@ -91,7 +98,9 @@ async function close() {
 async function remove() {
   if (!note) return;
   if (!(await confirmDialog(deleteDialog(home, erasesEntries())))) return;
-  dispatch({ kind: "remove_memory_entry", home: home.id, id: note.id });
+  if (home.memory.can_edit) {
+    dispatch({ kind: "remove_memory_entry", home: home.id, id: note.id });
+  }
 }
 
 async function showKept() {
@@ -109,7 +118,7 @@ function focusEnd(field: HTMLTextAreaElement) {
 </script>
 
 <li class={[draft !== null && "editing"]} bind:this={card}>
-  {#if draft === null}
+  {#if draft === null || !canEdit}
     <p class="text" id="{id}-text">{note?.text}</p>
   {:else}
     <!-- The text lies hidden under the field, to size it: a line's end after
@@ -139,39 +148,41 @@ function focusEnd(field: HTMLTextAreaElement) {
   {/if}
   <div class="foot">
     {#if days}<p class="hint">{days}</p>{/if}
-    <div class="actions">
-      {#if draft === null}
-        <button
-          type="button"
-          class="ghost sm edit"
-          aria-describedby="{id}-text"
-          bind:this={editButton}
-          onclick={edit}
-        >
-          Edit
-        </button>
-        <button
-          type="button"
-          class="ghost sm delete"
-          aria-describedby="{id}-text"
-          onclick={remove}
-        >
-          Delete
-        </button>
-      {:else}
-        <button
-          type="button"
-          class="sm"
-          disabled={!draft.trim()}
-          onclick={save}
-        >
-          Save
-        </button>
-        <button type="button" class="ghost sm" onclick={close}>
-          Cancel
-        </button>
-      {/if}
-    </div>
+    {#if canEdit}
+      <div class="actions">
+        {#if draft === null}
+          <button
+            type="button"
+            class="ghost sm edit"
+            aria-describedby="{id}-text"
+            bind:this={editButton}
+            onclick={edit}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            class="ghost sm delete"
+            aria-describedby="{id}-text"
+            onclick={remove}
+          >
+            Delete
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="sm"
+            disabled={!draft.trim()}
+            onclick={save}
+          >
+            Save
+          </button>
+          <button type="button" class="ghost sm" onclick={close}>
+            Cancel
+          </button>
+        {/if}
+      </div>
+    {/if}
   </div>
 </li>
 

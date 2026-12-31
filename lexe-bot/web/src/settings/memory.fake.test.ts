@@ -30,7 +30,7 @@ afterEach(() => vi.restoreAllMocks());
  * home's block and its controls, the dialog, and the intents sent since.
  */
 async function start(scenario: FakeScenario = "signed_in") {
-  const app = await startApp(scenario, "/settings/homes");
+  const app = await startApp(scenario, "/settings?detail=memory");
   const { views, target, flushSync } = app;
   const block = (name: string) => {
     const home = views.homes.find((h) => h.name === name);
@@ -141,7 +141,7 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     expect(days("Work laptop")).toEqual([one, one]);
     expect(lines("Work laptop")).toEqual(about("Work laptop"));
 
-    for (const name of ["Cloud", "Work laptop"]) {
+    for (const name of ["Cloud"]) {
       for (const card of cards(name)) {
         expect(buttons(card)).toEqual(["Edit", "Delete"]);
       }
@@ -373,20 +373,22 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     expect(buttons(card)).toEqual(["Show the new text", "Save", "Cancel"]);
   });
 
-  it("keeps the text of an edit that an unpaired home refuses", {
+  it("keeps notes readable on an unpaired home and links to pairing", {
     timeout: 30_000,
   }, async () => {
-    const app = await start();
-    const { shows, sent, memory, cards, field, type, buttons, press } = app;
-    const [reports] = cards("Work laptop");
-    press(reports, "Edit");
-    type(reports, "Reports are weekly.");
-    press(reports, "Save");
-    expect(sent("change_memory_entry")).toHaveLength(1);
-    await shows("Pair this device with Work laptop first.");
-    expect(field(reports).value).toBe("Reports are weekly.");
-    expect(buttons(reports)).toEqual(["Save", "Cancel"]);
-    expect(memory("Work laptop").entries[0].text).toBe(REPORTS);
+    const { block, texts, buttons, sent } = await start();
+    const laptop = block("Work laptop")!;
+    expect(texts("Work laptop")).toEqual([REPORTS, REPORT]);
+    expect(buttons(laptop)).toEqual([]);
+    const pair = laptop.querySelector("a")!;
+    expect(words(pair)).toBe("Pair with Work laptop");
+    pair.click();
+    await until(() =>
+      expect(document.querySelector(".detail h1")?.textContent).toBe(
+        "Work laptop",
+      ),
+    );
+    expect(sent("change_memory_entry")).toEqual([]);
   });
 
   it("clears once the user confirms", { timeout: 30_000 }, async () => {

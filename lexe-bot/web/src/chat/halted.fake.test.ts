@@ -41,6 +41,13 @@ async function start(route: (packing: string) => Route) {
   await until(() => expect(packing()).toBeDefined());
   await until(() => expect(views.credits).not.toBeNull());
   const shown = route(packing()!.id);
+  if (shown.page === "settings") {
+    const { navigate } = await import("../lib/router.svelte");
+    const { detailPath } = await import("../settings/places");
+    await until(() => expect(views.settings?.overview).toBeTruthy());
+    const cloud = views.homes.find((home) => home.kind === "cloud")!;
+    navigate(detailPath(`home/${cloud.id}`));
+  }
   if (shown.page === "chat") {
     dispatch({ kind: "open_chat", chat: shown.chat });
     await until(() => expect(views.chat?.id ?? null).toBe(shown.chat));

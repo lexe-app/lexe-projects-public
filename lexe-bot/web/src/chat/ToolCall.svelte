@@ -9,8 +9,7 @@ import { chatPath, filesPath, followLink } from "../lib/router.svelte";
 import { sharedLinks, views } from "../lib/views.svelte";
 import { ABOUT_TITLE } from "../settings/about";
 import { memoryBlock } from "../settings/memory";
-import { openSettings } from "../settings/open";
-import { settingsPath } from "../settings/sections";
+import { openSettings, settingsDestination } from "../settings/open";
 import CopyLink from "../ui/CopyLink.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -330,7 +329,7 @@ function watchWidth(code: Element) {
     {@const home = memoryHome}
     <a
       class="open"
-      href={settingsPath("homes")}
+      href={settingsDestination("homes", memoryBlock(home))}
       onclick={(e) => openSettings(e, "homes", { id: memoryBlock(home) })}
     >
       <Icon name="bookmark" size={14} /> What your agent remembers
@@ -339,7 +338,7 @@ function watchWidth(code: Element) {
   {#if aboutChanged}
     <a
       class="open"
-      href={settingsPath("account")}
+      href={settingsDestination("account", ABOUT_TITLE)}
       onclick={(e) => openSettings(e, "account", { id: ABOUT_TITLE })}
     >
       <Icon name="user" size={14} /> About you

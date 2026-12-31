@@ -1,10 +1,16 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { describe, expect, it, vi } from "vitest";
-import type { AccountView, Client } from "../../wasm/lexe_bot_wasm.js";
-import { connect } from "../lib/views.svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  AccountView,
+  Client,
+  SettingsRow,
+} from "../../wasm/lexe_bot_wasm.js";
+import { navigate } from "../lib/router.svelte";
+import { connect, views } from "../lib/views.svelte";
 import Locked from "../session/Locked.svelte";
 import { render } from "../test/mount.svelte";
+import { settingsWithAccountRows } from "../test/settings";
 import Main from "./Main.svelte";
 
 vi.mock("../lib/client", async (actual) => ({
@@ -36,29 +42,46 @@ function numbers(target: HTMLElement) {
   };
 }
 
+afterEach(() => {
+  views.settings = null;
+  navigate("/", { replace: true });
+});
+
 describe("an account number, signed in", () => {
   it("leaves the sidebar, Settings and the deletion bare", () => {
-    const { target } = render(Main, {
-      route: { page: "settings", section: "account" },
+    const rows: SettingsRow[] = [
+      {
+        item: { kind: "account_number" },
+        label: "Account number",
+        value: account.number,
+      },
+      { item: { kind: "password" }, label: "Password", value: null },
+      {
+        item: { kind: "delete_account" },
+        label: "Delete account",
+        value: null,
+      },
+    ];
+    views.settings = settingsWithAccountRows(rows);
+    const { target, set } = render(Main, {
+      route: { page: "chat", chat: null },
       account,
     });
-    // The sidebar's, then Settings'.
-    expect(numbers(target)).toEqual({
-      shown: ["1234567894", "1234567894"],
-      filed: [],
-    });
-    // The password form's, once open.
+    expect(numbers(target)).toEqual({ shown: ["1234567894"], filed: [] });
+    navigate("/settings");
+    set({ route: { page: "settings", section: null } });
+    expect(numbers(target)).toEqual({ shown: ["1234567894"], filed: [] });
+    target.querySelector<HTMLElement>("#delete_account")!.click();
+    flushSync();
+    expect(numbers(target).filed).toEqual(["1234567894"]);
+    target.querySelector<HTMLDialogElement>("dialog")!.close();
+    navigate("/settings?detail=password");
+    flushSync();
     [...target.querySelectorAll("button")]
       .find((button) => button.textContent?.trim() === "Change password")
       ?.click();
     flushSync();
     expect(numbers(target).filed).toEqual(["1234567894"]);
-    // Settings' own button, which its nav's entry of that name goes to.
-    target
-      .querySelector<HTMLElement>("section[aria-label='Delete account'] button")
-      ?.click();
-    flushSync();
-    expect(numbers(target).filed).toEqual(["1234567894", "1234567894"]);
   });
 
   it("leaves the lock screen bare", () => {

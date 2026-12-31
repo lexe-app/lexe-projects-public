@@ -1,3 +1,4 @@
+<!-- TODO(ai): Remove once the app shows the Settings overview. -->
 <script lang="ts">
 import { type Snippet, tick } from "svelte";
 import type {
@@ -59,7 +60,8 @@ import HomeSecrets from "./HomeSecrets.svelte";
 import NotifySetting from "./NotifySetting.svelte";
 import { navbar } from "./navbar.svelte";
 import OptionList from "./OptionList.svelte";
-import { openSettings } from "./open";
+import { openSection } from "./open";
+
 import RemoveEmail from "./RemoveEmail.svelte";
 import RemoveHome from "./RemoveHome.svelte";
 import ReplaceRecoveryCode from "./ReplaceRecoveryCode.svelte";
@@ -388,7 +390,7 @@ async function stopSharing(share: ShareView) {
             <li>
               <a
                 href={settingsPath(entry.section)}
-                onclick={(e) => openSettings(e, entry.section)}
+                onclick={(e) => openSection(e, entry.section)}
               >
                 <Icon name={entry.icon} />
                 <span>{entry.label}</span>

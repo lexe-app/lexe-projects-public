@@ -19,6 +19,7 @@ let {
   trigger,
   triggerClass = "ghost trigger",
   triggerLabel = label,
+  triggerDescriptionId,
   align = "end",
   disabled = false,
   busy = false,
@@ -32,6 +33,8 @@ let {
   triggerClass?: string;
   /** The trigger's label, if not `label`, as when it names a pick. */
   triggerLabel?: string;
+  /** The element that supplies the trigger's accessible description. */
+  triggerDescriptionId?: string;
   /** The trigger's edge the menu lines up with. */
   align?: "start" | "end";
   disabled?: boolean;
@@ -164,6 +167,7 @@ $effect(() => {
     type="button"
     class={triggerClass}
     aria-label={triggerLabel}
+    aria-describedby={triggerDescriptionId}
     aria-haspopup="menu"
     aria-expanded={open}
     aria-disabled={busy || undefined}

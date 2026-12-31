@@ -1,5 +1,4 @@
 import type {
-  ChatView,
   CreditsView,
   HomeView,
   Intent,
@@ -49,12 +48,11 @@ export function accountControls({
     models,
     eligible: models.map((m) => m.id),
     home: homes.find((h) => h.selected) ?? null,
-    chat: null,
   };
 }
 
 /**
- * Replace this snapshot on each chat, history, route or preference revision.
+ * Replace this snapshot when the account or available models change.
  * The owner supplies eligible IDs and must recheck the snapshot on a request.
  */
 export type Controls = Readonly<{
@@ -64,8 +62,6 @@ export type Controls = Readonly<{
   home: HomeView | null;
   models: ModelView[];
   eligible: readonly string[];
-  /** The chat's own model, even when missing from the list. */
-  chat: Readonly<Pick<ChatView, "id" | "level" | "model">> | null;
 }>;
 
 export type Mode = "locked" | "unlocked";

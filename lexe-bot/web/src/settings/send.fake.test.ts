@@ -6,7 +6,6 @@ import type {
   SendMode,
 } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "../test/fake";
-import { entries, sectionTitle } from "./sections";
 
 // The fake, which the test starts itself, rather than the app's own.
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -48,7 +47,7 @@ afterEach(() => {
  */
 async function start(scenario: FakeScenario, send: SendMode) {
   vi.resetModules();
-  history.replaceState(null, "", "/settings/agent");
+  history.replaceState(null, "", "/settings?detail=sending");
   const { views, dispatch } = await startFake(scenario);
   const { Client } = await import("../../wasm/lexe_bot_wasm.js");
   // The app, after the fake, so that both use the same Svelte and views.
@@ -58,8 +57,13 @@ async function start(scenario: FakeScenario, send: SendMode) {
   const app = mount(App, { target });
   unmountApp = () => unmount(app);
 
-  /** The setting under the approval mode's. */
-  const group = () => modeGroup(target).nextElementSibling!;
+  const { navigate } = await import("../lib/router.svelte");
+  const open = (id: string) => {
+    navigate(`/settings?detail=${id}`);
+    flushSync();
+  };
+  const group = () =>
+    target.querySelector("fieldset[aria-describedby=send-hint]")!;
   /** The option that is chosen, by its words. */
   const chosen = () => {
     const checked = group().querySelectorAll("input:checked");
@@ -105,6 +109,8 @@ async function start(scenario: FakeScenario, send: SendMode) {
     target,
     flushSync,
     group,
+    open,
+    navigate,
     chosen,
     hint,
     sent,
@@ -116,10 +122,10 @@ async function start(scenario: FakeScenario, send: SendMode) {
 }
 
 describe("sending without asking, in Settings on the fake", () => {
-  it("is asked under the approval mode, as it is, in the view's words", {
+  it("is asked in the view's words", {
     timeout: 30_000,
   }, async () => {
-    const { views, target, group } = await start("mail_connected", "ask");
+    const { views, target, group, open } = await start("mail_connected", "ask");
     const { label, detail } = views.settings!.send;
     expect(group().tagName).toBe("FIELDSET");
     expect([...group().children].map(words)).toEqual([
@@ -130,7 +136,10 @@ describe("sending without asking, in Settings on the fake", () => {
     expect(words(group().querySelector("legend"))).toBe(label);
     const options = (group: Element) =>
       [...group.querySelectorAll("label.option")].map(words);
-    expect(options(group())).toEqual(options(modeGroup(target)));
+    const sending = options(group());
+    open("approval");
+    expect(sending).toEqual(options(modeGroup(target)));
+    open("sending");
     const inputs = [...group().querySelectorAll("input")];
     expect(inputs.map((input) => input.type)).toEqual(["radio", "radio"]);
     expect(inputs.some((input) => input.disabled)).toBe(false);
@@ -142,14 +151,19 @@ describe("sending without asking, in Settings on the fake", () => {
   it("is in the section that the offer to connect mail names", {
     timeout: 30_000,
   }, async () => {
-    const { views, target, group } = await start("send_auto", "auto");
+    const { views, target, navigate, flushSync } = await start(
+      "send_auto",
+      "auto",
+    );
     const { mail } = views.settings!.send;
     const name = /under "(.+)" in Settings\.$/.exec(mail)?.[1];
-    const entry = entries(true).find(({ label }) => label === name);
-    expect(entry, `The navbar's "${name}"`).toBeDefined();
-    const heading = target.querySelector(`#${sectionTitle(entry!.section)}`)!;
+    navigate("/settings");
+    flushSync();
+    const heading = target.querySelector("#agent-title")!;
     expect(words(heading)).toBe(name);
-    expect(heading.closest("section")!.contains(group())).toBe(true);
+    expect(
+      heading.closest("section")!.querySelector("#sending"),
+    ).not.toBeNull();
   });
 
   it("asks first, and Cancel, a click outside or Back write nothing", {
@@ -242,28 +256,30 @@ describe("the other agent settings, with sending going ahead", () => {
   it("leave it so as the mode changes, and it shows in either", {
     timeout: 30_000,
   }, async () => {
-    const { views, target, flushSync, chosen, sent, shown } = await start(
+    const { views, target, flushSync, chosen, sent, shown, open } = await start(
       "send_auto",
       "auto",
     );
     const before = shown();
     expect(before.mode).toBe("auto");
+    open("approval");
     radio(modeGroup(target), ASK).click();
     flushSync();
     expect(sent()).toEqual([{ ...before, mode: "ask" }]);
     expect(sent()[0]).toMatchObject({ send: "auto" });
 
     await until(() => expect(views.settings?.mode).toBe("ask"));
-    flushSync();
+    open("sending");
     expect(chosen()).toBe(GO_AHEAD);
   });
 
   it("leave it so as the model changes", { timeout: 30_000 }, async () => {
-    const { views, target, flushSync, sent, shown } = await start(
+    const { views, target, flushSync, sent, shown, open } = await start(
       "send_auto",
       "auto",
     );
     const before = shown();
+    open("model");
     const trigger = [...target.querySelectorAll("button")].find((b) =>
       b.getAttribute("aria-label")?.startsWith("Model for new chats:"),
     )!;
@@ -287,8 +303,12 @@ describe("the other agent settings, with sending going ahead", () => {
   });
 
   it("leave it so as the memory changes", { timeout: 30_000 }, async () => {
-    const { target, flushSync, sent, shown } = await start("send_auto", "auto");
+    const { target, flushSync, sent, shown, open } = await start(
+      "send_auto",
+      "auto",
+    );
     const before = shown();
+    open("memory");
     const memory = [...target.querySelectorAll("label.check")].find((label) =>
       words(label)?.startsWith("Remember across chats"),
     )!;

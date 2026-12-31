@@ -14,7 +14,6 @@ import ChatPage from "../chat/ChatPage.svelte";
 import { NO_BLOCKS } from "../lib/blocks";
 import { views } from "../lib/views.svelte";
 import Sidebar from "../main/Sidebar.svelte";
-import { until } from "../test/app";
 import { creditsView } from "../test/credits";
 import { sizeMessageList } from "../test/list";
 import { render } from "../test/mount.svelte";
@@ -115,36 +114,22 @@ describe("whether a home's host failed", () => {
 });
 
 describe("the failed-check line", () => {
-  it("links to Settings' Verification", async () => {
-    const page = document.createElement("div");
-    page.className = "settings";
-    page.scrollTo = vi.fn();
-    const title = document.createElement("h2");
-    title.id = "verification-title";
-    title.tabIndex = -1;
-    const focus = vi.spyOn(title, "focus");
-    page.append(title);
+  it("links to Settings' Verification", () => {
     const onnavigate = vi.fn();
     const { target } = render(HostFailedLine, { onnavigate });
-    document.body.append(page);
     const link = target.querySelector("a")!;
     expect(words(link)).toBe(LINE);
     expect(HOST_FAILED).toBe("Cloud's server failed a check");
     expect(link.querySelector(".mark")?.getAttribute("aria-hidden")).toBe(
       "true",
     );
-    expect(link.getAttribute("href")).toBe("/settings/verification");
+    expect(link.getAttribute("href")).toBe("/settings?detail=verification");
 
     link.click();
-    expect(location.pathname).toBe("/settings/verification");
-    expect(onnavigate).toHaveBeenCalledOnce();
-    await until(() => expect(document.activeElement).toBe(title));
-    // The page comes to its top, and the focus leaves it there.
-    expect(page.scrollTo).toHaveBeenCalledOnce();
-    expect(page.scrollTo).toHaveBeenCalledWith(
-      expect.objectContaining({ top: 0 }),
+    expect(location.pathname + location.search).toBe(
+      "/settings?detail=verification",
     );
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    expect(onnavigate).toHaveBeenCalledOnce();
   });
 });
 

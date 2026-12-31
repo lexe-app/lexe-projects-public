@@ -1,6 +1,5 @@
 <script lang="ts">
-import { openSettings } from "./open";
-import { settingsPath } from "./sections";
+import { openSettings, settingsDestination } from "./open";
 import { HOST_FAILED } from "./verification";
 
 /**
@@ -17,7 +16,7 @@ let {
 
 <a
   class="host-failed"
-  href={settingsPath("verification")}
+  href={settingsDestination("verification")}
   onclick={(e) => openSettings(e, "verification", { onfollow: onnavigate })}
 >
   <span class="mark" aria-hidden="true">✗</span>

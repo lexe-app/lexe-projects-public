@@ -55,8 +55,8 @@ import {
 } from "../main/homes";
 import HistoryDialog from "../privacy/HistoryDialog.svelte";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
-import { openSettings } from "../settings/open";
-import { ADD_EMAIL, settingsPath } from "../settings/sections";
+import { openSettings, settingsDestination } from "../settings/open";
+import { ADD_EMAIL } from "../settings/sections";
 import { hostFailed } from "../settings/verification";
 import BotGhost from "../ui/BotGhost.svelte";
 import Ghost from "../ui/Ghost.svelte";
@@ -510,7 +510,7 @@ $effect.pre(() => {
       {#if summary.action === "add_email"}
         <a
           class="button"
-          href={settingsPath("account")}
+          href={settingsDestination("account", ADD_EMAIL)}
           onclick={(e) => openSettings(e, "account", { id: ADD_EMAIL })}
         >
           Add email

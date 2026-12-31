@@ -33,8 +33,7 @@ import {
   teeRequired,
   unlockedDefault,
 } from "../privacy/controls";
-import { openSettings } from "../settings/open";
-import { settingsPath } from "../settings/sections";
+import { openSettings, settingsDestination } from "../settings/open";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { drawn, measured } from "./attached";
@@ -573,7 +572,7 @@ $effect(() => {
       {/if}
       {#if privacy && hold !== "waiting"}
         <a
-          href={settingsPath("agent")}
+          href={settingsDestination("agent", LOCK_SWITCH)}
           onclick={(e) => openSettings(e, "agent", { id: LOCK_SWITCH })}
         >Turn off TEE models only</a>
       {/if}

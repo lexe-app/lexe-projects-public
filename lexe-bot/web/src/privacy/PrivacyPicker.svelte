@@ -31,9 +31,8 @@ let {
 let explaining = $state(false);
 const rows = $derived(options(view, mode));
 const last = $derived(rows.value === null);
-const lastLabel = $derived(lastModel ? `Last used · ${lastModel}` : "Last used");
 const picked = $derived(
-  last ? lastLabel : (rows.selected?.name ?? "Unavailable model"),
+  last ? "Last used" : (rows.selected?.name ?? "Unavailable model"),
 );
 const groups = [
   { level: "tee", name: "TEE" },
@@ -46,11 +45,13 @@ const groups = [
   <PickMenu {label} {picked} field below disabled={rows.defaultsDisabled && !prices}>
     {#if onlast}
       <PickRow
-        name={lastLabel}
+        name="Last used"
         disabled={rows.defaultsDisabled}
         checked={last}
         onpick={() => onlast?.(snapshot)}
-      />
+      >
+        {#if lastModel}<span class="cost">{lastModel}</span>{/if}
+      </PickRow>
     {/if}
     {#each groups as group (group.level)}
       {@const models = rows.listed.filter((m) => m.level === group.level)}

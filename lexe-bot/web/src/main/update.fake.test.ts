@@ -15,17 +15,21 @@ const words = (e: Element | null | undefined) =>
 /** The app on the fake's `scenario` at `path`, once the update shows. */
 async function start(scenario: FakeScenario, path: string) {
   const app = await startApp(scenario, path);
-  const { target, flushSync } = app;
+  const { target, flushSync, views } = app;
   /** A home's row in the sidebar, pill, notices and all. */
   const row = (name: string) =>
     [...target.querySelectorAll(".sidebar .home")].find(
       (row) => words(row.querySelector(".home-name")) === name,
     )!;
   /** A home's card in Settings. */
-  const card = (name: string) =>
-    [...target.querySelectorAll("main .home")].find(
-      (card) => words(card.querySelector("h3")) === name,
-    )!;
+  const card = () => target.querySelector<HTMLElement>(".detail .home")!;
+  const { navigate } = await import("../lib/router.svelte");
+  const { detailPath } = await import("../settings/places");
+  const open = (kind: "cloud" | "machine") => {
+    const home = views.homes.find((home) => home.kind === kind)!;
+    navigate(detailPath(`home/${home.id}`));
+    flushSync();
+  };
   /** The button named `name` within `within`. */
   const control = (within: Element, name: string) =>
     [...within.querySelectorAll<HTMLElement>("button")].find(
@@ -33,9 +37,15 @@ async function start(scenario: FakeScenario, path: string) {
     );
   await until(() => {
     flushSync();
-    expect(row("Work laptop")?.querySelector(".update")).not.toBeNull();
+    expect(
+      views.homes.find((home) => home.kind === "machine")?.update,
+    ).toBeTruthy();
+    if (path === "/")
+      expect(row("Work laptop")?.querySelector(".update")).not.toBeNull();
+    else expect(target.querySelector(".overview")).not.toBeNull();
   });
-  return { ...app, row, card, control };
+  if (path !== "/") open("machine");
+  return { ...app, row, card, control, open };
 }
 
 describe("a machine home's ready update, on the fake", () => {
@@ -83,15 +93,19 @@ describe("a machine home's ready update, on the fake", () => {
   it("shows in full in the home's card in Settings", {
     timeout: 30_000,
   }, async () => {
-    const { card, control } = await start("update_ready", "/settings/homes");
-    const laptop = card("Work laptop");
+    const { card, control, open } = await start(
+      "update_ready",
+      "/settings/homes",
+    );
+    const laptop = card();
     expect([...laptop.querySelectorAll(".update p")].map(words)).toEqual([
       "Update ready",
       "lexebot 0.1.1-8f3c2a91d5e7 is downloaded. Restarting takes a few " +
         "seconds.",
     ]);
     expect(control(laptop, "Restart to update")).toBeDefined();
-    expect(card("Cloud").querySelector(".update")).toBeNull();
+    open("cloud");
+    expect(card().querySelector(".update")).toBeNull();
   });
 
   it("says why a refused restart failed, and offers it again", {
@@ -101,7 +115,7 @@ describe("a machine home's ready update, on the fake", () => {
       "update_refused",
       "/settings/homes",
     );
-    const laptop = card("Work laptop");
+    const laptop = card();
     control(laptop, "Restart to update")?.click();
     await until(() => {
       flushSync();

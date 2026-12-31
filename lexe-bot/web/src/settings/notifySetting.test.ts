@@ -7,7 +7,7 @@ import NotifySetting from "./NotifySetting.svelte";
 
 const BLOCKED =
   "Your browser blocks notifications from lexe.bot. Allow notifications for " +
-  "this site in your browser's settings, then turn this setting on.";
+  "this site in your browser's settings.";
 
 /** The browser's notifications: what it answers when asked, and how often. */
 const browser = {
@@ -72,30 +72,45 @@ describe("the setting to notify of a turn's end", () => {
     expect(localStorage.getItem("lexe-bot:notify")).toBeNull();
   });
 
-  it("stays off and says why when the browser refuses", async () => {
+  it("keeps the request while the browser refuses, even on reopening", async () => {
     browser.answer = "denied";
     const { box, click, lines } = show();
     await click();
-    expect(box().checked).toBe(false);
-    expect(device.notify).toBe(false);
-    expect(localStorage.getItem("lexe-bot:notify")).toBeNull();
+    expect(box().checked).toBe(true);
+    expect(device.notify).toBe(true);
+    expect(localStorage.getItem("lexe-bot:notify")).toBe("on");
     expect(lines()).toEqual([BLOCKED]);
     expect(box().getAttribute("aria-describedby")).toBe("notify-refused");
 
-    // Dismissed, it may ask again.
+    const reopened = show();
+    expect(reopened.lines()).toEqual([BLOCKED]);
+    await reopened.click();
+    expect(reopened.lines()).toEqual([]);
+    expect(localStorage.getItem("lexe-bot:notify")).toBeNull();
+  });
+
+  it("clears the warning when the browser allows notifications", () => {
+    device.setNotify(true);
+    browser.permission = "denied";
+    const { box, lines } = show();
+    expect(box().checked).toBe(true);
+    expect(lines()).toEqual([BLOCKED]);
+
+    browser.permission = "granted";
+    window.dispatchEvent(new Event("focus"));
+    flushSync();
+    expect(lines()).toEqual([]);
+    expect(box().checked).toBe(true);
+  });
+
+  it("turns the request off when the permission prompt is dismissed", async () => {
     browser.answer = "default";
+    const { box, click, lines } = show();
     await click();
+    expect(box().checked).toBe(false);
     expect(lines()).toEqual([
       "Your browser didn't allow notifications. To try again, turn this " +
         "setting on.",
     ]);
-  });
-
-  it("shows off, and why, once the browser blocks it after", () => {
-    device.setNotify(true);
-    browser.permission = "denied";
-    const { box, lines } = show();
-    expect(box().checked).toBe(false);
-    expect(lines()).toEqual([BLOCKED]);
   });
 });

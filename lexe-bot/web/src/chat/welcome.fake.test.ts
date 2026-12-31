@@ -39,6 +39,7 @@ async function start(scenario: FakeScenario) {
   // The app, after the fake, so that both use the same Svelte and views.
   const { flushSync, mount, unmount } = await import("svelte");
   const Main = (await import("../main/Main.svelte")).default;
+  const { navigate } = await import("../lib/router.svelte");
   const { toasts } = await import("../ui/toast.svelte");
   await until(() => expect(views.credits).not.toBeNull());
   const session = views.session;
@@ -51,8 +52,10 @@ async function start(scenario: FakeScenario) {
   unmountApp = () => unmount(shown);
   flushSync();
   /** Shows the page of `route`, in place of the one shown. */
-  const show = (route: Route) => {
+  const show = (route: Route, detail = "privacy") => {
     unmount(shown);
+    if (route.page === "settings")
+      navigate(`/settings?detail=${detail}`, { replace: true });
     shown = mount(Main, { target, props: { route, account } });
     flushSync();
   };
@@ -488,7 +491,7 @@ describe("a model picked on a new chat's page, on the fake", () => {
     await until(() => expect(views.settings?.model).toBe("glm-5.3"));
 
     // Settings goes on following the last pick.
-    show({ page: "settings", section: "agent" });
+    show({ page: "settings", section: "agent" }, "model");
     expect(picker("Model for new chats")).toBe(
       "Model for new chats: Last used",
     );
@@ -935,7 +938,7 @@ describe("an effort picked in the composer, on the fake", () => {
     await until(() => expect(picker(EFFORT)).toBe(`${EFFORT}: Default`));
     await choose("High", EFFORT);
     await until(() => expect(views.settings?.effort).toBe("high"));
-    show({ page: "settings", section: "agent" });
+    show({ page: "settings", section: "agent" }, "model");
     show({ page: "chat", chat: null });
     expect(picker(EFFORT)).toBe(`${EFFORT}: High`);
     await choose("Default", EFFORT);
@@ -1130,7 +1133,7 @@ describe("account privacy, on the fake", () => {
       dispatch({ kind: "set_privacy", seen, change });
       await until(() => expect(views.settings!.privacy!.seen).not.toBe(seen));
     }
-    show(settings);
+    show(settings, "model");
     expect(lock()).toBeNull();
     expect(picker("Model for new chats")).toBe(
       "Model for new chats: Last used",
@@ -1339,7 +1342,9 @@ describe("account privacy, on the fake", () => {
     const { chat, views, show, control, sent, send, flushSync } =
       await heldDraft();
     control("Turn off TEE models only")!.click();
-    expect(location.pathname).toBe("/settings/agent");
+    expect(location.pathname + location.search).toBe(
+      "/settings?detail=privacy&action=tee-models-only",
+    );
     expect(sent("set_privacy")).toEqual([]);
     show(settings);
     expect(lock()?.checked).toBe(true);

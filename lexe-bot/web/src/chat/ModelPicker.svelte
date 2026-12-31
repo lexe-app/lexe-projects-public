@@ -31,6 +31,7 @@ let {
   home = null,
   chatLevel = null,
   lastUsed,
+  lastModel = null,
   onpick,
 }: {
   models: ModelView[];
@@ -53,6 +54,8 @@ let {
    * more private than it.
    */
   chatLevel?: PrivacyLevelView | null;
+  /** The model name to show beside Last used, when known. */
+  lastModel?: string | null;
   /** "Last used", offered: whether it is the choice, and its pick. */
   lastUsed?: { chosen: boolean; onpick: () => void };
   onpick: (id: string) => void;
@@ -114,7 +117,9 @@ let explaining = $state(false);
       name="Last used"
       checked={lastUsed.chosen}
       onpick={() => free || lastUsed?.onpick()}
-    />
+    >
+      {#if lastModel}<span class="last-model">{lastModel}</span>{/if}
+    </PickRow>
   {/if}
   {#each rows as { model, level, disabled } (model.id)}
     <PickRow
@@ -147,7 +152,7 @@ let explaining = $state(false);
 {/if}
 
 <style>
-  .cost {
+  .cost, .last-model {
     flex: none;
     margin-left: auto;
     padding-left: var(--space-4);

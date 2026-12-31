@@ -16,11 +16,10 @@ describe("Settings' password, on the fake", () => {
   }, async () => {
     const { target, shows, fill, submit, click, flushSync } = await startApp(
       "signed_in",
-      "/settings/account",
+      "/settings?detail=password",
     );
     await shows("Change password");
-    const card = () =>
-      target.querySelector("section[aria-labelledby=password-title]")!;
+    const card = () => target.querySelector(".detail .card")!;
     const fields = () => card().querySelectorAll("input:not([hidden])");
     expect(fields()).toHaveLength(0);
 

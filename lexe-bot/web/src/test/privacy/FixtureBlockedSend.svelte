@@ -2,17 +2,17 @@
 import type {
   AccountChange,
   ChooseModel,
-  Controls,
   Request,
 } from "../../privacy/controls";
 import PrivacyDialog from "../../privacy/PrivacyDialog.svelte";
+import type { FixtureControls } from "./adapter";
 
 let {
   view,
   onrequest,
   ondismiss,
 }: {
-  view: Controls;
+  view: FixtureControls;
   onrequest: Request<AccountChange | ChooseModel>;
   ondismiss: () => void;
 } = $props();

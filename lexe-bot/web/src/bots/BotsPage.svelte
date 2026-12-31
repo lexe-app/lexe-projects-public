@@ -15,9 +15,12 @@ import { startBot } from "./newBot.svelte";
  */
 let {
   menuButton,
+  cloudKey,
 }: {
   /** The drawer's button, on a phone. */
   menuButton?: Snippet;
+  /** The status of Cloud's key for running while the user is away. */
+  cloudKey?: Snippet;
 } = $props();
 
 const id = $props.id();
@@ -36,6 +39,7 @@ const routinesOnly = $derived(!bots.length && loose.length > 0);
   </header>
 
   <div class="sections">
+    {@render cloudKey?.()}
     {#if bots.length}
       <ul class="bots" aria-label="Your bots">
         {#each bots as chat (chat.id)}

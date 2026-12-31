@@ -4,7 +4,7 @@
  * `localStorage`, never sent.
  */
 
-/** "on" while a turn's end notifies; absent while it doesn't. */
+/** "on" while the user wants notifications, even if permission is denied. */
 const NOTIFY = "lexe-bot:notify";
 
 /**

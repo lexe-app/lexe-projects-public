@@ -7,12 +7,10 @@ import type {
   HomeView,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
-import { navigate, parseRoute, router } from "../lib/router.svelte";
+import { navigate, router } from "../lib/router.svelte";
 import { connect, views } from "../lib/views.svelte";
 import { diskRow } from "../main/homes";
-import Main from "../main/Main.svelte";
 import { until } from "../test/app";
-import { creditsView } from "../test/credits";
 import { render } from "../test/mount.svelte";
 import { verificationView } from "../test/verification";
 import { ABOUT_TITLE } from "./about";
@@ -22,6 +20,7 @@ import {
   ADD_EMAIL,
   homeTitle,
   type Section,
+  sectionAt,
   sectionTitle,
   settingsPath,
 } from "./sections";
@@ -131,7 +130,14 @@ const home = (id: string, name: string): HomeView => ({
     has_trash: false,
     trash: null,
   },
-  memory: { text: "", entries: [], len: 0, max_len: 8000, changed: null },
+  memory: {
+    can_edit: true,
+    text: "",
+    entries: [],
+    len: 0,
+    max_len: 8000,
+    changed: null,
+  },
   secrets: { kept: [], change: null, sets_uses: false },
   level: null,
   enclave: null,
@@ -184,12 +190,13 @@ function parts(target: HTMLElement) {
 /** The app at `path`, where `press` follows the page's own links. */
 function app(path: string) {
   navigate(path);
-  const { target, set, leave } = render(Main, {
-    route: parseRoute(path),
+  const { target, set, leave } = render(SettingsPage, {
+    section: sectionAt(path) ?? null,
     account,
+    ondelete: () => {},
   });
   const follow = async () => {
-    set({ route: parseRoute(router.path) });
+    set({ section: sectionAt(router.path) ?? null });
     await tick();
     flushSync();
   };
@@ -599,51 +606,6 @@ describe("Settings, going between its sections", () => {
     expect(scroller.scrollTop).toBe(0);
   });
 
-  it("follows a link from elsewhere on the page to another section", async () => {
-    const disk = {
-      label: "Disk",
-      usage: "37 GB of 40 GB used",
-      fraction: 0.925,
-      warning: { title: "Almost full", body: "" },
-    };
-    const cloud = { ...home("cloud", "Cloud"), disk } as HomeView;
-    views.homes = [cloud];
-    views.credits = creditsView(null);
-    const { target, press, sections } = app("/settings/account");
-    await press(target.querySelector<HTMLElement>(".sidebar .notice a")!);
-    expect(location.pathname).toBe("/settings/homes");
-    expect(sections()).toEqual(["Homes"]);
-    await focused(diskRow(cloud));
-  });
-
-  it("goes to Account from the account's menu with no step or scroll", async () => {
-    const { target, press, follow } = app("/settings");
-    await follow();
-    const visits = history.length;
-    const { scroller, scroll, scrollTo } = lay(
-      target,
-      [120, 220, 400, 560],
-      2600,
-    );
-    scroll(700);
-    const menu = async () => {
-      target.querySelector<HTMLElement>(".sidebar .account")!.click();
-      flushSync();
-      const items = target.querySelectorAll<HTMLElement>("[role=menuitem]");
-      await press([...items].find((item) => words(item) === "Settings")!);
-    };
-    await menu();
-    expect(location.pathname).toBe("/settings/account");
-    expect(history.length).toBe(visits);
-    expect([scroller.scrollTop, scrollTo.mock.calls]).toEqual([700, []]);
-
-    // Without the navbar it goes to the list.
-    narrow();
-    resize();
-    await menu();
-    expect(location.pathname).toBe("/settings");
-  });
-
   it("leaves the page alone on a click for a new tab", async () => {
     /** Whether a click for a new tab on `link` in `target` was the browser's. */
     const newTab = (target: HTMLElement, link: HTMLElement) => {
@@ -774,7 +736,7 @@ describe("Settings without the width for its navbar", () => {
       "Verification",
     ]);
     expect(sections()).toEqual([]);
-    expect(all("main h1")).toEqual(["Settings"]);
+    expect(all("h1")).toEqual(["Settings"]);
     expect(target.querySelector("h1 a")).toBeNull();
 
     const homes = target.querySelector<HTMLElement>(

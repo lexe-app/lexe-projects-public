@@ -36,7 +36,10 @@ afterEach(() => vi.restoreAllMocks());
  * have come: About you's card and its controls, and the intents sent
  * since.
  */
-async function start(path = "/settings/account") {
+const NAME = "/settings?detail=name";
+const ZONE = "/settings?detail=time_zone";
+
+async function start(path = NAME) {
   const app = await startApp("signed_in", path);
   const { views, target, flushSync } = app;
   await until(() => expect(views.settings).not.toBeNull());
@@ -49,8 +52,7 @@ async function start(path = "/settings/account") {
       .map(([intent]) => intent as Intent)
       .filter((intent) => intent.kind === "set_about");
   const about = () => views.settings!.about;
-  const section = () =>
-    target.querySelector<HTMLElement>("[aria-labelledby=about-title]");
+  const section = () => target.querySelector<HTMLElement>(".detail .card");
   const field = () => section()!.querySelector<HTMLInputElement>("input")!;
   const type = (name: string) => {
     field().value = name;
@@ -86,6 +88,7 @@ async function start(path = "/settings/account") {
   const lines = () => [...section()!.querySelectorAll("p")].map(words);
   return {
     ...app,
+    navigate: (await import("../lib/router.svelte")).navigate,
     sent,
     about,
     section,
@@ -108,40 +111,22 @@ describe("About you, in Settings on the fake", () => {
   beforeEach(() => vi.resetModules());
 
   it("starts with neither set", { timeout: 30_000 }, async () => {
-    const { section, field, radio, select, lines } = await start();
-    expect(words(section()?.querySelector("h3"))).toBe("About you");
+    const { target, field, radio, select, lines, navigate, flushSync } =
+      await start();
+    expect(words(target.querySelector("h1"))).toBe("Name");
     expect(lines()).toEqual([
       "Your agent uses this name and time zone in every chat. You can also " +
         "tell your agent to change the name or time zone.",
     ]);
     expect(field().value).toBe("");
     expect(field().placeholder).toBe("What should your agent call you?");
+    navigate(ZONE);
+    flushSync();
     expect(words(radio("Same").closest("label"))).toBe(
       `Same as my device (${city(LOCAL_TZ)} now)`,
     );
     expect(radio("Same").checked).toBe(true);
     expect(select()).toBeNull();
-  });
-
-  it("is introduced in its card, where Homes and Verification are over theirs", {
-    timeout: 30_000,
-  }, async () => {
-    const { section } = await start();
-    const intros = ["about-title", "homes-title", "verification-title"].map(
-      (id) => document.getElementById(id)?.nextElementSibling,
-    );
-    expect(intros.map((intro) => intro?.closest(".card"))).toEqual([
-      section(),
-      null,
-      null,
-    ]);
-    const opening = (intro: Element | null | undefined) =>
-      words(intro)?.split(" ").slice(0, 3).join(" ");
-    expect(intros.map(opening)).toEqual([
-      "Your agent uses",
-      "A home is",
-      "Cloud runs on",
-    ]);
   });
 
   it("saves the name on leaving the field or Enter, on one line", {
@@ -201,7 +186,8 @@ describe("About you, in Settings on the fake", () => {
   it("saves the device's zone, then a country of one zone at once", {
     timeout: 30_000,
   }, async () => {
-    const { flushSync, sent, about, radio, boxes, pick, lines } = await start();
+    const { flushSync, sent, about, radio, boxes, pick, lines } =
+      await start(ZONE);
 
     radio("A time zone I choose").click();
     flushSync();
@@ -243,7 +229,7 @@ describe("About you, in Settings on the fake", () => {
   it("saves nothing for a country of several zones until a place is " +
     "picked, which stays shown", { timeout: 30_000 }, async () => {
     const { dispatch, flushSync, sent, about, section, boxes, pick, lines } =
-      await start();
+      await start(ZONE);
     dispatch({ kind: "set_about", field: { kind: "tz", tz: "Asia/Tokyo" } });
     await until(() => {
       flushSync();
@@ -294,7 +280,8 @@ describe("About you, in Settings on the fake", () => {
   it("shows a saved zone's country and place when the page opens again", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, flushSync, about, boxes, pick, lines } = await start();
+    const { dispatch, flushSync, about, boxes, pick, lines } =
+      await start(ZONE);
     dispatch({ kind: "set_about", field: { kind: "tz", tz: "Asia/Tokyo" } });
     await until(() => {
       flushSync();
@@ -310,7 +297,7 @@ describe("About you, in Settings on the fake", () => {
       flushSync();
     };
     go("/");
-    go("/settings/account");
+    go(ZONE);
     // Of Ontario's zone, which Canada's list doesn't name.
     await until(() => {
       flushSync();
@@ -325,7 +312,7 @@ describe("About you, in Settings on the fake", () => {
   });
 
   it("shows a zone of no country as it is", { timeout: 30_000 }, async () => {
-    const { dispatch, flushSync, about, boxes, lines } = await start();
+    const { dispatch, flushSync, about, boxes, lines } = await start(ZONE);
     dispatch({ kind: "set_about", field: { kind: "tz", tz: "UTC" } });
     await until(() => expect(about().tz).toBe("UTC"));
     await until(() => {
@@ -394,10 +381,10 @@ describe("About you, in Settings on the fake", () => {
     link.click();
     await until(() => {
       flushSync();
-      expect(location.pathname).toBe("/settings/account");
+      expect(location.pathname + location.search).toBe(NAME);
       expect(document.activeElement?.id).toBe("about-title");
     });
-    const section = document.activeElement!.closest("section")!;
+    const section = target.querySelector(".detail .card")!;
     expect(section.querySelector("input")!.value).toBe("Robert");
   });
 });

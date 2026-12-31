@@ -63,9 +63,9 @@ describe("email sign-in, on the fake", () => {
   it("adds an email in Settings", { timeout: 30_000 }, async () => {
     const { target, click, fill, submit, shows, flushSync } = await startApp(
       "email_none",
-      "/settings/account",
+      "/settings?detail=email",
     );
-    await shows("Account number");
+    await shows("Email");
     click("Add");
     fill("dialog input[type=email]", "new@example.com");
     submit();

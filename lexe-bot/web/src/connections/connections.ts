@@ -88,13 +88,15 @@ export type ConnectStep = {
   provider: ConnectionProvider;
   grants: Grant[];
   again: string | null;
+  /** Lets the user change a connection's grants when signing in again. */
+  change?: boolean;
   /** The id of the button that opened it, which Cancel focuses. */
   opener: string;
 };
 
 /** Whether `step` lets the user choose among its grants. */
 export function chooses(step: ConnectStep): boolean {
-  return !step.again && step.grants.length > 1;
+  return (!step.again || step.change === true) && step.grants.length > 1;
 }
 
 /** The heading of the choices that connect a new account. */

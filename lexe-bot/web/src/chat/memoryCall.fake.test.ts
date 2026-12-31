@@ -35,7 +35,9 @@ describe("a memory tool's call, on the fake", () => {
     link.click();
     await until(() => {
       flushSync();
-      expect(location.pathname).toBe("/settings/homes");
+      expect(location.pathname + location.search).toBe(
+        `/settings?detail=memory&action=memory-${cloud}`,
+      );
       expect(document.activeElement?.id).toBe(`memory-${cloud}`);
     });
     const notes = document.activeElement!.querySelectorAll("li p.text");

@@ -211,7 +211,9 @@ describe("the free tier on the fake", () => {
     ]);
     (controls[0] as HTMLElement).click();
     flushSync();
-    expect(location.pathname).toBe("/settings/account");
+    expect(location.pathname + location.search).toBe(
+      "/settings?detail=email&action=add-email",
+    );
     const add = () => target.querySelector('[aria-label="Add email"]');
     await until(() => expect(document.activeElement).toBe(add()));
   });

@@ -5,7 +5,9 @@ import { prefersReducedMotion } from "svelte/motion";
 import { views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import { navbar } from "./navbar.svelte";
-import { openSettings } from "./open";
+// TODO(ai): Remove once the app shows the Settings overview.
+import { openSection } from "./open";
+
 import {
   entries,
   inView,
@@ -226,7 +228,7 @@ function go(heading: HTMLElement) {
         <a
           href={settingsPath(entry.section)}
           aria-current={chosen ? "page" : undefined}
-          onclick={(e) => openSettings(e, entry.section)}
+          onclick={(e) => openSection(e, entry.section)}
         >
           <Icon name={entry.icon} />
           <span>{entry.label}</span>

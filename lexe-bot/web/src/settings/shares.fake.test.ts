@@ -99,7 +99,7 @@ describe("Shared links", () => {
     app.menu("data.csv");
     expect(button("Download")).toBeDefined();
     unchanged();
-    app.navigate("/settings/account");
+    app.navigate("/settings");
     await app.shows("Delete account");
     unchanged();
     app.chat("Weekly report");
@@ -150,12 +150,14 @@ describe("Shared links", () => {
     expect(link.textContent?.trim()).toBe("Shared links");
     link.click();
     await app.shows("Stop sharing");
-    expect(location.pathname).toBe("/settings/account");
+    expect(location.pathname + location.search).toBe(
+      "/settings?detail=shared_links",
+    );
 
     app.navigate("/files");
     await app.shows("Shared data.csv");
     app.click("Dismiss");
-    app.navigate("/settings/account");
+    app.navigate("/settings?detail=shared_links");
     await app.shows("Stop sharing");
     app.navigate("/files");
     await app.shows("server.log");
@@ -186,7 +188,7 @@ describe("Shared links", () => {
     await app.shows(why);
 
     app.click("Dismiss");
-    app.navigate("/settings/account");
+    app.navigate("/settings?detail=shared_links");
     await app.shows("Stop sharing");
     app.navigate("/files");
     await app.shows("server.log");
@@ -196,7 +198,7 @@ describe("Shared links", () => {
   it("copies each approved call's own link and waits for the first sync", {
     timeout: 30_000,
   }, async () => {
-    const app = await start("/settings/account");
+    const app = await start("/settings?detail=shared_links");
     await app.shows("summary.md");
     app.chat("Share the notes");
     await app.shows("Anyone with the link can read the shared copy.");
@@ -243,9 +245,9 @@ describe("Shared links", () => {
   it("confirms the displayed revision and leaves an offline stop waiting", {
     timeout: 30_000,
   }, async () => {
-    const app = await start("/settings/account");
+    const app = await start("/settings?detail=shared_links");
     await app.shows("Stop sharing");
-    const rows = () => [...app.target.querySelectorAll(".line-head.part")];
+    const rows = () => [...app.target.querySelectorAll(".detail .line-head")];
     const [cloud, laptop] = rows();
     const share = app.record("summary.md");
     expect(cloud.textContent).toContain("summary.md");
@@ -296,7 +298,7 @@ describe("Shared links", () => {
   it("explains sharing when only the home is present", {
     timeout: 30_000,
   }, async () => {
-    const app = await start("/settings/account");
+    const app = await start("/settings?detail=shared_links");
     await app.shows("Stop sharing");
     const { session, homes } = app.views;
     if (session?.kind !== "ready") throw new Error("Not signed in");

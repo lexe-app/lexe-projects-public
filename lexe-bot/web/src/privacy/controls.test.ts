@@ -9,6 +9,7 @@ import { BOX, boxText } from "../test/box";
 import { creditsView, freeView } from "../test/credits";
 import { sizeMessageList } from "../test/list";
 import { render } from "../test/mount.svelte";
+import type { FixtureControls } from "../test/privacy/adapter";
 import { bay, birch, initial, pine, settings } from "../test/privacy/data";
 import FixtureBlockedSend from "../test/privacy/FixtureBlockedSend.svelte";
 import FixtureShell from "../test/privacy/FixtureShell.svelte";
@@ -17,7 +18,6 @@ import {
   type AccountChange,
   allHomesEnforce,
   type ChooseModel,
-  type Controls,
   type Request,
   sendHold,
 } from "./controls";
@@ -57,7 +57,7 @@ it("checks the destination and exact choice even with a missing home or listing"
   ).toBe("waiting");
 });
 
-const unlocked: Controls = {
+const unlocked: FixtureControls = {
   ...initial,
   preferences: {
     ...initial.preferences,
@@ -65,7 +65,7 @@ const unlocked: Controls = {
     asked: { ...initial.preferences.asked, tee_only: false },
     in_force: { ...initial.preferences.in_force, tee_only: false },
   },
-  chat: { id: "b2", model: birch.id, level: "tee" },
+  chat: { id: "b2", model: birch.id },
 };
 
 function click(element: HTMLElement) {
@@ -270,7 +270,7 @@ describe("Switching this chat", () => {
   });
 
   it("does not offer to unlock an unchecked model in the blocked-send dialog", () => {
-    const view: Controls = {
+    const view: FixtureControls = {
       ...initial,
       models: [birch, { ...bay, level: "unchecked" }],
     };
@@ -342,7 +342,7 @@ describe("Offline Settings and chat", () => {
   });
 
   it("preserves defaults and exposed history on relock", async () => {
-    const page = shell("/settings/agent");
+    const page = shell("/settings?detail=privacy");
     const locked = "When TEE models only is on";
     const off = "When TEE models only is off";
     const [only, memory] = switches();
@@ -380,7 +380,7 @@ describe("Offline Settings and chat", () => {
   });
 
   it("asks again until an explicit opt-out and after restore", async () => {
-    const page = shell("/settings/agent");
+    const page = shell("/settings?detail=privacy");
     click(switches()[0]);
     go("/chat/b2");
     await choose(bay);
@@ -396,7 +396,7 @@ describe("Offline Settings and chat", () => {
     expect(views.chat?.id).toBe("b2");
     expect(views.chat?.model).toBe(bay.id);
 
-    go("/settings/agent");
+    go("/settings?detail=privacy");
     page.click("Restore switch confirmations");
     go("/chat/b2");
     await choose(birch);
@@ -429,7 +429,7 @@ describe("Offline Settings and chat", () => {
     expect(views.chat?.model).toBe(bay.id);
     expect(boxText(box)).toBe(draft);
 
-    go("/settings/agent");
+    go("/settings?detail=privacy");
     click(switches()[0]);
     go("/chat/a1");
     send();

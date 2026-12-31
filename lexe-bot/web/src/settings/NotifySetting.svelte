@@ -1,37 +1,39 @@
 <script lang="ts">
 import { device } from "../lib/device.svelte";
+import {
+  notificationPermission,
+  requestNotificationPermission,
+} from "./notificationPermission.svelte";
 
-/**
- * Whether a turn's end, or its ask for an OK, notifies while the page goes
- * unseen. Turning it on asks the browser's permission, from the click. While
- * the browser refuses, the setting stays off and says why. For a browser that
- * has notifications.
- */
-
+/** Notification choice for this browser, remembered while permission is blocked. */
 const BLOCKED =
   "Your browser blocks notifications from lexe.bot. Allow notifications " +
-  "for this site in your browser's settings, then turn this setting on.";
+  "for this site in your browser's settings.";
 const DISMISSED =
   "Your browser didn't allow notifications. To try again, turn this " +
   "setting on.";
 
-let permission = $state(Notification.permission);
-/** Why it is off, once the browser refused it. */
-let refused = $state(
-  device.notify && Notification.permission === "denied" ? BLOCKED : "",
+let dismissed = $state(false);
+let asking = $state(false);
+const refused = $derived(
+  device.notify && notificationPermission() === "denied"
+    ? BLOCKED
+    : dismissed ? DISMISSED : "",
 );
-const on = $derived(device.notify && permission === "granted");
 
-async function toggle(input: HTMLInputElement) {
-  // The box shows the setting, so the click is undone until the setting
-  // moves it.
-  const wanted = input.checked;
-  input.checked = on;
-  if (!wanted) return device.setNotify(false);
-  permission = await Notification.requestPermission();
-  const granted = permission === "granted";
-  refused = granted ? "" : permission === "denied" ? BLOCKED : DISMISSED;
-  device.setNotify(granted);
+async function toggle(wanted: boolean) {
+  dismissed = false;
+  device.setNotify(wanted);
+  if (!wanted || notificationPermission() !== "default") return;
+  asking = true;
+  try {
+    dismissed = (await requestNotificationPermission()) === "default";
+  } catch {
+    dismissed = true;
+  } finally {
+    asking = false;
+    if (dismissed) device.setNotify(false);
+  }
 }
 </script>
 
@@ -39,9 +41,10 @@ async function toggle(input: HTMLInputElement) {
   <label class="check">
     <input
       type="checkbox"
-      checked={on}
+      checked={device.notify}
+      disabled={asking}
       aria-describedby={refused ? "notify-refused" : undefined}
-      onchange={(e) => toggle(e.currentTarget)}
+      onchange={(e) => toggle(e.currentTarget.checked)}
     />
     <span>
       Notify me when the agent finishes or needs my OK

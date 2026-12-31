@@ -6,9 +6,12 @@ import Routines from "./Routines.svelte";
 /** The Routines page: every routine, and the form that adds one. */
 let {
   menuButton,
+  cloudKey,
 }: {
   /** The drawer's button, on a phone. */
   menuButton?: Snippet;
+  /** The status of Cloud's key for running while the user is away. */
+  cloudKey?: Snippet;
 } = $props();
 </script>
 
@@ -19,6 +22,7 @@ let {
   </header>
 
   <div class="sections">
+    {@render cloudKey?.()}
     <p class="lead">
       A routine runs a prompt on a schedule while you're away, such as a
       morning summary of your notes or a weekly report.
