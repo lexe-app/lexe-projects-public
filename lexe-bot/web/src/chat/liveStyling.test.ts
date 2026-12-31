@@ -1,17 +1,18 @@
 // @vitest-environment happy-dom
-import { commonmarkLanguage } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOLD_MS, liveStyles, liveStyling } from "./liveStyling";
+import { messageLanguage } from "./messageLanguage";
+import { quotedLines } from "./quotes";
 
 /** `doc`, parsed whole, with the selection from `anchor` to `head`. */
 function stateOf(doc: string, anchor: number, head = anchor): EditorState {
   const state = EditorState.create({
     doc,
     selection: EditorSelection.single(anchor, head),
-    extensions: [commonmarkLanguage, liveStyling],
+    extensions: [messageLanguage, liveStyling],
   });
   ensureSyntaxTree(state, doc.length, 5_000);
   return state;
@@ -19,7 +20,8 @@ function stateOf(doc: string, anchor: number, head = anchor): EditorState {
 
 /**
  * `state`'s text as the editor draws it: each styled span in its tag, each
- * mark that shows in `<faint>`, and each hidden one left out.
+ * mark that shows in `<faint>`, each hidden one left out, and a `|` at the
+ * start of a quote's line for each quote it is in.
  */
 function drawn(state: EditorState, focused = true): string {
   const { doc } = state;
@@ -30,6 +32,11 @@ function drawn(state: EditorState, focused = true): string {
     0,
     doc.length,
     (from, to, { spec }) => {
+      if (spec.class === "cm-md-quote") {
+        const depth = Number(spec.attributes.style.match(/--depth: (\d+)/)[1]);
+        opens.set(from, ["|".repeat(depth)]);
+        return;
+      }
       const tag = spec.tagName ?? (spec.class ? "faint" : null);
       if (!tag) return void hidden.push([from, to]);
       opens.set(from, [...(opens.get(from) ?? []), `<${tag}>`]);
@@ -52,8 +59,9 @@ function drawn(state: EditorState, focused = true): string {
 /**
  * `state`'s text with each span the editor styles in its tag, `<em>` or
  * `<strong>`, its marks inside; the places of the marks it hides away from
- * the cursor; and the places of those the core drops from such spans: one
- * at each end of emphasis, two of strong emphasis.
+ * the cursor, but for a quote's markers; and the places of those the core
+ * drops from such spans: one at each end of emphasis, two of strong
+ * emphasis.
  */
 function found(state: EditorState) {
   const { doc } = state;
@@ -61,12 +69,15 @@ function found(state: EditorState) {
   const closes = new Map<number, string[]>();
   const hidden: number[] = [];
   const dropped: number[] = [];
+  const quoted = quotedLines(state).filter((line) => line.marks.length);
+  const markers = new Set(quoted.map((line) => line.from));
   liveStyles(state, false).decorations.between(
     0,
     doc.length,
     (from, to, { spec }) => {
       const tag = spec.tagName;
       if (!tag) {
+        if (markers.has(from)) return;
         for (let at = from; at < to; at++) hidden.push(at);
         return;
       }
@@ -137,6 +148,26 @@ describe("live styling", () => {
     expect(drawn(stateOf(plain, 0))).toBe(plain);
   });
 
+  it("draws a quote's lines, and never their markers", () => {
+    const quote = "> one\n> two\nlazy\n\n> > nested\n> out";
+    const shown = "|one\n|two\n|lazy\n\n||nested\n||out";
+    // With the cursor at either end of a line, a selection across its start,
+    // and no focus.
+    for (const at of [2, 5, 8, 11, 22])
+      expect(drawn(stateOf(quote, at))).toBe(shown);
+    expect(drawn(stateOf(quote, 4, 10))).toBe(shown);
+    expect(drawn(stateOf(quote, 8), false)).toBe(shown);
+    // A `>` is text until its space.
+    expect(drawn(stateOf(">", 1))).toBe(">");
+    expect(drawn(stateOf("> ", 2))).toBe("|");
+  });
+
+  it("styles bold and italics inside a quote, across its lines", () => {
+    expect(drawn(stateOf("> **a** *b\n> c*\n\nd", 18))).toBe(
+      "|<strong>a</strong> <em>b\n|c</em>\n\nd",
+    );
+  });
+
   it("changes how the text is drawn, never the text", () => {
     const state = stateOf(BOLD, 0);
     expect(drawn(state)).toBe("a <strong>bold</strong> b");
@@ -159,16 +190,23 @@ describe("a click on hidden marks", () => {
   let view: EditorView | undefined;
   afterEach(() => view?.destroy());
 
+  /** Where a click that lands at `at` puts the cursor. */
+  const click = (at: number) => {
+    view!.dispatch({
+      selection: EditorSelection.cursor(at),
+      userEvent: "select.pointer",
+    });
+    return view!.state.selection.main.head;
+  };
+
+  it("puts the cursor in the quote whose line it lands at the start of", () => {
+    view = new EditorView({ state: stateOf("> > a\n\n>:(", 0) });
+    expect([click(0), click(5), click(7)]).toEqual([4, 5, 7]);
+  });
+
   it("puts the cursor outside them, where it shows", () => {
     // Unfocused, so that every mark is hidden.
     view = new EditorView({ state: stateOf("Make it **bold** then", 0) });
-    const click = (at: number) => {
-      view!.dispatch({
-        selection: EditorSelection.cursor(at),
-        userEvent: "select.pointer",
-      });
-      return view!.state.selection.main.head;
-    };
 
     // Past "bold", by the closing marks, and before it, by the opening.
     expect(click(14)).toBe(16);

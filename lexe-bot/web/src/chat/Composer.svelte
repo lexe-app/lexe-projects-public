@@ -5,7 +5,6 @@ import {
   insertNewline,
   standardKeymap,
 } from "@codemirror/commands";
-import { commonmarkLanguage } from "@codemirror/lang-markdown";
 import {
   Compartment,
   EditorSelection,
@@ -53,6 +52,8 @@ import EffortPicker from "./EffortPicker.svelte";
 import FileChip from "./FileChip.svelte";
 import { liveStyling } from "./liveStyling";
 import ModelPicker from "./ModelPicker.svelte";
+import { messageLanguage } from "./messageLanguage";
+import { breakQuoteLine, quoteKeymap } from "./quotes";
 import { canStop } from "./run";
 import StopButton from "./StopButton.svelte";
 
@@ -62,8 +63,8 @@ import StopButton from "./StopButton.svelte";
  * takes Send's place. It tells the core of focus, each keystroke and each
  * click in the box, for the core to wake the chat's home and warm its model.
  * The box is a CodeMirror editor that behaves as a text area: see
- * `editorState`. Its text is Markdown, whose bold and italics show as typed:
- * see `./liveStyling`.
+ * `editorState`. Its text is Markdown, whose bold, italics and quotes show as
+ * typed: see `./liveStyling`.
  *
  * Files come in by its button, by a paste of files or of text that would take
  * the message past the core's cap, and by a drop on the chat (`attach`). Each
@@ -320,13 +321,14 @@ function send() {
 }
 
 /**
- * Sends on Enter and breaks the line on Shift+Enter: see `composerKey`. An
- * Enter held since it made a pick repeats in the box, and doesn't send.
+ * Sends on Enter and breaks the line on Shift+Enter, which continues a quote
+ * or ends it: see `composerKey` and `breakQuoteLine`. An Enter held since it
+ * made a pick repeats in the box, and doesn't send.
  */
 function onkey(view: EditorView, e: KeyboardEvent): boolean {
   const key = composerKey(e, { touch: touch.matches });
   if (key === "send" && !e.repeat) send();
-  else if (key === "newline") insertNewline(view);
+  else if (key === "newline") breakQuoteLine(view) || insertNewline(view);
   return key !== null;
 }
 
@@ -397,7 +399,7 @@ function showsWhileEmpty(words: string): Extension {
  * text area it replaced: wrapped, with the user's own edits to undo and none
  * from before, the cursor scrolled just into view, and a copy or cut of
  * nothing copying nothing, where an editor's would take the line. Its text
- * is CommonMark, of which it draws only bold and italics.
+ * is CommonMark, of which it draws only bold, italics and quotes.
  */
 function editorState(text: string): EditorState {
   return EditorState.create({
@@ -407,10 +409,12 @@ function editorState(text: string): EditorState {
       Prec.highest(keymap.of([{ any: onkey }])),
       keymap.of([
         ...historyKeymap,
-        ...standardKeymap.filter((binding) => binding.key !== "Enter"),
+        ...quoteKeymap(
+          standardKeymap.filter((binding) => binding.key !== "Enter"),
+        ),
       ]),
       history(),
-      commonmarkLanguage,
+      messageLanguage,
       liveStyling,
       emptyWordsSlot.of(showsWhileEmpty(untrack(() => emptyWords))),
       // A text area's: wrapped, with its tab stops, the cursor scrolled just
@@ -679,9 +683,10 @@ $effect(() => {
 
   /* The editor, drawn as the text area it replaced: the page's font, no
    * padding, wrapped as a text area wraps, growing with its text up to a
-   * height, then scrolling within the text area's rounded corners. Where a
-   * browser can, it rounds the text's height to whole pixels, as the text
-   * area's height was. */
+   * height, then scrolling within the text area's rounded corners, but for
+   * the left ones, which would clip a quote's bar. Where a browser can, it
+   * rounds the text's height to whole pixels, as the text area's height
+   * was. */
   .box :global(.cm-editor) {
     min-height: 1.6rem;
     height: calc-size(auto, round(size, 1px));
@@ -696,7 +701,7 @@ $effect(() => {
 
   .box :global(.cm-scroller) {
     overflow-y: auto;
-    border-radius: var(--radius);
+    border-radius: 0 var(--radius) var(--radius) 0;
     font-family: inherit;
     line-height: inherit;
   }
@@ -721,9 +726,33 @@ $effect(() => {
     content: attr(data-words);
   }
 
-  /* A styled span's marks, where they show. */
+  /* The editor puts images with no width beside each hidden mark. Out of the
+   * text's flow, they let no line break there, as between a bold word and its
+   * full stop. */
+  .box :global(.cm-widgetBuffer) {
+    position: absolute;
+  }
+
+  /* The marks of a styled span, where they show. */
   .box :global(.cm-md-mark) {
     color: var(--text-muted);
+  }
+
+  /* A quote's line, as a reply's quote is drawn, with a bar for each quote
+   * it is in. With nothing but hidden markers in it, it is still a line
+   * tall. */
+  .box :global(.cm-md-quote) {
+    --bar: 3px;
+    --step: calc(var(--bar) + var(--space-4));
+    min-height: 1lh;
+    padding-left: calc(var(--depth) * var(--step));
+    background: repeating-linear-gradient(
+        to right,
+        var(--border-strong) 0 var(--bar),
+        transparent var(--bar) var(--step)
+      )
+      0 0 / calc(var(--depth) * var(--step)) 100% no-repeat;
+    color: var(--text-2);
   }
 
   .files {

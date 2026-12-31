@@ -1,9 +1,11 @@
 /**
- * Bold and italics drawn as they are typed, in a CodeMirror editor of
- * CommonMark: `**bold**` or `__bold__` bold, and `*italic*` or `_italic_`
- * italic, as the parse tree finds them. Their marks are hidden but in a span
- * that the cursor or the selection touches, where they show, faint. Only
- * how the text is drawn changes, never the text.
+ * Bold, italics and quotes drawn as they are typed, in a CodeMirror editor of
+ * `./messageLanguage`: `**bold**` or `__bold__` bold, and `*italic*` or
+ * `_italic_` italic, as the parse tree finds them, and the lines of a quote as
+ * `./quotes` finds them. A span's marks are hidden but where the cursor or the
+ * selection touches it, where they show, faint. A quote's markers never show:
+ * its bar stands for them, and `outsideMarkers` keeps the cursor out of them.
+ * Only how the text is drawn changes, never the text.
  */
 
 import { syntaxTree } from "@codemirror/language";
@@ -22,6 +24,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
+import { outsideMarkers, quotedLines } from "./quotes";
 
 /** Each styled span of the parse tree, by its node's name. */
 const SPANS: Record<string, Decoration> = {
@@ -30,23 +33,30 @@ const SPANS: Record<string, Decoration> = {
 };
 /** A styled span's marks, while the cursor or the selection touches it. */
 const SHOWN_MARK = Decoration.mark({ class: "cm-md-mark" });
-/** A styled span's marks elsewhere. */
+/** A styled span's marks elsewhere, and a quote's markers. */
 const HIDDEN_MARK = Decoration.replace({});
 
-/** How an editor's styled spans are drawn: see `liveStyles`. */
+/** A line `depth` quotes deep, which the stylesheet draws from `--depth`. */
+const quoteLine = (depth: number) =>
+  Decoration.line({
+    class: "cm-md-quote",
+    attributes: { style: `--depth: ${depth}` },
+  });
+
+/** How an editor's styled text is drawn: see `liveStyles`. */
 export interface LiveStyles {
   decorations: DecorationSet;
   /**
-   * Each hidden mark's outer edge, by its inner edge: where a click or a tap
-   * that lands by the inner edge puts the cursor, outside the span, as it
-   * shows there.
+   * Where a click or a tap that lands at the inner edge of a styled span's
+   * hidden marks puts the cursor: at their outer edge, outside the span.
    */
-  outward: Map<number, number>;
+  acrossHidden: Map<number, number>;
 }
 
 /**
- * How `state`'s styled spans between `from` and `to` are drawn, their marks
- * shown in those that the selection touches while the editor is `focused`.
+ * How `state`'s styled spans and quotes between `from` and `to` are drawn,
+ * marks shown in the spans that the selection touches while the editor is
+ * `focused`.
  */
 export function liveStyles(
   state: EditorState,
@@ -54,7 +64,14 @@ export function liveStyles(
   { from, to } = { from: 0, to: state.doc.length },
 ): LiveStyles {
   const styles: Range<Decoration>[] = [];
-  const outward = new Map<number, number>();
+  const acrossHidden = new Map<number, number>();
+
+  for (const line of quotedLines(state, { from, to })) {
+    styles.push(quoteLine(line.depth).range(line.from));
+    const end = line.marks.at(-1);
+    if (end !== undefined) styles.push(HIDDEN_MARK.range(line.from, end));
+  }
+
   syntaxTree(state).iterate({
     from,
     to,
@@ -71,12 +88,12 @@ export function liveStyles(
           (touched ? SHOWN_MARK : HIDDEN_MARK).range(mark.from, mark.to),
         );
         if (touched) continue;
-        if (mark.from === node.from) outward.set(mark.to, mark.from);
-        else outward.set(mark.from, mark.to);
+        if (mark.from === node.from) acrossHidden.set(mark.to, mark.from);
+        else acrossHidden.set(mark.from, mark.to);
       }
     },
   });
-  return { decorations: Decoration.set(styles, true), outward };
+  return { decorations: Decoration.set(styles, true), acrossHidden };
 }
 
 /**
@@ -84,9 +101,9 @@ export function liveStyles(
  * so that `***both***` shows all its marks at once.
  */
 function touches(state: EditorState, span: SyntaxNode | null): boolean {
+  const { ranges } = state.selection;
   for (; span && SPANS[span.name]; span = span.parent) {
     const { from, to } = span;
-    const ranges = state.selection.ranges;
     if (ranges.some((range) => range.from <= to && range.to >= from)) {
       return true;
     }
@@ -126,7 +143,7 @@ const touching = StateField.define<boolean>({
 export const HOLD_MS = 400;
 
 /**
- * Draws an editor's styled spans in its viewport: see `liveStyles`. From a
+ * Draws an editor's styled text in its viewport: see `liveStyles`. From a
  * press of the mouse or a finger in the editor until `HOLD_MS` after it is
  * up, they stay as the press found them, so that no text moves under the
  * pointer as marks show or hide, and a click, a double-click, a tap or a drag
@@ -223,21 +240,21 @@ const drawStyles = ViewPlugin.fromClass(
 );
 
 /**
- * Puts a click's or a tap's cursor outside the hidden marks it lands inside,
- * as a click past the end of a line that ends in `**bold**` lands before the
- * closing marks, where typing would be bold.
+ * Moves a click's or a tap's cursor across the hidden marks it lands by, out
+ * of a styled span, as a click past the end of a line that ends in
+ * `**bold**` lands before the closing marks, where typing would be bold.
  */
-const clickOutward = EditorState.transactionFilter.of((tr) => {
-  const outward = drawn.get(tr.startState)?.outward;
+const clickAcrossHidden = EditorState.transactionFilter.of((tr) => {
+  const across = drawn.get(tr.startState)?.acrossHidden;
   const selection = tr.selection;
-  if (!outward?.size || !selection) return tr;
+  if (!across?.size || !selection) return tr;
   const pointer =
     tr.isUserEvent("select.pointer") ||
     (tr.isUserEvent("select") && tr.startState.field(touching));
   const { main } = selection;
   if (!pointer || selection.ranges.length > 1 || !main.empty) return tr;
   let at = main.head;
-  for (let next = outward.get(at); next !== undefined; next = outward.get(at)) {
+  for (let next = across.get(at); next !== undefined; next = across.get(at)) {
     at = next;
   }
   return at === main.head
@@ -245,5 +262,10 @@ const clickOutward = EditorState.transactionFilter.of((tr) => {
     : [tr, { selection: EditorSelection.cursor(at), sequential: true }];
 });
 
-/** Bold and italics drawn as typed: see the module's docs. */
-export const liveStyling = [touching, drawStyles, clickOutward];
+/** Bold, italics and quotes drawn as typed: see the module's docs. */
+export const liveStyling = [
+  touching,
+  drawStyles,
+  clickAcrossHidden,
+  outsideMarkers,
+];

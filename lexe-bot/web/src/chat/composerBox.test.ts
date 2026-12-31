@@ -121,6 +121,54 @@ describe("the composer's box", () => {
     expect(sends()).toMatchObject([{ text: typed }]);
   });
 
+  it("continues a quote on a new line, and ends it on an empty one", () => {
+    const { target, box, press } = show();
+    const quoted = () =>
+      [...target.querySelectorAll(".cm-line")].map((line) =>
+        line.classList.contains("cm-md-quote"),
+      );
+    typeInBox(box, "> Quoted");
+    expect(box.textContent).toBe("Quoted");
+    press("Enter", { shiftKey: true });
+    typeInBox(box, "still");
+    expect(boxText(box)).toBe("> Quoted\n> still");
+    expect(quoted()).toEqual([true, true]);
+
+    press("Enter", { shiftKey: true });
+    press("Enter", { shiftKey: true });
+    typeInBox(box, "After");
+    expect(quoted()).toEqual([true, true, false, false]);
+
+    // Enter sends it as typed, from a quote too.
+    selectInBox(box, 8);
+    press("Enter");
+    expect(sends()).toMatchObject([{ text: "> Quoted\n> still\n\nAfter" }]);
+  });
+
+  it("removes a quote's marker on Backspace after it, with undo", () => {
+    const { box, press } = show();
+    const mod = /Mac/.test(navigator.platform) ? "metaKey" : "ctrlKey";
+    typeInBox(box, "> > Quoted");
+    selectInBox(box, 4);
+    press("Backspace");
+    expect(boxText(box)).toBe("> Quoted");
+    press("Backspace", { shiftKey: true });
+    expect(boxText(box)).toBe("Quoted");
+    press("z", { [mod]: true });
+    expect(boxText(box)).toBe("> > Quoted");
+  });
+
+  it("keeps the cursor and the keys out of a quote's markers", () => {
+    const { box, press } = show();
+    typeInBox(box, "> Quoted\n> still");
+    selectInBox(box, 9);
+    expect(boxSelection(box)).toEqual([11, 11]);
+    press("ArrowLeft");
+    expect(boxSelection(box)).toEqual([8, 8]);
+    press("Delete");
+    expect(boxText(box)).toBe("> Quotedstill");
+  });
+
   it("leaves the Enter that ends a composition to the input method", () => {
     const { box, press } = show();
     fillBox(box, "日本");
@@ -325,13 +373,13 @@ describe("a choice of model in a chat whose home offers them", () => {
 describe("the composer's box, drawn by its stylesheet", () => {
   /**
    * The composer's own stylesheet, which tests otherwise leave out, with the
-   * page's corner radius.
+   * page's corner radius and its colour for a quote.
    */
   function styled() {
     const path = "src/chat/Composer.svelte";
     const { css } = compile(readFileSync(path, "utf8"), { filename: path });
     const style = document.head.appendChild(document.createElement("style"));
-    style.textContent = `:root { --radius: 10px; }\n${css!.code}`;
+    style.textContent = `:root { --radius: 10px; --text-2: #555; }\n${css!.code}`;
     return show();
   }
   afterEach(() => {
@@ -362,6 +410,28 @@ describe("the composer's box, drawn by its stylesheet", () => {
     });
   });
 
+  it("lets no line break at a hidden mark", () => {
+    const { target, box } = styled();
+    fillBox(box, "Has **two balconies**.");
+    const beside = target.querySelectorAll(".cm-widgetBuffer");
+    expect(beside.length).toBeGreaterThan(0);
+    for (const image of beside)
+      expect(getComputedStyle(image).position).toBe("absolute");
+  });
+
+  // happy-dom can't draw a gradient, which a quote's bars are, so the
+  // pictures compared in a browser check those.
+  it("sets a quote's lines in by their depth, in a quote's colour", () => {
+    const { target, box } = styled();
+    fillBox(box, "> > Quoted\n\nAfter");
+    const [line, , after] = target.querySelectorAll(".cm-line");
+    const { paddingLeft, color, minHeight } = getComputedStyle(line!);
+    expect(paddingLeft).toContain("2 *");
+    // A line of nothing but hidden markers keeps its height.
+    expect(minHeight).toBe("1lh");
+    expect(color).not.toBe(getComputedStyle(after!).color);
+  });
+
   // happy-dom can't compute a phone's limit, six lines in `lh`, nor the
   // height rounded to whole pixels by `calc-size()`, so the pictures
   // compared in a browser check those.
@@ -371,8 +441,12 @@ describe("the composer's box, drawn by its stylesheet", () => {
     const scroller = target.querySelector<HTMLElement>(".cm-scroller")!;
     expect(getComputedStyle(editor).maxHeight).toBe("224px");
     expect(getComputedStyle(scroller).overflowY).toBe("auto");
-    // Within the text area's rounded corners, which clip a scrolled draft.
-    expect(getComputedStyle(scroller).borderTopLeftRadius).toBe("10px");
+    // Within the text area's rounded corners, which clip a scrolled draft,
+    // but for the left ones, which would clip a quote's bar.
+    const { borderTopRightRadius, borderBottomLeftRadius } =
+      getComputedStyle(scroller);
+    expect(borderTopRightRadius).toBe("10px");
+    expect(borderBottomLeftRadius).toBe("0px");
 
     // No height set by code, long or short: the stylesheet fits its text.
     fillBox(box, Array(100).fill("A line").join("\n"));

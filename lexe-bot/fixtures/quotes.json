@@ -1,0 +1,114 @@
+{
+  "about": "Quotes as a person might type them, for both parses of them: the core's (core/src/text.rs, quote_lines), which a sent message shows, and the web's message box's (web/src/chat/quotes.ts), which shows them while typed. Each `typed` text is `quotes` without its tags: each quote in <q>, from its first line's start to its last line's end, and each line's markers in <m>. Both parses must find just these quotes and markers.",
+  "cases": [
+    { "typed": "> a", "quotes": "<q><m>> </m>a</q>" },
+    { "typed": "> ", "quotes": "<q><m>> </m></q>" },
+    { "typed": ">a", "quotes": ">a" },
+    { "typed": ">", "quotes": ">" },
+    { "typed": ">5 items", "quotes": ">5 items" },
+    { "typed": ">:(", "quotes": ">:(" },
+    { "typed": ">\ta", "quotes": ">\ta" },
+    { "typed": ">  a", "quotes": "<q><m>> </m> a</q>" },
+    { "typed": "> \ta", "quotes": "<q><m>> </m>\ta</q>" },
+    { "typed": "> a\n>\tb", "quotes": "<q><m>> </m>a\n<m>></m>\tb</q>" },
+    { "typed": "> > a", "quotes": "<q><q><m>> > </m>a</q></q>" },
+    { "typed": ">> a", "quotes": ">> a" },
+    { "typed": "> >a", "quotes": "<q><m>> </m>>a</q>" },
+    {
+      "typed": "> > a\n> b",
+      "quotes": "<q><q><m>> > </m>a\n<m>> </m>b</q></q>"
+    },
+    {
+      "typed": "> > a\n>> b\nc",
+      "quotes": "<q><q><m>> > </m>a\n<m>>> </m>b\nc</q></q>"
+    },
+    {
+      "typed": "> > a\n>\n> b",
+      "quotes": "<q><q><m>> > </m>a</q>\n<m>></m>\n<m>> </m>b</q>"
+    },
+    {
+      "typed": "> a\n> > b\n>\n> c",
+      "quotes": "<q><m>> </m>a\n<q><m>> > </m>b</q>\n<m>></m>\n<m>> </m>c</q>"
+    },
+    { "typed": "> a\n> b", "quotes": "<q><m>> </m>a\n<m>> </m>b</q>" },
+    { "typed": "> a\nb\nc", "quotes": "<q><m>> </m>a\nb\nc</q>" },
+    {
+      "typed": "> a\n>b\n>:(",
+      "quotes": "<q><m>> </m>a\n<m>></m>b\n<m>></m>:(</q>"
+    },
+    { "typed": ">a\n> b", "quotes": ">a\n> b" },
+    { "typed": "> a\n\nb", "quotes": "<q><m>> </m>a</q>\n\nb" },
+    { "typed": "a\n\n> b", "quotes": "a\n\n<q><m>> </m>b</q>" },
+    { "typed": "a\n> b", "quotes": "a\n<q><m>> </m>b</q>" },
+    { "typed": "a\n>b", "quotes": "a\n>b" },
+    {
+      "typed": "> a\n>\n> b",
+      "quotes": "<q><m>> </m>a\n<m>></m>\n<m>> </m>b</q>"
+    },
+    { "typed": "> a\n>\nb", "quotes": "<q><m>> </m>a\n<m>></m></q>\nb" },
+    {
+      "typed": "> a\n\n> b\n\n\nc",
+      "quotes": "<q><m>> </m>a</q>\n\n<q><m>> </m>b</q>\n\n\nc"
+    },
+    { "typed": "> a\n", "quotes": "<q><m>> </m>a</q>\n" },
+    { "typed": "> **a** *b*", "quotes": "<q><m>> </m>**a** *b*</q>" },
+    { "typed": "> *a\n> b*", "quotes": "<q><m>> </m>*a\n<m>> </m>b*</q>" },
+    { "typed": "> *a\n\nb*", "quotes": "<q><m>> </m>*a</q>\n\nb*" },
+    { "typed": "*a\n> b*", "quotes": "*a\n<q><m>> </m>b*</q>" },
+    { "typed": "- > a", "quotes": "- > a" },
+    { "typed": "1. a\n   > b", "quotes": "1. a\n   > b" },
+    { "typed": "> - > a", "quotes": "<q><m>> </m>- > a</q>" },
+    {
+      "typed": "> - a\n> - b\n\nc",
+      "quotes": "<q><m>> </m>- a\n<m>> </m>- b</q>\n\nc"
+    },
+    { "typed": "- a\n\n> b", "quotes": "- a\n\n<q><m>> </m>b</q>" },
+    { "typed": " > a", "quotes": "<q><m> > </m>a</q>" },
+    { "typed": "  > a", "quotes": "<q><m>  > </m>a</q>" },
+    { "typed": "   > a", "quotes": "<q><m>   > </m>a</q>" },
+    { "typed": "    > a", "quotes": "    > a" },
+    { "typed": "a\n    > b", "quotes": "a\n    > b" },
+    { "typed": "> a\n   > b", "quotes": "<q><m>> </m>a\n<m>   > </m>b</q>" },
+    { "typed": "```\n> a\n```", "quotes": "```\n> a\n```" },
+    {
+      "typed": "> ```\n> a\nb",
+      "quotes": "<q><m>> </m>```\n<m>> </m>a</q>\nb"
+    },
+    { "typed": "> # a\nb", "quotes": "<q><m>> </m># a</q>\nb" },
+    { "typed": "\\> a", "quotes": "\\> a" },
+    { "typed": "a > b", "quotes": "a > b" },
+    {
+      "typed": "> a\r\n> b\r\n\r\nc",
+      "quotes": "<q><m>> </m>a\r\n<m>> </m>b</q>\r\n\r\nc"
+    },
+    {
+      "typed": "> > > > > > > > > > a",
+      "quotes": "<q><q><q><q><q><q><q><q><q><q><m>> > > > > > > > > > </m>a</q></q></q></q></q></q></q></q></q></q>"
+    },
+    {
+      "typed": "> > > > > > > > > > > a",
+      "quotes": "<q><q><q><q><q><q><q><q><q><q><m>> > > > > > > > > > </m>> a</q></q></q></q></q></q></q></q></q></q>"
+    },
+    {
+      "typed": "> été\n> 日本 👋\n終",
+      "quotes": "<q><m>> </m>été\n<m>> </m>日本 👋\n終</q>"
+    },
+    { "typed": "「> a」", "quotes": "「> a」" },
+    { "typed": "> a\n- b", "quotes": "<q><m>> </m>a</q>\n- b" },
+    { "typed": "> a\n- \nb", "quotes": "<q><m>> </m>a</q>\n- \nb" },
+    { "typed": "> a\n-", "quotes": "<q><m>> </m>a</q>\n-" },
+    { "typed": "> a\n2. b", "quotes": "<q><m>> </m>a</q>\n2. b" },
+    { "typed": "> a\n# b", "quotes": "<q><m>> </m>a</q>\n# b" },
+    { "typed": "> a\n---", "quotes": "<q><m>> </m>a</q>\n---" },
+    { "typed": "> a\n===", "quotes": "<q><m>> </m>a\n===</q>" },
+    { "typed": "> a\n```\nb", "quotes": "<q><m>> </m>a</q>\n```\nb" },
+    { "typed": "> a\n    > b", "quotes": "<q><m>> </m>a\n    > b</q>" },
+    { "typed": "> \n    > b", "quotes": "<q><m>> </m></q>\n    > b" },
+    { "typed": "> a\n\t> b", "quotes": "<q><m>> </m>a\n<m>\t> </m>b</q>" },
+    {
+      "typed": "> [a]: https://a.example\nb",
+      "quotes": "<q><m>> </m>[a]: https://a.example\nb</q>"
+    },
+    { "typed": "> a\n<b>c</b>", "quotes": "<q><m>> </m>a\n<b>c</b></q>" }
+  ]
+}
