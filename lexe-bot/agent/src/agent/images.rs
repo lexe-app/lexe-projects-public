@@ -9,8 +9,12 @@
 //!   whose header says it is over 32 MP isn't decoded, nor one that would take
 //!   over 128 MB decoded, as a 16-bit RGBA one over 16 MP would.
 //! - An image is turned upright as its EXIF orientation says, once scaled. One
-//!   that this turns or flips is made a JPEG even within the bounds, so that no
-//!   orientation is sent.
+//!   that this turns or flips is made a JPEG even within the bounds.
+//! - An upright image within the bounds keeps its encoded pixels and rendering
+//!   data when the container can be stripped. EXIF, XMP, IPTC, comments and
+//!   other descriptive metadata are removed. A clean container keeps its
+//!   original bytes. If its pixels decode but its container can't be stripped,
+//!   it is made a JPEG.
 //! - A request shows at most 16, of at most 8 MiB in all, whichever messages
 //!   they are of. Once an image doesn't fit, no older one is shown, so the
 //!   newest are kept.
@@ -51,6 +55,8 @@ use crate::{
     provider::{Image, Message},
     uploads,
 };
+
+mod scrub;
 
 /// The most pixels on an image's longest edge, as sent.
 const MAX_EDGE: u32 = 2048;
@@ -528,11 +534,11 @@ mod helpers {
             .unwrap_or(Err(NotShown::Damaged))
     }
 
-    /// `data`, a file's bytes, as a request sends it: as it is if it is
-    /// upright and within the bounds, else scaled to fit them, turned
-    /// upright and made a JPEG.
+    /// Prepares file bytes for a request. Keeps the encoding if the image fits,
+    /// is upright and can be stripped of metadata. Otherwise fits the decoded
+    /// pixels, applies orientation and encodes a JPEG.
     pub(super) fn prepare(data: Vec<u8>) -> Result<Prepared, NotShown> {
-        // Decoded even when sent as it is, so that a damaged file isn't sent.
+        // Validate the pixels even when keeping their original encoding.
         let Decoded {
             format,
             image: decoded,
@@ -542,7 +548,10 @@ mod helpers {
         let (fit_width, fit_height) = fit(width, height);
         let fits = (fit_width, fit_height) == (width, height)
             && data.len() <= MAX_SENT;
-        if fits && orientation == Orientation::NoTransforms {
+        if fits
+            && orientation == Orientation::NoTransforms
+            && let Some(data) = scrub::strip(format, &data)
+        {
             let media_type = format.to_mime_type();
             let image = Image {
                 media_type,
@@ -616,7 +625,14 @@ mod helpers {
 mod test {
     use std::{array, cell::Cell, ops::Range, sync::Arc};
 
-    use image::{Rgba, RgbaImage, codecs::png::PngEncoder};
+    use image::{
+        Frame, ImageEncoder, Rgba, RgbaImage,
+        codecs::{
+            gif::{GifEncoder, Repeat},
+            png::PngEncoder,
+            webp::WebPEncoder,
+        },
+    };
     use lexe_bot_core::{
         ids::{ChatId, WriterId},
         keys::AgentSecret,
@@ -659,6 +675,71 @@ mod test {
         let mut png = Vec::new();
         image.write_with_encoder(PngEncoder::new(&mut png)).unwrap();
         png
+    }
+
+    fn encoded_photo(format: ImageFormat) -> Vec<u8> {
+        let mut data = Cursor::new(Vec::new());
+        DynamicImage::from(photo())
+            .write_to(&mut data, format)
+            .unwrap();
+        data.into_inner()
+    }
+
+    const XMP: &[u8] =
+        br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">Lisbon</x:xmpmeta>"#;
+
+    /// EXIF with an orientation and a GPS position in Lisbon.
+    fn exif(orientation: u8) -> Vec<u8> {
+        let entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+            [
+                &tag.to_le_bytes()[..],
+                &kind.to_le_bytes(),
+                &count.to_le_bytes(),
+                &value,
+            ]
+            .concat()
+        };
+        let coordinates =
+            [38_u32, 1, 43, 1, 0, 1, 9, 1, 8, 1, 0, 1].map(u32::to_le_bytes);
+        [
+            &b"II*\0\x08\0\0\0"[..],
+            &2_u16.to_le_bytes(),
+            &entry(0x112, 3, 1, [orientation, 0, 0, 0]),
+            &entry(0x8825, 4, 1, 38_u32.to_le_bytes()),
+            &[0; 4],
+            &4_u16.to_le_bytes(),
+            &entry(1, 2, 2, *b"N\0\0\0"),
+            &entry(2, 5, 3, 92_u32.to_le_bytes()),
+            &entry(3, 2, 2, *b"W\0\0\0"),
+            &entry(4, 5, 3, 116_u32.to_le_bytes()),
+            &[0; 4],
+            &coordinates.concat(),
+        ]
+        .concat()
+    }
+
+    fn jpeg_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+        let size = u16::try_from(payload.len() + 2).unwrap().to_be_bytes();
+        [&[0xff, marker], &size[..], payload].concat()
+    }
+
+    fn riff_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(payload.len()).unwrap().to_le_bytes();
+        let pad = &[0][..payload.len() % 2];
+        [&kind[..], &size, payload, pad].concat()
+    }
+
+    fn webp(chunks: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(chunks.len() + 4).unwrap().to_le_bytes();
+        [&b"RIFF"[..], &size, b"WEBP", chunks].concat()
+    }
+
+    fn assert_scrubbed(data: Vec<u8>, clean: &[u8]) {
+        let original = image::load_from_memory(&data).unwrap();
+        let prepared = helpers::prepare(data).unwrap();
+        assert_eq!(&*prepared.image.data, clean);
+        let sent = image::load_from_memory(&prepared.image.data).unwrap();
+        assert_eq!(sent, original);
     }
 
     /// 40 by 20, dark in its top left quarter.
@@ -862,11 +943,22 @@ mod test {
 
     #[tokio::test]
     async fn restricted_images_skip_an_older_blob_at_exactly_eight_mib() {
-        // A private ancillary chunk before IEND fills the PNG to 1 MiB.
-        let mut data = png(1, 1, false);
-        let padding = MAX_SENT - data.len() - 12;
-        let end = data.split_off(data.len() - 12);
-        data.extend(chunk(b"paDd", &vec![0; padding]));
+        // Empty IDAT chunks fill a PNG to 1 MiB without adding metadata.
+        let empty = chunk(b"IDAT", &[]);
+        let header = [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+        // One uncompressed RGB scanline in a zlib stream. The gamma
+        // chunk makes the remaining space a multiple of the chunk size.
+        let rgb = b"\x78\x01\x01\x04\x00\xfb\xff\0\xc8\x64\x32\x03\x56\x01\x5f";
+        let mut data = [
+            &b"\x89PNG\r\n\x1a\n"[..],
+            &chunk(b"IHDR", &header),
+            &chunk(b"gAMA", &45_455_u32.to_be_bytes()),
+            &chunk(b"IDAT", rgb),
+        ]
+        .concat();
+        let end = chunk(b"IEND", &[]);
+        let padding = MAX_SENT - data.len() - end.len();
+        data.extend(empty.repeat(padding / empty.len()));
         data.extend(end);
         assert_eq!(data.len(), MAX_SENT);
 
@@ -1154,16 +1246,20 @@ mod test {
     /// A photo is sent upright as each EXIF orientation says: its dark
     /// quarter goes to the corner, and its sides swap for the four that
     /// turn it a quarter. One that is turned or flipped is made anew, with
-    /// no orientation, though it is within the bounds; an upright one is
-    /// sent as it is.
+    /// no orientation, though it is within the bounds. An upright one
+    /// keeps its original codestream.
     #[test]
     fn photos_are_sent_upright() {
         let corners = [0, 1, 2, 3, 0, 1, 2, 3];
         for (orientation, corner) in (1..=8).zip(corners) {
             let file = test_utils::oriented_jpeg(&photo(), orientation);
-            let prepared = helpers::prepare(file.clone()).unwrap();
-            let as_is = *prepared.image.data == *file;
-            assert_eq!(as_is, orientation == 1, "{orientation}");
+            let prepared = helpers::prepare(file).unwrap();
+            if orientation == 1 {
+                assert_eq!(
+                    &*prepared.image.data,
+                    encoded_photo(ImageFormat::Jpeg)
+                );
+            }
 
             let sent = decode(&prepared.image.data).unwrap();
             assert_eq!(sent.orientation, Orientation::NoTransforms);
@@ -1178,6 +1274,221 @@ mod test {
             let dark = array::from_fn(|i| i == corner);
             assert_eq!(dark_corners(image), dark, "{orientation}");
         }
+    }
+
+    #[test]
+    fn clean_images_keep_their_bytes() {
+        for format in [
+            ImageFormat::Jpeg,
+            ImageFormat::Png,
+            ImageFormat::WebP,
+            ImageFormat::Gif,
+        ] {
+            let input = encoded_photo(format);
+            let prepared = helpers::prepare(input.clone()).unwrap();
+            assert_eq!(prepared.image.media_type, format.to_mime_type());
+            assert_eq!(&*prepared.image.data, input, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn jpeg_loses_its_metadata_even_after_the_scan() {
+        let clean = encoded_photo(ImageFormat::Jpeg);
+        let exif = |orientation| {
+            let data = [&b"Exif\0\0"[..], &exif(orientation)].concat();
+            jpeg_segment(0xe1, &data)
+        };
+        let xmp = [&b"http://ns.adobe.com/xap/1.0/\0"[..], XMP].concat();
+        let end = clean.len() - 2;
+        let data = [
+            &clean[..2],
+            &exif(6),
+            &exif(1),
+            &jpeg_segment(0xe1, &xmp),
+            &jpeg_segment(0xed, b"Photoshop 3.0\0by Jane"),
+            &jpeg_segment(0xe4, b"Private application data"),
+            &clean[2..end],
+            &jpeg_segment(0xfe, b"Taken at home"),
+            &clean[end..],
+            b"Behind EOI",
+        ]
+        .concat();
+        assert_scrubbed(data, &clean);
+    }
+
+    #[test]
+    fn png_loses_its_metadata_on_both_sides_of_the_pixels() {
+        let clean = encoded_photo(ImageFormat::Png);
+        let (header, rest) = clean.split_at(8 + 25); // Signature and IHDR.
+        let (pixels, end) = rest.split_at(rest.len() - 12);
+        let xmp = [&b"XML:com.adobe.xmp\0\0\0\0\0"[..], XMP].concat();
+        // A zlib stream of "Lisbon".
+        let zipped = b"Comment\0\0\x78\x9c\xf3\xc9\x2c\x4e\xca\xcf\x03\0\
+                       \x08\x19\x02\x68";
+        let data = [
+            header,
+            &chunk(b"iTXt", &xmp),
+            &chunk(b"tEXt", b"Comment\0Taken at home"),
+            &chunk(b"zTXt", zipped),
+            pixels,
+            &chunk(b"eXIf", &exif(1)),
+            &chunk(b"tIME", &[7, 234, 12, 31, 12, 34, 56]),
+            &chunk(b"paDd", b"Private application data"),
+            end,
+            b"Behind IEND",
+        ]
+        .concat();
+        assert_scrubbed(data, &clean);
+    }
+
+    #[test]
+    fn webp_loses_its_metadata_and_the_flags_for_it() {
+        let mut clean = Vec::new();
+        let mut encoder = WebPEncoder::new_lossless(&mut clean);
+        let profile = b"An ICC profile";
+        encoder.set_icc_profile(profile.to_vec()).unwrap();
+        photo().write_with_encoder(encoder).unwrap();
+        let mut chunks = clean[12..].to_vec();
+        assert_eq!(&chunks[..4], b"VP8X");
+        chunks[8] |= 0x0c;
+        chunks.extend(riff_chunk(b"EXIF", &exif(1)));
+        chunks.extend(riff_chunk(b"XMP ", XMP));
+        chunks.extend(riff_chunk(b"data", b"Private application data"));
+        let mut data = webp(&chunks);
+        data.extend_from_slice(b"Behind RIFF");
+        assert_scrubbed(data, &clean);
+
+        let mut decoder =
+            ImageReader::with_format(Cursor::new(clean), ImageFormat::WebP)
+                .into_decoder()
+                .unwrap();
+        assert_eq!(
+            decoder.icc_profile().unwrap().as_deref(),
+            Some(&profile[..])
+        );
+    }
+
+    #[test]
+    fn webp_loses_metadata_from_animation_frames() {
+        let still = encoded_photo(ImageFormat::WebP);
+        assert_eq!(&still[12..16], b"VP8L");
+        let (width, height) = (39, 19); // Stored as size minus one.
+        let header = [0, 0, 0, 0, 0, 0, width, 0, 0, height, 0, 0, 30, 0, 0, 0];
+        let frame = [&header[..], &still[12..]].concat();
+        let first = riff_chunk(b"ANMF", &frame);
+        let head = [
+            riff_chunk(b"VP8X", &[2, 0, 0, 0, width, 0, 0, height, 0, 0]),
+            riff_chunk(b"ANIM", &[0; 6]),
+            first.clone(),
+        ]
+        .concat();
+        let clean = webp(&[&head[..], &first].concat());
+        let frame = [&frame[..], &riff_chunk(b"XMP ", XMP)].concat();
+        let data = webp(&[&head[..], &riff_chunk(b"ANMF", &frame)].concat());
+        assert_scrubbed(data, &clean);
+    }
+
+    #[test]
+    fn gif_loses_its_metadata_but_keeps_its_loop_and_frames() {
+        let mut clean = Vec::new();
+        {
+            let mut gif = GifEncoder::new(&mut clean);
+            gif.set_repeat(Repeat::Infinite).unwrap();
+            let frame = Frame::new(DynamicImage::from(photo()).into_rgba8());
+            gif.encode_frames([frame.clone(), frame]).unwrap();
+        }
+        let application = |id: &[u8; 11], payload: &[u8]| {
+            let len = u8::try_from(payload.len()).unwrap();
+            [&b"\x21\xff\x0b"[..], id, &[len], payload, &[0]].concat()
+        };
+        let end = clean.len() - 1;
+        let data = [
+            &clean[..end],
+            b"\x21\xfe\x0dTaken at home\0",
+            &application(b"XMP DataXMP", XMP),
+            &application(b"PrivateData", &exif(1)),
+            &clean[end..],
+            b"Behind the GIF trailer",
+        ]
+        .concat();
+        assert_scrubbed(data, &clean);
+    }
+
+    fn truncated_photo(format: ImageFormat) -> Vec<u8> {
+        // The black and white edges fall on JPEG block boundaries, so
+        // the fallback can be checked for exact pixel equality.
+        let photo = RgbImage::from_fn(32, 32, |x, y| {
+            let shade = if x < 16 && y < 16 { 0 } else { 255 };
+            Rgb([shade; 3])
+        });
+        let mut data = Cursor::new(Vec::new());
+        DynamicImage::from(photo)
+            .write_to(&mut data, format)
+            .unwrap();
+        let mut data = data.into_inner();
+        data.pop().unwrap();
+        data
+    }
+
+    fn assert_reencoded_photo(data: Vec<u8>) -> Prepared {
+        let original = decode(&data).unwrap().image.into_rgb8();
+        let prepared = helpers::prepare(data).unwrap();
+        assert_eq!(prepared.image.media_type, "image/jpeg");
+        assert!(prepared.image.data.ends_with(b"\xff\xd9"));
+        assert_eq!((prepared.width, prepared.height), original.dimensions());
+        let sent = decode(&prepared.image.data).unwrap().image.into_rgb8();
+        assert_eq!(sent, original);
+        prepared
+    }
+
+    #[test]
+    fn a_jpeg_with_a_truncated_end_marker_is_reencoded() {
+        assert_reencoded_photo(truncated_photo(ImageFormat::Jpeg));
+    }
+
+    #[test]
+    fn a_png_with_a_truncated_end_chunk_is_reencoded() {
+        assert_reencoded_photo(truncated_photo(ImageFormat::Png));
+    }
+
+    #[test]
+    fn a_webp_with_truncated_pixels_is_refused_by_the_decoder() {
+        let data = truncated_photo(ImageFormat::WebP);
+        assert_eq!(decode(&data).err(), Some(Undecoded::Damaged));
+        assert_eq!(helpers::prepare(data).unwrap_err(), NotShown::Damaged);
+    }
+
+    #[test]
+    fn a_gif_without_a_trailer_is_reencoded_without_its_comment() {
+        let mut data = truncated_photo(ImageFormat::Gif);
+        let comment = b"Taken at home";
+        data.extend_from_slice(b"\x21\xfe\x0d");
+        data.extend_from_slice(comment);
+        data.push(0);
+        let sent = assert_reencoded_photo(data).image.data;
+        assert!(!sent.windows(comment.len()).any(|bytes| bytes == comment));
+    }
+
+    #[test]
+    fn a_scaled_and_turned_photo_loses_its_metadata() {
+        let mut data = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut data);
+        let metadata = exif(6);
+        encoder.set_exif_metadata(metadata.clone()).unwrap();
+        RgbImage::from_pixel(2100, 10, Rgb([200, 90, 10]))
+            .write_with_encoder(encoder)
+            .unwrap();
+        let data = [&data[..2], &jpeg_segment(0xe1, XMP), &data[2..]].concat();
+        let prepared = helpers::prepare(data).unwrap();
+        assert_eq!(prepared.image.media_type, "image/jpeg");
+        assert_eq!((prepared.width, prepared.height), (9, 2048));
+        let sent = &prepared.image.data;
+        assert!(!sent.windows(metadata.len()).any(|bytes| bytes == metadata));
+        assert!(!sent.windows(XMP.len()).any(|bytes| bytes == XMP));
+        assert_eq!(
+            decode(sent).unwrap().orientation,
+            Orientation::NoTransforms
+        );
     }
 
     /// A request shows the newest images, 16 or 8 MiB in all, whichever
