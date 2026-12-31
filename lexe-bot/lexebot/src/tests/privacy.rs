@@ -14,10 +14,14 @@ use lexe_bot_core::{
 use serde_json::Value;
 use tokio::sync::Semaphore;
 
-use super::{memory, models, rollback::status, routines, *};
+use super::{
+    folders::MachineHome, memory, models, rollback::status, routines, *,
+};
 use crate::{
     agent::{Site, Watch, Wiring},
     agent_memory,
+    folders::Access,
+    local::LocalRequest,
     plan::Rules,
     privacy,
     run::ReleaseGates,
@@ -276,6 +280,66 @@ async fn a_resumed_approval_rechecks_the_lock() {
     assert_eq!(endpoint.requests().len(), 2);
     assert_eq!(world.computer.execs().len(), 1);
     running.stop().await;
+}
+
+#[tokio::test]
+async fn unlocking_wakes_a_turn_that_waits_for_automatic_approval() {
+    let mut world = World::new(HomeKind::Machine).await;
+    routines::auto_settings(&mut world);
+    let endpoint = ScriptedEndpoint::start(folders::asking("Read it")).await;
+    endpoint.set_aside(test_utils::is_title);
+    let mut machine =
+        MachineHome::start_with_gates(&world, &endpoint, gates()).await;
+    edit(&mut world, &machine.running, PrivacyChange::TeeOnly(false)).await;
+    let chat = chat_id();
+    let opener = world.new_chat(chat, "Read my notes");
+    let call = world
+        .until("the call awaiting approval", |model| {
+            Some(model.awaited(&chat)?.id)
+        })
+        .await;
+
+    // Sharing the requested folder makes the call eligible for approval.
+    edit(&mut world, &machine.running, PrivacyChange::TeeOnly(true)).await;
+    let share = machine.share("docs", Access::Read);
+    machine
+        .folders(LocalRequest::Share {
+            path: share.path,
+            access: share.access,
+        })
+        .await
+        .unwrap();
+    let send = world.send(chat, "Read it now");
+    outcome(&world, send, refused()).await;
+
+    let approvals = |world: &World| {
+        test_utils::records(&world.backend, &world.account)
+            .iter()
+            .filter(|record| {
+                matches!(
+                    &record.body,
+                    Body::Request {
+                        request: Request::Approve { call: approved, .. },
+                        ..
+                    } if *approved == call
+                )
+            })
+            .count()
+    };
+    assert_eq!(approvals(&world), 0);
+    assert_eq!(path(&world.model(), &chat), folders::asked(&[]));
+    assert_eq!(world.outcome(opener), None);
+    assert_eq!(endpoint.requests().len(), 1);
+
+    edit(&mut world, &machine.running, PrivacyChange::TeeOnly(false)).await;
+    outcome(&world, opener, Outcome::Done).await;
+    let shared = "result r1: The user shares ~/docs with you now, to read.";
+    let expected = folders::asked(&["allowed", shared, "assistant: Read it"]);
+    world.path_is(chat, &expected).await;
+    assert_eq!(approvals(&world), 1);
+    assert_eq!(endpoint.requests().len(), 2);
+    world.assert_clean().await;
+    machine.running.stop().await;
 }
 
 #[tokio::test]

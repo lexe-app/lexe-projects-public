@@ -11,6 +11,7 @@ use crate::{
     cli::Connection,
     folders::{self, Access, Folders, Share},
     local::{LocalReply, LocalRequest, ToCli},
+    run::ReleaseGates,
     start::MachineFiles,
     test_utils::MachineWiring,
 };
@@ -36,6 +37,14 @@ impl MachineHome {
         world: &World,
         endpoint: &ScriptedEndpoint,
     ) -> Self {
+        Self::start_with_gates(world, endpoint, ReleaseGates::default()).await
+    }
+
+    pub(super) async fn start_with_gates(
+        world: &World,
+        endpoint: &ScriptedEndpoint,
+        gates: ReleaseGates,
+    ) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let outside = temp.path().canonicalize().unwrap();
         let home = outside.join("home");
@@ -50,7 +59,9 @@ impl MachineHome {
             home: home.clone(),
         };
         let config = world.start_config().await;
-        let running = Running::start(config, &wiring).await.unwrap();
+        let running = Running::start_with_gates(config, &wiring, gates, None)
+            .await
+            .unwrap();
         let socket = world.dir.path().join(MachineFiles::SOCKET);
         let local = Connection::open(&socket).await.unwrap();
         Self {
@@ -89,7 +100,7 @@ impl MachineHome {
 }
 
 /// The model's replies: a request for `~/docs`, to read, then `after`.
-fn asking(after: &str) -> [Reply; 2] {
+pub(super) fn asking(after: &str) -> [Reply; 2] {
     let input = r#"{"path": "~/docs", "access": "read", "why": "To read it"}"#;
     [
         Reply::calls("", &[("r1", "request_folder", input)]),
@@ -98,7 +109,7 @@ fn asking(after: &str) -> [Reply; 2] {
 }
 
 /// `ASKED`, then `rest`.
-fn asked<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+pub(super) fn asked<'a>(rest: &[&'a str]) -> Vec<&'a str> {
     ASKED.iter().chain(rest).copied().collect()
 }
 
