@@ -215,8 +215,8 @@ use ts_rs::TS;
 
 use crate::{
     account::{
-        AccountState, Asking, CreditRead, Credits, Purchase, ReadyWake,
-        RefusedWake,
+        AccountState, Asking, CONFIRM_NON_TEE_SWITCH, CreditRead, Credits,
+        Purchase, ReadyWake, RefusedWake, TEE_ONLY_ROUTE_REFUSAL,
     },
     client::{
         Account, Backend, CONTINUE, Client, Effect, File, Inner, Session, State,
@@ -744,6 +744,8 @@ pub enum Scenario {
     PrivacyStacked,
     /// Cloud shares files. Work laptop has a shared copy but is offline.
     SharedLinks,
+    /// A direct laptop can switch an existing TEE chat outside a TEE.
+    PrivacyModelChoice,
 }
 
 impl FromStr for Scenario {
@@ -954,6 +956,7 @@ impl Client {
                     world.turn_cut(cloud, now, Scenario::CutAnswer);
                 }
             }
+            Scenario::PrivacyModelChoice => world.privacy_model_choice(now),
             Scenario::PrivacyLock
             | Scenario::PrivacyRace
             | Scenario::PrivacyStacked => {
@@ -2668,6 +2671,7 @@ impl Ctx {
             | Scenario::PrivacyLock
             | Scenario::PrivacyStacked
             | Scenario::SharedLinks
+            | Scenario::PrivacyModelChoice
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2956,6 +2960,7 @@ impl Ctx {
             | Scenario::PrivacyLock
             | Scenario::PrivacyStacked
             | Scenario::SharedLinks
+            | Scenario::PrivacyModelChoice
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -5023,36 +5028,60 @@ impl Ctx {
     /// choice. A confirmation needs consecutive home records.
     fn select_model(&self, home: HomeId, re: RecordRef, chat: Option<ChatId>) {
         let mut world = self.lock();
-        let log = &world.homes[&home].model;
+        let fake = &world.homes[&home];
+        let log = &fake.model;
         let target = log.selection_candidate(&re).map(|pick| &pick.target);
-        let mut bodies = Vec::new();
-        let outcome = if matches!(
-            self.scenario,
+        let chat = chat.and_then(|id| log.chat(&id));
+        let catalog = world.catalog();
+        let choice = match self.scenario {
+            Scenario::PrivacyModelChoice => chat
+                .zip(target)
+                .filter(|(chat, _)| {
+                    !fake.busy.contains(&Some(chat.id))
+                        && !fake.stopping.contains(&chat.id)
+                        && log.open_turn(&chat.id).next().is_none()
+                })
+                .ok_or(
+                    "This model choice is unavailable. Choose a model again.",
+                )
+                .and_then(|(chat, target)| {
+                    let level = fake.model_choice_level(&catalog, target)?;
+                    Ok((chat, target.model(), chat.level.max(Some(level))))
+                }),
             Scenario::ModelChoiceSlow
-                | Scenario::PrivacyLock
-                | Scenario::PrivacyStacked
-        ) && let Some(ModelTarget::Tee(model)) = target
-            && world
-                .catalog()
-                .models
-                .iter()
-                .any(|m| m.id == *model && m.level == PrivacyLevel::Tee)
-            && let Some(chat) = chat.and_then(|id| log.chat(&id))
-        {
-            bodies.push(Body::Chat {
-                chat: chat.id,
-                home,
-                title: chat.title.clone(),
-                model: Some(model.clone()),
-                effort: chat.effort.clone(),
-                level: chat.level,
-                re: None,
-            });
-            Outcome::Done
-        } else {
-            Outcome::Failed {
-                message: "That model isn't available.".to_owned(),
+            | Scenario::PrivacyLock
+            | Scenario::PrivacyStacked => chat
+                .zip(target)
+                .and_then(|(chat, target)| {
+                    let ModelTarget::Tee(model) = target else {
+                        return None;
+                    };
+                    catalog
+                        .models
+                        .iter()
+                        .any(|m| m.id == *model && m.level == PrivacyLevel::Tee)
+                        .then_some((chat, model, chat.level))
+                })
+                .ok_or("That model isn't available."),
+            _ => Err("That model isn't available."),
+        };
+        let mut bodies = Vec::new();
+        let outcome = match choice {
+            Ok((chat, model, level)) => {
+                bodies.push(Body::Chat {
+                    chat: chat.id,
+                    home,
+                    title: chat.title.clone(),
+                    model: Some(model.clone()),
+                    effort: chat.effort.clone(),
+                    level,
+                    re: None,
+                });
+                Outcome::Done
             }
+            Err(why) => Outcome::Failed {
+                message: why.to_owned(),
+            },
         };
         bodies.push(Body::Ack {
             re,
@@ -5176,14 +5205,12 @@ impl Ctx {
         let re = pending.re;
         let chat = pending.chat.expect("A turn's chat");
         if self.lock().home(home).blocks_turn(chat, &pending.request) {
-            let message = "This account sends chats to TEE models only. \
-                           This chat's model or route is outside a TEE.";
             self.write(
                 home,
                 Body::Ack {
                     re,
                     outcome: Outcome::Failed {
-                        message: message.to_owned(),
+                        message: TEE_ONLY_ROUTE_REFUSAL.to_owned(),
                     },
                     cut: false,
                 },
@@ -8009,6 +8036,40 @@ impl World {
         laptop
     }
 
+    fn privacy_model_choice(&mut self, now: u64) {
+        let writer = self.device.writer;
+        let laptop = self.pair_laptop();
+        laptop.enforces_tee_only = true;
+        laptop.selects_model = true;
+        let home = laptop.id;
+        let after = laptop.model.privacy().revision;
+        self.write(
+            writer,
+            now,
+            Body::Privacy(Privacy::V1 {
+                after,
+                change: PrivacyChange::TeeOnly(false),
+            }),
+        );
+
+        let mut seed = Seeder::new(self, home, now);
+        seed.write(
+            home.into(),
+            Body::Chat {
+                chat: seed.chat,
+                home,
+                title: "A garden plan".to_owned(),
+                model: Some(ModelId::from(script::MODEL)),
+                effort: None,
+                level: Some(PrivacyLevel::Tee),
+                re: None,
+            },
+        );
+        seed.send(writer, "What can I plant in a shaded garden?");
+        seed.assistant(None, "Try ferns, hostas and hellebores.");
+        seed.ack(Outcome::Done);
+    }
+
     /// The user's account at `provider`, as the fake's homes connect it.
     fn address(provider: ConnectionProvider) -> &'static str {
         match provider {
@@ -9383,6 +9444,46 @@ impl FakeHome {
             || !models
                 .iter()
                 .any(|m| &m.id == id && m.level == PrivacyLevel::Tee)
+    }
+
+    fn model_choice_level(
+        &self,
+        catalog: &ModelsResponse,
+        target: &ModelTarget,
+    ) -> Result<PrivacyLevel, &'static str> {
+        let unavailable =
+            "This model choice is unavailable. Choose a model again.";
+        if let ModelTarget::Tee(_) = target {
+            return Err(unavailable);
+        }
+        let mut listed =
+            catalog.models.iter().filter(|m| &m.id == target.model());
+        let model = listed
+            .next()
+            .filter(|_| listed.next().is_none())
+            .ok_or("That model isn't available on this home.")?;
+        match model.level {
+            PrivacyLevel::Tee =>
+                return Err("That model runs in a TEE. Choose it again."),
+            PrivacyLevel::Unchecked =>
+                return Err(
+                    "This home can't tell how that model handles your data. Choose another model.",
+                ),
+            PrivacyLevel::Zdr => (),
+        }
+        if self.kind != HomeKind::Machine || !self.enforces_tee_only {
+            return Err("This home can't switch to a model outside a TEE.");
+        }
+        let prefs = self.model.privacy();
+        if prefs.tee_only {
+            return Err(TEE_ONLY_ROUTE_REFUSAL);
+        }
+        if prefs.warn_on_switch
+            && matches!(target, ModelTarget::ZdrWarningOff(_))
+        {
+            return Err(CONFIRM_NON_TEE_SWITCH);
+        }
+        Ok(PrivacyLevel::Unchecked)
     }
 
     /// The level of the chats it records: the cloud home's checker checks
@@ -14308,6 +14409,7 @@ mod test {
             ("privacy_lock", Scenario::PrivacyLock),
             ("privacy_stacked", Scenario::PrivacyStacked),
             ("shared_links", Scenario::SharedLinks),
+            ("privacy_model_choice", Scenario::PrivacyModelChoice),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
