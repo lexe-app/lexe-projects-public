@@ -846,10 +846,8 @@ class ChatHeader extends StatelessWidget {
   }
 }
 
-/// The lock beside a chat's title, in the title's colour at the title's
-/// size, which opens "Who can read this chat". As short as [_RenameButton],
-/// but on a phone it takes taps [reach] wide and tall, past the title's
-/// line, which an [_Overhang] around the line lets through.
+/// Opens "Who can read this chat" beside the title. On a phone its
+/// [reach]-point tap target extends past the title line via [_Overhang].
 class _LevelButton extends StatelessWidget {
   const _LevelButton({required this.level, required this.onPressed});
 
@@ -874,7 +872,7 @@ class _LevelButton extends StatelessWidget {
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-      iconSize: MediaQuery.textScalerOf(context).scale(Fonts.size300),
+      iconSize: Fonts.size300,
       color: LxPalette.of(context).foreground,
       icon: Icon(levelIcon(this.level)),
     );
