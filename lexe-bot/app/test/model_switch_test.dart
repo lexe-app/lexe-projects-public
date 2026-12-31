@@ -313,7 +313,7 @@ void main() {
           find.text(
             skip
                 ? "This chat is recorded as outside a TEE, so its history may have been read there."
-                : "This chat was switched to a model outside a TEE, so its history may have been read there.",
+                : "This chat was switched to a model outside a TEE. Messages sent since then carry its history there.",
           ),
           findsOne,
         );
