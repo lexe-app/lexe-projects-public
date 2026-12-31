@@ -760,45 +760,59 @@ void main() {
     expect(t.dispatched.last, const SendIntent(chat: "a", text: "Hello"));
   });
 
-  testWidgets("tries a failed upload again, in its place", (tester) async {
-    final t = await pumpComposer(
-      tester,
-      picked: [pickedFile("notes.txt"), pickedFile("plan.md")],
-    );
-    const lost = ErrorView(kind: ErrorKind.other, message: "Connection lost");
-    var fails = true;
-    t.answerAttach = (name, mediaType, data) async {
-      if (name == "notes.txt" && fails) {
-        throw const FailedCallException(error: lost);
-      }
-      return AttachmentView(
-        hash: "hash-$name",
-        name: name,
-        mediaType: mediaType,
-        size: data.length,
+  testWidgets(
+    "tries a failed upload again, in its place",
+    (tester) async {
+      final t = await pumpComposer(
+        tester,
+        picked: [pickedFile("notes.txt"), pickedFile("plan.md")],
       );
-    };
-    await chooseAttachment(tester, "Files");
-    await tester.pump();
-    expect(find.text(lost.message), findsOne);
-    expect(find.byTooltip("Try plan.md again"), findsNothing);
+      const lost = ErrorView(kind: ErrorKind.other, message: "Connection lost");
+      var fails = true;
+      t.answerAttach = (name, mediaType, data) async {
+        if (name == "notes.txt" && fails) {
+          throw const FailedCallException(error: lost);
+        }
+        return AttachmentView(
+          hash: "hash-$name",
+          name: name,
+          mediaType: mediaType,
+          size: data.length,
+        );
+      };
+      await chooseAttachment(tester, "Files");
+      await tester.pump();
+      expect(find.text(lost.message), findsOne);
+      expect(find.byTooltip("Try plan.md again"), findsNothing);
+      for (final label in ["Try notes.txt again", "Remove notes.txt"]) {
+        final target = find.byTooltip(label);
+        final size = tester.getSize(target);
+        expect(size.width, greaterThanOrEqualTo(44), reason: label);
+        expect(size.height, greaterThanOrEqualTo(44), reason: label);
+        expect(target.hitTestable(at: const Alignment(0.95, 0.95)), findsOne);
+      }
 
-    fails = false;
-    await tester.tap(find.byTooltip("Try notes.txt again"));
-    await tester.pump();
-    expect(find.text(lost.message), findsNothing);
-    expect(find.byTooltip("Try notes.txt again"), findsNothing);
-    expect(t.attached, ["notes.txt", "plan.md", "notes.txt"]);
-    expect(canSend(tester), isTrue);
+      fails = false;
+      await tester.tap(find.byTooltip("Try notes.txt again"));
+      await tester.pump();
+      expect(find.text(lost.message), findsNothing);
+      expect(find.byTooltip("Try notes.txt again"), findsNothing);
+      expect(t.attached, ["notes.txt", "plan.md", "notes.txt"]);
+      expect(canSend(tester), isTrue);
 
-    // In its place, before the file picked after it.
-    await tester.tap(find.byTooltip("Send"));
-    final send = t.dispatched.last as SendIntent;
-    expect(
-      [for (final file in send.attachments) file.name],
-      ["notes.txt", "plan.md"],
-    );
-  });
+      // In its place, before the file picked after it.
+      await tester.tap(find.byTooltip("Send"));
+      final send = t.dispatched.last as SendIntent;
+      expect(
+        [for (final file in send.attachments) file.name],
+        ["notes.txt", "plan.md"],
+      );
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
 
   testWidgets("refuses a file over the limit, and an eleventh, by name", (
     tester,

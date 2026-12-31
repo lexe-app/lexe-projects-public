@@ -1104,6 +1104,13 @@ class _FileChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
+    final actionStyle = isDesktop
+        ? const ButtonStyle(visualDensity: VisualDensity.compact)
+        : const ButtonStyle(
+            minimumSize: WidgetStatePropertyAll(Size.square(44)),
+            visualDensity: VisualDensity.standard,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          );
     final small = Fonts.fontUI.copyWith(
       color: p.fgTertiary,
       fontSize: Fonts.size100,
@@ -1174,7 +1181,7 @@ class _FileChip extends StatelessWidget {
                   tooltip: "Try ${this.file.name} again",
                   onPressed: onRetry,
                   iconSize: 16,
-                  visualDensity: VisualDensity.compact,
+                  style: actionStyle,
                   color: p.fgSecondary,
                   icon: const Icon(LxIcons.regenerate),
                 ),
@@ -1182,7 +1189,7 @@ class _FileChip extends StatelessWidget {
                 tooltip: "Remove ${this.file.name}",
                 onPressed: this.onRemove,
                 iconSize: 16,
-                visualDensity: VisualDensity.compact,
+                style: actionStyle,
                 color: p.fgSecondary,
                 icon: const Icon(LxIcons.close),
               ),
