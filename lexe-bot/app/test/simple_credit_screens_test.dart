@@ -256,6 +256,26 @@ void main() {
     expect(find.byType(Composer), findsOne);
   });
 
+  testWidgets(
+    "the welcome home chooser takes a tap at its lower edge",
+    (tester) async {
+      await phone(tester, size: const Size(390, 844));
+      final t = TestStore()..signIn();
+      t.store.credits.value = spentComputer(see);
+      await show(tester, t);
+      final chooser = find.byTooltip("Where new chats run");
+      final rect = tester.getRect(chooser);
+      expect(rect.height, greaterThanOrEqualTo(44));
+      await tester.tapAt(Offset(rect.center.dx, rect.bottom - 1));
+      await tester.pumpAndSettle();
+      expect(find.byType(CheckedPopupMenuItem<String>), findsWidgets);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
   testWidgets("Cloud announces its spent computer while chat can continue", (
     tester,
   ) async {

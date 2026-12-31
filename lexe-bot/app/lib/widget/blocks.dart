@@ -981,8 +981,11 @@ class StepsView extends StatelessWidget {
     final calls = "${this.calls} step${this.calls == 1 ? "" : "s"}";
     final label = "$calls$failed";
     return _BlockRow(
-      padding: const EdgeInsets.symmetric(vertical: Space.s200),
+      padding: EdgeInsets.symmetric(
+        vertical: isDesktop ? Space.s200 : Space.s100,
+      ),
       child: _Disclosure(
+        minHeight: isDesktop ? 0 : 44,
         label: label,
         header: Text(
           label,
@@ -2722,7 +2725,9 @@ class ToolCallCard extends StatelessWidget {
     final shares = sharing ? this.actions.shares : null;
     final card = _CallBox(
       child: _Disclosure(
-        minHeight: sharing ? 44 : 0,
+        minHeight: sharing || (!isDesktop && call.name == "web_search")
+            ? 44
+            : 0,
         header: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

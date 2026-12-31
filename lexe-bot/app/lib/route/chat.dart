@@ -1526,6 +1526,7 @@ class _HomeChooser extends StatelessWidget {
           ),
       ],
       child: Container(
+        constraints: BoxConstraints(minHeight: isDesktop ? 0 : 44),
         padding: const EdgeInsets.symmetric(
           horizontal: Space.s400,
           vertical: Space.s200,

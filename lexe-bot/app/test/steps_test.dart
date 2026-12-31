@@ -19,6 +19,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RunView,
         StepsTurnOutcome,
         StoppedTurnOutcome,
+        ToolCallBlockContent,
         ToolStatus,
         ToolTitle,
         TurnEndBlockContent,
@@ -38,6 +39,7 @@ import 'package:lexe_bot/widget/blocks.dart'
 
 import 'block_list_test.dart' show atTop, landAt, markOf, pumpList;
 import 'fixtures.dart';
+import 'phone_width_test.dart' show phone;
 import 'stack_test.dart' show call, thought;
 
 /// A call that read `page`, done or failed, which folds with no other.
@@ -419,6 +421,58 @@ void main() {
   });
 
   group("a turn's steps", () {
+    testWidgets(
+      "the steps and each search have a 44-point tap target",
+      (tester) async {
+        await phone(tester, size: const Size(390, 844));
+        final searches = ["Lisbon gardens", "Lisbon museums"];
+        await pumpList(
+          tester,
+          blocks: [
+            userBlock("u", "Plan three days in Lisbon"),
+            for (final (i, query) in searches.indexed)
+              Block(
+                key: "s$i",
+                at: 2,
+                content: ToolCallBlockContent(
+                  node: "s$i",
+                  name: "web_search",
+                  title: ToolTitle(action: "Searched the web", detail: query),
+                  input: '{"query":"$query"}',
+                  status: ToolStatus.done,
+                  output: [],
+                  effects: [],
+                  watch: false,
+                ),
+              ),
+            replyBlock("r", "Day one…"),
+          ],
+        );
+        Finder target(String label) => find
+            .ancestor(
+              of: find.textContaining(label, findRichText: true),
+              matching: find.byType(InkWell),
+            )
+            .first;
+        final summary = target("2 steps");
+        final closed = tester.getRect(summary);
+        expect(closed.height, greaterThanOrEqualTo(44));
+        await tester.tapAt(Offset(closed.center.dx, closed.bottom - 1));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(summary).height, greaterThanOrEqualTo(44));
+        for (final query in searches) {
+          expect(
+            tester.getSize(target(query)).height,
+            greaterThanOrEqualTo(44),
+          );
+        }
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+    );
+
     testWidgets("show as one closed line above the reply, the effect out", (
       tester,
     ) async {
