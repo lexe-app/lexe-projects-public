@@ -1,17 +1,18 @@
 // An account number is shown in groups, `1234 567 894`, and leaves the app
 // bare, `1234567894`: by "Copy", by "Copy both", and by a selection.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/route/signed_out.dart' show RecoveryCodePage;
 import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
 import 'package:lexe_bot/widget/components.dart'
     show AccountNumber, bareAccountNumber;
 
 import 'fixtures.dart';
+import 'settings_fixture.dart'
+    show openSettingsForTest, overviewSettings, press, row;
 
 const grouped = "1234 567 894";
 const bare = "1234567894";
@@ -117,23 +118,20 @@ void main() {
   testWidgets("Settings shows it grouped and copies it bare", (tester) async {
     final copied = recordCopies(tester);
     final t = TestStore()..signIn();
-    await tester.pumpWidget(
-      AppearanceScope(
-        appearance: Appearance(ThemeMode.system),
-        child: MaterialApp(
-          theme: LxTheme.light(),
-          home: SettingsPage(store: t.store, onChat: (_) {}),
-        ),
+    t.apply(
+      overviewSettings(
+        rows: [
+          rs.SettingsRow(
+            item: const rs.AccountNumberSettingsItem(),
+            label: "Account number",
+            value: readyAccount.number,
+          ),
+        ],
       ),
     );
-    final shown = tester.widget<AccountNumber>(find.byType(AccountNumber));
-    expect(shown.number, readyAccount.number);
-
-    await tester.tap(find.byTooltip("Copy"));
-    await tester.pump();
+    await openSettingsForTest(tester, t.store);
+    expect(find.text(readyAccount.number), findsOne);
+    await press(tester, row("Account number"));
     expect(copied, [bareAccountNumber(readyAccount.number)]);
-
-    await copySelection(tester);
-    expect(copied.last, "1234567894");
   });
 }

@@ -17,7 +17,6 @@ import 'package:lexe_bot/memory.dart'
 import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
-        InCard,
         PartTitle,
         WarningCallout,
         confirmForGood,
@@ -141,126 +140,120 @@ class _HomeMemoryState extends State<HomeMemory> {
       onClose: entry == null ? this.added : null,
     );
 
-    return Padding(
-      padding: InCard.margin(
-        context,
-        const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const PartTitle("What your agent remembers"),
-          const SizedBox(height: Space.s200),
-          Text.rich(
-            TextSpan(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const PartTitle("What your agent remembers"),
+        const SizedBox(height: Space.s200),
+        Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(text: memoryIntro(home)),
+              if (!this.widget.on)
+                TextSpan(
+                  text: " Memory is off.",
+                  style: TextStyle(
+                    color: p.foreground,
+                    fontVariations: [Fonts.weightMedium],
+                  ),
+                ),
+            ],
+          ),
+          style: hintStyle(context),
+        ),
+        const SizedBox(height: Space.s300),
+        if (this.widget.readOnly)
+          if (this.widget.onPair case final pair?)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton(
+                onPressed: pair,
+                child: Text("Pair with ${home.name}"),
+              ),
+            )
+          else
+            const Text("This device can read these memories."),
+        if (!this.widget.readOnly)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              focusNode: this.addFocus,
+              onPressed: this.adding
+                  ? null
+                  : () => this.setState(() => this.adding = true),
+              style: smallButtonOf(context),
+              child: const Text("Add a memory"),
+            ),
+          ),
+        // As far over the cards as the line before it is over it.
+        const SizedBox(height: Space.s100),
+        if (this.adding)
+          Padding(
+            key: const ValueKey(#adding),
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: card(null),
+          )
+        else if (memory.entries.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: Text(
+              this.widget.readOnly
+                  ? "Nothing yet."
+                  : "Nothing yet. Your agent adds memories as it learns what "
+                        "matters, and you can add one yourself.",
+              style: _secondary(p),
+            ),
+          ),
+        // By its id, a card that moves in the list keeps its state.
+        for (final entry in memory.entries)
+          Padding(
+            key: ValueKey(entry.id),
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: this.widget.readOnly
+                ? this._readOnly(entry, quiet)
+                : card(entry),
+          ),
+        if (changed != null || taken != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextSpan(text: memoryIntro(home)),
-                if (!this.widget.on)
-                  TextSpan(
-                    text: " Memory is off.",
-                    style: TextStyle(
-                      color: p.foreground,
-                      fontVariations: [Fonts.weightMedium],
+                Expanded(
+                  child: changed == null
+                      ? const SizedBox.shrink()
+                      : Text(changed, style: quiet),
+                ),
+                if (taken != null)
+                  Text(
+                    taken.line,
+                    style: quiet.copyWith(
+                      color: taken.over ? p.error : null,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
               ],
             ),
-            style: hintStyle(context),
           ),
-          const SizedBox(height: Space.s300),
-          if (this.widget.readOnly)
-            if (this.widget.onPair case final pair?)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton(
-                  onPressed: pair,
-                  child: Text("Pair with ${home.name}"),
-                ),
-              )
-            else
-              const Text("This device can read these memories."),
-          if (!this.widget.readOnly)
-            Align(
+        if (!this.widget.readOnly && memory.entries.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s300),
+            child: Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton(
-                focusNode: this.addFocus,
-                onPressed: this.adding
-                    ? null
-                    : () => this.setState(() => this.adding = true),
+                onPressed: this.clear,
                 style: smallButtonOf(context),
-                child: const Text("Add a memory"),
+                child: const Text("Clear"),
               ),
             ),
-          // As far over the cards as the line before it is over it.
-          const SizedBox(height: Space.s100),
-          if (this.adding)
-            Padding(
-              key: const ValueKey(#adding),
-              padding: const EdgeInsets.only(top: Space.s200),
-              child: card(null),
-            )
-          else if (memory.entries.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s200),
-              child: Text(
-                this.widget.readOnly
-                    ? "Nothing yet."
-                    : "Nothing yet. Your agent adds memories as it learns what "
-                          "matters, and you can add one yourself.",
-                style: _secondary(p),
-              ),
-            ),
-          // By its id, a card that moves in the list keeps its state.
-          for (final entry in memory.entries)
-            Padding(
-              key: ValueKey(entry.id),
-              padding: const EdgeInsets.only(top: Space.s200),
-              child: this.widget.readOnly
-                  ? this._readOnly(entry, quiet)
-                  : card(entry),
-            ),
-          if (changed != null || taken != null)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s200),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: changed == null
-                        ? const SizedBox.shrink()
-                        : Text(changed, style: quiet),
-                  ),
-                  if (taken != null)
-                    Text(
-                      taken.line,
-                      style: quiet.copyWith(
-                        color: taken.over ? p.error : null,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          if (!this.widget.readOnly && memory.entries.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s300),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton(
-                  onPressed: this.clear,
-                  style: smallButtonOf(context),
-                  child: const Text("Clear"),
-                ),
-              ),
-            ),
-          const SizedBox(height: Space.s300),
-          Text(
-            "A chat keeps the memory it started with, so changes show only "
-            "in new chats.",
-            style: quiet,
           ),
-        ],
-      ),
+        const SizedBox(height: Space.s300),
+        Text(
+          "A chat keeps the memory it started with, so changes show only "
+          "in new chats.",
+          style: quiet,
+        ),
+      ],
     );
   }
 }

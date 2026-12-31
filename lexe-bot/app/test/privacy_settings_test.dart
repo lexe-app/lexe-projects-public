@@ -10,6 +10,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'fake.dart' show drawUntil, waitForSettings;
 import 'model_setting_test.dart'
     show menu, showNewChat, showSettings, showing, startOnFake, title, written;
+import 'settings_fixture.dart' show openSettingsForTest;
 
 final lock = find.widgetWithText(SwitchListTile, "TEE models only");
 final memory = find.widgetWithText(
@@ -127,7 +128,7 @@ void main() {
       final (:store, :sent) = app;
       tester.view.physicalSize =
           const Size(360, 780) * tester.view.devicePixelRatio;
-      await showSettings(tester, store);
+      await openSettingsForTest(tester, store, setting: "Privacy");
       await tester.ensureVisible(lock);
       await tester.pump();
       expect(tester.widget<SwitchListTile>(lock).value, isTrue);

@@ -25,13 +25,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WakeIntent;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 
 import 'fake.dart';
+import 'settings_fixture.dart' show back, openSettingsForTest, openSettingsRow;
 
 /// A value typed in the form, which nothing holds once the client has it.
 const String value = "not-a-real-secret-0000";
@@ -75,16 +73,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
     );
     return store;
   });
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: LxTheme.light(),
-        home: SettingsPage(store: store!, onChat: (_) {}),
-      ),
-    ),
-  );
-  await tester.pumpAndSettle();
+  await openSettingsForTest(tester, store!, setting: "Cloud");
   return (store: store, sent: sent);
 }
 
@@ -184,6 +173,10 @@ void main() {
     expect(inCloud(find.text("shop-password")), findsOne);
     expect(inCloud(find.text("In pages on accounts.shop.example")), findsOne);
     expect(button("Delete"), findsNWidgets(3));
+
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    await openSettingsRow(tester, "Work laptop");
     expect(
       find.descendant(
         of: block("Work laptop"),

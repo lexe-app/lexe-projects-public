@@ -324,10 +324,7 @@ class HomeLine extends StatelessWidget {
   }
 }
 
-/// A home in Settings: its name and state, the action it needs (wake, pair,
-/// credit, or a halted home's start over), an update ready to restart into,
-/// and whether new chats go to it. Tapping it selects it. In a card, it is the
-/// card's head, from edge to edge, with the state at the right of the name.
+/// A home’s status and primary action in its Settings detail.
 class HomeTile extends StatelessWidget {
   const HomeTile({
     super.key,
@@ -338,7 +335,6 @@ class HomeTile extends StatelessWidget {
     required this.onPair,
     required this.onCredits,
     required this.onUpdate,
-    this.chooseDefault = true,
   });
 
   final HomeView home;
@@ -349,7 +345,7 @@ class HomeTile extends StatelessWidget {
   /// A line under its state, such as what its sandbox does.
   final String? note;
 
-  /// Sends the client what the tile asks of it: a wake, or a selection.
+  /// Sends the client the wake or restart the tile asks of it.
   final ValueChanged<rs.Intent> dispatch;
 
   /// Asks for the code of a machine home that isn't paired yet.
@@ -360,10 +356,6 @@ class HomeTile extends StatelessWidget {
 
   /// Restarts a machine home into its update.
   final VoidCallback onUpdate;
-
-  /// Whether the tile itself selects the home. A detail page shows its
-  /// action below the status and sets the default with a separate row.
-  final bool chooseDefault;
 
   @override
   Widget build(BuildContext context) {
@@ -470,7 +462,7 @@ class HomeTile extends StatelessWidget {
             ),
           },
         ),
-      if (!this.chooseDefault && action != null) (Space.s200, action),
+      if (action != null) (Space.s200, action),
     ];
 
     // Its highlight is ink, which the nearest Material paints. The page's
@@ -501,9 +493,6 @@ class HomeTile extends StatelessWidget {
         visualDensity: inCard
             ? VisualDensity(vertical: Theme.of(context).visualDensity.vertical)
             : null,
-        onTap: home.selected || !this.chooseDefault
-            ? null
-            : () => this.dispatch(rs.SelectHomeIntent(home: home.id)),
         leading: beside(Icon(homeIcon(home), size: 20, color: p.fgSecondary)),
         title: inCard
             ? Padding(
@@ -548,23 +537,6 @@ class HomeTile extends StatelessWidget {
                   ],
                 ),
               ),
-        trailing: !this.chooseDefault
-            ? null
-            : switch (action) {
-                // Clear of the state, which is beside it in a card.
-                final action? when inCard => Padding(
-                  padding: const EdgeInsets.only(left: Space.s100),
-                  child: beside(action),
-                ),
-                final action? => action,
-                null when home.selected => beside(
-                  Tooltip(
-                    message: "New chats go here",
-                    child: Icon(LxIcons.approve, size: 18, color: p.foreground),
-                  ),
-                ),
-                null => null,
-              },
       ),
     );
   }
@@ -801,68 +773,55 @@ class DiskRow extends StatelessWidget {
     final p = LxPalette.of(context);
     final disk = this.disk;
     final warning = disk.warning;
-    final inCard = InCard.of(context);
     final small = Fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size100,
     );
     final text = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4);
-    return Padding(
-      padding: InCard.margin(
-        context,
-        const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Its label in the style of the connections' heading below.
-          Row(
-            children: [
-              Text(
-                disk.label,
-                style: inCard
-                    ? text.copyWith(
-                        color: p.foreground,
-                        fontVariations: [Fonts.weightMedium],
-                      )
-                    : small.copyWith(fontVariations: [Fonts.weightSemiBold]),
-              ),
-              const SizedBox(width: Space.s300),
-              Expanded(
-                child: Text(disk.usage, style: small, textAlign: TextAlign.end),
-              ),
-            ],
-          ),
-          const SizedBox(height: Space.s200),
-          UsageBar(
-            value: disk.fraction,
-            label: disk.label,
-            warn: warning != null,
-          ),
-          if (warning != null) ...[
-            const SizedBox(height: Space.s300),
-            WarningCallout(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    warning.title,
-                    style: text.copyWith(
-                      color: p.foreground,
-                      fontVariations: [InCard.labelWeight(context)],
-                    ),
-                  ),
-                  const SizedBox(height: Space.s100),
-                  Text(
-                    warning.body,
-                    style: text.copyWith(color: p.fgSecondary),
-                  ),
-                ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              disk.label,
+              style: text.copyWith(
+                color: p.foreground,
+                fontVariations: [Fonts.weightMedium],
               ),
             ),
+            const SizedBox(width: Space.s300),
+            Expanded(
+              child: Text(disk.usage, style: small, textAlign: TextAlign.end),
+            ),
           ],
+        ),
+        const SizedBox(height: Space.s200),
+        UsageBar(
+          value: disk.fraction,
+          label: disk.label,
+          warn: warning != null,
+        ),
+        if (warning != null) ...[
+          const SizedBox(height: Space.s300),
+          WarningCallout(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  warning.title,
+                  style: text.copyWith(
+                    color: p.foreground,
+                    fontVariations: [InCard.labelWeight(context)],
+                  ),
+                ),
+                const SizedBox(height: Space.s100),
+                Text(warning.body, style: text.copyWith(color: p.fgSecondary)),
+              ],
+            ),
+          ),
         ],
-      ),
+      ],
     );
   }
 }

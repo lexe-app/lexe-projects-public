@@ -1,16 +1,15 @@
-import 'dart:async' show unawaited;
+import 'dart:ui' show CheckedState;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/models.dart' show modelsCaption;
 import 'package:lexe_bot/route/add_computer.dart' show AddComputerPage;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/settings.dart'
-    show SettingsButton, openSettings, openVerification;
+    show openSettings, openVerification;
 import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show ChatsList;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
@@ -19,7 +18,8 @@ import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 import 'fixtures.dart' show TestStore, homes;
 import 'readable_text.dart' show expectReadableText;
 import 'routines_test.dart' show routine;
-import 'settings_fixture.dart' show overviewSettings;
+import 'settings_fixture.dart'
+    show back, overviewSettings, press, row, settingsEntry, showSettings;
 
 typedef Open = Future<void> Function(BuildContext, TestStore);
 
@@ -237,49 +237,14 @@ Future<void> show(
   double scale = 1,
   bool dark = false,
   Open? open,
-}) async {
-  tester.view.physicalSize = size * tester.view.devicePixelRatio;
-  addTearDown(tester.view.resetPhysicalSize);
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(dark ? ThemeMode.dark : ThemeMode.light),
-      child: MaterialApp(
-        theme: dark ? LxTheme.dark() : LxTheme.light(),
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: TextScaler.linear(scale)),
-          child: child!,
-        ),
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => SettingsButton(
-              store: t.store,
-              onPressed: () => unawaited(
-                open == null
-                    ? openSettings(context, t.store, onChat: (_) {})
-                    : open(context, t),
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-Future<void> press(WidgetTester tester, Finder target) async {
-  await tester.ensureVisible(target);
-  await tester.pumpAndSettle();
-  await tester.tap(target);
-  await tester.pumpAndSettle();
-}
-
-final settingsEntry = find.byType(SettingsButton);
-final back = find.widgetWithText(TextButton, "Settings");
-
-Finder row(String text) =>
-    find.ancestor(of: find.text(text), matching: find.byType(InkWell)).first;
+}) => showSettings(
+  tester,
+  t.store,
+  size: size,
+  scale: scale,
+  theme: dark ? LxTheme.dark() : LxTheme.light(),
+  open: open == null ? null : (context) => open(context, t),
+);
 
 List<String> orderedRows() => [
   for (final element
@@ -524,6 +489,36 @@ void main() {
       expect(tester.widget<InkWell>(opening).focusNode!.hasFocus, isTrue);
       expect(tester.getRect(opening), before);
     }
+  });
+
+  testWidgets("each option detail announces one checked choice", (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await tester.pumpWidget(LexeBotApp(store: picturedStore().store));
+    await press(tester, settingsEntry);
+    for (final (label, count, selected) in [
+      ("Time zone", 2, startsWith("Same as my device")),
+      ("Before it changes things", 2, equals("Ask me first")),
+      ("Send mail and invites", 2, equals("Ask me first")),
+      ("Appearance", 3, equals("System")),
+      ("Copies of files", 4, equals("Up to 100 MB")),
+    ]) {
+      await press(tester, row(label));
+      final radios = find.byWidgetPredicate((w) => w is RawRadio);
+      expect(radios, findsNWidgets(count));
+      expect(
+        [
+          for (var i = 0; i < count; i++)
+            if (tester.getSemantics(radios.at(i)).flagsCollection.isChecked ==
+                CheckedState.isTrue)
+              tester.getSemantics(radios.at(i)).getSemanticsData().label,
+        ],
+        [selected],
+      );
+      await press(tester, back);
+    }
+    semantics.dispose();
   });
 
   testWidgets(

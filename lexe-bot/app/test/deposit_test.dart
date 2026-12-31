@@ -1,6 +1,7 @@
 // The lines under "While you're away": from hand-made settings, and from
 // the fake's, over the real core, which Flutter's build hook builds.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
@@ -37,14 +38,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage, depositLines;
-import 'package:lexe_bot/style.dart' show LxTheme;
-import 'package:lexe_bot/widget/components.dart' show PartTitle;
+import 'package:lexe_bot/route/settings.dart' show depositLines;
+import 'package:lexe_bot/widget/components.dart' show PartHeading;
 
 import 'fake.dart';
 import 'fixtures.dart'
     show TestStore, aboutNothing, cloudIn, sendAsk, unverified;
+import 'settings_fixture.dart' show openSettingsForTest, withSettingsRows;
 
 SettingsView settings(DepositView deposit, [List<int> earlier = const []]) =>
     SettingsView(
@@ -138,22 +138,25 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       final t = TestStore()..signIn();
       t.apply(HomesUpdate(homes: cloudIn(state, deletion: deletion)));
-      t.apply(SettingsUpdate(settings: settings(notKept(reason))));
-      await tester.pumpWidget(
-        AppearanceScope(
-          appearance: Appearance(ThemeMode.system),
-          child: MaterialApp(
-            theme: LxTheme.light(),
-            home: SettingsPage(store: t.store, onChat: (_) {}),
-          ),
+      t.apply(
+        SettingsUpdate(
+          settings: withSettingsRows(settings(notKept(reason)), const [
+            rs.SettingsRow(
+              item: rs.VerificationSettingsItem(),
+              label: "What this device checked",
+            ),
+          ]),
         ),
       );
-      await tester.pump();
+      await openSettingsForTest(
+        tester,
+        t.store,
+        setting: "What this device checked",
+      );
       return t;
     }
 
-    /// The buttons that say `label`: the one under the lines, then the
-    /// cloud home's row's, further down.
+    /// The wake button under the lines.
     Finder offered(String label) => find.widgetWithText(OutlinedButton, label);
 
     testWidgets("wakes the cloud home that needs to open from here", (
@@ -162,16 +165,12 @@ void main() {
       final t = await open(tester, const AsleepHomeState());
       expect(find.text("$neverOpened, or press Wake now."), findsOneWidget);
       final wakes = offered("Wake now");
-      expect(wakes, findsNWidgets(2));
-      final under = wakes.first;
-      final title = find.widgetWithText(PartTitle, "While you're away");
+      expect(wakes, findsOneWidget);
+      final under = wakes;
+      final title = find.widgetWithText(PartHeading, "While you're away");
       expect(
         tester.getTopLeft(title).dy,
         lessThan(tester.getTopLeft(under).dy),
-      );
-      expect(
-        tester.getTopLeft(under).dy,
-        lessThan(tester.getTopLeft(find.text("Remember across chats")).dy),
       );
       await tester.tap(under);
       final woken = t.dispatched.whereType<WakeIntent>();
@@ -184,7 +183,7 @@ void main() {
       const error = ErrorView(kind: ErrorKind.other, message: "No host");
       final t = await open(tester, const FailedHomeState(error: error));
       expect(find.text("$neverOpened, or press Try again."), findsOneWidget);
-      expect(offered("Try again"), findsNWidgets(2));
+      expect(offered("Try again"), findsOneWidget);
       await tester.tap(offered("Try again").first);
       final woken = t.dispatched.whereType<WakeIntent>();
       expect(woken.map((wake) => wake.home), ["cloud"]);
@@ -195,7 +194,7 @@ void main() {
       );
       await open(tester, deleted);
       expect(find.text("$neverOpened, or press Start now."), findsOneWidget);
-      expect(offered("Start now"), findsNWidgets(2));
+      expect(offered("Start now"), findsOneWidget);
     });
 
     testWidgets("offers none while the row offers none, and asks for a "
@@ -244,8 +243,7 @@ void main() {
     ) async {
       const waiting = WaitingNotKeptReason();
       await open(tester, const AsleepHomeState(), reason: waiting);
-      // The row's alone.
-      expect(offered("Wake now"), findsOneWidget);
+      expect(offered("Wake now"), findsNothing);
     });
 
     testWidgets("offers none for a home being removed, as its row", (

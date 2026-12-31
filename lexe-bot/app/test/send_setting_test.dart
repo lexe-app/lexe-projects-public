@@ -10,12 +10,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
+import 'package:lexe_bot/style.dart' show LxPalette;
 
 import 'fake.dart';
+import 'settings_fixture.dart'
+    show back, openSettingsForTest, openSettingsRow, press;
 
 /// Settings over the fake in `scenario`, tall enough to build all of it,
 /// once its settings and models are read. Each intent sent is recorded in
@@ -25,6 +25,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpOn(
   WidgetTester tester,
   String scenario, {
   bool writes = true,
+  String setting = sendingTitle,
 }) async {
   tester.view.physicalSize =
       const Size(800, 3000) * tester.view.devicePixelRatio;
@@ -54,21 +55,14 @@ Future<({ClientStore store, List<Intent> sent})> pumpOn(
     );
     return store;
   });
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: LxTheme.light(),
-        home: SettingsPage(store: store!, onChat: (_) {}),
-      ),
-    ),
-  );
-  await tester.pumpAndSettle();
+  await openSettingsForTest(tester, store!, setting: setting);
   return (store: store, sent: sent);
 }
 
 SendView sendOf(ClientStore store) => store.settings.value!.send;
 
+const sendingTitle = "Send mail and invites";
+const approvalTitle = "Before it changes things";
 const String askFirst = "Ask me first";
 const String goAhead = "Go ahead without asking";
 
@@ -94,8 +88,8 @@ void main() {
     ("mail_connected", SendMode.ask),
     ("send_auto", SendMode.auto),
   ]) {
-    testWidgets("$scenario: the view's label stands over the approval mode's "
-        "two choices and the view's detail, with ${mode.name} chosen, as a "
+    testWidgets("$scenario: the heading stands over the two choices and the "
+        "view's detail, with ${mode.name} chosen, as a "
         "screen reader says too", (tester) async {
       final semantics = tester.ensureSemantics();
       final (:store, sent: _) = await pumpOn(tester, scenario);
@@ -107,26 +101,19 @@ void main() {
         findsNWidgets(2),
       );
 
-      // Under the mode's choices, in the same words, and before "Remember
-      // across chats".
-      final modeChoice = find.byType(RadioGroup<ApprovalMode>);
       final parts = [
-        find.text("Before the agent changes things"),
-        find.descendant(of: modeChoice, matching: find.text(askFirst)),
-        find.descendant(of: modeChoice, matching: find.text(goAhead)),
-        find.text(send.label),
+        find.text(sendingTitle),
         row(askFirst),
         row(goAhead),
         find.text(send.detail),
-        find.text("Remember across chats"),
       ];
       final tops = [for (final part in parts) tester.getTopLeft(part).dy];
       expect(tops, [...tops]..sort());
       expect(tops.toSet(), hasLength(parts.length));
 
       expect(
-        tester.getSemantics(find.text(send.label)),
-        isSemantics(label: send.label, isHeader: true),
+        tester.getSemantics(find.text(sendingTitle)),
+        isSemantics(label: sendingTitle, isHeader: true),
       );
       for (final (words, value) in [
         (askFirst, SendMode.ask),
@@ -146,26 +133,23 @@ void main() {
     });
   }
 
-  testWidgets("stands under the heading that the offer to connect mail names", (
-    tester,
-  ) async {
-    final semantics = tester.ensureSemantics();
-    final (:store, sent: _) = await pumpOn(tester, "send_auto");
-    final send = sendOf(store);
-    final name = RegExp(
-      r'under "(.+)" in Settings\.$',
-    ).firstMatch(send.mail)!.group(1)!;
-    final heading = find.text(name);
-    expect(
-      tester.getSemantics(heading),
-      isSemantics(label: name, isHeader: true),
-    );
-    expect(
-      tester.getTopLeft(heading).dy,
-      lessThan(tester.getTopLeft(find.text(send.label)).dy),
-    );
-    semantics.dispose();
-  });
+  testWidgets(
+    "opens the sending detail from the Agent card named in the mail offer",
+    (tester) async {
+      final (:store, sent: _) = await pumpOn(tester, "send_auto");
+      final name = RegExp(
+        r'under "(.+)" in Settings\.$',
+      ).firstMatch(sendOf(store).mail)!.group(1)!;
+      await press(tester, back);
+      expect(find.text(name), findsOne);
+      expect(
+        tester.getTopLeft(find.text(name)).dy,
+        lessThan(tester.getTopLeft(find.text(sendingTitle)).dy),
+      );
+      await openSettingsRow(tester, sendingTitle);
+      expect(choice, findsOne);
+    },
+  );
 
   testWidgets("going ahead asks first in the view's words, the act in the "
       "error color and Cancel focused; confirming sends send: auto with the "
@@ -226,7 +210,7 @@ void main() {
       await leave(tester);
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
-      expect(find.byType(SettingsPage), findsOne);
+      expect(find.text(sendingTitle), findsOne);
       expect(sets(sent), isEmpty);
       expect(shown(tester), SendMode.ask);
     });
@@ -276,7 +260,11 @@ void main() {
 
   group("going ahead, each other control keeps send: auto", () {
     testWidgets("the approval mode", (tester) async {
-      final (:store, :sent) = await pumpOn(tester, "send_auto");
+      final (:store, :sent) = await pumpOn(
+        tester,
+        "send_auto",
+        setting: approvalTitle,
+      );
       final before = store.settings.value!;
       final (mode, words) = before.mode == ApprovalMode.auto
           ? (ApprovalMode.ask, askFirst)
@@ -295,7 +283,11 @@ void main() {
     });
 
     testWidgets("the model", (tester) async {
-      final (:store, :sent) = await pumpOn(tester, "send_auto");
+      final (:store, :sent) = await pumpOn(
+        tester,
+        "send_auto",
+        setting: "Model for new chats",
+      );
       final before = store.settings.value!;
       final model = store.models.value.firstWhere(
         (model) => model.id != before.model,
@@ -317,7 +309,11 @@ void main() {
     });
 
     testWidgets("the memory", (tester) async {
-      final (:store, :sent) = await pumpOn(tester, "send_auto");
+      final (:store, :sent) = await pumpOn(
+        tester,
+        "send_auto",
+        setting: "Memory",
+      );
       final before = store.settings.value!;
       await tester.tap(find.text("Remember across chats"));
       await tester.pump();
@@ -336,7 +332,11 @@ void main() {
   testWidgets("in ask mode too, it shows, and going ahead asks", (
     tester,
   ) async {
-    final (:store, sent: _) = await pumpOn(tester, "mail_connected");
+    final (:store, sent: _) = await pumpOn(
+      tester,
+      "mail_connected",
+      setting: approvalTitle,
+    );
     await tester.tap(find.widgetWithText(RawRadio<ApprovalMode>, askFirst));
     await waitForSettings(
       tester,
@@ -344,6 +344,8 @@ void main() {
       (settings) => settings.mode == ApprovalMode.ask,
     );
 
+    await press(tester, back);
+    await openSettingsRow(tester, sendingTitle);
     await tester.tap(row(goAhead));
     await tester.pumpAndSettle();
     expect(find.text(sendOf(store).confirm.title), findsOne);
@@ -353,7 +355,11 @@ void main() {
       "approval mode's box, not in it, and goes with the choice", (
     tester,
   ) async {
-    final (:store, sent: _) = await pumpOn(tester, "sandbox_off");
+    final (:store, sent: _) = await pumpOn(
+      tester,
+      "sandbox_off",
+      setting: approvalTitle,
+    );
     final line = find.textContaining("so it still asks before each use");
     final box = find.byType(RadioGroup<ApprovalMode>);
     Finder option(String words) =>
@@ -366,10 +372,6 @@ void main() {
     expect(
       tester.getTopLeft(line).dy,
       greaterThan(tester.getBottomLeft(box).dy),
-    );
-    expect(
-      tester.getBottomLeft(line).dy,
-      lessThan(tester.getTopLeft(find.text(sendOf(store).label)).dy),
     );
 
     await tester.tap(option(askFirst));

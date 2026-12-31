@@ -27,9 +27,7 @@ import 'package:lexe_bot/widget/components.dart'
     show
         Description,
         DoneNote,
-        InCard,
         OptionList,
-        PartHeading,
         SectionLabel,
         announce,
         openPage,
@@ -47,9 +45,6 @@ typedef PickerGroups = List<({String? heading, List<String> names})>;
 
 /// The fields shown by an about-you editor.
 enum AboutFields {
-  /// Name and time zone.
-  both,
-
   /// Name only.
   name,
 
@@ -67,16 +62,12 @@ class AboutYou extends StatefulWidget {
     required this.about,
     required this.dispatch,
     required this.deviceZone,
-    this.reveal = false,
-    this.fields = AboutFields.both,
+    required this.fields,
   });
 
   final AboutView about;
   final ValueChanged<Intent> dispatch;
   final String? deviceZone;
-
-  /// Scrolls into view once built, as Settings opened at it.
-  final bool reveal;
 
   /// Which fields appear when a Settings row opens the editor.
   final AboutFields fields;
@@ -115,10 +106,6 @@ class _AboutYouState extends State<AboutYou> {
     super.initState();
     this.focus.addListener(() {
       if (!this.focus.hasFocus) this.saveName();
-    });
-    if (!this.widget.reveal) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (this.mounted) Scrollable.ensureVisible(this.context);
     });
   }
 
@@ -238,8 +225,8 @@ class _AboutYouState extends State<AboutYou> {
     final tz = about.tz;
     final chosen = tz != null || this.picked != null;
     final count = nameCount(this.field.text, about.maxNameChars);
-    final name = this.widget.fields != AboutFields.timeZone;
-    final timeZone = this.widget.fields != AboutFields.name;
+    final name = this.widget.fields == AboutFields.name;
+    final timeZone = !name;
     final changed = [
       if (name) ?agentChanged("name", about.nameChanged),
       if (timeZone) ?agentChanged("time zone", about.tzChanged),
@@ -249,26 +236,26 @@ class _AboutYouState extends State<AboutYou> {
       fontSize: Fonts.size100,
       height: 1.35,
     );
-    final inCard = InCard.of(context);
-    final inset = InCard.margin(
-      context,
-      const EdgeInsets.symmetric(horizontal: Space.s400),
+    const inset = EdgeInsets.symmetric(horizontal: Space.s400);
+    const noteInset = EdgeInsets.fromLTRB(
+      Space.s400,
+      0,
+      Space.s400,
+      Space.s200,
     );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // A card has the title over this.
-        if (!inCard && name && timeZone) const PartHeading("About you"),
         Padding(
-          padding: inset.copyWith(top: inCard ? 0 : Space.s100),
+          padding: inset.copyWith(top: Space.s100),
           child: const Description(
             "Your agent uses this name and time zone in every chat. You can "
             "also tell your agent to change the name or time zone.",
             intro: true,
           ),
         ),
-        SizedBox(height: inCard ? Space.s400 : Space.s300),
+        const SizedBox(height: Space.s300),
         if (name) ...[
           Padding(
             padding: inset,
@@ -298,10 +285,6 @@ class _AboutYouState extends State<AboutYou> {
             ),
         ],
         if (timeZone) ...[
-          if (name) ...[
-            SizedBox(height: inCard ? Space.s500 : Space.s300),
-            const PartHeading("Time zone"),
-          ],
           OptionList(
             options: [
               (
@@ -325,40 +308,24 @@ class _AboutYouState extends State<AboutYou> {
           ),
           if (chosen)
             Padding(
-              padding: inCard
-                  ? const EdgeInsets.only(top: Space.s400)
-                  : const EdgeInsets.fromLTRB(
-                      Space.s400,
-                      Space.s100,
-                      Space.s400,
-                      Space.s300,
-                    ),
+              padding: const EdgeInsets.fromLTRB(
+                Space.s400,
+                Space.s100,
+                Space.s400,
+                Space.s300,
+              ),
               child: this.zone(tz, quiet),
             ),
           if (this.saved == _Saved.tz &&
               about.tzChanged?.by == ChangeAuthor.user)
             Padding(
-              padding: inCard
-                  ? const EdgeInsets.only(top: Space.s200)
-                  : const EdgeInsets.fromLTRB(
-                      Space.s400,
-                      0,
-                      Space.s400,
-                      Space.s200,
-                    ),
+              padding: noteInset,
               child: const DoneNote("Time zone saved"),
             ),
         ],
         for (final line in changed)
           Padding(
-            padding: inCard
-                ? const EdgeInsets.only(top: Space.s200)
-                : const EdgeInsets.fromLTRB(
-                    Space.s400,
-                    0,
-                    Space.s400,
-                    Space.s200,
-                  ),
+            padding: noteInset,
             child: Text(line, style: quiet),
           ),
       ],

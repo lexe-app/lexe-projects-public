@@ -351,8 +351,7 @@ class _SelfAnsweringState<T> extends State<SelfAnswering<T>> {
   Widget build(BuildContext context) => this.widget.child;
 }
 
-/// The padding of a card in Settings' desktop layout, its outline's width
-/// included.
+/// A Settings card’s inset, including its outline.
 const double cardPadding = 25;
 
 /// A card's title, in its type.
@@ -362,9 +361,7 @@ TextStyle cardTitleStyle(BuildContext context) => Fonts.fontUI.copyWith(
   letterSpacing: -0.24,
 );
 
-/// Around what a card of Settings' desktop layout holds. The card's padding
-/// stands in for the margins that rows, labels and lists have on a page, and
-/// their type is the card's.
+/// Sets the type and spacing of content inside a Settings card.
 class InCard extends InheritedWidget {
   InCard({super.key, required Widget child})
     : super(child: _CardTiles(child: child));
@@ -697,10 +694,7 @@ class SectionLabel extends StatelessWidget {
   }
 }
 
-/// The title of a part of a section: a home's "Secrets" in Settings, or
-/// Account's "Password". It has the colour of the rows under it, but is
-/// smaller and bolder, so that it reads as their name and not as one of them.
-/// In a card, it is a heading under the card's title.
+/// The label above a group of settings or controls.
 class PartTitle extends StatelessWidget {
   const PartTitle(this.title, {super.key});
 
@@ -721,16 +715,11 @@ class PartTitle extends StatelessWidget {
   }
 }
 
-/// A [PartTitle] with the space Settings has around it: the same above each
-/// one but a section's first, so what is above it ends in room of its own, as
-/// a tile does. In a card, it is the label of one of the card's settings.
+/// A heading above controls in a Settings detail.
 class PartHeading extends StatelessWidget {
-  const PartHeading(this.title, {super.key, this.first = false});
+  const PartHeading(this.title, {super.key});
 
   final String title;
-
-  /// First in its section, whose name above it already sets it off.
-  final bool first;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -748,12 +737,10 @@ class PartHeading extends StatelessWidget {
               ),
             ),
           )
-        // Nearer to what it names than to what is above it, past a tile's own
-        // padding, or past the space under the section's name.
         : Padding(
-            padding: EdgeInsets.fromLTRB(
+            padding: const EdgeInsets.fromLTRB(
               Space.s400,
-              this.first ? Space.s200 : Space.s500,
+              Space.s200,
               Space.s400,
               0,
             ),
@@ -762,10 +749,7 @@ class PartHeading extends StatelessWidget {
   );
 }
 
-/// What Settings says of a setting, or of a section, under its title or in
-/// its row, in `color` if not the secondary one, as a warning is. In a card
-/// it is smaller than the settings, unless it is the `intro` of a section or
-/// of a card.
+/// A line of explanation or a warning beside a control.
 class Description extends StatelessWidget {
   const Description(this.text, {super.key, this.color, this.intro = false});
 

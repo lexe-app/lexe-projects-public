@@ -148,7 +148,6 @@ class _SettingsOverviewPageState extends State<_SettingsOverviewPage> {
         alignment: AlignmentDirectional.centerStart,
         child: _Version(
           store: this.store,
-          size: Fonts.size200,
           onFive: () => openDebug(
             context,
             this.store,

@@ -41,17 +41,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/delete_account.dart' show deletedLines;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme;
+import 'package:lexe_bot/style.dart' show LxIcons, LxPalette;
 import 'package:lexe_bot/widget/components.dart' show AccountNumber;
 
 import 'credit_views.dart';
 import 'fake.dart';
 import 'fixtures.dart';
-import 'settings_fixture.dart' show overviewSettings;
+import 'settings_fixture.dart'
+    show openSettingsForTest, overviewSettings, press, row;
 
 /// Nov 14, 2026, at noon in the local zone.
 final now = DateTime(2026, 11, 14, 12);
@@ -281,23 +280,15 @@ void main() {
       tester.view.physicalSize =
           const Size(800, 3600) * tester.view.devicePixelRatio;
       addTearDown(tester.view.resetPhysicalSize);
-      await tester.pumpWidget(
-        AppearanceScope(
-          appearance: Appearance(ThemeMode.system),
-          child: MaterialApp(
-            theme: LxTheme.light(),
-            home: SettingsPage(store: t.store, onChat: (_) {}),
-          ),
-        ),
-      );
+      t.apply(overviewSettings());
+      await openSettingsForTest(tester, t.store);
     }
 
     /// Settings, and the confirm screen opened from it.
     Future<TestStore> open(WidgetTester tester) async {
       final t = TestStore()..signIn();
       await settings(tester, t);
-      await tester.tap(find.text("Delete account"));
-      await tester.pumpAndSettle();
+      await press(tester, row("Delete account"));
       return t;
     }
 
@@ -312,24 +303,6 @@ void main() {
         find.widgetWithText(FilledButton, "Delete account");
     bool enabled(WidgetTester tester, Finder button) =>
         tester.widget<ButtonStyleButton>(button).onPressed != null;
-
-    testWidgets("is last in Settings' Account, on the page and not behind a "
-        "menu", (tester) async {
-      final t = TestStore()..signIn();
-      await settings(tester, t);
-      double at(Finder finder) => tester.getCenter(finder).dy;
-      final delete = at(find.text("Delete account"));
-      expect(delete, greaterThan(at(find.text("Recovery code"))));
-      // The rule that ends the section, after the one that sets this apart,
-      // and the next section's name.
-      final rule = at(find.byType(Divider).at(1));
-      expect(rule, greaterThan(delete));
-      expect(at(find.text("Agent")), greaterThan(rule));
-
-      await tester.tap(find.text("Delete account"));
-      await tester.pumpAndSettle();
-      expect(find.text("Delete your account"), findsOneWidget);
-    });
 
     testWidgets("says what is deleted and what Lexe keeps", (tester) async {
       final t = await open(tester);

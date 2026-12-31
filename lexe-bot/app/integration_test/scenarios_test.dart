@@ -59,8 +59,6 @@ import 'package:lexe_bot/route/chat.dart'
     show ChatHeader, ChatPane, NewChatWelcome;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
-import 'package:lexe_bot/route/verification.dart' show VerificationPage;
 import 'package:lexe_bot/route/viewer.dart' show PictureViewer;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
@@ -72,7 +70,6 @@ import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
 import 'package:lexe_bot/widget/homes.dart'
     show DiskRow, HaltNotice, HomeTile, UnreachableNotice, haltOf;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
-import 'package:lexe_bot/widget/panes.dart' show CardTitle, SectionPanes;
 
 import '../test/fake.dart' show TestSaver;
 import 'files_test.dart' show drag;
@@ -120,8 +117,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("38-delete-wrong-password");
     await h.tap(find.text("Cancel"));
     await h.untilGone(find.byType(AlertDialog));
-    await h.tap(within<SettingsPage>(t.button("Close")));
-    await h.untilGone(find.byType(SettingsPage));
+    await t.closeSettings();
 
     // The credit page, and its history's next page.
     await t.openCredits();
@@ -177,7 +173,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("96-home-removed");
 
     // Signing out clears the device, which the fake takes a moment over.
-    await t.showSection("This device");
+    await t.backToSettings();
     await t.scrollSettingsTo(find.text("Sign out"));
     await h.tap(find.text("Sign out"));
     await h.until(find.text("Sign out of this device?"));
@@ -291,7 +287,6 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await openEmail(t);
     await h.shoot("41-email-changing");
     await t.press(find.text("Cancel"));
-    await settingsEmail(t);
     await h.shoot("41-email");
     await h.tap(find.widgetWithText(OutlinedButton, "Remove"));
     await h.until(find.text("Remove your email?"));
@@ -310,7 +305,6 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.hideKeyboard();
     await h.shoot("41-email-refused");
     await t.press(find.text("Cancel"));
-    await settingsEmail(t);
     await h.tap(find.widgetWithText(OutlinedButton, "Remove"));
     await h.until(find.text("Remove your email?"));
     await removeEmail(t, "correct horse");
@@ -426,8 +420,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     await t.back();
     await t.openSettings();
-    await t.showSection("Homes");
-    final tile = within<SettingsPage>(find.text("Can't reach"));
+    await t.openSetting("Cloud");
+    final tile = find.text("Can't reach");
     await t.scrollSettingsTo(tile);
     await Scrollable.ensureVisible(tile.evaluate().first, alignment: 0.5);
     await h.shoot("106-home-unreachable-settings");
@@ -435,7 +429,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "disk_third_used": (t) async {
     await shootDisk(t, "100-disk-third-used");
     await t.openSettings();
-    await t.showSection("Homes");
+    await t.openSetting("Cloud");
     await t.h.shoot("100-disk-third-used-settings");
   },
   "disk_almost_full": (t) async {
@@ -474,14 +468,10 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.back();
     await t.openSettings();
     await h.untilThat("send on", () => send()?.mode == SendMode.auto);
-    await t.showSection("Agent");
-    final title = find.text(send()!.label);
-    await t.scrollSettingsTo(title);
-    await Scrollable.ensureVisible(title.evaluate().first, alignment: 0.5);
+    await t.openSetting("Send mail and invites");
     await h.shoot("102-send-auto-on");
 
-    // Off at once, and on again once its question is confirmed. Its choices
-    // are the last of their words: the first are the approval mode's.
+    // Off at once, and on again once its question is confirmed.
     await h.tap(find.text("Ask me first").last);
     await h.untilThat("send off", () => send()!.mode == SendMode.ask);
     await h.shoot("102-send-auto-off");
@@ -491,8 +481,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(find.widgetWithText(FilledButton, send()!.confirm.action));
     await h.untilGone(find.byType(AlertDialog));
     await h.untilThat("send on", () => send()!.mode == SendMode.auto);
-    await h.tap(within<SettingsPage>(t.button("Close")));
-    await h.untilGone(find.byType(SettingsPage));
+    await t.closeSettings();
 
     // A message the fake's agent keeps, its call, opened from the turn's one
     // step, and the call's link to what the home remembers in Settings.
@@ -505,8 +494,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(find.text("What your agent remembers"));
     await h.until(find.byType(HomeMemory));
     await h.shoot("108-memory-settings");
-    await h.tap(within<SettingsPage>(t.button("Close")));
-    await h.untilGone(find.byType(SettingsPage));
+    await t.closeSettings();
 
     // A reply that cites its sources in footnotes, and one with a closing
     // list of them, each at its end.
@@ -582,23 +570,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("62-deposit-kept");
 
     // What this device checked of the hosts, from the fake's checks.
-    // A section of Settings where it has a navbar, else a page of its own.
-    await t.showSection("Verification");
-    final own = find.byType(SectionPanes).evaluate().isEmpty;
-    if (own) {
-      await h.tap(within<SettingsPage>(find.text("Verification")));
-      await h.until(find.byType(VerificationPage));
-    }
-    Future<void> scrollTo(Finder finder, {bool up = false}) => own
-        ? t.scrollPageTo<VerificationPage>(finder, up: up)
-        : t.scrollSettingsTo(finder, up: up);
-    Finder title(String words) => own
-        ? find.text(words.toUpperCase())
-        : find.descendant(
-            of: find.byType(CardTitle),
-            matching: find.text(words),
-          );
-    await scrollTo(find.text("Measurements").first);
+    await t.scrollSettingsTo(find.text("Measurements").first);
     await h.tap(find.text("Measurements").first);
     await h.shoot("63-verification");
 
@@ -616,16 +588,14 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
       );
     }
 
-    await scrollTo(encrypted);
+    await t.scrollSettingsTo(encrypted);
     await openMeasurements();
-    await scrollTo(title("What Lexe's servers hold"));
-    await scrollTo(
+    await t.scrollSettingsTo(
       find.textContaining("enclave at websearch.tinfoil.sh"),
-      up: true,
     );
     await openMeasurements();
     await h.shoot("63-verification-search");
-    await scrollTo(title("The models"), up: true);
+    await t.scrollSettingsTo(find.text("The models"));
     await h.shoot("63-verification-models");
   },
   "deposit_earlier": (t) async {
@@ -639,9 +609,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("66-deposit-failed");
 
     // A routine on Cloud, whose key lexe.cloud doesn't keep, waits.
-    await t.showSection("Agent");
-    await t.scrollSettingsTo(find.text("Your routines"));
-    await h.tap(find.text("Your routines"));
+    await t.backToSettings();
+    await t.openSetting("Routines");
     await addRoutine(t);
     await h.until(t.text("the routine waits for one of your devices"));
     await h.shoot("67-routine-waits");
@@ -1103,17 +1072,15 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await showCredits(t, find.text("Start the plan"));
   },
   "sandbox_in_force": (t) async {
-    await homesWith(t, "runs programs in a sandbox");
+    await homesWith(t, "runs programs in a sandbox", home: "Work laptop");
     await t.h.shoot("69-sandbox-in-force");
   },
   "sandbox_off": (t) async {
     final h = t.h;
-    await homesWith(t, "runs programs without a sandbox");
+    await homesWith(t, "runs programs without a sandbox", home: "Work laptop");
     await h.shoot("70-sandbox-off");
-    await t.scrollSettingsTo(
-      within<SettingsPage>(find.text("Agent")),
-      up: true,
-    );
+    await t.backToSettings();
+    await t.openSetting("Before it changes things");
     await h.tap(find.text("Go ahead without asking"));
     await h.until(t.text("still ask"));
     await h.shoot("71-sandbox-off-auto");
@@ -1127,8 +1094,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     // Restarting says so, for only a moment, then the laptop connects and
     // comes back with no update.
-    await t.tester.tap(within<SettingsPage>(find.text("Restart to update")));
-    await h.until(within<SettingsPage>(find.text("Restarting")));
+    await t.tester.tap(find.text("Restart to update"));
+    await h.until(find.text("Restarting"));
     await h.shoot("103-update-restarting", settle: Duration.zero);
     await h.untilThat(
       "back online",
@@ -1139,9 +1106,9 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "update_refused": (t) async {
     final h = t.h;
     await shootUpdate(t, "104-update-refused");
-    await h.tap(within<SettingsPage>(find.text("Restart to update")));
+    await h.tap(find.text("Restart to update"));
     await h.until(find.byType(SnackBar));
-    await h.until(within<SettingsPage>(find.text("Restart to update")));
+    await h.until(find.text("Restart to update"));
     await h.shoot("104-update-refused");
   },
   "connections_none": (t) async {
@@ -1157,15 +1124,15 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
         final connect = find.byWidgetPredicate(
           (widget) => widget is Text && widget.semanticsLabel == step,
         );
-        await h.tap(within<SettingsPage>(connect));
-        await h.until(within<SettingsPage>(find.text(step)));
+        await h.tap(connect);
+        await h.until(find.text(step));
         await h.shoot("76-connections-none-settings-step");
         // The step stays where the list was, so on a phone its buttons are
         // below what shows.
-        final cancel = within<SettingsPage>(find.text("Cancel"));
+        final cancel = find.text("Cancel");
         await Scrollable.ensureVisible(h.tester.element(cancel));
         await h.tap(cancel);
-        await h.untilGone(within<SettingsPage>(find.text(step)));
+        await h.untilGone(find.text(step));
       },
     );
     await offer(t, "Find Acme's invoice in my mail", "Connect your mail");
@@ -1249,11 +1216,11 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
       t,
       "76-mail-connected-settings",
       then: () async {
-        await h.tap(within<SettingsPage>(find.text("Disconnect")));
+        await h.tap(find.text("Disconnect"));
         await h.until(find.byType(AlertDialog));
         await h.shoot("76-mail-connected-disconnect");
         await h.tap(find.widgetWithText(FilledButton, "Disconnect"));
-        await h.until(within<SettingsPage>(find.text("Disconnected")));
+        await h.until(find.text("Disconnected"));
         await h.shoot("76-mail-connected-disconnected");
       },
     );
@@ -1675,17 +1642,16 @@ Future<void> whileAway(Tour t) async {
   await ready(t);
   await t.back();
   await t.openSettings();
-  await t.showSection("Agent");
-  // The last thing over it: how sending asks.
-  await t.scrollSettingsTo(find.text("Ask me first").last);
+  await t.openSetting("What this device checked");
+  await t.scrollSettingsTo(find.text("While you're away"));
 }
 
-/// Opens Settings at the homes, once one says `line`.
-Future<void> homesWith(Tour t, String line) async {
+/// Opens the home in Settings and waits for its detail to say `line`.
+Future<void> homesWith(Tour t, String line, {String home = "Cloud"}) async {
   await ready(t);
   await t.back();
   await t.openSettings();
-  await t.showSection("Homes");
+  await t.openSetting(home);
   await t.h.until(t.text(line));
 }
 
@@ -1730,10 +1696,8 @@ Future<void> shootUpdate(Tour t, String name) async {
   await h.until(within<HomeTile>(find.text("Update ready")));
   await h.shoot("$name-homes");
   await t.openSettings();
-  await t.showSection("Homes");
-  await t.scrollSettingsTo(
-    within<SettingsPage>(find.text("Restart to update")),
-  );
+  await t.openSetting("Work laptop");
+  await t.scrollSettingsTo(find.text("Restart to update"));
   await h.shoot("$name-settings");
 }
 
@@ -1768,7 +1732,7 @@ Future<void> payInvoice(Tour t) async {
 /// Opens Settings, and the dialog that removes the machine home.
 Future<void> openRemoval(Tour t) async {
   await t.openSettings();
-  await t.showSection("Homes");
+  await t.openSetting("Work laptop");
   await t.scrollSettingsTo(find.text("Remove this home"));
   await t.h.tap(find.text("Remove this home"));
   await t.h.until(find.text("Remove Work laptop?"));
@@ -1809,18 +1773,14 @@ Future<void> shootConnections(
   final h = t.h;
   await t.back();
   await t.openSettings();
-  // Under the homes' label, the cloud home's connections come first.
-  await t.showSection("Homes");
-  final section = within<SettingsPage>(find.text("Connections"));
-  await h.until(section);
-  await Scrollable.ensureVisible(
-    h.tester.element(section.first),
-    alignment: 0.1,
-  );
+  await t.openSetting("Cloud");
+  final connections = find.widgetWithText(TextButton, "Connections");
+  await t.scrollSettingsTo(connections);
+  await h.tap(connections);
+  await h.until(find.text("Connections on Cloud"));
   await h.shoot(name);
   await then?.call();
-  await h.tap(within<SettingsPage>(t.button("Close")));
-  await h.untilGone(find.byType(SettingsPage));
+  await t.closeSettings();
   if (!h.wide) await h.tap(find.text("New chat"));
 }
 
@@ -1866,9 +1826,6 @@ Future<void> enterCode(Tour t, String button) async {
   await t.press(find.widgetWithText(FilledButton, button));
 }
 
-/// Scrolls Settings back up to the account's email, as its form closed.
-Future<void> settingsEmail(Tour t) => t.showSection("Account", up: true);
-
 /// Sends a code to new@example.com from the email's open form.
 Future<void> sendEmailCode(Tour t) async {
   await t.type(t.field("Email"), "new@example.com");
@@ -1888,7 +1845,6 @@ Future<void> confirmEmail(Tour t, String button) async {
   await t.type(t.field("Password"), "correct horse");
   await t.press(find.widgetWithText(FilledButton, button));
   await t.h.untilGone(t.field("Code"));
-  await settingsEmail(t);
 }
 
 /// Opens Settings at the account's email.
@@ -1896,7 +1852,7 @@ Future<void> openEmail(Tour t) async {
   await ready(t);
   await t.back();
   await t.openSettings();
-  await t.h.until(find.text("Email"));
+  await t.openSetting("Email");
 }
 
 /// Sends a message in a new chat.

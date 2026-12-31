@@ -10,6 +10,7 @@ import 'dart:async' show Completer, unawaited;
 import 'dart:typed_data' show Uint8List;
 import 'dart:ui' as ui;
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountView,
@@ -47,6 +48,7 @@ import 'package:lexe_bot/widget/feedback.dart'
     show FeedbackDialog, shareFeedback;
 
 import '../test/fixtures.dart';
+import '../test/settings_fixture.dart' show overviewSettings;
 import 'flow_test.dart' show Tour;
 import 'harness.dart';
 
@@ -103,6 +105,7 @@ void main() {
       );
       await h.untilGone(find.byType(CreditsPage));
       t.apply(CreditsUpdate(credits: bare(t)));
+      t.apply(overviewSettings());
       await tour.openDeletion();
       await h.shoot("38-delete-account-bare");
     });
@@ -176,7 +179,15 @@ void main() {
       await h.settle();
       if (!h.wide) await h.tap(find.text("New chat"));
       await tour.back();
+      t.apply(
+        overviewSettings(
+          rows: const [
+            rs.SettingsRow(item: rs.EmailSettingsItem(), label: "Email"),
+          ],
+        ),
+      );
       await tour.openSettings();
+      await tour.openSetting("Email");
       await tour.hideKeyboard();
       await h.shoot("41-email-code-staging");
     });

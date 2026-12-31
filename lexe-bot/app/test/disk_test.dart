@@ -2,6 +2,7 @@
 // almost full, there and in the home list, which opens the row, and nowhere
 // else.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ComputerView,
@@ -15,19 +16,17 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
-import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
+import 'package:lexe_bot/style.dart' show LxPalette;
 import 'package:lexe_bot/widget/blocks.dart' show ErrorCallout;
 import 'package:lexe_bot/widget/components.dart' show UsageBar, WarningCallout;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
-import 'package:lexe_bot/widget/homes.dart' show DiskRow;
+import 'package:lexe_bot/widget/homes.dart' show DiskRow, HomeTile;
 
 import 'fake.dart';
 import 'fixtures.dart';
 import 'homes_test.dart' show homeLine;
-import 'settings_fixture.dart' show overviewSettings;
+import 'settings_fixture.dart' show openSettingsForTest, overviewSettings;
 
 const online = OnlineHomeState(computer: ComputerView.ready);
 
@@ -67,16 +66,17 @@ Future<TestStore> pumpSettings(WidgetTester tester, DiskView? disk) async {
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();
   t.apply(HomesUpdate(homes: cloudIn(online, disk: disk)));
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: LxTheme.light(),
-        home: SettingsPage(store: t.store, onChat: (_) {}),
-      ),
+  t.apply(
+    overviewSettings(
+      rows: [
+        rs.SettingsRow(
+          item: const rs.HomeSettingsItem(home: "cloud"),
+          label: "Cloud",
+        ),
+      ],
     ),
   );
-  await tester.pump();
+  await openSettingsForTest(tester, t.store, setting: "Cloud");
   return t;
 }
 
@@ -115,13 +115,13 @@ void main() {
     expect(bar(tester).color, p.foreground);
     expect(inRow(find.byType(WarningCallout)), findsNothing);
 
-    // Under the cloud home's tile, before what it remembers: a home that
-    // never said what it can connect has no connections to show.
-    double top(Finder finder) => tester.getTopLeft(finder).dy;
-    final row = top(find.byType(DiskRow));
-    expect(row, greaterThan(top(find.text("Cloud"))));
+    final diskTop = tester.getTopLeft(find.byType(DiskRow)).dy;
+    expect(
+      diskTop,
+      greaterThan(tester.getBottomLeft(find.byType(HomeTile)).dy),
+    );
+    // A home that never said what it can connect has no connections to show.
     expect(find.text("Connections"), findsNothing);
-    expect(row, lessThan(top(find.text("What your agent remembers").first)));
   });
 
   testWidgets("with no disk, no row", (tester) async {

@@ -1,11 +1,14 @@
+import 'dart:async' show unawaited;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
-import 'package:lexe_bot/route/verification.dart' show VerificationPage;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
+import 'package:lexe_bot/route/settings.dart' show SettingsButton, openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/widget/components.dart' show openPage;
-import 'package:lexe_bot/widget/panes.dart' show panesWidth;
+import 'package:lexe_bot/style.dart' show LxTheme;
 
+import 'fake.dart' show untilShown;
 import 'fixtures.dart' show aboutNothing, sendAsk, unverified;
 
 /// A signed-in Settings snapshot for tests of the native page.
@@ -51,8 +54,10 @@ rs.SettingsUpdate overviewSettings({
       ],
     ),
   ],
+  List<rs.SettingsRow>? rows,
   List<rs.SettingsAttention> attention = const [],
   rs.AboutView about = aboutNothing,
+  rs.VerificationView verification = unverified,
 }) => rs.SettingsUpdate(
   settings: rs.SettingsView(
     modelFixed: false,
@@ -62,10 +67,18 @@ rs.SettingsUpdate overviewSettings({
     about: about,
     deposit: const rs.CheckingDepositView(),
     earlierDeposits: const [],
-    verification: unverified,
+    verification: verification,
     version: "lexe.bot 0.1.2",
     overview: rs.SettingsOverview(
-      cards: cards,
+      cards: rows == null
+          ? cards
+          : [
+              rs.SettingsCard(
+                kind: rs.SettingsCardKind.account,
+                title: "Account",
+                rows: rows,
+              ),
+            ],
       attention: attention,
       blockedNotifications: const rs.SettingsAttention(
         label: "Allow notifications",
@@ -75,39 +88,134 @@ rs.SettingsUpdate overviewSettings({
   ),
 );
 
-/// Mounts the retained page in its original shell to test its sections.
-Future<void> openLegacySettings(
-  BuildContext context,
-  ClientStore store, {
-  required ValueChanged<String?> onChat,
-  String? homeOf,
-  String? memoryOf,
-  bool about = false,
-  bool verification = false,
-}) => openPage(
-  context,
-  (inDialog) => SettingsPage(
-    store: store,
-    onChat: onChat,
-    inDialog: inDialog,
-    homeOf: homeOf,
-    memoryOf: memoryOf,
-    about: about,
-    verification: verification,
-  ),
-  width: (window) => window >= panesWidth + 80 ? panesWidth : 620,
+/// Supplies the rows a synthetic settings snapshot exposes.
+rs.SettingsView withSettingsRows(
+  rs.SettingsView settings,
+  List<rs.SettingsRow> rows,
+) => rs.SettingsView(
+  model: settings.model,
+  modelFixed: settings.modelFixed,
+  newChatModel: settings.newChatModel,
+  effort: settings.effort,
+  effortFixed: settings.effortFixed,
+  newChatEffort: settings.newChatEffort,
+  mode: settings.mode,
+  send: settings.send,
+  memory: settings.memory,
+  loading: settings.loading,
+  pending: settings.pending,
+  about: settings.about,
+  deposit: settings.deposit,
+  earlierDeposits: settings.earlierDeposits,
+  verification: settings.verification,
+  version: settings.version,
+  privacy: settings.privacy,
+  overview: overviewSettings(rows: rows).settings!.overview,
 );
 
-/// Mounts the retained Verification route in the shell that used it.
-Future<void> openLegacyVerification(BuildContext context, ClientStore store) =>
-    MediaQuery.sizeOf(context).width >= panesWidth + 80
-    ? openLegacySettings(
-        context,
-        store,
-        onChat: store.openChat,
-        verification: true,
-      )
-    : openPage(
-        context,
-        (inDialog) => VerificationPage(store: store, inDialog: inDialog),
-      );
+final settingsEntry = find.byType(SettingsButton);
+final back = find.widgetWithText(TextButton, "Settings");
+
+Finder row(String text) =>
+    find.ancestor(of: find.text(text), matching: find.byType(InkWell)).first;
+
+Future<void> press(WidgetTester tester, Finder target) async {
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+/// Mounts the Settings button with an optional custom entry action.
+Future<void> showSettings(
+  WidgetTester tester,
+  ClientStore store, {
+  Size? size,
+  double scale = 1,
+  ThemeData? theme,
+  Widget Function(Widget)? wrap,
+  Future<void> Function(BuildContext)? open,
+}) async {
+  if (size != null) {
+    tester.view.physicalSize = size * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
+  }
+  final app = AppearanceScope(
+    appearance: Appearance(
+      theme?.brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
+    ),
+    child: MaterialApp(
+      key: UniqueKey(),
+      theme: theme ?? LxTheme.light(),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => SettingsButton(
+            store: store,
+            onPressed: () => unawaited(
+              open == null
+                  ? openSettings(context, store, onChat: (_) {})
+                  : open(context),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpWidget(wrap?.call(app) ?? app);
+}
+
+/// Waits for navigation even when the new page has an active spinner.
+Future<void> waitForSettingsRoute(WidgetTester tester) async {
+  final clock = tester.binding.clock;
+  final deadline = clock.fromNowBy(const Duration(seconds: 10));
+  while (clock.now().isBefore(deadline)) {
+    if (find.byType(Scaffold).evaluate().any((element) {
+      final route = ModalRoute.of(element);
+      return route != null &&
+          route.isCurrent &&
+          (route.animation?.isCompleted ?? true);
+    })) {
+      return;
+    }
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  fail("The Settings route did not finish opening.");
+}
+
+Future<void> openSettingsRow(WidgetTester tester, String label) async {
+  final target = row(label);
+  await untilShown(tester, target);
+  await tester.ensureVisible(target);
+  await tester.tap(target);
+  await tester.pump();
+  await waitForSettingsRoute(tester);
+}
+
+Future<void> openSettingsForTest(
+  WidgetTester tester,
+  ClientStore store, {
+  String? setting,
+  Size? size,
+  ThemeData? theme,
+  Widget Function(Widget)? wrap,
+  Future<void> Function(BuildContext)? open,
+}) async {
+  await showSettings(
+    tester,
+    store,
+    size: size,
+    theme: theme,
+    wrap: wrap,
+    open: open,
+  );
+  await tester.tap(settingsEntry);
+  await tester.pump();
+  await waitForSettingsRoute(tester);
+  if (setting != null) await openSettingsRow(tester, setting);
+}

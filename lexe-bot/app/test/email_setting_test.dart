@@ -3,6 +3,7 @@
 // each step of a change or a removal, each with the password, from hand-made
 // views and from the fake's.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountView,
@@ -25,16 +26,15 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/code_link.dart' show CodeLinks, CodeLinksScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore, RemoteServer;
-import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
+import 'package:lexe_bot/style.dart' show LxPalette;
 import 'package:lexe_bot/widget/components.dart' show ErrorLine, Spinner;
 
 import 'code_link_test.dart' show android, arrive, link, origin;
 import 'fake.dart';
 import 'fixtures.dart';
+import 'settings_fixture.dart' show openSettingsForTest, overviewSettings;
 
 const hint =
     "You sign in with this email. Each sign-in with the email takes a code "
@@ -75,22 +75,16 @@ Future<void> pumpSettings(
   ClientStore store, {
   CodeLinks? links,
 }) async {
-  tester.view.physicalSize =
-      const Size(1280, 1400) * tester.view.devicePixelRatio;
-  addTearDown(tester.view.resetPhysicalSize);
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: CodeLinksScope(
-        links: links,
-        child: MaterialApp(
-          theme: LxTheme.light(),
-          home: SettingsPage(store: store, onChat: (_) {}, inDialog: true),
-        ),
-      ),
-    ),
+  store.settings.value ??= overviewSettings(
+    rows: const [rs.SettingsRow(item: rs.EmailSettingsItem(), label: "Email")],
+  ).settings;
+  await openSettingsForTest(
+    tester,
+    store,
+    setting: "Email",
+    size: const Size(1280, 1400),
+    wrap: (child) => CodeLinksScope(links: links, child: child),
   );
-  await tester.pump();
 }
 
 /// Shows `account` as the session's.

@@ -5,12 +5,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show FileCache, ReadySessionView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
-import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/components.dart' show OptionList;
 
 import 'fake.dart';
+import 'settings_fixture.dart' show openSettingsForTest;
 
 void main() {
   testWidgets("are sized in Settings, among the device's, as the core keeps "
@@ -24,17 +22,8 @@ void main() {
       ReadySessionView(:final account) => account.fileCache,
       _ => null,
     };
-    await tester.pumpWidget(
-      AppearanceScope(
-        appearance: Appearance(ThemeMode.system),
-        child: MaterialApp(
-          theme: LxTheme.light(),
-          home: SettingsPage(store: store, onChat: (_) {}),
-        ),
-      ),
-    );
-    await tester.pump();
-    expect(find.text("Files kept on this device"), findsOneWidget);
+    await openSettingsForTest(tester, store, setting: "Copies of files");
+    expect(find.text("Copies of files"), findsOneWidget);
     const why =
         "Files you open on Cloud can be kept on this device, so that they "
         "open while Cloud sleeps. Choose how much room they may take.";

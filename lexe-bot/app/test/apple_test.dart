@@ -27,14 +27,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:in_app_purchase_storekit/store_kit_2_wrappers.dart' as sk2;
 import 'package:lexe_bot/app_store.dart' show FakeAppStore, FakeBuy;
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/apple.dart'
     show ApplePurchases, appleSubscriptions, introFreeMonths;
 import 'package:lexe_bot/credits.dart'
     show appStoreMethod, otherAccountLine, refusedLine, sandboxLine, unreadLine;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/delete_account.dart' show appleKeepsCharging;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
@@ -44,6 +42,8 @@ import 'credit_views.dart' show creditsView, visa;
 import 'fake.dart' show drawUntil, startFake, untilShown;
 import 'fixtures.dart' show RecordingLauncher, TestStore;
 import 'pay_on_web_test.dart' show buttons, ios, says;
+import 'settings_fixture.dart'
+    show openSettingsForTest, overviewSettings, press, row;
 import 'storefront_test.dart' show inStore;
 
 /// The account's token for Apple's purchases, the core fake's.
@@ -835,17 +835,9 @@ void main() {
       final appStore = FakeAppStore();
       ApplePurchases(t.store, appStore);
       addTearDown(t.store.close);
-      await tester.pumpWidget(
-        AppearanceScope(
-          appearance: Appearance(ThemeMode.system),
-          child: MaterialApp(
-            theme: LxTheme.light(),
-            home: SettingsPage(store: t.store, onChat: (_) {}),
-          ),
-        ),
-      );
-      await tester.tap(find.text("Delete account"));
-      await tester.pumpAndSettle();
+      t.apply(overviewSettings());
+      await openSettingsForTest(tester, t.store);
+      await press(tester, row("Delete account"));
       return appStore;
     }
 

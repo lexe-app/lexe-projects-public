@@ -1,11 +1,10 @@
 // "Verification": the page per state of this device's checks of the hosts,
 // and of the cloud home's report of its checkers, from hand-made settings.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AdvisoriesTcbView,
-        ApprovalMode,
-        CheckingDepositView,
         CheckingEnclaveCheckView,
         DirectEnclaveCheckView,
         EnclaveCheckView,
@@ -19,8 +18,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ProofView,
         ReleaseLogView,
         ReleaseView,
-        SettingsUpdate,
-        SettingsView,
         TcbView,
         UnknownEnclaveCheckView,
         UpToDateTcbView,
@@ -28,23 +25,21 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         VerifiedEnclaveCheckView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/verification.dart'
     show
-        VerificationPage,
         cloudHomeUnchecked,
         computer,
         keyHostUnchecked,
         models,
         unreported,
         verificationLinks;
-import 'package:lexe_bot/style.dart' show LxTheme;
 
-import 'fixtures.dart' show TestStore, aboutNothing, sendAsk, unverified;
+import 'fixtures.dart' show TestStore, unverified;
+import 'settings_fixture.dart' show openSettingsForTest, overviewSettings;
 
-final now = DateTime(2026, 12, 8, 12);
-final at = DateTime(2026, 12, 8, 9, 14).millisecondsSinceEpoch;
-final later = DateTime(2026, 12, 8, 10, 30).millisecondsSinceEpoch;
+final year = DateTime.now().year;
+final at = DateTime(year, 12, 8, 9, 14).millisecondsSinceEpoch;
+final later = DateTime(year, 12, 8, 10, 30).millisecondsSinceEpoch;
 const checked = "Checked by this device on Dec 8, 9:14\u202fAM.";
 
 const azure = [
@@ -122,7 +117,7 @@ EnclaveReportView report({
   repo: repo,
   release: release,
   releaseLink: releaseLink,
-  verifiedAt: DateTime(2026, 12, 8, 9, 2).millisecondsSinceEpoch,
+  verifiedAt: DateTime(year, 12, 8, 9, 2).millisecondsSinceEpoch,
   proxy: proxy,
   measurements: const [
     MeasurementView(name: "Release digest", value: "9393"),
@@ -171,30 +166,21 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     final t = TestStore()..signIn();
     t.apply(
-      SettingsUpdate(
-        settings: SettingsView(
-          modelFixed: false,
-          mode: ApprovalMode.ask,
-          send: sendAsk,
-          memory: true,
-          about: aboutNothing,
-          deposit: const CheckingDepositView(),
-          earlierDeposits: const [],
-          verification: view,
-          version: "lexe.bot 0.1.2",
-        ),
+      overviewSettings(
+        verification: view,
+        rows: const [
+          rs.SettingsRow(
+            item: rs.VerificationSettingsItem(),
+            label: "What this device checked",
+          ),
+        ],
       ),
     );
-    await tester.pumpWidget(
-      AppearanceScope(
-        appearance: Appearance(ThemeMode.system),
-        child: MaterialApp(
-          theme: LxTheme.light(),
-          home: VerificationPage(store: t.store, now: now),
-        ),
-      ),
+    await openSettingsForTest(
+      tester,
+      t.store,
+      setting: "What this device checked",
     );
-    await tester.pump();
   }
 
   Finder text(String text) => find.text(text);
@@ -204,7 +190,7 @@ void main() {
     expect(text(cloudHomeUnchecked), findsOneWidget);
     expect(text(keyHostUnchecked), findsOneWidget);
     expect(text(azure[0]), findsNothing);
-    expect(text("A COMPUTER OF YOURS"), findsNothing);
+    expect(text("A computer of yours"), findsNothing);
     expect(text("What this app trusts"), findsNothing);
   });
 
@@ -334,7 +320,7 @@ void main() {
     tester,
   ) async {
     await open(tester, verification(computer: true));
-    expect(text("A COMPUTER OF YOURS"), findsOneWidget);
+    expect(text("A computer of yours"), findsOneWidget);
     expect(text(computer), findsOneWidget);
   });
 
@@ -388,7 +374,7 @@ void main() {
     tester,
   ) async {
     await open(tester, verification());
-    expect(text("THE MODELS"), findsOneWidget);
+    expect(text("The models"), findsOneWidget);
     expect(text(models), findsOneWidget);
     expect(
       text(

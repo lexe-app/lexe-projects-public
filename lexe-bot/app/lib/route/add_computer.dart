@@ -26,14 +26,7 @@ import 'package:lexe_bot/store.dart'
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show AccountNumber, ScrollableSinglePageBody, Spinner, copyText, openPage;
-
-/// Opens "Add a computer": a page on a phone, a dialog on a wide screen.
-Future<void> openAddComputer(BuildContext context, ClientStore store) =>
-    openPage(
-      context,
-      (inDialog) => AddComputerPage(store: store, inDialog: inDialog),
-    );
+    show AccountNumber, Spinner, copyText;
 
 /// The lines to run on a computer for `server`'s deployment: its installer,
 /// then the login. The login names the backend, as lexebot may have been
@@ -50,20 +43,12 @@ Future<void> openAddComputer(BuildContext context, ClientStore store) =>
 }
 
 class AddComputerPage extends StatefulWidget {
-  const AddComputerPage({
-    super.key,
-    required this.store,
-    this.inDialog = false,
-    this.layout,
-  });
+  const AddComputerPage({super.key, required this.store, required this.layout});
 
   final ClientStore store;
 
-  /// Shown in a dialog, which closes, rather than a page, which goes back.
-  final bool inDialog;
-
-  /// Places the form inside the Settings detail chrome when supplied.
-  final Widget Function(BuildContext, List<Widget>)? layout;
+  /// Places the form inside the Settings detail chrome.
+  final Widget Function(BuildContext, List<Widget>) layout;
 
   @override
   State<AddComputerPage> createState() => _AddComputerPageState();
@@ -93,43 +78,16 @@ class _AddComputerPageState extends State<AddComputerPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    final inDialog = this.widget.inDialog;
-    final body = ValueListenableBuilder(
-      valueListenable: this.widget.store.session,
-      builder: (context, session, _) {
-        final content = switch (session) {
-          ReadySessionView(:final account) => this.shown(context, account),
-          // Locked or signed out, which the app's gate shows instead.
-          _ => const <Widget>[],
-        };
-        return this.widget.layout?.call(context, content) ??
-            ScrollableSinglePageBody(
-              useFullWidth: inDialog,
-              body: [
-                const SizedBox(height: Space.s400),
-                ...content,
-              ],
-            );
-      },
-    );
-    if (this.widget.layout != null) return body;
-    return Scaffold(
-      backgroundColor: inDialog ? p.surface : p.background,
-      appBar: AppBar(
-        backgroundColor: inDialog ? p.surface : p.background,
-        title: const Text("Add a computer"),
-        automaticallyImplyLeading: false,
-        leading: IconButton(
-          tooltip: "Close",
-          onPressed: () => Navigator.of(context).pop(),
-          icon: Icon(inDialog ? LxIcons.close : LxIcons.back),
-        ),
-      ),
-      body: body,
-    );
-  }
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: this.widget.store.session,
+    builder: (context, session, _) {
+      final content = switch (session) {
+        ReadySessionView(:final account) => this.shown(context, account),
+        _ => const <Widget>[],
+      };
+      return this.widget.layout(context, content);
+    },
+  );
 
   /// What the page shows of the account's flow, or the steps to one.
   List<Widget> shown(BuildContext context, AccountView account) {

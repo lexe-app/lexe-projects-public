@@ -18,13 +18,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SessionUpdate,
         SyncView,
         WaitingAttachState;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/route/add_computer.dart' show AddComputerPage;
 import 'package:lexe_bot/store.dart' show RemoteServer;
-import 'package:lexe_bot/style.dart' show LxTheme;
 
 import 'fixtures.dart' show TestStore, readyAccount;
+import 'settings_fixture.dart' show openSettingsForTest, overviewSettings;
 
 /// The account, ready, with the flow `attach`.
 SessionUpdate attaching(AttachState attach) => SessionUpdate(
@@ -58,12 +58,17 @@ void main() {
     addTearDown(tester.view.reset);
     final test = TestStore()..signIn();
     void show(AttachState attach) => test.apply(attaching(attach));
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: LxTheme.light(),
-        home: AddComputerPage(store: test.store),
+    test.apply(
+      overviewSettings(
+        rows: const [
+          rs.SettingsRow(
+            item: rs.AddComputerSettingsItem(),
+            label: "Add a computer",
+          ),
+        ],
       ),
     );
+    await openSettingsForTest(tester, test.store, setting: "Add a computer");
 
     // What the two words mean, before the steps.
     expect(
@@ -121,12 +126,17 @@ void main() {
     tester,
   ) async {
     final test = TestStore()..signIn();
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: LxTheme.light(),
-        home: AddComputerPage(store: test.store),
+    test.apply(
+      overviewSettings(
+        rows: const [
+          rs.SettingsRow(
+            item: rs.AddComputerSettingsItem(),
+            label: "Add a computer",
+          ),
+        ],
       ),
     );
+    await openSettingsForTest(tester, test.store, setting: "Add a computer");
 
     // As the core refuses a computer whose lexebot is too old.
     // Its owner: the client's an_outdated_lexebot_is_refused_in_these_words.
@@ -143,12 +153,17 @@ void main() {
   ) async {
     const origin = "https://app.lexe.bot";
     final test = TestStore(server: const RemoteServer(origin))..signIn();
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: LxTheme.light(),
-        home: AddComputerPage(store: test.store),
+    test.apply(
+      overviewSettings(
+        rows: const [
+          rs.SettingsRow(
+            item: rs.AddComputerSettingsItem(),
+            label: "Add a computer",
+          ),
+        ],
       ),
     );
+    await openSettingsForTest(tester, test.store, setting: "Add a computer");
 
     const install = "curl -fsSL $origin/releases/install.sh | sh";
     expect(find.text(install), findsOneWidget);

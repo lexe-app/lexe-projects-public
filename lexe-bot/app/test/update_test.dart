@@ -5,6 +5,7 @@
 import 'dart:async' show Completer;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         BlocksUpdate,
@@ -29,18 +30,15 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile, UpdateNotice;
 
 import 'fake.dart';
 import 'fixtures.dart';
 import 'homes_test.dart' show homeLine, openHome;
-import 'settings_fixture.dart' show overviewSettings;
+import 'settings_fixture.dart' show openSettingsForTest, overviewSettings;
 
 const String release = "0.1.1-8f3c2a91d5e7";
 const HomeUpdate ready = HomeUpdate(release: release, restarting: false);
@@ -158,16 +156,17 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     final t = TestStore()..signIn();
     t.apply(HomesUpdate(homes: laptopWith(ready)));
-    await tester.pumpWidget(
-      AppearanceScope(
-        appearance: Appearance(ThemeMode.system),
-        child: MaterialApp(
-          theme: LxTheme.light(),
-          home: SettingsPage(store: t.store, onChat: (_) {}),
-        ),
+    t.apply(
+      overviewSettings(
+        rows: [
+          rs.SettingsRow(
+            item: const rs.HomeSettingsItem(home: "laptop"),
+            label: "Work laptop",
+          ),
+        ],
       ),
     );
-    await tester.pump();
+    await openSettingsForTest(tester, t.store, setting: "Work laptop");
 
     final lines = ["Update ready", detail, "Restart to update"];
     for (final line in lines) {

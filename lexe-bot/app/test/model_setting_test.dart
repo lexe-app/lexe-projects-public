@@ -4,6 +4,7 @@
 // is chosen there, and whether a new chat's pick is written as the setting.
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
@@ -17,10 +18,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SettingsUpdate,
         SettingsView;
 import 'package:flutter/material.dart' hide Intent;
-import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/transfers.dart' show ClientFileCalls;
@@ -29,6 +27,7 @@ import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
 import 'fake.dart' show until, waitForSettings;
 import 'fixtures.dart';
+import 'settings_fixture.dart' show openSettingsForTest, withSettingsRows;
 
 /// The settings page at 360 wide, its model for new chats `model`, fixed,
 /// and `models` offered, over the store it gives.
@@ -60,20 +59,10 @@ Future<TestStore> pumpSettings(
     ),
   );
   t.apply(ModelsUpdate(models: models));
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: LxTheme.light(),
-        home: SettingsPage(store: t.store, onChat: (_) {}),
-      ),
-    ),
-  );
-  await tester.scrollUntilVisible(
-    find.text(title),
-    200,
-    scrollable: find.byType(Scrollable).first,
-  );
+  t.store.settings.value = withSettingsRows(t.store.settings.value!, const [
+    rs.SettingsRow(item: rs.ModelSettingsItem(), label: title),
+  ]);
+  await openSettingsForTest(tester, t.store, setting: title);
   return t;
 }
 
@@ -116,16 +105,7 @@ Future<({ClientStore store, List<Intent> sent})> startOnFake(
 
 /// Settings over `store`.
 Future<void> showSettings(WidgetTester tester, ClientStore store) async {
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: LxTheme.light(),
-        home: SettingsPage(store: store, onChat: (_) {}),
-      ),
-    ),
-  );
-  await tester.pumpAndSettle();
+  await openSettingsForTest(tester, store, setting: title);
 }
 
 /// A new chat's composer over `store`.
@@ -150,15 +130,18 @@ Finder showing(String name) => find.descendant(
       (widget) => widget is Visibility && widget.visible,
     ),
   ),
-  matching: find.text(name),
+  matching: modelName(name),
 );
+
+Finder modelName(String name) =>
+    find.textContaining(RegExp("^${RegExp.escape(name)}(?: · .+)?\$"));
 
 /// Chooses `name` in Settings' menu.
 Future<void> choose(WidgetTester tester, String name) async {
   await tester.tap(menu);
   await tester.pumpAndSettle();
   // The open menu's, over the closed one's.
-  await tester.tap(find.text(name).last);
+  await tester.tap(modelName(name).last);
   await tester.pumpAndSettle();
 }
 
@@ -188,8 +171,8 @@ SetSettingsIntent written(
 );
 
 void main() {
-  testWidgets("at 360 wide, the title takes one line, the menu under it, in "
-      "line with it, which a screen reader calls by the title", (tester) async {
+  testWidgets("at 360 wide, the menu is below the title and a screen reader "
+      "calls it by that title", (tester) async {
     final semantics = tester.ensureSemantics();
     await pumpSettings(
       tester,
@@ -206,20 +189,12 @@ void main() {
     );
     expect(tester.takeException(), isNull);
 
-    // One line: its text's boxes all start at one height.
     final label = find.text(title);
-    final paragraph = tester.renderObject<RenderParagraph>(label);
-    final boxes = paragraph.getBoxesForSelection(
-      const TextSelection(baseOffset: 0, extentOffset: title.length),
-    );
-    expect({for (final box in boxes) box.top}, hasLength(1));
-
     final shown = find.text("DeepSeek V4.1 Flash (1017)");
     expect(
       tester.getTopLeft(shown).dy,
       greaterThanOrEqualTo(tester.getBottomLeft(label).dy),
     );
-    expect(tester.getTopLeft(shown).dx, tester.getTopLeft(label).dx);
     expect(
       tester.getSemantics(menu),
       isSemantics(

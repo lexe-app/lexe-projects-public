@@ -16,7 +16,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/blocks.dart'
     show EditMessage, HoverActions, StreamingDot;
@@ -24,8 +23,8 @@ import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
     show asksModelConsent, isDesktop;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu;
-import 'package:lexe_bot/widget/panes.dart' show SectionPanes;
 
 import 'harness.dart';
 
@@ -236,9 +235,37 @@ class Tour {
     await mouse.removePointer();
   }
 
+  Finder get settingsHome => find.widgetWithText(TextButton, "Back to chats");
+  Finder get settingsDetail => find.widgetWithText(TextButton, "Settings");
+
   Future<void> openSettings() async {
     await this.h.tap(this.button("Settings"));
-    await this.h.until(find.byType(SettingsPage));
+    await this.h.until(this.settingsHome);
+  }
+
+  /// Opens a detail from its row on the overview.
+  Future<void> openSetting(String label) async {
+    final row = find.widgetWithText(InkWell, label);
+    await this.scrollSettingsTo(row);
+    await this.h.tap(row);
+    await this.h.until(this.settingsDetail);
+  }
+
+  Future<void> backToSettings() async {
+    while (this.settingsDetail.evaluate().isNotEmpty) {
+      final detail = this.settingsDetail.evaluate().first;
+      await this.h.tap(this.settingsDetail);
+      await this.h.untilGone(
+        find.byElementPredicate((e) => identical(e, detail)),
+      );
+    }
+    await this.h.until(this.settingsHome);
+  }
+
+  Future<void> closeSettings() async {
+    await this.backToSettings();
+    await this.h.tap(this.settingsHome);
+    await this.h.untilGone(this.settingsHome);
   }
 
   /// Opens Settings, shoots the entry that deletes the account as `entry` if
@@ -251,30 +278,12 @@ class Tour {
     await this.h.until(find.text("Delete your account"));
   }
 
-  /// Shows the section `name` of Settings: its page where there is a navbar,
-  /// else its place on the page.
-  Future<void> showSection(String name, {bool up = false}) async {
-    final panes = find.byType(SectionPanes);
-    if (panes.evaluate().isEmpty) {
-      final heading = find.descendant(
-        of: find.byType(SettingsPage),
-        matching: find.text(name),
-      );
-      return this.scrollSettingsTo(heading, up: up);
-    }
-    // The navbar's row, before the page's title.
-    final row = find.descendant(of: panes, matching: find.text(name)).first;
-    await this.h.tap(row);
-    final page = find.descendant(
-      of: panes,
-      matching: find.byType(CustomScrollView),
-    );
-    await this.h.until(find.descendant(of: page, matching: find.text(name)));
+  /// Reveals a row or form control in Settings.
+  Future<void> scrollSettingsTo(Finder finder) async {
+    await this.h.until(finder);
+    await this.tester.ensureVisible(finder.first);
+    await this.h.until(finder.hitTestable());
   }
-
-  /// Scrolls settings until `finder` is in view: down, or `up`.
-  Future<void> scrollSettingsTo(Finder finder, {bool up = false}) =>
-      this.scrollPageTo<SettingsPage>(finder, up: up);
 
   /// Scrolls the page of type `T` until `finder` is in view: down, or `up`.
   Future<void> scrollPageTo<T>(Finder finder, {bool up = false}) async {
@@ -282,15 +291,10 @@ class Tour {
       of: find.byType(T),
       matching: find.byType(Scrollable),
     );
-    // Beside the page, Settings' navbar scrolls too, and comes first.
-    final navbar = find.descendant(
-      of: find.byType(T),
-      matching: find.byType(SectionPanes),
-    );
     await this.tester.scrollUntilVisible(
       finder,
       up ? -200 : 200,
-      scrollable: scrollables.at(navbar.evaluate().isEmpty ? 0 : 1),
+      scrollable: scrollables.first,
     );
     await this.h.settle(const Duration(milliseconds: 200));
   }
@@ -456,10 +460,9 @@ class Tour {
 
     await this.openSettings();
     await h.shoot("19-settings");
-    // The password form opens from its button.
+    await this.openSetting("Password");
     final open = find.widgetWithText(OutlinedButton, "Change password");
-    await this.scrollSettingsTo(open);
-    await h.tap(open);
+    await this.h.tap(open);
     await this.type(this.field("Current password"), password);
     await this.type(this.field("New password"), newPassword);
     await h.until(find.text("Strong password"));
@@ -472,7 +475,7 @@ class Tour {
     await h.shoot("20-password-changed");
 
     // Lock, then unlock: first with a wrong password.
-    await this.showSection("This device");
+    await this.backToSettings();
     await this.scrollSettingsTo(find.text("Lock"));
     await h.tap(find.text("Lock"));
     await h.until(find.text("Unlock lexe.bot"));
@@ -488,7 +491,6 @@ class Tour {
 
     // Sign out.
     await this.openSettings();
-    await this.showSection("This device");
     await this.scrollSettingsTo(find.text("Sign out"));
     await h.tap(find.text("Sign out"));
     await h.until(find.text("Sign out of this device?"));
@@ -519,14 +521,24 @@ class Tour {
     // else the user wakes it; its tile shows the wake, which its line
     // doesn't.
     await h.tap(find.widgetWithText(ListTile, "Work laptop"));
-    await h.until(find.byType(SettingsPage));
+    await h.until(this.settingsDetail);
+    await this.backToSettings();
+    await this.openSetting("Cloud");
     final wake = find.widgetWithText(OutlinedButton, "Wake now");
-    if (wake.evaluate().isNotEmpty) await h.tap(wake);
+    if (wake.evaluate().isNotEmpty) {
+      await this.scrollSettingsTo(wake);
+      await h.tap(wake);
+    }
     await h.until(this.text("Waking:"));
     await h.shoot("26-waking");
 
     // Pair the machine home.
-    await h.tap(find.widgetWithText(OutlinedButton, "Pair"));
+    await this.backToSettings();
+    await this.openSetting("Work laptop");
+    await h.until(find.byType(HomeTile));
+    final pair = find.widgetWithText(OutlinedButton, "Pair");
+    await this.scrollSettingsTo(pair);
+    await h.tap(pair);
     await h.until(find.text("Pair with Work laptop"));
     await this.type(
       find.descendant(
@@ -554,8 +566,7 @@ class Tour {
     await h.untilGone(find.byType(AlertDialog));
     await h.until(find.text("Online"));
     await h.shoot("28-paired");
-    await h.tap(this.button("Close"));
-    await h.untilGone(find.byType(SettingsPage));
+    await this.closeSettings();
 
     // The seeded chats: markdown, tool calls, and a report with an effect,
     // branches and a failed turn.

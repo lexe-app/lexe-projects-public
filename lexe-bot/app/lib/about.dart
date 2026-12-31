@@ -1,4 +1,4 @@
-// The words of what the user set about themselves: its section in Settings,
+// The words of what the user set about themselves: its fields in Settings,
 // and the tool that changes it.
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;

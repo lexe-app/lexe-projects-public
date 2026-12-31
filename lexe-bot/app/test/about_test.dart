@@ -6,44 +6,27 @@ import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AboutView,
-        ApprovalMode,
         ChangeAuthor,
         ChangeView,
-        CheckingDepositView,
         Intent,
         NameAboutField,
         Pays,
         SendIntent,
         SetAboutIntent,
-        SettingsUpdate,
-        SettingsView,
         TzAboutField;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/about.dart' show agentChanged, city, nameCount;
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/about.dart'
     show AboutYou, PickerField, ZonePicker;
 
 import 'fake.dart';
-import 'fixtures.dart' show TestStore, aboutNothing, sendAsk, unverified;
-
-/// Settings over `store`, in `theme`, opened at what the user set about
-/// themselves if `about`.
-Widget settingsPage(
-  ClientStore store, {
-  ThemeData? theme,
-  bool about = false,
-}) => AppearanceScope(
-  appearance: Appearance(ThemeMode.system),
-  child: MaterialApp(
-    theme: theme ?? LxTheme.light(),
-    home: SettingsPage(store: store, onChat: (_) {}, about: about),
-  ),
-);
+import 'fixtures.dart' show TestStore;
+import 'settings_fixture.dart'
+    show back, openSettingsForTest, openSettingsRow, overviewSettings, press;
 
 /// Settings over the fake, `size` big, in `theme`, once the settings are
 /// read. Each intent sent is recorded in `sent`.
@@ -52,6 +35,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
   Size size = const Size(800, 1600),
   ThemeData? theme,
   bool about = false,
+  String setting = "Name",
 }) async {
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
@@ -76,8 +60,15 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
     await until(() => store.settings.value != null);
     return store;
   });
-  await tester.pumpWidget(settingsPage(store!, theme: theme, about: about));
-  await tester.pumpAndSettle();
+  await openSettingsForTest(
+    tester,
+    store!,
+    theme: theme,
+    setting: setting,
+    open: about
+        ? (context) => openSettings(context, store, onChat: (_) {}, about: true)
+        : null,
+  );
   return (store: store, sent: sent);
 }
 
@@ -140,45 +131,21 @@ void main() {
     tester,
   ) async {
     final t = TestStore()..signIn();
-    await tester.pumpWidget(
-      AppearanceScope(
-        appearance: Appearance(ThemeMode.system),
-        child: MaterialApp(
-          theme: LxTheme.light(),
-          home: SettingsPage(store: t.store, onChat: (_) {}),
-        ),
-      ),
-    );
-    expect(find.text("About you"), findsNothing);
+    await openSettingsForTest(tester, t.store);
+    expect(find.text("Name"), findsNothing);
+    expect(find.text("Time zone"), findsNothing);
 
-    t.apply(
-      const SettingsUpdate(
-        settings: SettingsView(
-          modelFixed: false,
-          mode: ApprovalMode.ask,
-          send: sendAsk,
-          memory: true,
-          about: aboutNothing,
-          deposit: CheckingDepositView(),
-          earlierDeposits: [],
-          verification: unverified,
-          version: "lexe.bot 0.1.2",
-        ),
-      ),
-    );
+    t.apply(overviewSettings());
     await tester.pump();
-    expect(find.text("About you"), findsOne);
-    expect(
-      find.text(
-        "Your agent uses this name and time zone in every chat. You can also "
-        "tell your agent to change the name or time zone.",
-      ),
-      findsOne,
-    );
+    expect(find.text("Name"), findsOne);
+    expect(find.text("Time zone"), findsOne);
+    await openSettingsRow(tester, "Name");
     final field = tester.widget<TextField>(nameField);
     expect(field.controller!.text, "");
     expect(field.decoration!.labelText, "Name");
     expect(field.decoration!.hintText, "What should your agent call you?");
+    await press(tester, back);
+    await openSettingsRow(tester, "Time zone");
     final device = app_rs.localTimeZone();
     final same = device == null
         ? "Same as my device"
@@ -265,7 +232,7 @@ void main() {
   testWidgets("the zone: the device's, then a country of one zone at once", (
     tester,
   ) async {
-    final (:store, :sent) = await pumpSettings(tester);
+    final (:store, :sent) = await pumpSettings(tester, setting: "Time zone");
     final device = app_rs.localTimeZone()!;
 
     await tester.tap(find.text("A time zone I choose"));
@@ -292,7 +259,7 @@ void main() {
 
   testWidgets("a country of several zones saves nothing until a place is "
       "picked, which stays shown", (tester) async {
-    final (:store, :sent) = await pumpSettings(tester);
+    final (:store, :sent) = await pumpSettings(tester, setting: "Time zone");
     store.dispatch(const SetAboutIntent(field: TzAboutField(tz: "Asia/Tokyo")));
     await waitFor(tester, () => kept(store).tz == "Asia/Tokyo");
     expect(zoneFields(tester), [("Country", "Japan")]);
@@ -340,7 +307,7 @@ void main() {
 
   testWidgets("a saved zone shows its country and place when Settings opens "
       "again", (tester) async {
-    final (:store, :sent) = await pumpSettings(tester);
+    final (:store, :sent) = await pumpSettings(tester, setting: "Time zone");
     store.dispatch(const SetAboutIntent(field: TzAboutField(tz: "Asia/Tokyo")));
     await waitFor(tester, () => kept(store).tz == "Asia/Tokyo");
     await pickIn(tester, "Country", search: "canada", entry: "Canada");
@@ -354,8 +321,7 @@ void main() {
     expect(zoneFields(tester).last, ("Province or territory", "Ontario"));
 
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(settingsPage(store));
-    await tester.pumpAndSettle();
+    await openSettingsForTest(tester, store, setting: "Time zone");
     // Of Ontario's zone, which Canada's list doesn't name.
     expect(zoneFields(tester), [
       ("Country", "Canada"),
@@ -366,7 +332,7 @@ void main() {
   });
 
   testWidgets("a zone of no country shows as it is", (tester) async {
-    final (:store, sent: _) = await pumpSettings(tester);
+    final (:store, sent: _) = await pumpSettings(tester, setting: "Time zone");
     store.dispatch(const SetAboutIntent(field: TzAboutField(tz: "UTC")));
     await waitFor(tester, () => kept(store).tz == "UTC");
     expect(zoneFields(tester), [("Country", "UTC")]);
@@ -399,6 +365,7 @@ void main() {
       size: const Size(390, 844),
       theme: LxTheme.dark(),
       about: true,
+      setting: "Time zone",
     );
     store.dispatch(
       const SendIntent(text: "Call me Maximiliana, time zone America/Adak"),
@@ -414,10 +381,10 @@ void main() {
       tester.getTopLeft(fields.last).dy,
       greaterThan(tester.getBottomLeft(fields.first).dy),
     );
-    expect(
-      inSection(find.textContaining("Your agent changed")),
-      findsNWidgets(2),
-    );
+    expect(inSection(find.textContaining("Your agent changed")), findsOne);
+    await press(tester, back);
+    await openSettingsRow(tester, "Name");
+    expect(inSection(find.textContaining("Your agent changed")), findsOne);
     expect(nameField.hitTestable(), findsOne);
   });
 

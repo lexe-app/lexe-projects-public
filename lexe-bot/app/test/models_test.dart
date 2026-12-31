@@ -2,6 +2,7 @@
 // with each model's price against the cheapest's, and the models' prices that
 // they open.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
@@ -17,7 +18,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SettingsView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/models.dart'
     show
         ModelOptions,
@@ -25,13 +25,13 @@ import 'package:lexe_bot/models.dart'
         modelChoices,
         modelsCaption,
         relativePrice;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/models.dart'
     show ModelPicker, ModelPrices, pricesItem;
 
 import 'fixtures.dart';
+import 'settings_fixture.dart' show openSettingsForTest, withSettingsRows;
 
 const flashPrice = ModelPriceView(
   reads: PriceView(perWords: "1.3", perTokens: "900"),
@@ -418,15 +418,13 @@ void main() {
       ),
     );
     t.apply(const ModelsUpdate(models: models));
-    await tester.pumpWidget(
-      AppearanceScope(
-        appearance: Appearance(ThemeMode.system),
-        child: MaterialApp(
-          theme: LxTheme.light(),
-          home: SettingsPage(store: t.store, onChat: (_) {}),
-        ),
+    t.store.settings.value = withSettingsRows(t.store.settings.value!, const [
+      rs.SettingsRow(
+        item: rs.ModelSettingsItem(),
+        label: "Model for new chats",
       ),
-    );
+    ]);
+    await openSettingsForTest(tester, t.store, setting: "Model for new chats");
     const chosen = "DeepSeek V4.1 Flash 1214";
     // At the top, so the open menu has room for its caption above it.
     await tester.ensureVisible(find.text(chosen));
@@ -443,12 +441,10 @@ void main() {
     expect(find.text("Cheapest"), findsOneWidget);
     expect(find.text("3.4x the price"), findsOneWidget);
     expect(find.text("Qwen 3.5 Coder"), findsNothing);
-    // A price ends its row, or where the name leaves it no room, as the
-    // default model's does in the tests' wide font, goes under the name.
+    // The prices wrap under the names when the menu has too little room.
     final glm = tester.getRect(find.text("GLM 5.3").last);
     final glmPrice = tester.getRect(find.text("3.4x the price"));
-    expect(glmPrice.center.dy, moreOrLessEquals(glm.center.dy));
-    expect(glmPrice.left, greaterThan(glm.right));
+    expect(glmPrice.top, greaterThanOrEqualTo(glm.bottom));
     final row = tester.getRect(find.text(chosen).last);
     final cheapest = tester.getRect(find.text("Cheapest").first);
     expect(cheapest.top, greaterThanOrEqualTo(row.bottom));

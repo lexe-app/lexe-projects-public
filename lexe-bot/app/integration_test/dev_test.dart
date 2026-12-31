@@ -114,7 +114,6 @@ void main() {
 
     await t.back();
     await t.openSettings();
-    await t.showSection("This device");
     await t.scrollSettingsTo(find.text("Lock"));
     await h.tap(find.text("Lock"));
     await h.until(find.byType(UnlockPage));

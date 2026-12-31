@@ -42,9 +42,7 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme, Space;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
@@ -61,6 +59,7 @@ import 'fake.dart'
     show drawUntil, startFake, until, untilShown, waitForSettings;
 import 'fixtures.dart';
 import 'phone_width_test.dart' as width_test show phone;
+import 'settings_fixture.dart' show openSettingsForTest;
 
 Future<TestStore> pumpComposer(
   WidgetTester tester, {
@@ -1555,20 +1554,14 @@ void main() {
         (settings) => settings.model == "glm-5.3",
       );
 
-      await tester.pumpWidget(
-        AppearanceScope(
-          appearance: Appearance(ThemeMode.system),
-          child: MaterialApp(
-            theme: LxTheme.light(),
-            home: SettingsPage(store: store, onChat: (_) {}),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+      await openSettingsForTest(tester, store, setting: "Model for new chats");
       // Settings goes on following the last pick.
       final menu = find.byType(DropdownButton<String>);
       expect(
-        find.descendant(of: menu, matching: find.text("Last used")),
+        find.descendant(
+          of: menu,
+          matching: find.textContaining(RegExp(r"^Last used(?: · .+)?$")),
+        ),
         findsOne,
       );
     });

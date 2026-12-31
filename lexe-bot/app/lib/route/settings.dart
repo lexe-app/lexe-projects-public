@@ -1,9 +1,3 @@
-// Settings: the account (its number, email, password and recovery code, what
-// the user set about themselves, and deleting it), the agent, the homes, this
-// device's appearance, locking or signing out, and verification: where there
-// is room, a page for each section beside a navbar, else one page of them all,
-// with a menu that goes to each.
-
 import 'dart:async' show StreamSubscription, unawaited;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
@@ -41,7 +35,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WaitingNotKeptReason,
         WorkingDepositView;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
 import 'package:flutter/semantics.dart' show FocusSemanticEvent;
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyEvent, LogicalKeyboardKey;
@@ -55,24 +48,21 @@ import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/models.dart'
     show hasPrices, modelChoices, modelsCaption;
 import 'package:lexe_bot/privacy.dart' show privacyModels, unlockedChoice;
-import 'package:lexe_bot/route/add_computer.dart'
-    show AddComputerPage, openAddComputer;
+import 'package:lexe_bot/route/add_computer.dart' show AddComputerPage;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage, openCredits;
 import 'package:lexe_bot/route/debug.dart' show openDebug;
 import 'package:lexe_bot/route/delete_account.dart' show confirmDeleteAccount;
 import 'package:lexe_bot/route/recovery_code.dart' show openReplaceRecoveryCode;
-import 'package:lexe_bot/route/routines.dart'
-    show RoutinesContent, editRoutine, openRoutines;
+import 'package:lexe_bot/route/routines.dart' show RoutinesContent, editRoutine;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/route/verification.dart'
-    show VerificationPage, verificationIntro, verificationParts;
-import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
+    show verificationIntro, verificationParts;
+import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/about.dart' show AboutFields, AboutYou;
 import 'package:lexe_bot/widget/components.dart'
     show
-        AccountNumber,
         Description,
         DoneNote,
         ErrorLine,
@@ -83,22 +73,17 @@ import 'package:lexe_bot/widget/components.dart'
         PartHeading,
         PasswordField,
         PasswordVerdict,
-        ScrollableSinglePageBody,
         Spinner,
         announce,
         bareAccountNumber,
-        cardPadding,
         confirmForGood,
         copyText,
-        dialogMargin,
-        insetAppBar,
         isDesktop,
-        openPage,
         smallButton,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
-import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
+import 'package:lexe_bot/widget/feedback.dart' show shareFeedback;
 import 'package:lexe_bot/widget/five_taps.dart' show FiveTaps;
 import 'package:lexe_bot/widget/homes.dart'
     show
@@ -117,8 +102,6 @@ import 'package:lexe_bot/widget/mailed_code.dart'
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 import 'package:lexe_bot/widget/models.dart'
     show ModelChoice, openModelPrices, pricesItem;
-import 'package:lexe_bot/widget/panes.dart'
-    show CardStyle, CardTitle, Section, SectionPanes, Subsection, panesWidth;
 import 'package:lexe_bot/widget/pick_menu.dart' show PickCaption, PickWaits;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 import 'package:lexe_bot/widget/shared_link.dart' show CopyLink;
@@ -131,15 +114,6 @@ const _homeUnavailable = "Home unavailable";
 const _loadingSettings = "Loading settings";
 const _outsideTeeReaders =
     "The model’s host can read the chat when it runs outside a TEE.";
-
-/// The narrowest window that has room for Settings' two panes, with a
-/// dialog's margins around them. A narrower one has one page of all the
-/// sections.
-const double _panesWindow = panesWidth + 2 * 40;
-
-/// Whether the legacy Settings dialog has room for its two panes.
-bool _fitsPanes(BuildContext context) =>
-    MediaQuery.sizeOf(context).width >= _panesWindow;
 
 /// Opens Settings, optionally at a home, editor or the You card.
 Future<void> openSettings(
@@ -168,605 +142,11 @@ Future<void> openSettings(
 Future<void> openVerification(BuildContext context, ClientStore store) =>
     openSettings(context, store, onChat: store.openChat, verification: true);
 
-// TODO(ai): Remove once the app shows the Settings overview.
-class SettingsPage extends StatefulWidget {
-  const SettingsPage({
-    super.key,
-    required this.store,
-    required this.onChat,
-    this.inDialog = false,
-    this.homeOf,
-    this.memoryOf,
-    this.sharedLinks = false,
-    this.about = false,
-    this.verification = false,
-    this.privacy = false,
-    this.email = false,
-  });
-
-  final ClientStore store;
-
-  /// Opens a chat by id, or New chat for null.
-  final ValueChanged<String?> onChat;
-
-  /// Shown in a dialog, which closes, rather than a page, which goes back.
-  final bool inDialog;
-
-  /// The home it opens scrolled to.
-  final String? homeOf;
-
-  /// The home whose memory it opens scrolled to.
-  final String? memoryOf;
-
-  /// Opens at the account's shared links.
-  final bool sharedLinks;
-
-  /// Opens scrolled to what the user set about themselves.
-  final bool about;
-
-  /// Opens at Verification, in the two panes.
-  final bool verification;
-
-  /// Opens at the account privacy switch.
-  final bool privacy;
-
-  /// Opens at the account email setting.
-  final bool email;
-
-  @override
-  State<SettingsPage> createState() => _SettingsPageState();
-}
-
-class _SettingsPageState extends State<SettingsPage> {
-  /// The places the menu of sections lists, each while it is built.
-  final Set<_PlaceState> sections = {};
-
-  /// Those places, in the page's order.
-  List<_PlaceState> get inOrder =>
-      [...this.sections]..sort((a, b) => a.top.compareTo(b.top));
-
-  /// The page around `context`.
-  static _SettingsPageState of(BuildContext context) =>
-      context.findAncestorStateOfType<_SettingsPageState>()!;
-
-  /// The section that the two panes show, by its place among them.
-  late int chosen = switch (this.widget) {
-    SettingsPage(verification: true) => 4,
-    SettingsPage(privacy: true) => 1,
-    SettingsPage(homeOf: _?) || SettingsPage(memoryOf: _?) => 2,
-    _ => 0,
-  };
-
-  /// What each subsection holds, by its id, so that a window that grows or
-  /// shrinks past the two panes' width keeps what the user typed.
-  final Map<String, GlobalKey> held = {};
-
-  /// Whether it has been shown, and so has gone where it was opened at, and
-  /// whether that was in the two panes.
-  bool shown = false;
-  bool paned = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => this.shown = true);
-  }
-
-  Widget hold(Subsection part) => KeyedSubtree(
-    key: this.held.putIfAbsent(part.id, GlobalKey.new),
-    child: _Carried(child: part.child),
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    final store = this.widget.store;
-    final inDialog = this.widget.inDialog;
-    final panes = inDialog && _fitsPanes(context);
-    final p = LxPalette.of(context);
-    final margin = inDialog ? dialogMargin : EdgeInsets.zero;
-    return Scaffold(
-      backgroundColor: inDialog ? p.surface : p.background,
-      // The two panes have their own.
-      appBar: panes
-          ? null
-          : insetAppBar(
-              AppBar(
-                backgroundColor: inDialog ? p.surface : p.background,
-                title: const Text("Settings"),
-                automaticallyImplyLeading: false,
-                leading: IconButton(
-                  tooltip: "Close",
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: Icon(inDialog ? LxIcons.close : LxIcons.back),
-                ),
-                actions: const [
-                  _SectionsMenu(),
-                  SizedBox(width: Space.s100),
-                ],
-              ),
-              margin,
-            ),
-      body: ListenableBuilder(
-        listenable: Listenable.merge([
-          store.session,
-          store.settings,
-          store.models,
-          store.homes,
-          store.credits,
-        ]),
-        builder: (context, _) {
-          final session = store.session.value;
-          // Locked or signed out, which the app's gate shows instead.
-          if (session is! ReadySessionView) return const SizedBox.shrink();
-          final sections = this.content(session, panes: panes);
-          final version = _Version(
-            store: store,
-            size: panes ? Fonts.size100 : Fonts.size200,
-            onFive: this.debug,
-          );
-          if (panes) {
-            this.paned = true;
-            return SectionPanes(
-              sections: sections,
-              chosen: this.chosen,
-              onChoose: (section) => this.setState(() => this.chosen = section),
-              hold: this.hold,
-              target: switch (this.widget) {
-                _ when this.shown => null,
-                SettingsPage(:final homeOf?) => _homeId(homeOf),
-                SettingsPage(sharedLinks: true) => _sharedLinksId,
-                SettingsPage(about: true) => _aboutId,
-                SettingsPage(privacy: true) => _privacyId,
-                SettingsPage(email: true) => _emailId,
-                _ => null,
-              },
-              version: version,
-            );
-          }
-
-          return ScrollableSinglePageBody(
-            // A dialog is as wide as its page may be.
-            useFullWidth: inDialog,
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.paddingOf(context).bottom,
-            ),
-            margin: margin,
-            // So a home is built to scroll to, however far down.
-            lazy: false,
-            body: [
-              // Verification has a page of its own, which its tile opens.
-              for (final (i, section) in sections.take(4).indexed) ...[
-                if (i > 0) const _Rule(),
-                _Heading(section.name, section.icon),
-                if (section.intro case final intro?)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(
-                      Space.s400,
-                      0,
-                      Space.s400,
-                      Space.s200,
-                    ),
-                    child: Description(intro),
-                  ),
-                for (final (i, part) in section.subsections.indexed) ...[
-                  if (part.title case final title? when part.headed)
-                    PartHeading(title, first: i == 0),
-                  this.hold(part),
-                ],
-                ?section.foot,
-              ],
-              const _Rule(),
-              _Place(
-                entry: (name: "Verification", icon: LxIcons.shield),
-                child: ListTile(
-                  leading: const Icon(LxIcons.shield),
-                  title: const Text("Verification"),
-                  subtitle: const Description(
-                    "What this device checked of the hosts",
-                  ),
-                  onTap: () => openPage(
-                    context,
-                    (inDialog) =>
-                        VerificationPage(store: store, inDialog: inDialog),
-                  ),
-                ),
-              ),
-              if (store.settings.value != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    Space.s400,
-                    Space.s300,
-                    Space.s400,
-                    0,
-                  ),
-                  child: Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: version,
-                  ),
-                ),
-              const SizedBox(height: Space.s600),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  /// Opens Debug, which may outlast the layout it was opened from.
-  void debug() => openDebug(
-    this.context,
-    this.widget.store,
-    onNewChat: () {
-      // Keep the chat route if it opened Settings.
-      Navigator.of(this.context).pop();
-      this.widget.onChat(null);
-    },
-  );
-
-  /// The five sections, which both layouts show.
-  List<Section> content(ReadySessionView session, {required bool panes}) => [
-    this.account(session.account, panes: panes),
-    Section(
-      name: "Agent",
-      icon: LxIcons.agent,
-      subsections: this.agent(this.widget.store.settings.value, panes: panes),
-    ),
-    this.homes(session, panes: panes),
-    this.device(session.account),
-    Section(
-      name: "Verification",
-      icon: LxIcons.shield,
-      intro: verificationIntro,
-      subsections: [
-        // Its page in the narrow layout reads the settings itself.
-        if (this.widget.store.settings.value case final settings? when panes)
-          for (final (i, part) in verificationParts(
-            settings.verification,
-          ).indexed)
-            Subsection(
-              id: "verification: ${part.title}",
-              title: part.title,
-              style: i == 0 ? CardStyle.titled : CardStyle.joined,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: Space.s200,
-                children: part.lines,
-              ),
-            ),
-      ],
-    ),
-  ];
-
-  Section account(AccountView account, {required bool panes}) {
-    final store = this.widget.store;
-    final settings = store.settings.value;
-    return Section(
-      name: "Account",
-      icon: LxIcons.person,
-      subsections: [
-        Subsection(
-          id: "number",
-          title: "Account number",
-          style: CardStyle.beside,
-          child: _AccountNumberSetting(account.number),
-        ),
-        Subsection(
-          id: _emailId,
-          title: "Email",
-          child: _Place(
-            reveal: this.widget.email && !panes && !this.shown,
-            child: EmailSetting(store: store, account: account),
-          ),
-        ),
-        Subsection(
-          id: "password",
-          title: "Password",
-          child: Builder(
-            builder: (context) => Padding(
-              padding: InCard.margin(context, _partPadding),
-              child: ChangePasswordForm(
-                store: store,
-                changing: account.changingPassword,
-              ),
-            ),
-          ),
-        ),
-        Subsection(
-          id: "recovery",
-          title: "Recovery code",
-          child: RecoveryCodeSetting(store: store, account: account),
-        ),
-        if (settings != null)
-          Subsection(
-            id: _aboutId,
-            title: "About you",
-            // It writes its own.
-            headed: false,
-            child: AboutYou(
-              about: settings.about,
-              dispatch: store.dispatch,
-              deviceZone: app_rs.localTimeZone(),
-              reveal: this.widget.about && !panes,
-            ),
-          ),
-        if (account.shares.isNotEmpty ||
-            store.homes.value.any((home) => home.sharesFiles))
-          Subsection(
-            id: _sharedLinksId,
-            title: "Shared links",
-            headed: false,
-            child: _Place(
-              reveal: this.widget.sharedLinks && !panes && !this.shown,
-              child: _SharedLinks(store: store, shares: account.shares),
-            ),
-          ),
-      ],
-      // Apple requires deleting the account to be findable in the app, so it
-      // is here on the page, at the foot of Account, not behind a menu.
-      foot: panes
-          ? _DeleteButton(
-              onPressed: () => confirmDeleteAccount(this.context, store),
-            )
-          : _DeleteTile(onTap: () => confirmDeleteAccount(this.context, store)),
-    );
-  }
-
-  /// What the account's homes follow: the default model, which calls wait for
-  /// approval, whether mail and invites do, whether they may work with nobody
-  /// present, and whether new chats start with what the agent remembers. None
-  /// before the settings come.
-  List<Subsection> agent(SettingsView? settings, {required bool panes}) {
-    if (settings == null) return const [];
-    final store = this.widget.store;
-    final homes = store.homes.value;
-    final toWake = _depositWake(settings, homes, store.readCredit);
-    final away = depositLines(settings, wake: toWake?.label);
-    // The levels of the model that new chats run on.
-    final efforts = store.effortsOf(
-      store.unlockedDefault ?? store.defaultModel,
-      null,
-    );
-    return [
-      if (store.privacyControls case final prefs?)
-        Subsection(
-          id: _privacyId,
-          title: "Privacy",
-          child: _Place(
-            reveal: this.widget.privacy && !panes && !this.shown,
-            child: _PrivacySettings(
-              store: store,
-              prefs: prefs,
-              memory: settings.memory,
-            ),
-          ),
-        )
-      else
-        Subsection(
-          id: "model",
-          title: _modelTitle,
-          child: _ModelSetting(store: store, settings: settings),
-        ),
-      if (efforts.isNotEmpty)
-        Subsection(
-          id: "effort",
-          title: _effortTitle,
-          child: _EffortSetting(
-            settings: settings,
-            efforts: efforts,
-            waits: store.effortWaits(null),
-            dispatch: store.dispatch,
-          ),
-        ),
-      Subsection(
-        id: "approvals",
-        title: "Approvals",
-        // Its two settings have titles of their own.
-        headed: false,
-        child: _ApprovalSettings(
-          store: store,
-          settings: settings,
-          asking: stillAsking(homes),
-        ),
-      ),
-      // What lexe.cloud holds of the cloud home, which nothing here changes.
-      if (away.isNotEmpty)
-        Subsection(
-          id: "away",
-          title: "While you're away",
-          child: _Away(
-            lines: away,
-            wake: toWake?.label,
-            onWake: () => store.dispatch(rs.WakeIntent(home: toWake!.home.id)),
-          ),
-        ),
-      Subsection(
-        id: "memory",
-        title: "Memory",
-        child: _MemorySwitch(store: store, settings: settings),
-      ),
-      Subsection(
-        id: "routines",
-        title: null,
-        style: CardStyle.filled,
-        child: _RoutinesTile(
-          onTap: () =>
-              openRoutines(this.context, store, onChat: this.widget.onChat),
-        ),
-      ),
-    ];
-  }
-
-  Section homes(ReadySessionView session, {required bool panes}) {
-    final store = this.widget.store;
-    return Section(
-      name: "Homes",
-      icon: LxIcons.home,
-      intro:
-          "A home is where the agent runs: Cloud, or your own computer with "
-          "lexebot. New chats go to the home you choose. To use your computer "
-          "from this device, pair this device with the computer.",
-      subsections: [
-        for (final home in store.homes.value)
-          Subsection(
-            id: _homeId(home.id),
-            title: home.name,
-            style: CardStyle.filled,
-            // Its tile has its name.
-            headed: false,
-            child: _HomeSetting(
-              key: ValueKey(store.connectionKey(home.id)),
-              home: home,
-              store: store,
-              erases: erasesEntries(session),
-              reveal: home.id == this.widget.homeOf && !this.paned,
-              revealMemory: home.id == this.widget.memoryOf,
-            ),
-          ),
-      ],
-      foot: panes
-          ? OutlinedButton.icon(
-              onPressed: () => openAddComputer(this.context, store),
-              style: _footButton,
-              icon: const Icon(LxIcons.add, size: 18),
-              label: const Text(_addComputer),
-            )
-          : ListTile(
-              leading: const Icon(LxIcons.add),
-              title: const Text(_addComputer),
-              onTap: () => openAddComputer(this.context, store),
-            ),
-    );
-  }
-
-  Section device(AccountView account) {
-    final store = this.widget.store;
-    return Section(
-      name: "This device",
-      icon: LxIcons.monitor,
-      subsections: [
-        const Subsection(
-          id: "appearance",
-          title: "Appearance",
-          child: _AppearanceSetting(),
-        ),
-        Subsection(
-          id: "kept-files",
-          title: "Files kept on this device",
-          child: _FileCacheSetting(
-            cache: account.fileCache,
-            dispatch: store.dispatch,
-          ),
-        ),
-        Subsection(
-          id: "leave",
-          title: "Lock and sign out",
-          // A rule sets it apart there.
-          headed: false,
-          child: _Leave(
-            // Share feedback, on a phone, which has no left bar for it.
-            sendFeedback: this.widget.inDialog ? null : store.sendFeedback,
-            onLock: () {
-              Navigator.of(this.context).pop();
-              store.dispatch(const rs.LockIntent());
-            },
-            onSignOut: () => confirmSignOut(this.context, store),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-const String _aboutId = "about";
-const String _addComputer = "Add a computer";
-const String _deleteAccount = "Delete account";
-
-/// A subsection as the page carries it from one of its layouts to the other,
-/// its semantics built afresh in each.
-class _Carried extends SingleChildRenderObjectWidget {
-  const _Carried({super.child});
-
-  @override
-  RenderObject createRenderObject(BuildContext context) => _RenderCarried();
-}
-
-class _RenderCarried extends RenderProxyBox {
-  @override
-  void attach(PipelineOwner owner) {
-    super.attach(owner);
-    // Flutter 3.44.9 keeps a render object's cached semantics through a move
-    // by a GlobalKey, its parent in the semantics tree among them. The next
-    // frame then rebuilds the scroll view of the layout that was replaced,
-    // which takes the moved nodes from the new one's, and a screen reader's
-    // tree breaks. So each attach clears them, and the new layout builds them
-    // afresh.
-    //
-    // TODO(ai): Remove once Flutter rebuilds a moved subtree's semantics
-    // itself. Without it, settings_panes_test's "a window that narrows to one
-    // page and widens again keeps what the user typed in each of a home's
-    // blocks, a button among them" fails.
-    this.clearSemantics();
-  }
-}
-
-/// The id of the subsection of the home `home`.
-String _homeId(String home) => "home: $home";
-
-/// A button under a section's cards.
-final ButtonStyle _footButton = OutlinedButton.styleFrom(
-  minimumSize: const Size(0, 40),
-  padding: const EdgeInsets.symmetric(horizontal: Space.s400),
-  textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size200),
-);
-
-class _DeleteButton extends StatelessWidget {
-  const _DeleteButton({required this.onPressed});
-
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) => OutlinedButton(
-    onPressed: this.onPressed,
-    style: _footButton.copyWith(
-      foregroundColor: WidgetStatePropertyAll(LxPalette.of(context).error),
-    ),
-    child: const Text(_deleteAccount),
-  );
-}
-
-/// The row that deletes the account, under a rule, which sets it apart from
-/// About you's choices.
-class _DeleteTile extends StatelessWidget {
-  const _DeleteTile({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final error = LxPalette.of(context).error;
-    return Column(
-      children: [
-        const _Rule(),
-        ListTile(
-          leading: Icon(LxIcons.delete, color: error),
-          title: Text(_deleteAccount, style: TextStyle(color: error)),
-          onTap: this.onTap,
-        ),
-      ],
-    );
-  }
-}
-
 /// The app's version, once the settings come, with `onFive` on five taps.
 class _Version extends StatelessWidget {
-  const _Version({
-    required this.store,
-    required this.size,
-    required this.onFive,
-  });
+  const _Version({required this.store, required this.onFive});
 
   final ClientStore store;
-  final double size;
   final VoidCallback onFive;
 
   @override
@@ -779,14 +159,12 @@ class _Version extends StatelessWidget {
         settings.version,
         style: Fonts.fontUI.copyWith(
           color: LxPalette.of(context).fgSecondary,
-          fontSize: this.size,
+          fontSize: Fonts.size200,
         ),
       ),
     );
   }
 }
-
-const String _sharedLinksId = "shared-links";
 
 class _SharedLinks extends StatelessWidget {
   const _SharedLinks({required this.store, required this.shares});
@@ -813,20 +191,14 @@ class _SharedLinks extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (!InCard.of(context)) const PartHeading("Shared links"),
-      Padding(
-        padding: InCard.margin(context, _partPadding),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: Space.s400,
-          children: [
-            if (this.shares.isEmpty)
-              const Description(
-                "In Files, open a file’s menu and choose Share.",
-              ),
-            for (final share in this.shares) this.row(context, share),
-          ],
-        ),
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.s400,
+        children: [
+          if (this.shares.isEmpty)
+            const Description("In Files, open a file’s menu and choose Share."),
+          for (final share in this.shares) this.row(context, share),
+        ],
       ),
     ],
   );
@@ -857,320 +229,7 @@ class _SharedLinks extends StatelessWidget {
   }
 }
 
-/// The account's number, with "Copy": a row, or in a card, at the right of
-/// its title.
-class _AccountNumberSetting extends StatelessWidget {
-  const _AccountNumberSetting(this.number);
-
-  final String number;
-
-  @override
-  Widget build(BuildContext context) {
-    final inCard = InCard.of(context);
-    final copy = IconButton(
-      tooltip: "Copy",
-      onPressed: () => copyText(
-        context,
-        bareAccountNumber(this.number),
-        what: "Account number",
-      ),
-      padding: inCard ? EdgeInsets.zero : null,
-      constraints: inCard
-          ? const BoxConstraints.tightFor(width: 32, height: 32)
-          : null,
-      style: inCard
-          ? IconButton.styleFrom(
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            )
-          : null,
-      // As a row colors what is at its end.
-      color: inCard ? LxPalette.of(context).fgSecondary : null,
-      icon: const Icon(LxIcons.copy, size: 18),
-    );
-    if (!inCard) {
-      return ListTile(title: AccountNumber(this.number), trailing: copy);
-    }
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: [
-        Flexible(
-          child: AccountNumber(
-            this.number,
-            style: Fonts.fontUI.copyWith(
-              color: LxPalette.of(context).foreground,
-              fontSize: Fonts.size200,
-            ),
-          ),
-        ),
-        // 20 to the icon, with the 3 that the number keeps for a caret and the
-        // 7 around the icon in its button.
-        const SizedBox(width: 10),
-        copy,
-      ],
-    );
-  }
-}
-
-/// A home: its tile, its disk, and what it keeps, each under a rule in a
-/// card.
-class _HomeSetting extends StatefulWidget {
-  const _HomeSetting({
-    super.key,
-    required this.home,
-    required this.store,
-    required this.erases,
-    required this.reveal,
-    required this.revealMemory,
-  });
-
-  final HomeView home;
-  final ClientStore store;
-
-  /// As [HomeMemory.erases].
-  final bool erases;
-
-  /// Whether Settings opened at it, or at its memory.
-  final bool reveal;
-  final bool revealMemory;
-
-  @override
-  State<_HomeSetting> createState() => _HomeSettingState();
-}
-
-class _HomeSettingState extends State<_HomeSetting> {
-  /// Keep what the user typed as a card comes or goes around them.
-  final GlobalKey connections = GlobalKey();
-  final GlobalKey memory = GlobalKey();
-  final GlobalKey secrets = GlobalKey();
-
-  @override
-  Widget build(BuildContext context) {
-    final home = this.widget.home;
-    final store = this.widget.store;
-    final settings = store.settings.value;
-    final inCard = InCard.of(context);
-    final tile = HomeTile(
-      home: home,
-      credits: store.readCredit,
-      note: homeNote(home),
-      dispatch: store.dispatch,
-      onPair: () => showPairDialog(context, store, home.id),
-      onCredits: () => openCredits(context, store),
-      onUpdate: () => restartToUpdate(context, store, home.id),
-    );
-    final parts = [
-      if (home.disk case final disk?) DiskRow(disk: disk),
-      if (showsConnections(home))
-        HomeConnections(
-          key: this.connections,
-          home: home,
-          settings: settings,
-          store: store,
-        ),
-      if (!removing(home))
-        HomeMemory(
-          key: this.memory,
-          home: home,
-          on: settings?.memory ?? true,
-          dispatch: store.dispatch,
-          erases: this.widget.erases,
-          reveal: this.widget.revealMemory,
-        ),
-      if (!removing(home))
-        HomeSecrets(
-          key: this.secrets,
-          home: home,
-          credits: store.readCredit,
-          dispatch: store.dispatch,
-        ),
-    ];
-    final remove = home.deletion == null || removing(home)
-        ? null
-        : TextButton(
-            onPressed: () => showRemoveHomeDialog(context, store, home.id),
-            style: TextButton.styleFrom(
-              foregroundColor: LxPalette.of(context).error,
-              visualDensity: VisualDensity.compact,
-              // Its words on the card's margin.
-              padding: inCard ? EdgeInsets.zero : null,
-            ),
-            child: const Text("Remove this home"),
-          );
-
-    if (inCard) {
-      Widget band(Widget part, {double vertical = cardPadding}) => Container(
-        alignment: Alignment.centerLeft,
-        padding: EdgeInsets.symmetric(
-          horizontal: cardPadding,
-          vertical: vertical,
-        ),
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: LxPalette.of(context).border)),
-        ),
-        child: part,
-      );
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          CardTitle(child: tile),
-          for (final part in parts) band(part),
-          // The button is taller than a line of words by as much.
-          if (remove != null) band(remove, vertical: cardPadding - 7),
-        ],
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Space.s200),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _Place(reveal: this.widget.reveal, child: tile),
-          ...parts,
-          // Under the tile's title.
-          if (remove != null)
-            Padding(padding: const EdgeInsets.only(left: 36), child: remove),
-        ],
-      ),
-    );
-  }
-}
-
-/// Locks the app or signs out: rows, under a rule that sets them apart from
-/// the device's own choices, with `sendFeedback`'s before them; or in a card,
-/// buttons, each with what it does beside it.
-class _Leave extends StatelessWidget {
-  const _Leave({
-    required this.sendFeedback,
-    required this.onLock,
-    required this.onSignOut,
-  });
-
-  final SendFeedback? sendFeedback;
-  final VoidCallback onLock;
-  final VoidCallback onSignOut;
-
-  @override
-  Widget build(BuildContext context) {
-    const lock = Text("Lock");
-    const lockLine = Description(
-      "Keeps the account on this device, locked until you enter your "
-      "password",
-    );
-    const signOutLine = Description("Removes the account from this device");
-    if (InCard.of(context)) {
-      TableRow row(IconData icon, Widget label, VoidCallback act, Widget line) {
-        return TableRow(
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              heightFactor: 1,
-              child: OutlinedButton.icon(
-                onPressed: act,
-                style: smallOutlined(),
-                icon: Icon(icon, size: 16),
-                label: label,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: Space.s400,
-                vertical: Space.s200,
-              ),
-              child: line,
-            ),
-          ],
-        );
-      }
-
-      return Table(
-        columnWidths: const {0: IntrinsicColumnWidth()},
-        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-        children: [
-          row(LxIcons.lock, lock, this.onLock, lockLine),
-          row(
-            LxIcons.logout,
-            const Text("Sign out"),
-            this.onSignOut,
-            signOutLine,
-          ),
-        ],
-      );
-    }
-
-    final p = LxPalette.of(context);
-    return Column(
-      children: [
-        const _Rule(),
-        if (this.sendFeedback case final send?)
-          ListTile(
-            leading: const Icon(LxIcons.feedback),
-            title: Text(feedback.action),
-            onTap: () => shareFeedback(context, send),
-          ),
-        ListTile(
-          leading: const Icon(LxIcons.lock),
-          title: lock,
-          subtitle: lockLine,
-          onTap: this.onLock,
-        ),
-        ListTile(
-          leading: Icon(LxIcons.logout, color: p.error),
-          title: Text("Sign out", style: TextStyle(color: p.error)),
-          subtitle: signOutLine,
-          onTap: this.onSignOut,
-        ),
-      ],
-    );
-  }
-}
-
-/// The rule between two of the page's sections, from edge to edge of their
-/// text.
-class _Rule extends StatelessWidget {
-  const _Rule();
-
-  @override
-  Widget build(BuildContext context) => Divider(
-    height: Space.s600,
-    indent: Space.s400,
-    endIndent: Space.s400,
-    color: LxPalette.of(context).border,
-  );
-}
-
-/// The heading of the section `name`, which the menu of sections lists by
-/// `icon`: the strongest text of its section, above its parts' titles.
-class _Heading extends StatelessWidget {
-  const _Heading(this.name, this.icon);
-
-  final String name;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) => _Place(
-    entry: (name: this.name, icon: this.icon),
-    child: Semantics(
-      header: true,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: Space.s400,
-          vertical: Space.s200,
-        ),
-        child: Text(
-          this.name,
-          style: Fonts.fontUI.copyWith(
-            color: LxPalette.of(context).foreground,
-            fontSize: Fonts.size400,
-            fontVariations: [Fonts.weightSemiBold],
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-/// Around a part's text and buttons, under its title, with room before what
-/// follows, as a tile has of its own.
+/// Inset for the recovery code controls outside a detail card.
 const EdgeInsets _partPadding = EdgeInsets.fromLTRB(
   Space.s400,
   Space.s100,
@@ -1178,12 +237,9 @@ const EdgeInsets _partPadding = EdgeInsets.fromLTRB(
   Space.s300,
 );
 
-/// Where the page can go: to `child`, a section's heading or a home's tile.
+/// Scrolls and focuses a control when a warning opens its detail.
 class _Place extends StatefulWidget {
-  const _Place({this.entry, this.reveal = false, required this.child});
-
-  /// How the menu of sections lists it, if it does.
-  final ({String name, IconData icon})? entry;
+  const _Place({required this.reveal, required this.child});
 
   /// Goes here once built, as Settings opened at it.
   final bool reveal;
@@ -1195,21 +251,12 @@ class _Place extends StatefulWidget {
 }
 
 class _PlaceState extends State<_Place> {
-  /// The menu's sections, this one among them while it is built, if the menu
-  /// lists it.
-  Set<_PlaceState>? sections;
-
   /// Out of Tab's order: Tab goes on from here once the page goes here.
   final FocusNode focus = FocusNode(skipTraversal: true);
 
   @override
   void initState() {
     super.initState();
-    if (this.widget.entry != null) {
-      final sections = _SettingsPageState.of(this.context).sections;
-      sections.add(this);
-      this.sections = sections;
-    }
     if (!this.widget.reveal) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (this.mounted) unawaited(this.go());
@@ -1218,15 +265,9 @@ class _PlaceState extends State<_Place> {
 
   @override
   void dispose() {
-    this.sections?.remove(this);
     this.focus.dispose();
     super.dispose();
   }
-
-  /// How far down the window it is.
-  double get top => (this.context.findRenderObject()! as RenderBox)
-      .localToGlobal(Offset.zero)
-      .dy;
 
   /// Scrolls the page until this is at its top, or as far as the page
   /// goes, smoothly unless the device asks for less motion, and moves the
@@ -1261,40 +302,7 @@ class _PlaceState extends State<_Place> {
   );
 }
 
-/// The app bar's menu of the page's sections, which goes to the one picked.
-// TODO(ai): Remove once the app shows the Settings overview.
-class _SectionsMenu extends StatelessWidget {
-  const _SectionsMenu();
-
-  @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    return PopupMenuButton<_PlaceState>(
-      tooltip: "Sections",
-      icon: const Icon(LxIcons.menu),
-      position: PopupMenuPosition.under,
-      onSelected: (place) => unawaited(place.go()),
-      itemBuilder: (context) => [
-        for (final place in _SettingsPageState.of(context).inOrder)
-          if (place.widget.entry case (:final name, :final icon))
-            PopupMenuItem(
-              value: place,
-              child: Row(
-                children: [
-                  Icon(icon, size: 18, color: p.fgSecondary),
-                  const SizedBox(width: Space.s300),
-                  Flexible(child: Text(name)),
-                ],
-              ),
-            ),
-      ],
-    );
-  }
-}
-
-/// The recovery code's part of Settings, under its title: why to replace it,
-/// the button that replaces it, or makes an account's first
-/// (`no_recovery_code`), and a note once lexe.bot took the new one.
+/// Makes or replaces the account's recovery code and shows the result.
 class RecoveryCodeSetting extends StatefulWidget {
   const RecoveryCodeSetting({
     super.key,
@@ -1348,7 +356,7 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
     // Under its title, which names it: why, then a button, as the password's
     // part has.
     return Padding(
-      padding: InCard.margin(context, _partPadding),
+      padding: _partPadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1624,37 +632,6 @@ class _EmailSettingState extends State<EmailSetting> {
         : null;
     final address = Text(current ?? "None");
 
-    // In a card, the buttons are at the right of the address.
-    if (InCard.of(context)) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: Space.s200,
-        children: [
-          Row(
-            spacing: Space.s400,
-            children: [
-              Expanded(
-                child: DefaultTextStyle.merge(
-                  style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
-                  child: address,
-                ),
-              ),
-              if (!this.editing) actions,
-            ],
-          ),
-          ?refused,
-          ?line,
-          // The form, apart from the address it changes.
-          if (this.editing)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s200),
-              child: actions,
-            ),
-        ],
-      );
-    }
-
-    // The tile's own padding, for what is under it.
     const inset = EdgeInsets.symmetric(horizontal: Space.s400);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1702,7 +679,6 @@ class _EmailSettingState extends State<EmailSetting> {
               ? "Add an email"
               : "Change your email",
           style: Fonts.fontUI.copyWith(
-            fontSize: InCard.of(this.context) ? Fonts.size200 : null,
             fontVariations: [InCard.labelWeight(this.context)],
           ),
         ),
@@ -1981,9 +957,6 @@ const String _pricesValue = " prices";
 
 const String _modelTitle = "Model for new chats";
 
-const String _privacyId = "privacy";
-const String _emailId = "email";
-
 /// The account lock and the defaults for each position of the switch.
 class _PrivacySettings extends StatelessWidget {
   const _PrivacySettings({
@@ -2009,10 +982,7 @@ class _PrivacySettings extends StatelessWidget {
     };
     void edit(rs.PrivacyChangeView change) =>
         this.store.setPrivacy(prefs, change);
-    final margin = InCard.margin(
-      context,
-      const EdgeInsets.symmetric(horizontal: Space.s400),
-    );
+    const margin = EdgeInsets.symmetric(horizontal: Space.s400);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Space.s200,
@@ -2155,7 +1125,7 @@ class _PrivacySettings extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (titleOverride == null) PartHeading(title, first: true),
+        if (titleOverride == null) PartHeading(title),
         _MenuField(
           menu: MergeSemantics(
             child: Semantics(
@@ -2207,7 +1177,6 @@ class _ModelSetting extends StatelessWidget {
     final store = this.store;
     final settings = this.settings;
     final models = store.models.value;
-    final inCard = InCard.of(context);
     final model = store.defaultModel;
     final free = store.modelOptions.free;
     // The rows under "Last used". The closed menu shows the chosen row's name
@@ -2229,10 +1198,6 @@ class _ModelSetting extends StatelessWidget {
           // As tall as the caption needs.
           itemHeight: null,
           underline: const SizedBox.shrink(),
-          // Not bolder than the other settings' values.
-          style: inCard
-              ? Fonts.fontUI.copyWith(color: LxPalette.of(context).foreground)
-              : null,
           onChanged: (value) {
             if (value == _pricesValue) {
               openModelPrices(context, models);
@@ -2314,32 +1279,17 @@ class _ModelSetting extends StatelessWidget {
   }
 }
 
-/// A setting's menu in its place: in a card, a field of its own.
+/// Places the menu below the detail heading.
 class _MenuField extends StatelessWidget {
   const _MenuField({required this.menu});
 
   final Widget menu;
 
   @override
-  Widget build(BuildContext context) {
-    if (!InCard.of(context)) {
-      // Open at its first choice, the menu starts above the tile, where the
-      // title over it ends: with this room, it leaves the title's letters
-      // whole.
-      return Padding(
-        padding: const EdgeInsets.only(top: Space.s200),
-        child: ListTile(title: this.menu),
-      );
-    }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Space.s300, vertical: 9),
-      decoration: BoxDecoration(
-        border: Border.all(color: LxPalette.of(context).border),
-        borderRadius: BorderRadius.circular(LxRadius.r300),
-      ),
-      child: this.menu,
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: Space.s200),
+    child: ListTile(title: this.menu),
+  );
 }
 
 const String _effortTitle = "Effort for new chats";
@@ -2400,10 +1350,6 @@ class _EffortSetting extends StatelessWidget {
             // As tall as the model's.
             itemHeight: null,
             underline: const SizedBox.shrink(),
-            // Not bolder than the other settings' values.
-            style: InCard.of(context)
-                ? Fonts.fontUI.copyWith(color: LxPalette.of(context).foreground)
-                : null,
             // In the arrow's box. A screen reader hears that it waits.
             icon: waits == null
                 ? null
@@ -2474,14 +1420,14 @@ class _ApprovalSettings extends StatelessWidget {
     required this.store,
     required this.settings,
     required this.asking,
-    this.item,
+    required this.item,
   });
 
   final ClientStore store;
   final SettingsView settings;
 
   /// The option group to show when opened by a specific Settings row.
-  final rs.SettingsItem? item;
+  final rs.SettingsItem item;
 
   /// As [stillAsking] says.
   final List<String> asking;
@@ -2496,9 +1442,7 @@ class _ApprovalSettings extends StatelessWidget {
       children: [
         // Before the agent changes things, it asks or goes ahead, but a
         // machine home without a sandbox still asks for some tools.
-        if (this.item == null || this.item is rs.ApprovalSettingsItem) ...[
-          if (this.item == null)
-            const PartHeading("Before the agent changes things"),
+        if (this.item is rs.ApprovalSettingsItem) ...[
           OptionList(
             options: const [
               (ApprovalMode.ask, "Ask me first"),
@@ -2509,11 +1453,8 @@ class _ApprovalSettings extends StatelessWidget {
             hints: settings.mode == ApprovalMode.auto ? this.asking : const [],
           ),
         ],
-        if (this.item == null && InCard.of(context))
-          const SizedBox(height: Space.s500),
-        if (this.item == null || this.item is rs.SendingSettingsItem) ...[
+        if (this.item is rs.SendingSettingsItem) ...[
           // A mail sent can't be taken back, so going ahead asks first.
-          if (this.item == null) PartHeading(send.label),
           OptionList(
             options: const [
               (SendMode.ask, "Ask me first"),
@@ -2559,64 +1500,6 @@ class _MemorySwitch extends StatelessWidget {
     value: this.settings.memory,
     onChanged: (memory) => this.store.setSettings(memory: memory),
   );
-}
-
-/// "While you're away": its `lines`, and the `wake` they offer, if one.
-class _Away extends StatelessWidget {
-  const _Away({required this.lines, required this.wake, required this.onWake});
-
-  final List<String> lines;
-  final String? wake;
-  final VoidCallback onWake;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: InCard.margin(context, _partPadding),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: Space.s200,
-          children: [for (final line in this.lines) Description(line)],
-        ),
-        if (this.wake case final wake?) ...[
-          const SizedBox(height: Space.s300),
-          OutlinedButton(
-            onPressed: this.onWake,
-            style: smallOutlined(),
-            child: Text(wake),
-          ),
-        ],
-      ],
-    ),
-  );
-}
-
-/// The way to the routines, a page of their own. On a page, it is as far
-/// from the memory's setting, which it is no part of, as a title would be.
-class _RoutinesTile extends StatelessWidget {
-  const _RoutinesTile({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final inCard = InCard.of(context);
-    return Padding(
-      padding: EdgeInsets.only(top: inCard ? 0 : Space.s300),
-      child: ListTile(
-        contentPadding: inCard
-            ? const EdgeInsets.symmetric(horizontal: cardPadding)
-            : null,
-        minVerticalPadding: inCard ? cardPadding : null,
-        title: const Text("Your routines"),
-        subtitle: const Description("Prompts your homes run on a schedule"),
-        trailing: const Icon(LxIcons.chevronRight),
-        onTap: this.onTap,
-      ),
-    );
-  }
 }
 
 /// The lines under "While you're away", which say no more and no less than
@@ -2684,11 +1567,6 @@ String? _depositLine(
           "Cloud, the next time this device reaches Cloud.",
   },
 };
-
-/// The line under a home's row: a machine home's sandbox, or what became of
-/// the cloud home's computer.
-String? homeNote(HomeView home) =>
-    sandboxLine(home) ?? computerDeleted(home) ?? newComputer(home);
 
 /// The line under a machine home's row: in force, its sandbox walls off the
 /// agent's programs there; off, the tools that run programs ask every time,

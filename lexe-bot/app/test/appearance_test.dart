@@ -1,6 +1,6 @@
-import 'dart:async' show unawaited;
 import 'dart:io' show Directory, File;
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show SessionUpdate, SignedOutSessionView;
 import 'package:flutter/material.dart';
@@ -9,9 +9,10 @@ import 'package:flutter/services.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/appearance.dart' show Appearance;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
+import 'package:lexe_bot/route/settings.dart' show SettingsButton;
 
 import 'fixtures.dart' show TestStore;
+import 'settings_fixture.dart' show openSettingsRow, overviewSettings;
 
 void main() {
   late Directory dataDir;
@@ -37,23 +38,26 @@ void main() {
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
     addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
     final t = TestStore()..signIn();
+    t.apply(
+      overviewSettings(
+        rows: [
+          rs.SettingsRow(
+            item: const rs.AppearanceSettingsItem(),
+            label: "Appearance",
+          ),
+        ],
+      ),
+    );
     await tester.pumpWidget(
       LexeBotApp(store: t.store, appearance: Appearance.open(dataDir.path)),
     );
     await tester.pump();
-    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-    unawaited(
-      navigator.push(
-        MaterialPageRoute<void>(
-          builder: (_) => SettingsPage(store: t.store, onChat: (_) {}),
-        ),
-      ),
-    );
+    await tester.tap(find.byType(SettingsButton));
     await tester.pumpAndSettle();
+    await openSettingsRow(tester, "Appearance");
     Brightness shown() =>
         Theme.of(tester.element(find.text("Dark"))).brightness;
 
-    // Settings builds its rows at once, to scroll to.
     await tester.ensureVisible(find.text("System"));
     await tester.pumpAndSettle();
     expect(shown(), Brightness.light);

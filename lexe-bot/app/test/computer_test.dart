@@ -20,14 +20,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart'
     show ChatPane, NewChatWelcome, runStatus;
+import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
-import 'package:lexe_bot/route/settings.dart' show homeNote;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
-import 'package:lexe_bot/widget/homes.dart' show HomeTile, homeStatus;
+import 'package:lexe_bot/widget/homes.dart'
+    show HomeTile, computerDeleted, homeStatus, newComputer;
 
 import 'fake.dart';
 import 'fixtures.dart' show TestStore;
+import 'settings_fixture.dart' show openSettingsForTest, press;
 
 void main() {
   const deleted = r"^Cloud's computer was deleted on \w+ \d+(, \d{4})?\. ";
@@ -65,27 +67,14 @@ void main() {
 
   /// The cloud home's row as Settings shows it: its state, note, and the
   /// labels of its buttons.
-  Future<List<String>> row(
-    WidgetTester tester,
-    ClientStore store, {
-    VoidCallback? onCredits,
-  }) async {
-    final home = cloud(store);
-    await pump(
-      tester,
-      HomeTile(
-        home: home,
-        credits: store.readCredit,
-        note: homeNote(home),
-        dispatch: store.dispatch,
-        onPair: () {},
-        onCredits: onCredits ?? () {},
-        onUpdate: () {},
-      ),
-    );
+  Future<List<String>> row(WidgetTester tester, ClientStore store) async {
+    await openSettingsForTest(tester, store, setting: "Cloud");
     return find
         .descendant(
-          of: find.byType(OutlinedButton),
+          of: find.descendant(
+            of: find.byType(HomeTile),
+            matching: find.byType(OutlinedButton),
+          ),
           matching: find.byType(Text),
         )
         .evaluate()
@@ -147,19 +136,16 @@ void main() {
 
     // Settings says when it went, and that the plan brings a new one, which
     // its button leads to.
-    var credits = 0;
-    expect(await row(tester, store, onCredits: () => credits++), [
-      "See your credit",
-    ]);
+    expect(await row(tester, store), ["See your credit"]);
     expect(find.text("No computer"), findsOneWidget);
-    final sentence = homeNote(home)!;
+    final sentence = computerDeleted(home)!;
     expect(
       sentence,
       matches("${deleted}A new computer comes with the plan\\.$kept"),
     );
     expect(find.text(sentence), findsOneWidget);
-    await tester.tap(find.text("See your credit"));
-    expect(credits, 1);
+    await press(tester, find.text("See your credit"));
+    expect(find.byType(CreditsPage), findsOne);
 
     // The new chat says why it is blocked and offers the plan.
     await pump(tester, NewChatWelcome(store: store));
@@ -191,7 +177,7 @@ void main() {
 
     expect(await row(tester, store), ["Start now"]);
     expect(find.text("No computer"), findsOneWidget);
-    final sentence = homeNote(home)!;
+    final sentence = computerDeleted(home)!;
     expect(
       sentence,
       matches(
@@ -224,7 +210,7 @@ void main() {
     expect(homeStatus(home, store.readCredit), "Asleep");
 
     expect(await row(tester, store), ["Wake now"]);
-    final line = homeNote(home)!;
+    final line = newComputer(home)!;
     expect(
       line,
       matches(

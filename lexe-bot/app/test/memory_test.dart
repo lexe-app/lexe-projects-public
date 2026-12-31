@@ -6,6 +6,7 @@
 // Settings opened at a home's block.
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AddMemoryEntryIntent,
@@ -25,16 +26,16 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/memory.dart' show changedLine, count, daysOf;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
+import 'package:lexe_bot/style.dart' show Fonts;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
 import 'fake.dart';
 import 'fixtures.dart' show TestStore, erasing, homes;
+import 'settings_fixture.dart' show openSettingsForTest, overviewSettings;
 
 /// The fake's seeded memories of "Cloud", as its block lists them.
 const String lisbon = "Visits Lisbon for three days in March.";
@@ -75,30 +76,25 @@ void resize(WidgetTester tester, Size size) {
   addTearDown(tester.view.resetPhysicalSize);
 }
 
-/// Shows Settings over `store`, opened at the memory of the home named
-/// `openAt` if given: in a window as wide as [wide], as the dialog of two
-/// panes, and else as a page.
+/// Opens the Memory detail, revealing the home named by `openAt` if given.
 Future<void> show(
   WidgetTester tester,
   ClientStore store, {
   String? openAt,
 }) async {
-  final width = tester.view.physicalSize.width / tester.view.devicePixelRatio;
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: LxTheme.light(),
-        home: SettingsPage(
-          store: store,
-          onChat: (_) {},
-          inDialog: width >= wide.width,
-          memoryOf: openAt == null ? null : homeNamed(store, openAt).id,
-        ),
-      ),
-    ),
+  await openSettingsForTest(
+    tester,
+    store,
+    setting: openAt == null ? "Memory" : null,
+    open: openAt == null
+        ? null
+        : (context) => openSettings(
+            context,
+            store,
+            onChat: (_) {},
+            memoryOf: homeNamed(store, openAt).id,
+          ),
   );
-  await tester.pumpAndSettle();
 }
 
 typedef Fake = ({ClientStore store, List<Intent> sent, List<ErrorView> errors});
@@ -170,10 +166,23 @@ Future<TestStore> pumpStill(
           connect: cloud.connect,
           newChat: cloud.newChat,
           files: cloud.files,
-          memory: MemoryView(text: "", entries: entries, len: 61, maxLen: 8000),
+          memory: MemoryView(
+            text: "",
+            entries: entries,
+            len: 61,
+            maxLen: 8000,
+            canEdit: true,
+          ),
           secrets: cloud.secrets,
           state: cloud.state,
         ),
+      ],
+    ),
+  );
+  t.apply(
+    overviewSettings(
+      rows: const [
+        rs.SettingsRow(item: rs.MemorySettingsItem(), label: "Memory"),
       ],
     ),
   );
@@ -332,8 +341,8 @@ Places places(WidgetTester tester, Finder card) {
 void main() {
   setUpAll(date_format.initializeDateLocaleData);
 
-  testWidgets("each home's block: a card for each memory with its days, and "
-      "who changed them", (tester) async {
+  testWidgets("each home's block shows its memories, their days and who "
+      "changed them", (tester) async {
     await pumpSettings(tester);
 
     expect(texts(tester, "Cloud"), [lisbon, food]);
@@ -341,11 +350,14 @@ void main() {
       matches(RegExp("^Added $day · Last came up $day\$")),
       matches(RegExp("^Added $day\$")),
     ]);
-    expect(texts(tester, "Work laptop"), [reports, report]);
-    expect(daysLines(tester, "Work laptop"), [
-      matches(RegExp("^Added $day\$")),
-      matches(RegExp("^Added $day\$")),
-    ]);
+    final laptop = block("Work laptop");
+    for (final note in [reports, report]) {
+      expect(inside(laptop, find.text(note)), findsOne);
+    }
+    expect(
+      inside(laptop, find.textContaining(RegExp("^Added $day\$"))),
+      findsNWidgets(2),
+    );
     for (final name in ["Cloud", "Work laptop"]) {
       final home = block(name);
       for (final line in [
@@ -360,15 +372,16 @@ void main() {
       ]) {
         expect(inside(home, line), findsOne);
       }
-      expect(buttons(tester, home), [
-        "Add a memory",
-        "Edit",
-        "Delete",
-        "Edit",
-        "Delete",
-        "Clear",
-      ]);
     }
+    expect(buttons(tester, block("Cloud")), [
+      "Add a memory",
+      "Edit",
+      "Delete",
+      "Edit",
+      "Delete",
+      "Clear",
+    ]);
+    expect(buttons(tester, laptop), ["Pair with Work laptop"]);
   });
 
   testWidgets("memories without dates have no line of days", (tester) async {
@@ -763,22 +776,6 @@ void main() {
     expect(off, findsNothing);
   });
 
-  testWidgets("an edit that an unpaired home refuses keeps its text", (
-    tester,
-  ) async {
-    final (:store, :sent, :errors) = await pumpSettings(tester);
-    final edited = card(kept(store, "Work laptop").entries.first.id);
-    await press(tester, edited, "Edit");
-    await type(tester, edited, "Reports are weekly.");
-    await press(tester, edited, "Save");
-    expect(sent.whereType<ChangeMemoryEntryIntent>(), hasLength(1));
-    await waitFor(tester, () => errors.isNotEmpty);
-    expect(errors.single.message, "Pair this device with Work laptop first.");
-    expect(isEditing(tester, edited), isTrue);
-    expect(fieldText(tester, edited), "Reports are weekly.");
-    expect(kept(store, "Work laptop").entries.first.text, reports);
-  });
-
   testWidgets("opened at a home's memory, Settings shows its block", (
     tester,
   ) async {
@@ -787,7 +784,10 @@ void main() {
     expect(rect.top, lessThan(phone.height));
     expect(rect.bottom, greaterThan(0));
     expect(
-      inside(block("Work laptop"), find.text("Add a memory")).hitTestable(),
+      inside(
+        block("Work laptop"),
+        find.text("Pair with Work laptop"),
+      ).hitTestable(),
       findsOne,
     );
   });
@@ -885,16 +885,23 @@ void main() {
       recorded: added,
       lastCameUp: cameUp,
     );
+    final widerDates = MemoryEntryView(
+      id: "food",
+      text: food,
+      recorded: DateTime(2026, 5, 28, 12).millisecondsSinceEpoch,
+      lastCameUp: cameUp,
+    );
     final one = MemoryEntryView(id: "food", text: food, recorded: added);
     // Days too long for a line part between the two, unless the buttons then
     // have no room beside the second.
     for (final (where, entry, width, lines, beside, parted) in [
-      ("under two days on one line", both, 412.0, 1, false, false),
+      ("under two days on one line at 412 pt", both, 412.0, 1, false, false),
+      ("under two days on one line at 390 pt", both, 390.0, 1, false, false),
       ("beside one day", one, 390.0, 1, true, false),
       (
         "beside the second of two days, each on its line",
-        both,
-        390.0,
+        widerDates,
+        375.0,
         2,
         true,
         true,

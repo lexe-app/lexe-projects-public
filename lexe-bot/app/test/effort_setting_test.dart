@@ -3,6 +3,7 @@
 // while the settings are read or take a change. On the fake: its scenarios,
 // by name.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         FixNewChatEffortIntent,
@@ -13,19 +14,16 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 
 import 'composer_test.dart' show settingsNaming, settle;
-import 'effort_test.dart'
-    show flash, kimi, model, models, pickEffort, qwen, shows;
+import 'effort_test.dart' show flash, kimi, models, pickEffort, qwen, shows;
 import 'fake.dart' show drawUntil, startFake, until;
 import 'fixtures.dart';
-import 'settings_panes_test.dart' as panes show choose, pump;
+import 'settings_fixture.dart' show openSettingsForTest, withSettingsRows;
 
 const title = "Effort for new chats";
 const modelTitle = "Model for new chats";
@@ -75,8 +73,7 @@ List<String> shown(WidgetTester tester) {
 }
 
 /// Whether the menu is open: its rows are a route over the page's.
-bool isOpen(WidgetTester tester) =>
-    tester.state<NavigatorState>(find.byType(Navigator).first).canPop();
+bool isOpen(WidgetTester tester) => rows(tester).isNotEmpty;
 
 /// The open menu's rows, in order.
 List<String> rows(WidgetTester tester) {
@@ -120,17 +117,29 @@ FocusNode focusOf(WidgetTester tester) {
 }
 
 /// Settings over `store`, with the effort's menu in view, if it has one.
-Future<void> showSettings(WidgetTester tester, ClientStore store) async {
-  await tester.pumpWidget(
-    AppearanceScope(
-      appearance: Appearance(ThemeMode.system),
-      child: MaterialApp(
-        theme: LxTheme.light(),
-        home: SettingsPage(store: store, onChat: (_) {}),
+Future<void> showSettings(
+  WidgetTester tester,
+  ClientStore store, {
+  bool hasEffort = true,
+}) => openSettingsForTest(tester, store, setting: hasEffort ? title : null);
+
+/// Projects the synthetic catalog into the same rows the client supplies.
+SettingsUpdate projected(SettingsView settings) {
+  final id = settings.newChatModel ?? settings.model;
+  final model = models.firstWhere((model) => model.id == id);
+  return SettingsUpdate(
+    settings: withSettingsRows(settings, [
+      rs.SettingsRow(
+        item: rs.ModelSettingsItem(model: id),
+        label: modelTitle,
       ),
-    ),
+      if (model.efforts.isNotEmpty)
+        rs.SettingsRow(
+          item: rs.EffortSettingsItem(levels: model.efforts),
+          label: title,
+        ),
+    ]),
   );
-  await settle(tester);
 }
 
 /// The settings page, tall enough to build all of it, with `settings` and
@@ -143,44 +152,31 @@ Future<TestStore> pumpSettings(
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();
-  t.apply(SettingsUpdate(settings: settings));
+  t.apply(projected(settings));
   t.apply(ModelsUpdate(models: models));
-  await showSettings(tester, t.store);
+  await showSettings(tester, t.store, hasEffort: settings.model != qwen.id);
   return t;
 }
 
 void main() {
-  testWidgets("is under the model's, in line with it, Last used at first, "
-      "and a screen reader calls it by its title", (tester) async {
-    final semantics = tester.ensureSemantics();
-    final t = await pumpSettings(tester, settingsNaming(flash.id));
-    // A name as short as an effort's, which takes one line as it does.
-    t.apply(ModelsUpdate(models: [model(flash.id, "Flash", flash.efforts)]));
-    await tester.pump();
-    expect(tester.takeException(), isNull);
-    final above = tester.getRect(find.text(modelTitle));
-    final label = tester.getRect(find.text(title));
-    expect(label.top, greaterThan(above.bottom));
-    expect(label.left, above.left);
-    // Nothing between them but the model's menu.
-    final modelMenu = tester.getRect(find.byType(DropdownButton<String>));
-    expect(modelMenu.top, greaterThanOrEqualTo(above.bottom));
-    expect(label.top, greaterThanOrEqualTo(modelMenu.bottom));
-    expect(tester.getRect(menu).top, greaterThanOrEqualTo(label.bottom));
-    expect(tester.getRect(menu).left, modelMenu.left);
-    expect(tester.getRect(menu).size, modelMenu.size);
-
-    expect(shown(tester), ["Last used"]);
-    expect(
-      tester.getSemantics(menu),
-      isSemantics(
-        label: "$title\nLast used",
-        isButton: true,
-        hasTapAction: true,
-      ),
-    );
-    semantics.dispose();
-  });
+  testWidgets(
+    "is Last used at first, and a screen reader calls it by its title",
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpSettings(tester, settingsNaming(flash.id));
+      expect(tester.takeException(), isNull);
+      expect(shown(tester), ["Last used"]);
+      expect(
+        tester.getSemantics(menu),
+        isSemantics(
+          label: "$title\nLast used",
+          isButton: true,
+          hasTapAction: true,
+        ),
+      );
+      semantics.dispose();
+    },
+  );
 
   testWidgets("lists Last used first, then Default and the levels of the "
       "model for new chats", (tester) async {
@@ -189,7 +185,7 @@ void main() {
       (flash, ["Low", "High", "Xhigh"]),
       (kimi, ["Low", "Max"]),
     ]) {
-      t.apply(SettingsUpdate(settings: settingsNaming(model.id)));
+      t.apply(projected(settingsNaming(model.id)));
       await tester.pump();
       await tester.tap(menu);
       await settle(tester);
@@ -204,7 +200,7 @@ void main() {
     tester,
   ) async {
     await pumpSettings(tester, settingsNaming(flash.id));
-    final over = tester.getRect(find.text(title));
+    final over = tester.getRect(find.text(title).last);
     await tester.tap(menu);
     await settle(tester);
     // The open menu's box, which its list of rows fills.
@@ -236,7 +232,7 @@ void main() {
 
     t.dispatched.clear();
     final fixed = settingsNaming(flash.id, effort: "high", effortFixed: true);
-    t.apply(SettingsUpdate(settings: fixed));
+    t.apply(projected(fixed));
     await tester.pump();
     await choose(tester, "Last used");
     expect(t.dispatched, const [UnfixNewChatEffortIntent()]);
@@ -256,7 +252,7 @@ void main() {
         effort: effort,
         effortFixed: effortFixed,
       );
-      t.apply(SettingsUpdate(settings: settings));
+      t.apply(projected(settings));
       await tester.pump();
       expect(shown(tester), [name]);
     }
@@ -278,7 +274,7 @@ void main() {
     await tester.pump();
     expect(focusOf(tester).hasPrimaryFocus, isTrue);
 
-    t.apply(SettingsUpdate(settings: fixed(pending: true)));
+    t.apply(projected(fixed(pending: true)));
     await tester.pump();
     expect(waits(), isTrue);
     expect(shown(tester), ["High"]);
@@ -305,7 +301,7 @@ void main() {
     expect(t.dispatched, isEmpty);
 
     // Written: the same key opens it again.
-    t.apply(SettingsUpdate(settings: fixed(pending: false)));
+    t.apply(projected(fixed(pending: false)));
     await tester.pump();
     expect(waits(), isFalse);
     expect(boxes(tester), rest);
@@ -323,7 +319,7 @@ void main() {
     await settle(tester);
     expect(isOpen(tester), isTrue);
 
-    t.apply(SettingsUpdate(settings: settingsNaming(flash.id, pending: true)));
+    t.apply(projected(settingsNaming(flash.id, pending: true)));
     await tester.pump();
     await tester.tap(find.text("High").last);
     await settle(tester);
@@ -346,36 +342,11 @@ void main() {
     await settle(tester);
     expect(isOpen(tester), isFalse);
 
-    t.apply(SettingsUpdate(settings: settingsNaming(flash.id, effort: "high")));
+    t.apply(projected(settingsNaming(flash.id, effort: "high")));
     await tester.pump();
     expect(waits(), isFalse);
     expect(shown(tester), ["Last used"]);
     expect(boxes(tester), loading);
-  });
-
-  testWidgets("in a wide window, is a subsection of Agent, which the navbar "
-      "lists under the model's", (tester) async {
-    final t = await panes.pump(tester);
-    t.apply(ModelsUpdate(models: models));
-    t.apply(SettingsUpdate(settings: settingsNaming(flash.id)));
-    await tester.pump();
-    await panes.choose(tester, "Agent");
-    // In the navbar and on its card.
-    expect(find.text(title), findsNWidgets(2));
-    final listed = tester.getRect(find.text(title).first);
-    final above = tester.getRect(find.text(modelTitle).first);
-    expect(listed.top, greaterThanOrEqualTo(above.bottom));
-    expect(listed.left, above.left);
-    expect(shown(tester), ["Last used"]);
-    expect(
-      tester.getRect(menu).size,
-      tester.getRect(find.byType(DropdownButton<String>)).size,
-    );
-
-    await choose(tester, "Low");
-    expect(t.dispatched.whereType<FixNewChatEffortIntent>(), const [
-      FixNewChatEffortIntent(effort: "low"),
-    ]);
   });
 
   group("on the fake,", () {
@@ -516,7 +487,7 @@ void main() {
     testWidgets("in model_quiet, the model for new chats has no effort to "
         "set", (tester) async {
       final store = await start(tester, "model_quiet");
-      await showSettings(tester, store);
+      await showSettings(tester, store, hasEffort: false);
       expect(find.text(modelTitle), findsOne);
       expect(find.text(title), findsNothing);
     });

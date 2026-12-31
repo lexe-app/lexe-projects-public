@@ -25,7 +25,6 @@ import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         ErrorLine,
-        InCard,
         PartTitle,
         confirmForGood,
         hintStyle,
@@ -202,15 +201,8 @@ class _HomeSecretsState extends State<HomeSecrets> {
       fontSize: Fonts.size200,
       height: 1.35,
     );
-    final padding = InCard.margin(
-      context,
-      const EdgeInsets.fromLTRB(48, 0, Space.s200, Space.s300),
-    );
     if (home.kind != HomeKind.cloud) {
-      return Padding(
-        padding: padding,
-        child: Text("Only Cloud keeps secrets.", style: hintStyle(context)),
-      );
+      return Text("Only Cloud keeps secrets.", style: hintStyle(context));
     }
 
     final change = home.secrets.change;
@@ -218,76 +210,73 @@ class _HomeSecretsState extends State<HomeSecrets> {
     final wait = saving ? savingWait(home, this.widget.credits) : null;
     final deleting = change != null && change.deleting;
     final unDeleted = deleting ? fieldError(change, null) : null;
-    return Padding(
-      padding: padding,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const PartTitle("Secrets"),
-          const SizedBox(height: Space.s200),
-          Text(
-            "Secrets are keys and tokens that your agent uses by name. Add a "
-            "secret here, never in a chat.",
-            style: hintStyle(context),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const PartTitle("Secrets"),
+        const SizedBox(height: Space.s200),
+        Text(
+          "Secrets are keys and tokens that your agent uses by name. Add a "
+          "secret here, never in a chat.",
+          style: hintStyle(context),
+        ),
+        if (home.secrets.kept.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s300),
+            child: Text("None yet.", style: secondary),
           ),
-          if (home.secrets.kept.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s300),
-              child: Text("None yet.", style: secondary),
-            ),
-          for (final secret in home.secrets.kept)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s300),
-              child: LayoutBuilder(
-                builder: (context, constraints) => this.secretRow(
-                  secret,
-                  width: constraints.maxWidth,
-                  saving: saving,
-                  deleting: saving && deleting && change.name == secret.name,
-                  secondary: secondary,
-                ),
-              ),
-            ),
-          if (unDeleted != null)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s200),
-              child: ErrorLine(unDeleted),
-            ),
-          if (wait != null)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s300),
-              child: Semantics(
-                liveRegion: true,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(LxIcons.cloud, size: 18, color: p.fgSecondary),
-                    const SizedBox(width: Space.s200),
-                    Expanded(child: Text(wait, style: secondary)),
-                  ],
-                ),
-              ),
-            ),
-          if (this.opened case final opened?)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s300),
-              child: this.form(
-                opened,
+        for (final secret in home.secrets.kept)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s300),
+            child: LayoutBuilder(
+              builder: (context, constraints) => this.secretRow(
+                secret,
+                width: constraints.maxWidth,
                 saving: saving,
-                put: deleting ? null : change,
+                deleting: saving && deleting && change.name == secret.name,
+                secondary: secondary,
               ),
             ),
-          if (this.opened == null)
-            Padding(
-              padding: const EdgeInsets.only(top: Space.s300),
-              child: OutlinedButton(
-                onPressed: saving ? null : this.add,
-                style: smallButtonOf(context),
-                child: const Text("Add a secret"),
+          ),
+        if (unDeleted != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: ErrorLine(unDeleted),
+          ),
+        if (wait != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s300),
+            child: Semantics(
+              liveRegion: true,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(LxIcons.cloud, size: 18, color: p.fgSecondary),
+                  const SizedBox(width: Space.s200),
+                  Expanded(child: Text(wait, style: secondary)),
+                ],
               ),
             ),
-        ],
-      ),
+          ),
+        if (this.opened case final opened?)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s300),
+            child: this.form(
+              opened,
+              saving: saving,
+              put: deleting ? null : change,
+            ),
+          ),
+        if (this.opened == null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s300),
+            child: OutlinedButton(
+              onPressed: saving ? null : this.add,
+              style: smallButtonOf(context),
+              child: const Text("Add a secret"),
+            ),
+          ),
+      ],
     );
   }
 

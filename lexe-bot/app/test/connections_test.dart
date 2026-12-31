@@ -5,6 +5,7 @@
 
 import 'dart:async' show Completer, ZoneSpecification, runZoned;
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
@@ -99,7 +100,8 @@ import 'fixtures.dart'
         homes,
         sendAsk,
         unverified;
-import 'settings_sections_test.dart' show pumpSettings;
+import 'settings_fixture.dart'
+    show back, openSettingsForTest, openSettingsRow, overviewSettings, press;
 
 int get signInExpiry => DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600;
 
@@ -1337,11 +1339,27 @@ void main() {
     testWidgets("Settings keeps consent with its home on reorder and removal", (
       tester,
     ) async {
-      final t = await pumpSettings(tester, read: false);
+      final t = TestStore()..signIn();
       final a = cloud(ready);
       final b = cloud(ready, machine: true);
       t.apply(HomesUpdate(homes: [a, b]));
-      await tester.pumpAndSettle();
+      t.apply(
+        overviewSettings(
+          rows: [
+            rs.SettingsRow(
+              item: rs.ConnectServiceSettingsItem(homes: [a.id, b.id]),
+              label: "Connect a service",
+            ),
+          ],
+        ),
+      );
+      await openSettingsForTest(
+        tester,
+        t.store,
+        setting: "Connect a service",
+        size: const Size(390, 844),
+      );
+      await openSettingsRow(tester, a.name);
       final googleButton = connectAt(google).first;
       await tester.ensureVisible(googleButton);
       await tester.pumpAndSettle();
@@ -1374,6 +1392,8 @@ void main() {
       agree.onPressed!();
       await tester.pump();
       expect(browser, findsNothing);
+      await press(tester, back);
+      await openSettingsRow(tester, b.name);
       expect(connectAt(google), findsOneWidget);
       expect(t.dispatched.whereType<ConnectIntent>(), isEmpty);
     });

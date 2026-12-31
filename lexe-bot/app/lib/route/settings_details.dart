@@ -7,7 +7,7 @@ class _SettingsRoutes {
   final ClientStore store;
   final ValueChanged<String?> onChat;
 
-  /// Opens Settings with an optional section or detail already selected.
+  /// Opens Settings with the You card or a detail already selected.
   Future<void> overview(
     BuildContext context, {
     String? homeOf,
@@ -345,7 +345,7 @@ class _SettingsRoutes {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               spacing: Space.s200,
-              children: [PartHeading(part.title, first: true), ...part.lines],
+              children: [PartHeading(part.title), ...part.lines],
             ),
           ),
       ],
@@ -431,7 +431,7 @@ class _SettingsRoutes {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Space.s200,
           children: [
-            const PartHeading("While you're away", first: true),
+            const PartHeading("While you're away"),
             _Away(
               lines: lines,
               wake: wake?.label,
@@ -457,7 +457,7 @@ class _SettingsRoutes {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              PartHeading(home.name, first: true),
+              PartHeading(home.name),
               Builder(
                 builder: (context) => HomeMemory(
                   home: home,
@@ -488,6 +488,34 @@ class _SettingsRoutes {
           ),
         ),
   ];
+}
+
+class _Away extends StatelessWidget {
+  const _Away({required this.lines, required this.wake, required this.onWake});
+
+  final List<String> lines;
+  final String? wake;
+  final VoidCallback onWake;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.s200,
+        children: [for (final line in this.lines) Description(line)],
+      ),
+      if (this.wake case final wake?) ...[
+        const SizedBox(height: Space.s300),
+        OutlinedButton(
+          onPressed: this.onWake,
+          style: smallOutlined(),
+          child: Text(wake),
+        ),
+      ],
+    ],
+  );
 }
 
 /// Whether this device still needs the home computer's pairing code.
@@ -552,7 +580,6 @@ class _SettingsHomeDetail extends StatelessWidget {
             onPair: () => showPairDialog(context, store, home.id),
             onCredits: () => openCredits(context, store),
             onUpdate: () => restartToUpdate(context, store, home.id),
-            chooseDefault: false,
           ),
           if (sandboxLine(home) case final sandbox?)
             _Place(

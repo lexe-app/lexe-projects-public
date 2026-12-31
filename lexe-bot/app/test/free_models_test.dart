@@ -268,7 +268,7 @@ void main() {
     final store = t.store;
     store.models.value = [flash, locked()];
     await tester.pumpAndSettle();
-    await tester.tap(find.text("Last used").last);
+    await tester.tap(find.textContaining(RegExp(r'^Last used\b')).last);
     await tester.pumpAndSettle();
     expect(showing(flash.name), findsOne);
     expect(t.dispatched.whereType<SetSettingsIntent>(), isEmpty);
@@ -283,7 +283,7 @@ void main() {
       final items = field.items!;
       // The caption comes first, then Last used and the models.
       final rows = items.skip(1).take(1 + store.models.value.length);
-      expect((rows.first.child as Text).data, "Last used");
+      expect((rows.first.child as Text).data, startsWith("Last used"));
       expect(
         rows.skip(1).map((r) => r.value),
         store.models.value.map((m) => m.id),

@@ -17,8 +17,9 @@ import 'package:lexe_bot/widget/menu.dart' show MoreMenu;
 import 'approval_test.dart' show openChat;
 import 'fake.dart' show drawUntil, untilShown;
 import 'fixtures.dart' show copies, readyAccount, syncing;
-import 'model_setting_test.dart' show showSettings, startOnFake;
+import 'model_setting_test.dart' show startOnFake;
 import 'privacy_settings_test.dart' show press;
+import 'settings_fixture.dart' show openSettingsRow;
 
 List<rs.ShareView> links(ClientStore store) =>
     (store.session.value as rs.ReadySessionView).account.shares;
@@ -117,6 +118,11 @@ Future<void> files(WidgetTester tester, ClientStore store) async {
     within: const Duration(seconds: 40),
   );
   await tester.pumpAndSettle();
+}
+
+Future<void> openSharedLinks(WidgetTester tester, ClientStore store) async {
+  await openOverview(tester, store);
+  await openSettingsRow(tester, "Shared links");
 }
 
 Future<void> menu(WidgetTester tester, String name) async {
@@ -270,7 +276,7 @@ void main() {
 
   testWidgets("a clipboard error keeps the link private", (tester) async {
     final store = (await start(tester)).store;
-    await showSettings(tester, store);
+    await openSharedLinks(tester, store);
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
       (call) async {
@@ -382,7 +388,7 @@ void main() {
   ) async {
     final store = (await start(tester)).store;
     final homes = store.homes.value;
-    await showSettings(tester, store);
+    await openSharedLinks(tester, store);
     store.homes.value = [];
     await tester.pump();
     expect(find.textContaining("Home unavailable · "), findsNWidgets(2));
@@ -452,7 +458,7 @@ void main() {
     final (:store, :sent) = await start(tester, width: 390);
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await showSettings(tester, store);
+    await openSharedLinks(tester, store);
     const notice =
         "This link stays live until the computer that shared it is back "
         "and stops sharing.";

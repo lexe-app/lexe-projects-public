@@ -16,7 +16,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HostCheckView,
         MeasurementView,
         ProofView,
-        ReadySessionView,
         TcbView,
         UnknownEnclaveCheckView,
         UpToDateTcbView,
@@ -25,10 +24,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/connections.dart' show listed, sentence;
 import 'package:lexe_bot/date_format.dart' as date_format;
-import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
-import 'package:lexe_bot/widget/components.dart'
-    show InCard, PartTitle, ScrollableSinglePageBody, SectionLabel;
+import 'package:lexe_bot/widget/components.dart' show PartTitle;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
 
 const verificationIntro =
@@ -114,8 +111,8 @@ typedef ModelsLines = ({String reported, List<ServiceLines> services});
 typedef HostLines = ({String? failed, String? checked, List<Fact> facts});
 
 /// The lines of `check`; `unchecked` is what they say before any check.
-HostLines hostLines(HostCheckView check, String unchecked, {DateTime? now}) {
-  String at(int ms) => date_format.formatDayAndTime(ms, now: now);
+HostLines _hostLines(HostCheckView check, String unchecked) {
+  final at = date_format.formatDayAndTime;
   final failed = check.failed;
   final failedLine = failed == null
       ? null
@@ -140,12 +137,12 @@ HostLines hostLines(HostCheckView check, String unchecked, {DateTime? now}) {
 
 /// The lines of the cloud home's last report of its checkers, if it has
 /// reported.
-ModelsLines modelsLines(VerificationView view, {DateTime? now}) {
+ModelsLines _modelsLines(VerificationView view) {
   final enclaves = view.enclaves;
   if (enclaves == null) {
     return (reported: unreported(view.enclavesSince), services: const []);
   }
-  String at(int ms) => date_format.formatDayAndTime(ms, now: now);
+  final at = date_format.formatDayAndTime;
   final search = enclaves.search;
   return (
     reported: "Reported by Cloud on ${at(enclaves.at)}.",
@@ -327,29 +324,22 @@ String _tcbLine(TcbView tcb) => switch (tcb) {
 /// A subsection of "Verification": its title and what is under it.
 typedef VerificationPart = ({String title, List<Widget> lines});
 
-/// What the page says of `view`, by subsection, under [verificationIntro],
-/// with checks' times read against `now`, or the clock's if null.
-List<VerificationPart> verificationParts(
-  VerificationView view, {
-  DateTime? now,
-}) => [
+/// The cards that explain `view` under [verificationIntro].
+List<VerificationPart> verificationParts(VerificationView view) => [
   (
     title: "Cloud",
-    lines: _host(hostLines(view.cloudHome, cloudHomeUnchecked, now: now)),
+    lines: _host(_hostLines(view.cloudHome, cloudHomeUnchecked)),
   ),
   (
     title: "The key service",
     lines: [
       const _Paragraph(keyService),
-      ..._host(hostLines(view.keyHost, keyHostUnchecked, now: now)),
+      ..._host(_hostLines(view.keyHost, keyHostUnchecked)),
     ],
   ),
   (
     title: "The models",
-    lines: [
-      const _Paragraph(models),
-      ..._models(modelsLines(view, now: now)),
-    ],
+    lines: [const _Paragraph(models), ..._models(_modelsLines(view))],
   ),
   (title: "What Lexe's servers hold", lines: const [_Paragraph(servers)]),
   if (view.computer)
@@ -392,65 +382,6 @@ List<Widget> _models(ModelsLines lines) => [
   ],
 ];
 
-/// "Verification" as a page of its own, where Settings has one page for all
-/// its sections.
-class VerificationPage extends StatelessWidget {
-  const VerificationPage({
-    super.key,
-    required this.store,
-    this.inDialog = false,
-    this.now,
-  });
-
-  final ClientStore store;
-
-  /// Shown in a dialog, which closes, rather than a page, which goes back.
-  final bool inDialog;
-
-  /// The time the page reads checks' times against; the clock's if null.
-  final DateTime? now;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    return Scaffold(
-      backgroundColor: this.inDialog ? p.surface : p.background,
-      appBar: AppBar(
-        backgroundColor: this.inDialog ? p.surface : p.background,
-        title: const Text("Verification"),
-        automaticallyImplyLeading: false,
-        leading: IconButton(
-          tooltip: "Close",
-          onPressed: () => Navigator.of(context).pop(),
-          icon: Icon(this.inDialog ? LxIcons.close : LxIcons.back),
-        ),
-      ),
-      body: ListenableBuilder(
-        listenable: Listenable.merge([this.store.session, this.store.settings]),
-        builder: (context, _) {
-          final view = this.store.settings.value?.verification;
-          // Locked or signed out, which the app's gate shows instead.
-          if (this.store.session.value is! ReadySessionView || view == null) {
-            return const SizedBox.shrink();
-          }
-          return ScrollableSinglePageBody(
-            useFullWidth: this.inDialog,
-            padding: EdgeInsets.zero,
-            body: [
-              const _Paragraph(verificationIntro),
-              for (final part in verificationParts(view, now: this.now)) ...[
-                SectionLabel(part.title.toUpperCase()),
-                ...part.lines,
-              ],
-              const SizedBox(height: Space.s600),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
 /// A service's heading in "The models".
 class _Heading extends StatelessWidget {
   const _Heading(this.text, {required this.afterFacts});
@@ -462,30 +393,14 @@ class _Heading extends StatelessWidget {
   final bool afterFacts;
 
   @override
-  Widget build(BuildContext context) => InCard.of(context)
-      ? Padding(
-          // Further from what is above it than from its own facts.
-          padding: EdgeInsets.only(
-            top: this.afterFacts ? Space.s300 : Space.s200,
-            bottom: Space.s100,
-          ),
-          child: PartTitle(this.text),
-        )
-      : Padding(
-          padding: const EdgeInsets.fromLTRB(
-            Space.s400,
-            Space.s200,
-            Space.s400,
-            Space.s100,
-          ),
-          child: Text(
-            this.text,
-            style: Fonts.fontUI.copyWith(
-              fontSize: Fonts.size200,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        );
+  Widget build(BuildContext context) => Padding(
+    // Further from what is above it than from its own facts.
+    padding: EdgeInsets.only(
+      top: this.afterFacts ? Space.s300 : Space.s200,
+      bottom: Space.s100,
+    ),
+    child: PartTitle(this.text),
+  );
 }
 
 /// A paragraph of the page, muted unless it says what a check found.
@@ -502,22 +417,14 @@ class _Paragraph extends StatelessWidget {
     final color = this.warning
         ? p.warning
         : (this.muted ? p.fgSecondary : p.foreground);
-    final inCard = InCard.of(context);
     return Padding(
-      padding: inCard
-          ? const EdgeInsets.only(bottom: Space.s100)
-          : const EdgeInsets.fromLTRB(
-              Space.s400,
-              Space.s100,
-              Space.s400,
-              Space.s200,
-            ),
+      padding: const EdgeInsets.only(bottom: Space.s100),
       child: Text(
         this.text,
         style: Fonts.fontUI.copyWith(
           color: color,
           fontSize: Fonts.size200,
-          height: inCard ? 1.5 : 1.4,
+          height: 1.5,
         ),
       ),
     );
@@ -535,59 +442,47 @@ class _FactRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final measurements = this.fact.measurements;
-    final inCard = InCard.of(context);
-    return Padding(
-      padding: InCard.margin(
-        context,
-        const EdgeInsets.fromLTRB(
-          Space.s400,
-          Space.s100,
-          Space.s400,
-          Space.s100,
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          label: "Passed",
+          child: Icon(LxIcons.approve, size: 18, color: p.fgSecondary),
         ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(
-            label: "Passed",
-            child: Icon(LxIcons.approve, size: 18, color: p.fgSecondary),
-          ),
-          const SizedBox(width: Space.s200),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  this.fact.text,
-                  style: Fonts.fontUI.copyWith(
-                    fontSize: Fonts.size200,
-                    height: inCard ? 1.5 : 1.4,
+        const SizedBox(width: Space.s200),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                this.fact.text,
+                style: Fonts.fontUI.copyWith(
+                  fontSize: Fonts.size200,
+                  height: 1.5,
+                ),
+              ),
+              if (this.fact.link case final link?)
+                TextButton.icon(
+                  onPressed: () => unawaited(openLink(link.url)),
+                  icon: const Icon(LxIcons.openElsewhere, size: 16),
+                  label: Text(link.label),
+                  style: TextButton.styleFrom(
+                    foregroundColor: p.link,
+                    minimumSize: const Size(0, 36),
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
                   ),
                 ),
-                if (this.fact.link case final link?)
-                  TextButton.icon(
-                    onPressed: () => unawaited(openLink(link.url)),
-                    icon: const Icon(LxIcons.openElsewhere, size: 16),
-                    label: Text(link.label),
-                    style: TextButton.styleFrom(
-                      foregroundColor: p.link,
-                      minimumSize: const Size(0, 36),
-                      padding: EdgeInsets.zero,
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                if (measurements != null) ...[
-                  if (inCard) const SizedBox(height: Space.s100),
-                  _Closed("Measurements", [
-                    for (final m in measurements) (m.name, m.value),
-                  ], inset: false),
-                ],
+              if (measurements != null) ...[
+                const SizedBox(height: Space.s100),
+                _Closed("Measurements", [
+                  for (final m in measurements) (m.name, m.value),
+                ], measurements: true),
               ],
-            ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -595,31 +490,28 @@ class _FactRow extends StatelessWidget {
 /// A list of names and values, closed until opened: each value in a
 /// fixed-width face, selectable.
 class _Closed extends StatelessWidget {
-  const _Closed(this.title, this.entries, {this.inset = true});
+  const _Closed(this.title, this.entries, {this.measurements = false});
 
   final String title;
   final List<(String, String)> entries;
 
-  /// Whether it keeps the page's margins, which a fact's list already has.
-  final bool inset;
+  final bool measurements;
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final inCard = InCard.of(context);
-    final margin = this.inset && !inCard ? Space.s400 : 0.0;
     return ExpansionTile(
       title: Text(
         this.title,
         style: Fonts.fontUI.copyWith(
           color: p.fgSecondary,
           fontSize: Fonts.size200,
-          // As tall as the links above it in a card.
-          height: this.inset && inCard ? 1.5 : null,
+          // As tall as the links above it.
+          height: this.measurements ? null : 1.5,
         ),
       ),
-      tilePadding: EdgeInsets.symmetric(horizontal: margin),
-      childrenPadding: EdgeInsets.fromLTRB(margin, 0, margin, Space.s200),
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(bottom: Space.s200),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
       shape: const Border(),
       collapsedShape: const Border(),
