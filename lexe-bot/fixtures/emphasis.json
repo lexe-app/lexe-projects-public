@@ -1,0 +1,53 @@
+{
+  "about": "Emphasis as a person might type it, for both parses of it: the core's (core/src/text.rs, emphasis_spans), which a sent message shows, and the web's message box's (web/src/chat/liveStyling.ts), which shows it while typed. Each `typed` text is `spans` without its tags: each span of emphasis in <em>, each of strong emphasis in <strong>, its marks inside. Both parses must find just these spans.",
+  "cases": [
+    { "typed": "a **bold** b", "spans": "a <strong>**bold**</strong> b" },
+    { "typed": "an *italic* word", "spans": "an <em>*italic*</em> word" },
+    { "typed": "__bold__ and _italic_", "spans": "<strong>__bold__</strong> and <em>_italic_</em>" },
+    { "typed": "***both***", "spans": "<em>*<strong>**both**</strong>*</em>" },
+    {
+      "typed": "**bold with *italics* inside**",
+      "spans": "<strong>**bold with <em>*italics*</em> inside**</strong>"
+    },
+    {
+      "typed": "*italic with **bold** inside*",
+      "spans": "<em>*italic with <strong>**bold**</strong> inside*</em>"
+    },
+    { "typed": "*one* *two*", "spans": "<em>*one*</em> <em>*two*</em>" },
+    { "typed": "**bold***italic*", "spans": "<strong>**bold**</strong><em>*italic*</em>" },
+    { "typed": "Plan **a trip", "spans": "Plan **a trip" },
+    { "typed": "*maybe", "spans": "*maybe" },
+    { "typed": "**bold*", "spans": "*<em>*bold*</em>" },
+    { "typed": "*a_ and **b__", "spans": "*a_ and **b__" },
+    { "typed": "2 * 3 * 4", "spans": "2 * 3 * 4" },
+    { "typed": "** not bold **", "spans": "** not bold **" },
+    { "typed": "*not italic *", "spans": "*not italic *" },
+    { "typed": "a**\"b\"**", "spans": "a**\"b\"**" },
+    { "typed": "**\"Hi\"**", "spans": "<strong>**\"Hi\"**</strong>" },
+    { "typed": "snake_case_name", "spans": "snake_case_name" },
+    { "typed": "un_believ_able", "spans": "un_believ_able" },
+    { "typed": "a __init__ method", "spans": "a <strong>__init__</strong> method" },
+    { "typed": "un*believ*able and 2*3*4", "spans": "un<em>*believ*</em>able and 2<em>*3*</em>4" },
+    { "typed": "\\*a\\* and *b*", "spans": "\\*a\\* and <em>*b*</em>" },
+    { "typed": "\\**bold**", "spans": "\\*<em>*bold*</em>*" },
+    { "typed": "*a**b**c* and *a**b*", "spans": "<em>*a<strong>**b**</strong>c*</em> and <em>*a**b*</em>" },
+    { "typed": "`*a*` and *b*", "spans": "`*a*` and <em>*b*</em>" },
+    { "typed": "*a `*` b*", "spans": "<em>*a `*` b*</em>" },
+    { "typed": "```\n*a*\n```", "spans": "```\n*a*\n```" },
+    { "typed": "    *a*", "spans": "    *a*" },
+    { "typed": "*one\ntwo*", "spans": "<em>*one\ntwo*</em>" },
+    { "typed": "*one\n\ntwo*", "spans": "*one\n\ntwo*" },
+    { "typed": "[*link*](https://a.example)", "spans": "[<em>*link*</em>](https://a.example)" },
+    { "typed": "[a](https://a.example/*x*)", "spans": "[a](https://a.example/*x*)" },
+    { "typed": "<https://a.example/*x*>", "spans": "<https://a.example/*x*>" },
+    { "typed": "*[a*](x)", "spans": "*[a*](x)" },
+    { "typed": "<b>*a*</b> <a href=\"*x*\">", "spans": "<b><em>*a*</em></b> <a href=\"*x*\">" },
+    { "typed": "# *Title*", "spans": "# <em>*Title*</em>" },
+    { "typed": "- **a**\n- *b*", "spans": "- <strong>**a**</strong>\n- <em>*b*</em>" },
+    { "typed": "* item and * *item*", "spans": "* item and * <em>*item*</em>" },
+    { "typed": "> **quoted**", "spans": "> <strong>**quoted**</strong>" },
+    { "typed": "***\n* * *", "spans": "***\n* * *" },
+    { "typed": "~~struck~~ &amp; *b*", "spans": "~~struck~~ &amp; <em>*b*</em>" },
+    { "typed": "**día** 😀 *ñ*", "spans": "<strong>**día**</strong> 😀 <em>*ñ*</em>" }
+  ]
+}

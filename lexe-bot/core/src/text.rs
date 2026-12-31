@@ -1,10 +1,10 @@
 //! Labels, such as a chat's title, a routine's name or a tool call's
 //! detail, and the characters that can make one read as other than it is;
-//! text without the marks of its emphasis; a tool call's preview, a few
-//! such labels; links that open the host they show; and names made clear
-//! of those taken.
+//! a text's emphasis, and the text without its marks; a tool call's
+//! preview, a few such labels; links that open the host they show; and
+//! names made clear of those taken.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 use pulldown_cmark::{Event, Parser, Tag};
 
@@ -58,22 +58,51 @@ pub fn cut_label(text: &str, max: usize) -> Option<String> {
     Some(kept + "…")
 }
 
-/// `text` without the marks of its emphasis and strong emphasis, as
-/// CommonMark finds them: `Plan **three** days` gives `Plan three days`.
-/// Every other character stays as written, other Markdown, escapes and an
-/// unpaired mark among them.
-pub fn without_emphasis(text: &str) -> String {
-    // A span runs from its opening marks to its closing ones: one of each
-    // for emphasis, two for strong emphasis.
-    let marks = Parser::new(text)
+/// A span of emphasis or strong emphasis in a text, as CommonMark finds it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmphasisSpan {
+    /// Where it runs in the text, in bytes, from its opening marks to its
+    /// closing ones.
+    pub range: Range<usize>,
+    /// Strong emphasis, which two marks open and two close, else emphasis,
+    /// one each.
+    pub strong: bool,
+}
+
+impl EmphasisSpan {
+    /// How many marks open it, and as many close it.
+    pub fn marks(&self) -> usize {
+        if self.strong { 2 } else { 1 }
+    }
+}
+
+/// `text`'s spans of emphasis and strong emphasis, as CommonMark finds them:
+/// in order of where each starts, a span before those inside it. The rest
+/// of Markdown counts only where it keeps a mark from being one, as in code.
+pub fn emphasis_spans(text: &str) -> Vec<EmphasisSpan> {
+    Parser::new(text)
         .into_offset_iter()
-        .flat_map(|(event, span)| {
-            let len = match event {
-                Event::Start(Tag::Emphasis) => 1,
-                Event::Start(Tag::Strong) => 2,
-                _ => 0,
+        .filter_map(|(event, range)| {
+            let strong = match event {
+                Event::Start(Tag::Emphasis) => false,
+                Event::Start(Tag::Strong) => true,
+                _ => return None,
             };
-            (span.start..span.start + len).chain(span.end - len..span.end)
+            Some(EmphasisSpan { range, strong })
+        })
+        .collect()
+}
+
+/// `text` without the marks of its [`emphasis_spans`]: `Plan **three**
+/// days` gives `Plan three days`. Every other character stays as written,
+/// other Markdown, escapes and an unpaired mark among them.
+pub fn without_emphasis(text: &str) -> String {
+    let marks = emphasis_spans(text)
+        .into_iter()
+        .flat_map(|span| {
+            let Range { start, end } = span.range;
+            let len = span.marks();
+            (start..start + len).chain(end - len..end)
         })
         .collect::<HashSet<_>>();
     text.char_indices()
@@ -271,6 +300,44 @@ mod test {
         for (text, kept) in cases {
             assert_eq!(without_emphasis(text), kept, "{text:?}");
         }
+    }
+
+    /// The spans of the emphasis typed in `fixtures/emphasis.json`, which
+    /// the web's message box finds too.
+    #[test]
+    fn emphasis_spans_found() {
+        let fixture = include_str!("../../fixtures/emphasis.json");
+        let fixture = serde_json::from_str::<serde_json::Value>(fixture);
+        let cases = fixture.unwrap()["cases"].as_array().unwrap().clone();
+        assert!(cases.len() > 30);
+        for case in cases {
+            let typed = case["typed"].as_str().unwrap();
+            let spans = case["spans"].as_str().unwrap();
+            assert_eq!(tagged(typed), spans, "{typed:?}");
+        }
+    }
+
+    /// `text` with each of its [`emphasis_spans`] in a tag: `<em>` for
+    /// emphasis, `<strong>` for strong emphasis.
+    fn tagged(text: &str) -> String {
+        let spans = emphasis_spans(text);
+        let tag =
+            |span: &EmphasisSpan| if span.strong { "strong" } else { "em" };
+        let mut tagged = String::new();
+        for at in 0..=text.len() {
+            // Inner spans close first, and outer ones open first.
+            for span in spans.iter().rev().filter(|s| s.range.end == at) {
+                tagged.push_str(&format!("</{}>", tag(span)));
+            }
+            for span in spans.iter().filter(|s| s.range.start == at) {
+                tagged.push_str(&format!("<{}>", tag(span)));
+            }
+            if let Some(c) = text.get(at..).and_then(|rest| rest.chars().next())
+            {
+                tagged.push(c);
+            }
+        }
+        tagged
     }
 
     /// A preview keeps at most 12 lines and 1,200 characters in all, each

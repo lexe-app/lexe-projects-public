@@ -43,6 +43,7 @@ const USER: BlockContent = {
   kind: "user",
   node: "n1",
   text: "Hi",
+  inlines: [{ kind: "text", text: "Hi" }],
   attachments: [],
   mine: true,
   routine: null,
@@ -85,6 +86,7 @@ describe("a message that a turn's Continue sent", () => {
   const PENDING: BlockContent = {
     kind: "pending_send",
     text: "Continue",
+    inlines: [{ kind: "text", text: "Continue" }],
     attachments: [],
     continues: false,
   };

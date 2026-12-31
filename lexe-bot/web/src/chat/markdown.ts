@@ -127,6 +127,28 @@ export function renderMarkdown(
   rendered.set(container, { blocks: after, files });
 }
 
+/** The inlines each container last drew, as JSON, to keep its DOM. */
+const drawnInlines = new WeakMap<Element, string>();
+
+/**
+ * Renders `inlines`, a person's message as the core shows it, into
+ * `container`, in place of what it held: its emphasis styled, and the rest
+ * as typed, in text nodes that keep its line breaks. The same `inlines` as
+ * last time keep their DOM, so that a selection in it survives.
+ */
+export function renderInlines(
+  container: Element,
+  inlines: readonly Inline[],
+): void {
+  const json = JSON.stringify(inlines);
+  if (drawnInlines.get(container) === json) return;
+  drawnInlines.set(container, json);
+  container.replaceChildren();
+  withInlines(container.ownerDocument, container, inlines, 0, {
+    breaks: true,
+  });
+}
+
 /** The most quotes and lists, or spans, rendered inside one another. */
 const MAX_DEPTH = 10;
 

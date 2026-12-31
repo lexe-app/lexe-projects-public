@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FOLD_CHARS, FOLD_LINES, fold } from "./fold";
+import type { Inline } from "../../wasm/lexe_bot_wasm.js";
+import { FOLD_CHARS, FOLD_LINES, fold, foldInlines } from "./fold";
 
 const lines = (n: number) =>
   Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n");
@@ -31,5 +32,37 @@ describe("fold", () => {
     const text = `a${"😀".repeat(FOLD_CHARS)}`;
     const shown = `a${"😀".repeat(FOLD_CHARS / 2 - 1)}`;
     expect(fold(text)).toEqual({ shown, lines: 1 });
+  });
+});
+
+describe("foldInlines", () => {
+  const plain = (text: string): Inline => ({ kind: "text", text });
+  // "a **bold** b *it*", as the core parses it.
+  const inlines: Inline[] = [
+    plain("a "),
+    { kind: "strong", inlines: [plain("bold")] },
+    plain(" b "),
+    { kind: "emphasis", inlines: [plain("it")] },
+  ];
+  const cut = (end: number) => foldInlines(inlines, end);
+
+  it("cuts where the text as typed is cut, its marks counted", () => {
+    expect(cut(0)).toEqual([]);
+    expect(cut(2)).toEqual([plain("a ")]);
+    // Within the opening marks, then the text, then the closing marks.
+    expect(cut(3)).toEqual([plain("a ")]);
+    expect(cut(5)).toEqual([
+      plain("a "),
+      { kind: "strong", inlines: [plain("b")] },
+    ]);
+    expect(cut(9)).toEqual(cut(8));
+    expect(cut(8)).toEqual(inlines.slice(0, 2));
+    expect(cut(12)).toEqual([...inlines.slice(0, 2), plain(" b")]);
+    expect(cut(15)).toEqual([
+      ...inlines.slice(0, 3),
+      { kind: "emphasis", inlines: [plain("i")] },
+    ]);
+    expect(cut(16)).toEqual(inlines);
+    expect(cut(17)).toEqual(inlines);
   });
 });

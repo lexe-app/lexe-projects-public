@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Block, BlockContent } from "../../wasm/lexe_bot_wasm.js";
+import type { Block, BlockContent, Inline } from "../../wasm/lexe_bot_wasm.js";
 import { render } from "../test/mount.svelte";
 import BlockView from "./BlockView.svelte";
 import { expanded } from "./expanded.svelte";
@@ -20,10 +20,16 @@ vi.mock("../ui/clipboard", () => ({
 const lines = (n: number) =>
   Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n");
 
-const user = (text: string): BlockContent => ({
+const plain = (text: string): Inline => ({ kind: "text", text });
+const em = (...inlines: Inline[]): Inline => ({ kind: "emphasis", inlines });
+const strong = (...inlines: Inline[]): Inline => ({ kind: "strong", inlines });
+
+/** A message of `text`, shown as `inlines`, as the core parses it. */
+const user = (text: string, inlines = [plain(text)]): BlockContent => ({
   kind: "user",
   node: "n1",
   text,
+  inlines,
   attachments: [],
   mine: true,
   routine: null,
@@ -45,9 +51,10 @@ function show(content: BlockContent) {
     turnMessage: null,
   });
   const bubble = () => shown.target.querySelector(".bubble")?.textContent;
+  const drawn = () => shown.target.querySelector(".bubble")?.innerHTML;
   const labeled = (label: string) =>
     shown.target.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
-  return { ...shown, bubble, labeled };
+  return { ...shown, bubble, drawn, labeled };
 }
 
 beforeEach(() => {
@@ -88,11 +95,65 @@ describe("a person's message", () => {
     const shown = show({
       kind: "pending_send",
       text,
+      inlines: [{ kind: "text", text }],
       attachments: [],
       continues: false,
     });
     expect(shown.bubble()).toBe("a".repeat(4_000));
     shown.click("Show all (1 line)");
     expect(shown.bubble()).toBe(text);
+  });
+});
+
+describe("a person's bold and italics", () => {
+  const typed =
+    "Plan **three *quiet*\ndays** in `*Lisbon*` [map](https://a.test)";
+  const inlines = [
+    plain("Plan "),
+    strong(plain("three "), em(plain("quiet")), plain("\ndays")),
+    plain(" in `*Lisbon*` [map](https://a.test)"),
+  ];
+
+  it("show styled, and the rest as typed", () => {
+    const shown = show(user(typed, inlines));
+    expect(shown.drawn()).toBe(
+      "Plan <strong>three <em>quiet</em>\ndays</strong> in `*Lisbon*` [map](https://a.test)",
+    );
+    shown.labeled("Copy message").click();
+    expect(copied).toEqual([typed]);
+  });
+
+  it("keep their place as the block changes, so a selection stays", () => {
+    const shown = show(user(typed, inlines));
+    const text = shown.target.querySelector(".bubble strong")?.firstChild;
+    const changed = { ...user(typed, structuredClone(inlines)), mine: false };
+    shown.set({ block: { key: "k", at: null, content: changed } });
+    expect(shown.target.querySelector(".bubble strong")?.firstChild).toBe(text);
+  });
+
+  it("show styled as they send", () => {
+    const shown = show({
+      kind: "pending_send",
+      text: typed,
+      inlines,
+      attachments: [],
+      continues: false,
+    });
+    expect(shown.drawn()).toContain(
+      "<strong>three <em>quiet</em>\ndays</strong>",
+    );
+  });
+
+  it("are cut where the text is, all of them once open", () => {
+    const shown = show(user(`*${lines(50)}*`, [em(plain(lines(50)))]));
+    expect(shown.drawn()).toBe(`<em>${lines(40)}</em>`);
+    shown.click("Show all (50 lines)");
+    expect(shown.drawn()).toBe(`<em>${lines(50)}</em>`);
+  });
+
+  it("are cut where the text is, their marks counted", () => {
+    const long = "a".repeat(5_000);
+    const shown = show(user(`**${long}**`, [strong(plain(long))]));
+    expect(shown.drawn()).toBe(`<strong>${"a".repeat(3_998)}</strong>`);
   });
 });

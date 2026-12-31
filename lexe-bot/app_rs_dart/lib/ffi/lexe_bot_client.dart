@@ -27326,6 +27326,7 @@ class FfiConverterBlockContent {
 class UserBlockContent extends BlockContent {
   final String node;
   final String text;
+  final List<Inline> inlines;
   final List<AttachmentView> attachments;
   final bool mine;
   final RoutineRef? routine;
@@ -27335,6 +27336,7 @@ class UserBlockContent extends BlockContent {
   const UserBlockContent({
     required this.node,
     required this.text,
+    required this.inlines,
     required this.attachments,
     required this.mine,
     this.routine,
@@ -27345,6 +27347,7 @@ class UserBlockContent extends BlockContent {
   UserBlockContent._(
     String this.node,
     String this.text,
+    List<Inline> this.inlines,
     List<AttachmentView> this.attachments,
     bool this.mine,
     RoutineRef? this.routine,
@@ -27364,6 +27367,11 @@ class UserBlockContent extends BlockContent {
     );
     final text = text_lifted.value;
     new_offset += text_lifted.bytesRead;
+    final inlines_lifted = FfiConverterSequenceInline.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final inlines = inlines_lifted.value;
+    new_offset += inlines_lifted.bytesRead;
     final attachments_lifted = FfiConverterSequenceAttachmentView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -27398,6 +27406,7 @@ class UserBlockContent extends BlockContent {
       UserBlockContent._(
         node,
         text,
+        inlines,
         attachments,
         mine,
         routine,
@@ -27420,6 +27429,7 @@ class UserBlockContent extends BlockContent {
   int allocationSize() {
     return FfiConverterString.allocationSize(node) +
         FfiConverterString.allocationSize(text) +
+        FfiConverterSequenceInline.allocationSize(inlines) +
         FfiConverterSequenceAttachmentView.allocationSize(attachments) +
         FfiConverterBool.allocationSize(mine) +
         FfiConverterOptionalRoutineRef.allocationSize(routine) +
@@ -27439,6 +27449,10 @@ class UserBlockContent extends BlockContent {
     );
     new_offset += FfiConverterString.write(
       text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceInline.write(
+      inlines,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterSequenceAttachmentView.write(
@@ -27474,6 +27488,7 @@ class UserBlockContent extends BlockContent {
       other is UserBlockContent &&
           node == other.node &&
           text == other.text &&
+          _uniffiDeepEquals(inlines, other.inlines) &&
           _uniffiDeepEquals(attachments, other.attachments) &&
           mine == other.mine &&
           routine == other.routine &&
@@ -27484,6 +27499,7 @@ class UserBlockContent extends BlockContent {
   get hashCode => (
     node,
     text,
+    _uniffiDeepHash(inlines),
     _uniffiDeepHash(attachments),
     mine,
     routine,
@@ -27495,15 +27511,18 @@ class UserBlockContent extends BlockContent {
 
 class PendingSendBlockContent extends BlockContent {
   final String text;
+  final List<Inline> inlines;
   final List<AttachmentView> attachments;
   final bool continues;
   const PendingSendBlockContent({
     required this.text,
+    required this.inlines,
     required this.attachments,
     required this.continues,
   });
   PendingSendBlockContent._(
     String this.text,
+    List<Inline> this.inlines,
     List<AttachmentView> this.attachments,
     bool this.continues,
   );
@@ -27514,6 +27533,11 @@ class PendingSendBlockContent extends BlockContent {
     );
     final text = text_lifted.value;
     new_offset += text_lifted.bytesRead;
+    final inlines_lifted = FfiConverterSequenceInline.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final inlines = inlines_lifted.value;
+    new_offset += inlines_lifted.bytesRead;
     final attachments_lifted = FfiConverterSequenceAttachmentView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -27525,7 +27549,7 @@ class PendingSendBlockContent extends BlockContent {
     final continues = continues_lifted.value;
     new_offset += continues_lifted.bytesRead;
     return LiftRetVal(
-      PendingSendBlockContent._(text, attachments, continues),
+      PendingSendBlockContent._(text, inlines, attachments, continues),
       new_offset,
     );
   }
@@ -27540,6 +27564,7 @@ class PendingSendBlockContent extends BlockContent {
   @override
   int allocationSize() {
     return FfiConverterString.allocationSize(text) +
+        FfiConverterSequenceInline.allocationSize(inlines) +
         FfiConverterSequenceAttachmentView.allocationSize(attachments) +
         FfiConverterBool.allocationSize(continues) +
         4;
@@ -27551,6 +27576,10 @@ class PendingSendBlockContent extends BlockContent {
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceInline.write(
+      inlines,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterSequenceAttachmentView.write(
@@ -27569,10 +27598,16 @@ class PendingSendBlockContent extends BlockContent {
       identical(this, other) ||
       other is PendingSendBlockContent &&
           text == other.text &&
+          _uniffiDeepEquals(inlines, other.inlines) &&
           _uniffiDeepEquals(attachments, other.attachments) &&
           continues == other.continues;
   @override
-  get hashCode => (text, _uniffiDeepHash(attachments), continues).hashCode;
+  get hashCode => (
+    text,
+    _uniffiDeepHash(inlines),
+    _uniffiDeepHash(attachments),
+    continues,
+  ).hashCode;
 }
 
 class AssistantBlockContent extends BlockContent {

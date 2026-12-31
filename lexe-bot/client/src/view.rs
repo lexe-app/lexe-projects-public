@@ -28,7 +28,7 @@ use crate::{
     credit,
     files::HomeFilesView,
     intent::{PrivacyChangeView, Secret},
-    markdown::MdBlock,
+    markdown::{Inline, MdBlock},
     picture::Kind,
     secrets::HomeSecretsView,
     verification::{EnclaveCheckView, VerificationView},
@@ -1779,7 +1779,12 @@ pub enum BlockContent {
     User {
         /// Rewind, edit, regenerate and fork name it.
         node: String,
+        /// As typed, which Copy gives.
         text: String,
+        /// `text` as it shows: its emphasis and strong emphasis without
+        /// their marks, and the rest as typed, line breaks and all, in
+        /// `text` inlines.
+        inlines: Vec<Inline>,
         attachments: Vec<AttachmentView>,
         /// Sent from this device.
         mine: bool,
@@ -1798,6 +1803,10 @@ pub enum BlockContent {
     /// it with a `user` block.
     PendingSend {
         text: String,
+        /// `text` as it shows: its emphasis and strong emphasis without
+        /// their marks, and the rest as typed, line breaks and all, in
+        /// `text` inlines.
+        inlines: Vec<Inline>,
         attachments: Vec<AttachmentView>,
         /// Sent for the user by a Continue, not written by them: a UI draws
         /// nothing for it.

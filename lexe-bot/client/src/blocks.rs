@@ -11,7 +11,10 @@
 //! writer and count: `send-<writer>-<n>` for a pending send, and
 //! `end-<writer>-<n>` for how its turn ended.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+};
 
 use lexe_bot_core::{
     browser::{self, HandOver},
@@ -32,7 +35,7 @@ use crate::{
     connections, connectors,
     folders::{self, Asked},
     live_view::LiveView,
-    markdown::{self, MdBlock},
+    markdown::{self, Inline, MdBlock},
     preview,
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
@@ -50,12 +53,16 @@ impl AccountState {
         }
         let mut parsed = std::mem::take(&mut self.markdown);
         let mut markdown = HashMap::new();
+        let mut parsed_emphasis = std::mem::take(&mut self.emphasis);
+        let mut emphasis = HashMap::new();
         let mut titles = std::mem::take(&mut self.titles);
         let cloud = self.chat_home(&chat).is_some_and(|h| self.is_cloud(&h));
         let mut blocks = Renderer {
             state: self,
             parsed: &mut parsed,
             markdown: &mut markdown,
+            parsed_emphasis: &mut parsed_emphasis,
+            emphasis: &mut emphasis,
             titles: &mut titles,
             chat,
             files_at: self.files_at(&chat),
@@ -67,6 +74,7 @@ impl AccountState {
         }
         .render();
         self.markdown = markdown;
+        self.emphasis = emphasis;
         self.titles = titles;
         self.time_calls(chat, &mut blocks, now);
         blocks
@@ -254,6 +262,11 @@ struct Renderer<'a> {
     /// The markdown this render shows, which [`AccountState::markdown`]
     /// keeps.
     markdown: &'a mut HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
+    /// [`AccountState::emphasis`] as the last render left it.
+    parsed_emphasis: &'a mut HashMap<NodeId, Vec<Inline>>,
+    /// The emphasis this render shows, which [`AccountState::emphasis`]
+    /// keeps.
+    emphasis: &'a mut HashMap<NodeId, Vec<Inline>>,
     /// [`AccountState::titles`].
     titles: &'a mut HashMap<(NodeId, bool), ToolTitle>,
     chat: ChatId,
@@ -391,6 +404,7 @@ impl Renderer<'_> {
             } => BlockContent::User {
                 node: node.id.to_string(),
                 text: text.clone(),
+                inlines: self.emphasis(node.id, text),
                 attachments: attachments
                     .iter()
                     .map(AttachmentView::of)
@@ -915,6 +929,7 @@ impl Renderer<'_> {
                     seq: asked.seq,
                     content: BlockContent::PendingSend {
                         text: text.clone(),
+                        inlines: markdown::parse_emphasis(text),
                         attachments: attachments
                             .iter()
                             .map(AttachmentView::of)
@@ -1063,14 +1078,15 @@ impl Renderer<'_> {
         field: MarkdownField,
         text: &str,
     ) -> Vec<MdBlock> {
-        let key = (node, field);
-        self.markdown
-            .entry(key)
-            .or_insert_with(|| {
-                let parsed = self.parsed.remove(&key);
-                parsed.unwrap_or_else(|| markdown::parse(text))
-            })
-            .clone()
+        let parse = || markdown::parse(text);
+        kept(self.parsed, self.markdown, (node, field), parse)
+    }
+
+    /// The emphasis of `text`, a user node's, parsed once while the chat
+    /// shows it.
+    fn emphasis(&mut self, node: NodeId, text: &str) -> Vec<Inline> {
+        let parse = || markdown::parse_emphasis(text);
+        kept(self.parsed_emphasis, self.emphasis, node, parse)
     }
 
     /// The title of tool call `node`, a log's, read once while it is done
@@ -1098,6 +1114,18 @@ impl Renderer<'_> {
     fn push(&mut self, key: String, at: Option<u64>, content: BlockContent) {
         self.blocks.push(Block { key, at, content });
     }
+}
+
+/// What `shown`, this render's, keeps under `key`: what `last`, the last
+/// render's, kept there, or else what `make` makes.
+fn kept<K: Copy + Eq + Hash, V: Clone>(
+    last: &mut HashMap<K, V>,
+    shown: &mut HashMap<K, V>,
+    key: K,
+    make: impl FnOnce() -> V,
+) -> V {
+    let value = || last.remove(&key).unwrap_or_else(make);
+    shown.entry(key).or_insert_with(value).clone()
 }
 
 /// The block of `field` of live item `live`, if it has any. A call's block is
@@ -5101,6 +5129,42 @@ pub(crate) mod test {
         ));
     }
 
+    /// A message shows its emphasis, while it is sent and once the log has
+    /// it, beside its text as typed.
+    #[test]
+    fn a_message_shows_its_emphasis() {
+        let typed = "Plan **three** *quiet*\ndays";
+        let text = |text: &str| Inline::Text {
+            text: text.to_owned(),
+        };
+        let shown = [
+            text("Plan "),
+            Inline::Strong {
+                inlines: vec![text("three")],
+            },
+            text(" "),
+            Inline::Emphasis {
+                inlines: vec![text("quiet")],
+            },
+            text("\ndays"),
+        ];
+        let mut log = started();
+        let record = log.send(typed);
+        assert!(matches!(
+            &log.blocks()[2].content,
+            BlockContent::PendingSend { text, inlines, .. }
+                if text == typed && *inlines == shown
+        ));
+
+        let re = log.append(record);
+        log.user(id(3), typed, re);
+        assert!(matches!(
+            &log.blocks()[2].content,
+            BlockContent::User { text, inlines, .. }
+                if text == typed && *inlines == shown
+        ));
+    }
+
     /// A record its writer's key didn't sign changes nothing. A holder of
     /// the agent secret who forges this device's next record, with the
     /// cloud home's key, leaves the device's own record in the outbox, and
@@ -6375,16 +6439,21 @@ pub(crate) mod test {
         chat
     }
 
-    /// What the parsed markdown and the calls' titles kept hold: entries,
-    /// and bytes of text.
-    fn kept(state: &AccountState) -> [(usize, usize); 2] {
+    /// What the parsed markdown, the parsed emphasis and the calls' titles
+    /// kept hold: entries, and bytes of text.
+    fn kept(state: &AccountState) -> [(usize, usize); 3] {
         let markdown = state.markdown.values();
+        let emphasis = state.emphasis.values().map(|inlines| {
+            let inlines = inlines.clone();
+            markdown::text_bytes(&[MdBlock::Paragraph { inlines }])
+        });
         let titles = state.titles.values();
         [
             (
                 state.markdown.len(),
                 markdown.map(|b| markdown::text_bytes(b)).sum(),
             ),
+            (state.emphasis.len(), emphasis.sum()),
             (
                 state.titles.len(),
                 titles
@@ -6398,9 +6467,9 @@ pub(crate) mod test {
     }
 
     /// A session that opens 50, then 200, chats of 40 finished nodes, one
-    /// after another, keeps the parsed markdown of the open chat's alone, so
-    /// as much as after the first; and a chat opened again shows what it
-    /// showed. Run with `--nocapture` for what is kept.
+    /// after another, keeps the parsed markdown and emphasis of the open
+    /// chat's alone, so as much as after the first; and a chat opened again
+    /// shows what it showed. Run with `--nocapture` for what is kept.
     #[test]
     fn opening_many_chats_keeps_the_open_ones_markdown() {
         for count in [50, 200] {
@@ -6411,16 +6480,23 @@ pub(crate) mod test {
             for &chat in &chats {
                 log.state.open = Some(chat);
                 let blocks = log.state.blocks(chat, 0);
-                first.get_or_insert_with(|| (blocks, kept(&log.state)[0]));
+                first.get_or_insert_with(|| {
+                    let [markdown, emphasis, _] = kept(&log.state);
+                    (blocks, [markdown, emphasis])
+                });
             }
-            let [markdown, (titles, title_bytes)] = kept(&log.state);
+            let [markdown, emphasis, (titles, title_bytes)] = kept(&log.state);
             let (entries, bytes) = markdown;
+            let (emphases, emphasis_bytes) = emphasis;
             eprintln!(
                 "{count} chats: markdown {entries} entries, {bytes} B; \
+                 emphasis {emphases} entries, {emphasis_bytes} B; \
                  titles {titles} entries, {title_bytes} B"
             );
             let (blocks, after_one) = first.unwrap();
-            assert_eq!(markdown, after_one, "{count} chats");
+            assert_eq!([markdown, emphasis], after_one, "{count} chats");
+            // Each of the open chat's 10 messages.
+            assert_eq!(emphases, 10);
 
             log.state.open = Some(chats[0]);
             assert_eq!(log.state.blocks(chats[0], 0), blocks);

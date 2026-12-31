@@ -231,6 +231,7 @@ describe("a message waiting to be sent", () => {
     content: {
       kind: "pending_send",
       text: "And the old ones?",
+      inlines: [{ kind: "text", text: "And the old ones?" }],
       attachments: [],
       continues: false,
     },
@@ -267,6 +268,7 @@ describe("a message behind a routine's run, in a bot", () => {
       kind: "user",
       node: "u",
       text: "Check the price",
+      inlines: [{ kind: "text", text: "Check the price" }],
       attachments: [],
       mine: false,
       routine: { id: "r", name: "Prices" },
@@ -281,6 +283,7 @@ describe("a message behind a routine's run, in a bot", () => {
     content: {
       kind: "pending_send",
       text: "And in April?",
+      inlines: [{ kind: "text", text: "And in April?" }],
       attachments: [],
       continues: false,
     },

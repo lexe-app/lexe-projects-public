@@ -143,6 +143,9 @@ export function conversation(summary: ChatSummary, model: string): ChatView {
 
 export function messages(id: string): Block[] {
   const lake = id === trip.id;
+  const asked = lake
+    ? "When should we visit the lake?"
+    : "Suggest a short walk for Saturday.";
   const text = lake
     ? "You prefer quiet mornings. Try the north shore before breakfast."
     : "The garden path is flat and takes about half an hour.";
@@ -155,9 +158,8 @@ export function messages(id: string): Block[] {
         node: "u",
         mine: true,
         attachments: [],
-        text: lake
-          ? "When should we visit the lake?"
-          : "Suggest a short walk for Saturday.",
+        text: asked,
+        inlines: [{ kind: "text", text: asked }],
         routine: null,
         continues: false,
         branches: null,

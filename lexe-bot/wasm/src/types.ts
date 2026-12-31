@@ -273,7 +273,17 @@ export type BlockContent = { "kind": "user",
 /**
  * Rewind, edit, regenerate and fork name it.
  */
-node: string, text: string, attachments: Array<AttachmentView>, 
+node: string, 
+/**
+ * As typed, which Copy gives.
+ */
+text: string, 
+/**
+ * `text` as it shows: its emphasis and strong emphasis without
+ * their marks, and the rest as typed, line breaks and all, in
+ * `text` inlines.
+ */
+inlines: Array<Inline>, attachments: Array<AttachmentView>, 
 /**
  * Sent from this device.
  */
@@ -292,7 +302,13 @@ cost: CostView | null,
  * Sent for the user by a Continue, not written by them: a UI draws
  * nothing for it.
  */
-continues: boolean, } | { "kind": "pending_send", text: string, attachments: Array<AttachmentView>, 
+continues: boolean, } | { "kind": "pending_send", text: string, 
+/**
+ * `text` as it shows: its emphasis and strong emphasis without
+ * their marks, and the rest as typed, line breaks and all, in
+ * `text` inlines.
+ */
+inlines: Array<Inline>, attachments: Array<AttachmentView>, 
 /**
  * Sent for the user by a Continue, not written by them: a UI draws
  * nothing for it.

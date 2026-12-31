@@ -127,6 +127,7 @@ const Block goingOn = Block(
   key: "send",
   content: PendingSendBlockContent(
     text: "Continue",
+    inlines: [],
     attachments: [],
     continues: true,
   ),
@@ -399,6 +400,7 @@ void main() {
         content: UserBlockContent(
           node: "node-u2",
           text: "Continue",
+          inlines: const [],
           attachments: const [],
           mine: true,
           continues: true,
@@ -432,6 +434,7 @@ void main() {
       key: "send",
       content: PendingSendBlockContent(
         text: "Continue",
+        inlines: const [],
         attachments: const [],
         continues: continues,
       ),
@@ -520,6 +523,7 @@ void main() {
         key: "send",
         content: PendingSendBlockContent(
           text: "Continue",
+          inlines: [],
           attachments: [],
           continues: true,
         ),

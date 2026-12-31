@@ -48,6 +48,7 @@ const user = (text: string, attachments: AttachmentView[]): BlockContent => ({
   kind: "user",
   node: "n1",
   text,
+  inlines: [{ kind: "text", text }],
   attachments,
   mine: true,
   routine: null,
@@ -107,6 +108,7 @@ describe("a message's files", () => {
     const pending: BlockContent = {
       kind: "pending_send",
       text: "",
+      inlines: [],
       attachments: [REPORT],
       continues: false,
     };

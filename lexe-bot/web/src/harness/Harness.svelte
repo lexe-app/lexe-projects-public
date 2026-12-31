@@ -33,6 +33,7 @@ function stream() {
       kind: "user" as const,
       node: `${key}-user`,
       text: "Write me something long",
+      inlines: [{ kind: "text" as const, text: "Write me something long" }],
       attachments: [],
       mine: true,
       routine: null,

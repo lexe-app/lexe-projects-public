@@ -114,6 +114,7 @@ Future<void> openChat(
         key: "3",
         content: PendingSendBlockContent(
           text: "And the old ones?",
+          inlines: [],
           attachments: [],
           continues: false,
         ),

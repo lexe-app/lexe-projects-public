@@ -126,6 +126,7 @@ const sent = (text: string, attachments: AttachmentView[]): BlockContent => ({
   kind: "user",
   node: "n1",
   text,
+  inlines: [{ kind: "text", text }],
   attachments,
   mine: true,
   routine: null,
@@ -472,6 +473,7 @@ describe("a message's pictures", () => {
     const shown = show({
       kind: "pending_send",
       text: "",
+      inlines: [],
       attachments: [photo],
       continues: false,
     });
@@ -487,6 +489,7 @@ describe("a message's pictures", () => {
     const { thumbs } = show({
       kind: "pending_send",
       text: "",
+      inlines: [],
       attachments: [beach],
       continues: false,
     });
@@ -536,7 +539,13 @@ describe("the viewer", () => {
       file(name, "image/png"),
     );
     const pending = show(
-      { kind: "pending_send", text: "", attachments: files, continues: false },
+      {
+        kind: "pending_send",
+        text: "",
+        inlines: [],
+        attachments: files,
+        continues: false,
+      },
       "send:1",
     );
     const region = messages(pending.target);
@@ -564,7 +573,13 @@ describe("the viewer", () => {
     client.attachedPicture.mockReturnValueOnce(held.promise);
     const files = [file("only.png", "image/png")];
     const shown = show(
-      { kind: "pending_send", text: "", attachments: files, continues: false },
+      {
+        kind: "pending_send",
+        text: "",
+        inlines: [],
+        attachments: files,
+        continues: false,
+      },
       "send:1",
     );
     const region = messages(shown.target);

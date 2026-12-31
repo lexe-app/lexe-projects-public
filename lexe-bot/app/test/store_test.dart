@@ -131,6 +131,7 @@ void main() {
               content: UserBlockContent(
                 node: "n-u",
                 text: "Email it",
+                inlines: [],
                 attachments: [],
                 mine: true,
                 continues: false,

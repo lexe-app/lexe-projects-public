@@ -40,9 +40,10 @@ use std::{
     collections::{HashMap, HashSet},
     iter,
     ops::Range,
+    slice,
 };
 
-use lexe_bot_core::text;
+use lexe_bot_core::text::{self, EmphasisSpan};
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
@@ -227,6 +228,55 @@ pub enum Inline {
 /// Parses `text`.
 pub fn parse(text: &str) -> Vec<MdBlock> {
     parse_within(text, Bounds::default())
+}
+
+/// `text`, a person's message, as inlines: its [`text::emphasis_spans`] as
+/// [`Inline::Emphasis`] and [`Inline::Strong`] without their marks, and the
+/// rest as typed, in [`Inline::Text`], line breaks and all. Past
+/// [`MAX_INLINE_DEPTH`] spans nested in one another, a span is its text as
+/// typed.
+pub fn parse_emphasis(text: &str) -> Vec<Inline> {
+    let spans = text::emphasis_spans(text);
+    emphasis_within(text, 0..text.len(), &mut spans.iter().peekable(), 0)
+}
+
+/// The inlines of `text`'s `range`, `depth` spans deep, with the `spans`
+/// that start within it, which are taken.
+fn emphasis_within(
+    text: &str,
+    range: Range<usize>,
+    spans: &mut iter::Peekable<slice::Iter<'_, EmphasisSpan>>,
+    depth: usize,
+) -> Vec<Inline> {
+    let mut inlines = Vec::new();
+    let typed = |inlines: &mut Vec<Inline>, part: Range<usize>| {
+        if !part.is_empty() {
+            let text = text[part].to_owned();
+            inlines.push(Inline::Text { text });
+        }
+    };
+    let mut at = range.start;
+    // Each span comes before those inside it, which end within it.
+    while let Some(span) = spans.next_if(|span| span.range.end <= range.end) {
+        let Range { start, end } = span.range;
+        // Too deep: it and those inside it stay in the text around them.
+        if depth == MAX_INLINE_DEPTH {
+            while spans.next_if(|inner| inner.range.end <= end).is_some() {}
+            continue;
+        }
+        typed(&mut inlines, at..start);
+        let marks = span.marks();
+        let inner = start + marks..end - marks;
+        let inner = emphasis_within(text, inner, spans, depth + 1);
+        inlines.push(if span.strong {
+            Inline::Strong { inlines: inner }
+        } else {
+            Inline::Emphasis { inlines: inner }
+        });
+        at = end;
+    }
+    typed(&mut inlines, at..range.end);
+    inlines
 }
 
 fn parse_within(text: &str, bounds: Bounds) -> Vec<MdBlock> {
@@ -4395,6 +4445,86 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         }
     }
 
+    fn em(inlines: Vec<Inline>) -> Inline {
+        Inline::Emphasis { inlines }
+    }
+
+    /// `inlines`' text, without the marks of their spans.
+    fn unmarked(inlines: &[Inline]) -> String {
+        let text = |inline: &Inline| match inline {
+            Inline::Text { text } => text.clone(),
+            Inline::Emphasis { inlines } | Inline::Strong { inlines } =>
+                unmarked(inlines),
+            other => panic!("{other:?} in a person's message"),
+        };
+        inlines.iter().map(text).collect()
+    }
+
+    /// A person's message is its emphasis, without its marks, and the rest
+    /// as typed: line breaks, code, links and other Markdown among it.
+    #[test]
+    fn emphasis_parsed_alone() {
+        assert_eq!(parse_emphasis(""), []);
+        assert_eq!(parse_emphasis("Plan a trip"), [text("Plan a trip")]);
+        assert_eq!(
+            parse_emphasis("Plan **three *quiet*\ndays** in `*Lisbon*`"),
+            [
+                text("Plan "),
+                strong(vec![
+                    text("three "),
+                    em(vec![text("quiet")]),
+                    text("\ndays"),
+                ]),
+                text(" in `*Lisbon*`"),
+            ]
+        );
+        assert_eq!(
+            parse_emphasis("***both***\n\n_a_"),
+            [
+                em(vec![strong(vec![text("both")])]),
+                text("\n\n"),
+                em(vec![text("a")])
+            ]
+        );
+        assert_eq!(
+            parse_emphasis("# [*a*](https://a.example)\n- b"),
+            [
+                text("# ["),
+                em(vec![text("a")]),
+                text("](https://a.example)\n- b"),
+            ]
+        );
+    }
+
+    /// Past `MAX_INLINE_DEPTH` spans in one another, a span and those
+    /// inside it are their text as typed.
+    #[test]
+    fn emphasis_too_deep_typed() {
+        // `*1 **2 *3 … 3* 2** 1*`, a span deeper than the most.
+        let deepest = MAX_INLINE_DEPTH + 1;
+        let mark = |n: usize| if n % 2 == 1 { "*" } else { "**" };
+        let opens = (1..=deepest).map(|n| format!("{}{n} ", mark(n)));
+        let closes = (1..=deepest).rev().map(|n| format!("{n}{}", mark(n)));
+        let typed =
+            opens.collect::<String>() + &closes.collect::<Vec<_>>().join(" ");
+
+        // Into each span, to the deepest one drawn.
+        let mut inlines = parse_emphasis(&typed);
+        let mut depth = 0;
+        while let Some(
+            Inline::Emphasis { inlines: inner }
+            | Inline::Strong { inlines: inner },
+        ) = inlines.iter().find(|i| !matches!(i, Inline::Text { .. }))
+        {
+            inlines = inner.clone();
+            depth += 1;
+        }
+        assert_eq!(depth, MAX_INLINE_DEPTH);
+        let (last, mark) = (MAX_INLINE_DEPTH, mark(deepest));
+        let typed = format!("{last} {mark}{deepest} {deepest}{mark} {last}");
+        assert_eq!(inlines, [text(&typed)]);
+    }
+
     /// Pieces of markdown that interact across lines and blocks.
     fn piece() -> impl Strategy<Value = &'static str> {
         prop::sample::select(vec![
@@ -4459,6 +4589,31 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2_000))]
+
+        /// A person's message, too short to nest spans past the most,
+        /// parses to its text without the marks the core finds, in text
+        /// that is never empty or beside more.
+        #[test]
+        fn emphasis_parsed_without_its_marks(
+            pieces in prop::collection::vec(piece(), 0..12),
+        ) {
+            let typed = pieces.concat();
+            let inlines = parse_emphasis(&typed);
+            prop_assert_eq!(unmarked(&inlines), text::without_emphasis(&typed));
+            fn tidy(inlines: &[Inline]) -> bool {
+                let empty = |inline: &Inline| match inline {
+                    Inline::Text { text } => text.is_empty(),
+                    Inline::Emphasis { inlines } | Inline::Strong { inlines } =>
+                        !tidy(inlines),
+                    _ => false,
+                };
+                let texts = |pair: &[Inline]| {
+                    matches!(pair, [Inline::Text { .. }, Inline::Text { .. }])
+                };
+                !inlines.iter().any(empty) && !inlines.windows(2).any(texts)
+            }
+            prop_assert!(tidy(&inlines), "{inlines:?}");
+        }
 
         /// However it is cut, a streamed text parses as it does whole,
         /// closed at its end, and once finished, as written.

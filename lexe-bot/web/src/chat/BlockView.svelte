@@ -149,7 +149,11 @@ function goOn() {
         <MessagePictures key={block.key} files={attached.pictures} />
       {/if}
       {#if content.text && !content.continues}
-        <Bubble key={block.key} text={content.text} />
+        <Bubble
+          key={block.key}
+          text={content.text}
+          inlines={content.inlines}
+        />
       {/if}
       {#if attached.others.length}<MessageFiles files={attached.others} />{/if}
       {#if wait}

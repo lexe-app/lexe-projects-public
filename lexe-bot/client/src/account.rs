@@ -68,7 +68,7 @@ use crate::{
     keys::{Device, Keys},
     live_output::LiveOutput,
     live_view::{LiveCalls, LiveView},
-    markdown::{MarkdownStream, MdBlock},
+    markdown::{Inline, MarkdownStream, MdBlock},
     new_chat::Replay,
     search::Search,
     secrets::SecretChanges,
@@ -501,6 +501,9 @@ pub(crate) struct AccountState {
     /// The markdown of the finished nodes the open chat last showed, each
     /// parsed once while it shows.
     pub markdown: HashMap<(NodeId, MarkdownField), Vec<MdBlock>>,
+    /// The emphasis of the user's messages that the open chat last showed,
+    /// each parsed once while it shows.
+    pub emphasis: HashMap<NodeId, Vec<Inline>>,
     /// The log's tool calls' titles, by whether each is done, read once
     /// while there are few enough to keep.
     pub titles: HashMap<(NodeId, bool), ToolTitle>,
@@ -1078,6 +1081,7 @@ impl AccountState {
             replay: None,
             mark: None,
             markdown: HashMap::new(),
+            emphasis: HashMap::new(),
             titles: HashMap::new(),
             working_since: BTreeMap::new(),
             once: Vec::new(),

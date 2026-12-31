@@ -62,6 +62,7 @@ const message: Block = {
     kind: "user",
     node: "u",
     text: "Add my standups",
+    inlines: [{ kind: "text", text: "Add my standups" }],
     attachments: [],
     mine: true,
     routine: null,

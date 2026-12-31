@@ -49,6 +49,51 @@ function drawn(state: EditorState, focused = true): string {
   return shown;
 }
 
+/**
+ * `state`'s text with each span the editor styles in its tag, `<em>` or
+ * `<strong>`, its marks inside; the places of the marks it hides away from
+ * the cursor; and the places of those the core drops from such spans: one
+ * at each end of emphasis, two of strong emphasis.
+ */
+function found(state: EditorState) {
+  const { doc } = state;
+  const opens = new Map<number, string[]>();
+  const closes = new Map<number, string[]>();
+  const hidden: number[] = [];
+  const dropped: number[] = [];
+  liveStyles(state, false).decorations.between(
+    0,
+    doc.length,
+    (from, to, { spec }) => {
+      const tag = spec.tagName;
+      if (!tag) {
+        for (let at = from; at < to; at++) hidden.push(at);
+        return;
+      }
+      opens.set(from, [...(opens.get(from) ?? []), `<${tag}>`]);
+      closes.set(to, [`</${tag}>`, ...(closes.get(to) ?? [])]);
+      const marks = tag === "strong" ? 2 : 1;
+      for (let i = 0; i < marks; i++) dropped.push(from + i, to - marks + i);
+    },
+  );
+  let tagged = "";
+  for (let at = 0; at <= doc.length; at++) {
+    tagged += [...(closes.get(at) ?? []), ...(opens.get(at) ?? [])].join("");
+    tagged += doc.sliceString(at, at + 1);
+  }
+  const ordered = (places: number[]) => places.sort((a, b) => a - b);
+  return { tagged, hidden: ordered(hidden), dropped: ordered(dropped) };
+}
+
+// The app's types leave out Node's, so import `node:fs` by a name they
+// can't see. Tests run in `web/`.
+const fs = "node:fs";
+const { readFileSync } = await import(/* @vite-ignore */ fs);
+/** Emphasis as a person might type it, which the core's tests read too. */
+const emphasis = JSON.parse(
+  readFileSync("../fixtures/emphasis.json", "utf8"),
+) as { cases: { typed: string; spans: string }[] };
+
 const BOLD = "a **bold** b";
 const BOLD_SHOWN =
   "a <strong><faint>**</faint>bold<faint>**</faint></strong> b";
@@ -97,6 +142,17 @@ describe("live styling", () => {
     expect(drawn(state)).toBe("a <strong>bold</strong> b");
     expect(state.doc.toString()).toBe(BOLD);
   });
+});
+
+describe("the editor's emphasis", () => {
+  it.each(emphasis.cases)(
+    "is what a sent message shows, the core's: %j",
+    ({ typed, spans }) => {
+      const box = found(stateOf(typed, 0));
+      expect(box.tagged).toBe(spans);
+      expect(box.hidden).toEqual(box.dropped);
+    },
+  );
 });
 
 describe("a click on hidden marks", () => {

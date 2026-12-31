@@ -85,13 +85,15 @@ export function generateBlocks(count: number, seed = 1): Block[] {
   const blocks: Block[] = [];
   for (let i = 0; blocks.length < count; i++) {
     const node = i.toString(16).padStart(8, "0");
+    const text = sentence(next, 4 + Math.floor(next() * 24));
     blocks.push({
       key: `u${node}`,
       at: i,
       content: {
         kind: "user",
         node: `u${node}`,
-        text: sentence(next, 4 + Math.floor(next() * 24)),
+        text,
+        inlines: [{ kind: "text", text }],
         attachments: [],
         mine: true,
         routine: null,

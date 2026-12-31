@@ -268,6 +268,7 @@ void main() {
           content: UserBlockContent(
             node: "node-1",
             text: "",
+            inlines: const [],
             attachments: [file("notes.txt"), file("plan.md")],
             mine: true,
             continues: false,
@@ -277,6 +278,7 @@ void main() {
           key: "2",
           content: PendingSendBlockContent(
             text: "And this",
+            inlines: const [],
             attachments: [file("photo.png")],
             continues: false,
           ),
@@ -384,6 +386,7 @@ void main() {
               key: "sent",
               content: PendingSendBlockContent(
                 text: "Over here",
+                inlines: [],
                 attachments: [],
                 continues: false,
               ),
@@ -916,6 +919,7 @@ void main() {
             key: "1",
             content: PendingSendBlockContent(
               text: lines(100),
+              inlines: const [],
               attachments: const [],
               continues: false,
             ),
