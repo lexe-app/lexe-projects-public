@@ -2,7 +2,10 @@
 import type { ModelView } from "../../wasm/lexe_bot_wasm.js";
 import PickMenu from "../chat/PickMenu.svelte";
 import PickRow from "../chat/PickRow.svelte";
+import ModelPricesDialog from "../credits/ModelPricesDialog.svelte";
 import { relativePrice } from "../lib/format";
+import { hasPrices } from "../lib/models";
+import Icon from "../ui/Icon.svelte";
 import { type Controls, type Mode, options } from "./controls";
 
 let {
@@ -11,18 +14,26 @@ let {
   label,
   onpick,
   onlast,
+  lastModel = null,
+  prices = false,
 }: {
   view: Controls;
   mode: Mode;
   label: string;
   onpick: (snapshot: Controls, model: ModelView) => void;
+  /** The model name to show beside Last used, when known. */
+  lastModel?: string | null;
+  /** Show per-token prices and a link to their explanation when available. */
+  prices?: boolean;
   onlast?: (snapshot: Controls) => void;
 } = $props();
 
+let explaining = $state(false);
 const rows = $derived(options(view, mode));
 const last = $derived(rows.value === null);
+const lastLabel = $derived(lastModel ? `Last used · ${lastModel}` : "Last used");
 const picked = $derived(
-  last ? "Last used" : (rows.selected?.name ?? "Unavailable model"),
+  last ? lastLabel : (rows.selected?.name ?? "Unavailable model"),
 );
 const groups = [
   { level: "tee", name: "TEE" },
@@ -32,10 +43,11 @@ const groups = [
 
 {#key view}
   {@const snapshot = view}
-  <PickMenu {label} {picked} field disabled={rows.defaultsDisabled}>
+  <PickMenu {label} {picked} field below disabled={rows.defaultsDisabled && !prices}>
     {#if onlast}
       <PickRow
-        name="Last used"
+        name={lastLabel}
+        disabled={rows.defaultsDisabled}
         checked={last}
         onpick={() => onlast?.(snapshot)}
       />
@@ -71,8 +83,18 @@ const groups = [
     {#if !rows.available.length}
       <p class="caption">No eligible models available.</p>
     {/if}
+    {#if prices && hasPrices(view.models)}
+      <hr />
+      <button type="button" role="menuitem" onclick={() => (explaining = true)}>
+        <Icon name="coins" size={16} /> How model prices work
+      </button>
+    {/if}
   </PickMenu>
 {/key}
+
+{#if explaining}
+  <ModelPricesDialog models={view.models} onclose={() => (explaining = false)} />
+{/if}
 
 <style>
 fieldset {

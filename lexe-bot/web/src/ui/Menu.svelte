@@ -22,6 +22,7 @@ let {
   align = "end",
   disabled = false,
   busy = false,
+  below = false,
   button = $bindable(),
   children,
 }: {
@@ -39,6 +40,8 @@ let {
    * and does nothing, but isn't disabled, so that the focus stays on it.
    */
   busy?: boolean;
+  /** Keep the menu below its trigger so it leaves the preceding content visible. */
+  below?: boolean;
   button?: HTMLButtonElement;
   children: Snippet;
 } = $props();
@@ -88,16 +91,18 @@ async function place() {
   up = false;
   await tick();
   if (!menu || fits(menu)) return;
-  up = true;
-  await tick();
-  if (fits(menu)) return;
-  up = false;
-  await tick();
+  if (!below) {
+    up = true;
+    await tick();
+    if (fits(menu)) return;
+    up = false;
+    await tick();
+  }
   // Its drop starts it higher, which would cut the scroll short, so it
   // appears in place instead.
   for (const animation of menu.getAnimations()) animation.finish();
   menu.scrollIntoView({ block: "nearest" });
-  up = !fits(menu);
+  up = !below && !fits(menu);
 }
 
 /** Whether `el` lies inside the viewport and every scrolling ancestor. */

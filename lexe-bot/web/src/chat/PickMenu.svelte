@@ -17,6 +17,7 @@ let {
   disabled = false,
   waits = null,
   touchTarget = false,
+  below = false,
   button = $bindable(),
   children,
 }: {
@@ -34,6 +35,8 @@ let {
    */
   waits?: "named" | "unnamed" | null;
   touchTarget?: boolean;
+  /** Keep the choices below the trigger to leave the picker captions visible. */
+  below?: boolean;
   button?: HTMLButtonElement;
   children: Snippet;
 } = $props();
@@ -41,13 +44,14 @@ let {
 const unnamed = $derived(waits === "unnamed");
 </script>
 
-<div class={["picker", field && "boxed", touchTarget && "touch-target"]}>
+<div class={["picker", field && "boxed", touchTarget && "touch-target", below && "below"]}>
   <Menu
     {label}
     triggerLabel={unnamed ? label : `${label}: ${picked}`}
     triggerClass="ghost pick"
     align="start"
     {disabled}
+    {below}
     busy={waits !== null}
     bind:button
   >
@@ -146,7 +150,8 @@ const unnamed = $derived(waits === "unnamed");
     max-width: min(22rem, calc(100vw - 2rem));
   }
 
-  .touch-target :global(.items) {
+  .touch-target :global(.items),
+  .below :global(.items) {
     max-height: min(50dvh, 24rem);
     overflow-y: auto;
   }
