@@ -2,15 +2,16 @@
 import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { parentPath, shownAs, writtenFile } from "../files/files";
 import { viewPage } from "../files/openPage";
-import type { Answer } from "../lib/blocks";
+import { type Answer, SHARE_DOCUMENT } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
 import { plural, waited, when } from "../lib/format";
 import { chatPath, filesPath, followLink } from "../lib/router.svelte";
-import { views } from "../lib/views.svelte";
+import { sharedLinks, views } from "../lib/views.svelte";
 import { ABOUT_TITLE } from "../settings/about";
 import { memoryBlock } from "../settings/memory";
 import { openSettings } from "../settings/open";
 import { settingsPath } from "../settings/sections";
+import CopyLink from "../ui/CopyLink.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import Branches from "./Branches.svelte";
@@ -55,6 +56,10 @@ let {
   /** The user's answer, once given, if the call asked for one. */
   answer?: Answer;
 } = $props();
+
+const sharing = $derived(content.name === SHARE_DOCUMENT);
+/** An absent record says nothing until this device has read the log. */
+const links = $derived(sharing && answer?.allow ? sharedLinks() : null);
 
 /** A command that exited non-zero shows its exit status, not "Failed". */
 const status = $derived(statusText([content]));
@@ -281,6 +286,16 @@ function watchWidth(code: Element) {
       </div>
     {/if}
   </Disclosure>
+  {#if links}
+    {@const copy = links.find(
+      ({ source }) => source?.chat === chat && source.call === content.node,
+    )}
+    {#if copy}
+      <CopyLink share={copy} />
+    {:else if content.status === "done"}
+      <p class="muted small">Link unavailable.</p>
+    {/if}
+  {/if}
   {#if files.length}
     <div class="files"><MessageFiles {files} align="start" /></div>
   {/if}

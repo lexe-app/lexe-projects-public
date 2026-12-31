@@ -14,6 +14,8 @@ export interface BlockList {
   items: readonly Block[];
 }
 
+export const SHARE_DOCUMENT = "share_document";
+
 export const NO_BLOCKS: BlockList = { chat: null, items: [] };
 
 /** `list` once `chat` opens: the same, or an empty one for another chat. */
@@ -445,7 +447,12 @@ function isStep(row: Line | Stack): boolean {
   const content = row.block.content;
   // A call that did something for good stays out, as an effect does.
   if (content.kind === "tool_call") {
-    return content.status !== "waiting" && !content.effects.length;
+    // Keep Copy link in reach once the turn finishes.
+    return (
+      content.status !== "waiting" &&
+      content.name !== SHARE_DOCUMENT &&
+      !content.effects.length
+    );
   }
   return content.kind === "reasoning";
 }

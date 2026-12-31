@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { BlockContent, PreviewRow } from "../../wasm/lexe_bot_wasm.js";
+import { SHARE_DOCUMENT } from "../lib/blocks";
 import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -33,10 +34,17 @@ const state = $derived(content.state);
 const preview = $derived(state.kind === "answered" ? null : content.preview);
 /** Whether the card shows an event, as its calendar entry. */
 const event = $derived(preview !== null && preview.subject !== "other");
-/** Whether the preview's first line shows, which a connector's title is. */
-const named = $derived(!content.calls_connector);
+const sharing = $derived(content.name === SHARE_DOCUMENT);
+/** A connector or share already uses the preview's name as its title. */
+const named = $derived(!content.calls_connector && !sharing);
+// The preview asks permission. “Sharing” would suggest it had begun.
+const action = $derived(
+  sharing && preview ? preview.name : content.title.action,
+);
 /** Whether the input shows only under Details. */
-const hasDetails = $derived(content.calls_connector || event);
+const hasDetails = $derived(
+  content.calls_connector || event || (sharing && !!preview),
+);
 const inputId = $props.id();
 const detailsKey = $derived(`${content.call}-details`);
 const detailsShown = $derived(expanded.get(detailsKey) ?? false);
@@ -52,7 +60,7 @@ function alwaysAllow() {
 
 <section
   class={["approval", state.kind]}
-  aria-label="Approval: {titleText(content.title)}"
+  aria-label="Approval: {sharing ? action : titleText(content.title)}"
 >
   <header>
     <Icon
@@ -67,13 +75,16 @@ function alwaysAllow() {
       {:else}
         Allow:
       {/if}
-      {content.title.action}
+      {action}
       {#if content.title.detail && !preview}
         <span class="detail">{content.title.detail}</span>
       {/if}
     </h3>
   </header>
   {#if state.kind !== "answered"}
+    {#if sharing && !preview}
+      <p class="why">Anyone with the link can read this copy.</p>
+    {/if}
     {#if content.why}<p class="why">{content.why}</p>{/if}
     {#if preview && event}
       {@const adds = preview.subject === "added_event"}
@@ -139,7 +150,7 @@ function alwaysAllow() {
           >
             Deny
           </button>
-          {#if content.always}
+          {#if content.always && !sharing}
             <button
               type="button"
               class="secondary sm always"

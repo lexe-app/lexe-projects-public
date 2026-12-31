@@ -6,6 +6,7 @@ import type {
   ToolStatus,
   ToolTitle,
 } from "../../wasm/lexe_bot_wasm.js";
+import { SHARE_DOCUMENT } from "../lib/blocks";
 import type { IconName } from "../ui/icons";
 import { pageUrl } from "./markdown";
 
@@ -27,6 +28,7 @@ function parse(json: string): unknown {
 const ICONS: Record<string, IconName> = {
   shell: "terminal",
   read: "file",
+  [SHARE_DOCUMENT]: "link",
   write: "file",
   edit: "file",
   list: "folder",
