@@ -56,7 +56,12 @@ it("checks the destination and exact choice even with a missing home or listing"
 
 const unlocked: Controls = {
   ...initial,
-  preferences: { ...initial.preferences, tee_only: false },
+  preferences: {
+    ...initial.preferences,
+    tee_only: false,
+    asked: { ...initial.preferences.asked, tee_only: false },
+    in_force: { ...initial.preferences.in_force, tee_only: false },
+  },
   chat: { id: "b2", model: birch.id, level: "tee" },
 };
 
@@ -105,6 +110,24 @@ const skip = () =>
   document.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
 
 describe("Switching this chat", () => {
+  it("restores a switch warning while the edit is queued", async () => {
+    const prefs = unlocked.preferences;
+    const page = show({
+      ...unlocked,
+      preferences: {
+        ...prefs,
+        warn_on_switch: false,
+        last_edit: {
+          change: { kind: "warn_on_switch", value: true },
+          outcome: { kind: "pending" },
+        },
+      },
+    });
+    await choose(bay);
+    expect(page.text()).toContain("Switch this chat to Bay Pro?");
+    expect(page.onrequest).not.toHaveBeenCalled();
+  });
+
   it("explains the switch and discards a cancelled opt-out", async () => {
     const page = show();
     await open();

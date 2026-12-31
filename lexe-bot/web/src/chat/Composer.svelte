@@ -9,6 +9,7 @@ import {
   accountControls,
   LOCK_SWITCH,
   sendHold,
+  teeRequired,
   unlockedDefault,
 } from "../privacy/controls";
 import { openSettings } from "../settings/open";
@@ -118,6 +119,7 @@ const pendingModel = $derived(
   choice?.outcome.kind === "pending" ? choice.model : null,
 );
 const switching = $derived(pendingModel !== null);
+const locked = $derived(teeRequired(home, views.settings?.privacy));
 const hold = $derived(
   sendHold(
     home,
@@ -186,10 +188,11 @@ $effect(() => {
  * when a plan starts, even when it tracks the last model picked.
  */
 function pick(next: string) {
+  const target = views.models.find((m) => m.id === next);
+  if (locked && target?.level !== "tee") return;
   if (chat) {
     if (switching) return;
     const seen = chat.model_selection_seen;
-    const target = views.models.find((m) => m.id === next);
     if (seen != null && target?.level === "tee") {
       requestedModel = next;
       return dispatch({
@@ -205,7 +208,7 @@ function pick(next: string) {
   picked = next;
   if (onFree(views.models, views.credits)) return;
   const prefs = privacy?.preferences;
-  if (prefs && !prefs.tee_only) {
+  if (prefs && !prefs.in_force.tee_only) {
     const saved = prefs.unlocked_model;
     if (saved.kind === "fixed" || (saved.kind === "last_used" && saved.model === next)) {
       return;
@@ -475,7 +478,7 @@ $effect(() => {
         </button>
         <input bind:this={picker} type="file" multiple hidden onchange={onpick} />
         <ModelPicker
-          models={home?.enforces_tee_only && (views.settings?.privacy?.tee_only || hold)
+          models={locked
             ? views.models.filter((m) => m.level === "tee")
             : views.models}
           prompt={chooseTee && !switching ? "Choose a TEE model" : undefined}

@@ -1,4 +1,5 @@
 <script lang="ts">
+import type { PrivacyChangeView } from "../../../wasm/lexe_bot_wasm.js";
 import { composerKey } from "../../chat/composer";
 import { draftOf } from "../../chat/drafts.svelte";
 import { parseRoute, router } from "../../lib/router.svelte";
@@ -53,6 +54,22 @@ $effect.pre(() => {
     : { chat: null, items: [] };
 });
 
+function changePreference(change: PrivacyChangeView) {
+  const values = { ...preferences.asked, [change.kind]: change.value };
+  const memory = settings.memory && !values.tee_only && values.non_tee_memory;
+  preferences = {
+    ...preferences,
+    ...values,
+    non_tee_memory_allowed: memory,
+    asked: values,
+    in_force: {
+      tee_only: values.tee_only,
+      warn_on_switch: values.warn_on_switch,
+      non_tee_memory_allowed: memory,
+    },
+  };
+}
+
 const request: Request = (snapshot, change) => {
   if (snapshot !== view) return;
   switch (change.kind) {
@@ -65,13 +82,9 @@ const request: Request = (snapshot, change) => {
       break;
     case "tee_only":
     case "non_tee_memory":
-      preferences = { ...preferences, [change.kind]: change.value };
-      break;
     case "warn_on_switch":
-      preferences = { ...preferences, warn_on_switch: change.value };
-      break;
     case "unlocked_model":
-      preferences = { ...preferences, unlocked_model: change.value };
+      changePreference(change);
       break;
     case "tee":
     case "confirmed":
@@ -79,7 +92,7 @@ const request: Request = (snapshot, change) => {
       if (change.chat !== chat?.id) return;
       selected[change.chat] = change.model;
       if (change.kind === "confirmed" && change.skip) {
-        preferences = { ...preferences, warn_on_switch: false };
+        changePreference({ kind: "warn_on_switch", value: false });
       }
       break;
   }
@@ -104,7 +117,7 @@ function stop(event: Event) {
     chat &&
     draftOf(chat.id).sendable &&
     chat.model === bay.id &&
-    preferences.tee_only
+    preferences.in_force.tee_only
   ) {
     blocked = view;
   }

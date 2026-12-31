@@ -20,7 +20,7 @@ export function allHomesEnforce(homes: HomeView[]): boolean {
 export function unlockedDefault(controls: Controls | null) {
   if (
     !controls ||
-    controls.preferences.tee_only ||
+    controls.preferences.in_force.tee_only ||
     onFree(controls.models, controls.credits)
   ) {
     return null;
@@ -92,18 +92,11 @@ export function unlockedChoice(
     : { kind: "last_used", model: previous.model };
 }
 
-export function pendingEdit(prefs: PrivacyView) {
-  const edit = prefs.last_edit;
-  return edit?.outcome.kind === "pending" ? edit.change : null;
-}
-
 function fixedModel(prefs: PrivacyView, mode: Mode) {
   if (mode === "locked") {
     return prefs.locked_model_fixed ? prefs.locked_model : null;
   }
-  const pending = pendingEdit(prefs);
-  const choice =
-    pending?.kind === "unlocked_model" ? pending.value : prefs.unlocked_model;
+  const choice = prefs.asked.unlocked_model;
   return choice.kind === "fixed" ? choice.model : null;
 }
 
@@ -112,7 +105,7 @@ export function options(view: Controls, mode: Mode | "chat") {
   const { models, preferences, credits, chat, eligible } = view;
   const value = mode === "chat" ? chat?.model : fixedModel(preferences, mode);
   const locked =
-    mode === "chat" ? preferences.tee_only !== false : mode === "locked";
+    mode === "chat" ? preferences.in_force.tee_only : mode === "locked";
   const free = onFree(models, credits);
   const allowed = models.filter((m) => m.with_plan === null);
   const single =
@@ -148,6 +141,13 @@ export function options(view: Controls, mode: Mode | "chat") {
   };
 }
 
+export function teeRequired(
+  home: HomeView | undefined,
+  prefs?: PrivacyView | null,
+) {
+  return home?.enforces_tee_only === true && (prefs?.in_force.tee_only ?? true);
+}
+
 /** A home's route and the exact next model determine eligibility.
  * The chat's history and the picker's fallback can both differ.
  */
@@ -157,13 +157,8 @@ export function sendHold(
   models: ModelView[],
   choice: string | null | undefined,
 ) {
-  if (!home?.enforces_tee_only) return null;
-  const prefs = settings?.privacy;
-  if (prefs && !prefs.tee_only) {
-    const pending = pendingEdit(prefs);
-    if (pending?.kind !== "tee_only" || !pending.value) return null;
-  }
-  if (!home.level) return "waiting";
+  if (!teeRequired(home, settings?.privacy)) return null;
+  if (!home?.level) return "waiting";
   if (home.level !== "tee") return "route";
 
   const id = choice ?? settings?.model;

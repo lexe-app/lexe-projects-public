@@ -31,7 +31,7 @@ function pick(snapshot: Controls, target: ModelView, confirmed?: Warning) {
   const choice = { chat: view.chat.id, model: target.id };
   if (target.level === "tee") {
     onrequest(view, { kind: "tee", ...choice });
-  } else if (view.preferences.warn_on_switch === false) {
+  } else if (!view.preferences.in_force.warn_on_switch) {
     onrequest(view, { kind: "warningOff", ...choice });
   } else if (confirmed) {
     onrequest(view, { kind: "confirmed", ...choice, skip: confirmed.skip });
@@ -54,7 +54,7 @@ function dismiss() {
 
 <PrivacyPicker {view} label="Model" mode="chat" onpick={pick} />
 
-{#if blocked === view && view.chat && view.preferences.tee_only}
+{#if blocked === view && view.chat && view.preferences.in_force.tee_only}
   <PrivacyDialog
     title={choosing === view ? "Choose a TEE model" : "Message not sent"}
     cancel="Dismiss"

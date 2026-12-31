@@ -1033,10 +1033,10 @@ describe("account privacy, on the fake", () => {
     expect(sent("set_settings")).toHaveLength(1);
   });
 
-  it("shows a pending unlock, the client's refusal and a competing edit", {
+  it("shows a pending unlock and keeps memory grants disabled until the log", {
     timeout: 30_000,
   }, async () => {
-    const { show, said, views } = await start("privacy_race");
+    const { show, views } = await start("privacy_race");
     show(settings);
     await until(() => expect(lock()?.checked).toBe(true));
     lock()!.click();
@@ -1047,10 +1047,7 @@ describe("account privacy, on the fake", () => {
       );
     });
     expect(views.settings?.privacy?.tee_only).toBe(true);
-    memory().click();
-    await until(() =>
-      expect(said()).toContain("Wait for the last privacy change to finish."),
-    );
+    expect(memory().disabled).toBe(true);
     await until(() => {
       expect(lock()?.checked).toBe(true);
       expect(words(document.querySelector(".privacy [role=status]"))).toBe(
@@ -1058,6 +1055,71 @@ describe("account privacy, on the fake", () => {
       );
     });
     expect(memory().checked).toBe(false);
+  });
+
+  it("keeps a queued re-lock in force under a later restriction", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, dispatch, show, control, flushSync, page, sent } =
+      await start("privacy_stacked");
+    const prefs = () => views.settings!.privacy!;
+    const restore = "Restore switch confirmations";
+    const saving = () =>
+      words(document.querySelector(".privacy [role=status]"));
+    const send = () =>
+      page().querySelector<HTMLButtonElement>('[aria-label="Send"]')!;
+    const weekend = () => views.chats.find((c) => c.title === "Weekend plans");
+
+    show(settings);
+    await until(() => {
+      expect(lock()?.checked).toBe(false);
+      expect(control(restore)).toBeDefined();
+      expect(weekend()).toBeDefined();
+    });
+    const chat = weekend()!.id;
+    dispatch({ kind: "open_chat", chat });
+    await until(() => expect(views.chat?.recorded_model).toBe("bay"));
+    const seen = prefs().seen;
+    lock()!.click();
+    await until(() => expect(saving()).toBe("Saving…"));
+    control(restore)!.click();
+    await until(() => {
+      expect(prefs().last_edit).toEqual({
+        change: { kind: "warn_on_switch", value: true },
+        outcome: { kind: "pending" },
+      });
+      expect(prefs().seen).toBe(seen);
+      expect(lock()?.checked).toBe(true);
+      expect(saving()).toBe("Saving…");
+      expect(control(restore)).toBeUndefined();
+    });
+
+    show({ page: "chat", chat });
+    await until(() => {
+      expect(views.chat?.recorded_model).toBe("bay");
+      expect(words(page())).toContain("This model runs outside a TEE.");
+    });
+    const box = draft();
+    flushSync();
+    expect(prefs().seen).toBe(seen);
+    expect(send().disabled).toBe(true);
+    enter(box);
+    expect(sent("send")).toEqual([]);
+    expect(box.value).toBe("My draft");
+    page().querySelector<HTMLButtonElement>('[aria-label^="Model:"]')!.click();
+    await until(() => {
+      const models = [...document.querySelectorAll('[role="menuitemradio"]')];
+      expect(models.some((row) => words(row)?.includes("GLM 5.3"))).toBe(true);
+      expect(models.some((row) => words(row)?.includes("Bay Pro"))).toBe(false);
+    });
+
+    show(settings);
+    await until(() => {
+      expect(prefs().last_edit?.outcome.kind).toBe("done");
+      expect(prefs().tee_only && prefs().warn_on_switch).toBe(true);
+      expect(lock()?.checked).toBe(true);
+      expect(saving()).toBeUndefined();
+    });
   });
 
   async function heldDraft() {

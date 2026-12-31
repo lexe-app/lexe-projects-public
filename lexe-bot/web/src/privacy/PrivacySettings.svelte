@@ -7,26 +7,18 @@ import {
   LOCK_SWITCH,
   type Mode,
   options,
-  pendingEdit,
   type Request,
   unlockedChoice,
 } from "./controls";
 import PrivacyPicker from "./PrivacyPicker.svelte";
 
-let {
-  view,
-  onrequest,
-}: { view: Controls; onrequest: Request<AccountChange> } = $props();
+let { view, onrequest }: { view: Controls; onrequest: Request<AccountChange> } =
+  $props();
 
 const id = $props.id();
 const prefs = $derived(view.preferences);
-const pending = $derived(pendingEdit(prefs));
-const locked = $derived(
-  pending?.kind === "tee_only" ? pending.value : prefs.tee_only,
-);
-const memory = $derived(
-  pending?.kind === "non_tee_memory" ? pending.value : prefs.non_tee_memory,
-);
+const asked = $derived(prefs.asked);
+const status = $derived(prefs.last_edit?.outcome.kind);
 const defaults = [
   { mode: "locked", label: "When TEE models only is on" },
   { mode: "unlocked", label: "When TEE models only is off" },
@@ -46,7 +38,7 @@ function pick(snapshot: Controls, mode: Mode, model: string | null) {
   } else {
     onrequest(view, {
       kind: "unlocked_model",
-      value: unlockedChoice(prefs.unlocked_model, model),
+      value: unlockedChoice(asked.unlocked_model, model),
     });
   }
 }
@@ -58,7 +50,7 @@ function pick(snapshot: Controls, mode: Mode, model: string | null) {
       <label for={LOCK_SWITCH}>TEE models only</label>
       <Switch
         id={LOCK_SWITCH}
-        checked={locked}
+        checked={asked.tee_only}
         describedby="{id}-rule"
         onchange={(value) => onrequest(view, { kind: "tee_only", value })}
       />
@@ -97,9 +89,10 @@ function pick(snapshot: Controls, mode: Mode, model: string | null) {
       <label for="{id}-memory">Non-TEE access to memory</label>
       <Switch
         id="{id}-memory"
-        checked={memory}
+        checked={asked.non_tee_memory}
         describedby="{id}-detail"
-        disabled={!memory && (!view.memory || locked)}
+        disabled={!asked.non_tee_memory &&
+          (!view.memory || prefs.in_force.tee_only)}
         onchange={(value) => onrequest(view, { kind: "non_tee_memory", value })}
       />
     </div>
@@ -109,13 +102,13 @@ function pick(snapshot: Controls, mode: Mode, model: string | null) {
     </p>
   </div>
 
-  {#if pending}
+  {#if status === "pending"}
     <p class="hint" role="status">Saving…</p>
-  {:else if prefs.last_edit?.outcome.kind === "changed"}
+  {:else if status === "changed"}
     <p class="hint" role="status">Another device changed this setting first.</p>
   {/if}
 
-  {#if !prefs.warn_on_switch && pending?.kind !== "warn_on_switch"}
+  {#if !asked.warn_on_switch}
     <button
       type="button"
       class="secondary"
