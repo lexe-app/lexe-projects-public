@@ -31,7 +31,8 @@ enum FileShareState {
 
 const UNCONFIRMED: &str =
     "Couldn't confirm the share. Check Shared links before trying again.";
-const STOP_OFFLINE_NOTICE: &str = "This link stays live until the computer +                                  that shared it is back and stops sharing.";
+const STOP_OFFLINE_NOTICE: &str = "This link stays live until the computer \
+    that shared it is back and stops sharing.";
 
 impl AccountState {
     pub(crate) fn share_views(&self) -> Vec<ShareView> {
