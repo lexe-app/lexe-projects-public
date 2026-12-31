@@ -10,6 +10,7 @@ use lexe_bot_core::{
 };
 
 use super::{
+    memory::system,
     rollback::status,
     sessions::{RelayClient, device_key},
     *,
@@ -204,13 +205,17 @@ async fn status_says_no_computer() {
 /// while the user has lexe.bot open.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_without_a_computer_offers_no_computer_tool() {
-    let world = World::without_computer().await;
-    let endpoint = ScriptedEndpoint::start([]).await;
-    let running = world.start_agent(&endpoint).await;
-    let prompt = &running.home.prompt;
+    let mut world = World::without_computer().await;
+    let endpoint = ScriptedEndpoint::start([Reply::text("Hello")]).await;
+    let running = world.start_tapped(&endpoint).await;
+    vouch(&running, None);
+    let new = world.new_chat(chat_id(), "hi");
+    world.answered(new).await;
+    let requests = endpoint.requests();
+    let request = &requests[0];
     let declared = |name: &str| {
-        let mut tools = prompt.tools.iter();
-        tools.find(|tool| tool["function"]["name"] == name).cloned()
+        let mut tools = request["tools"].as_array().unwrap().iter();
+        tools.find(|tool| tool["function"]["name"] == name)
     };
     let needs_computer = [
         "read",
@@ -234,20 +239,22 @@ async fn a_start_without_a_computer_offers_no_computer_tool() {
         "show_products",
         "show_places",
         "show_order",
-        "search_mail",
+        "offer_connection",
         "remember",
     ];
     for name in offered {
         assert!(declared(name).is_some(), "{name}");
     }
+    assert!(declared("search_mail").is_none());
     let routine = declared("create_routine").unwrap();
     let description = routine["function"]["description"].as_str().unwrap();
     let attended = "Schedule a prompt to run later, once or repeatedly, \
                     while the user has lexe.bot open;";
     assert!(description.starts_with(attended), "{description}");
     let opening = "You are lexe.bot, an assistant. You search the web";
-    assert!(prompt.system.starts_with(opening), "{}", prompt.system);
-    assert!(!prompt.system.contains("<computer>"));
+    let system = system(request);
+    assert!(system.starts_with(opening), "{system}");
+    assert!(!system.contains("<computer>"));
     running.stop().await;
 }
 

@@ -543,9 +543,9 @@ impl Running {
         let gates = ReleaseGates {
             accept_choices,
             enforce_tee_only: false,
-            // TODO(ai): Remove once tool declarations by grant pass a live
-            // comparison.
-            tools_by_grant: false,
+            // TODO(ai): Remove once a full round has run with declarations
+            // by grant.
+            tools_by_grant: true,
         };
         Self::start_with_gates(start, wiring, gates, share_store).await
     }

@@ -103,6 +103,9 @@ async fn service_declaration_matrix() {
         assert_eq!(connected(client.connect(&[Grant::Mail]).await), bob_id);
         let healed = capture(&running, &endpoint, &request).await;
         assert_eq!(remaining, healed);
+
+        google.consent(give(accounts[2].clone()));
+        connected(client.connect(&[Grant::Calendar, Grant::Files]).await);
         running.stop().await;
 
         let running = start(&mut world, &endpoint, false).await;
@@ -110,6 +113,7 @@ async fn service_declaration_matrix() {
         let still_closed =
             capture(&running, &endpoint, &sample(&running)).await;
         assert_eq!(baseline, still_closed);
+        save(desktop, "closed-grants-7", &still_closed);
         running.stop().await;
         world.assert_clean().await;
     }
@@ -583,15 +587,16 @@ async fn start(
     };
     let config = world.start_config().await;
     let running = if enabled {
-        let gates = ReleaseGates {
-            tools_by_grant: true,
-            ..ReleaseGates::default()
-        };
-        Running::start_with_gates(config, &wiring, gates, None)
-            .await
-            .unwrap()
-    } else {
         Running::start(config, &wiring).await.unwrap()
+    } else {
+        Running::start_with_gates(
+            config,
+            &wiring,
+            ReleaseGates::default(),
+            None,
+        )
+        .await
+        .unwrap()
     };
     if !world.has_computer {
         let log = &running.home.log;
@@ -654,7 +659,7 @@ fn check_shape(baseline: &[u8], filtered: &[u8], mask: u8, desktop: bool) {
     let baseline_tools = declarations(&baseline);
     let name =
         |tool: &Value| tool["function"]["name"].as_str().unwrap().to_owned();
-    for tool in MANAGE {
+    for tool in MANAGE.iter().copied().chain(["offer_connector"]) {
         assert!(has(&baseline, tool) && has(&filtered, tool), "{tool}");
     }
     for tool in ["save_attachment", "save_cloud_file", "upload_cloud_file"] {
