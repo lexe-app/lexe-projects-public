@@ -2384,7 +2384,7 @@ void main() {
         contains(
           matches(
             RegExp(
-              r"^from weekly credits, and [\d,]+ credits? from extra "
+              r"^from weekly credits, and [\d,]+ credits? from saved "
               r"credits$",
             ),
           ),

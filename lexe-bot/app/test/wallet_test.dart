@@ -207,7 +207,7 @@ void tall(WidgetTester tester) {
 
 Widget page(ClientStore store) => MaterialApp(
   theme: LxTheme.light(),
-  home: CreditsPage(store: store),
+  home: CreditsPage(key: ObjectKey(store), store: store),
 );
 
 /// The credit page over `credits`, and what it sends from now.
@@ -932,7 +932,7 @@ void main() {
     testWidgets("connects a Lexe wallet once it is approved, which pays for "
         "the plan", (tester) async {
       final store = await open(tester, "plan_none");
-      await tapText(tester, "Start the plan");
+      await tapText(tester, "Start plan");
       await tapText(tester, "Connect a wallet");
       await tapText(tester, "Lexe");
       await follow(
@@ -950,6 +950,7 @@ void main() {
             credits.methods.wallets.isNotEmpty && credits.connect == null,
       );
       final wallet = store.credits.value!.methods.wallets.single;
+      await tapText(tester, "Payment methods");
       expect(row(wallet.name), findsOneWidget);
       // Named "Lexe", its row says only when it connected, once, as the
       // row joins its words.
@@ -1006,6 +1007,7 @@ void main() {
       for (final MapEntry(key: scenario, value: (standing, by))
           in cases.entries) {
         final store = await open(tester, scenario);
+        await tapText(tester, "Payment methods");
         final wallet = store.credits.value!.methods.wallets.first;
         expect(wallet.standing.runtimeType, standing, reason: scenario);
         for (final line in walletLines(wallet)) {
@@ -1042,6 +1044,7 @@ void main() {
       final (:title, :body) = disconnectConfirm(credits, method);
       expect(body, contains("so disconnecting ends the plan "));
 
+      await tapText(tester, "Payment methods");
       await tap(tester, inRow(wallet.name, "Disconnect"));
       expect(find.text(title), findsOneWidget);
       expect(find.text(body), findsOneWidget);

@@ -246,7 +246,12 @@ class _CreditsPageState extends State<CreditsPage> {
             final credits = this.credits;
             return ListView(
               padding: margin.copyWith(bottom: Space.s600),
-              children: this.content(context, credits, history),
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: this.content(context, credits, history),
+                ),
+              ],
             );
           },
         ),

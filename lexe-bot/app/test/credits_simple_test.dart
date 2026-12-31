@@ -13,6 +13,7 @@ rs.CreditsSummary creditSummary({
   int saved = 0,
   int owed = 0,
   int? dailyCredits = 100,
+  bool computerSpent = false,
 }) => rs.CreditsSummary(
   left: left,
   standing: standing,
@@ -25,7 +26,7 @@ rs.CreditsSummary creditSummary({
   saved: saved,
   owed: owed,
   dailyCredits: dailyCredits,
-  computerSpent: false,
+  computerSpent: computerSpent,
 );
 
 void main() {

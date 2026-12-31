@@ -161,11 +161,13 @@ void main() {
     await tester.tap(find.text("See your credit"));
     expect(credits, 1);
 
-    // The plan broke, so a new chat starts it again, and says the same
-    // under its heading.
+    // The new chat says why it is blocked and offers the plan.
     await pump(tester, NewChatWelcome(store: store));
-    expect(find.text("Start your plan"), findsOneWidget);
-    expect(find.text(sentence), findsOneWidget);
+    expect(
+      find.text("Your plan has ended and your cloud computer is gone."),
+      findsOne,
+    );
+    expect(find.text("See plan"), findsOne);
     expect(find.text("lexe.bot runs on a plan."), findsNothing);
     expect(find.text(lead), findsNothing);
 

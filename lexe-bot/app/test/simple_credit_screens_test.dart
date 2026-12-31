@@ -1,0 +1,429 @@
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/credits_simple.dart' show refillLine;
+import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
+import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/route/credits.dart' show CreditsPage;
+import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/credit_status.dart'
+    show CreditLimit, CreditStatus;
+import 'package:lexe_bot/widget/payment.dart' show CreditButton;
+import 'package:lexe_bot/widget/plan.dart' show PlanPanel;
+
+import 'apple_test.dart' show appleOffer, openApple, planProduct;
+import 'credit_views.dart' show activePlan, creditsView;
+import 'credits_simple_test.dart' show creditSummary;
+import 'fixtures.dart' show TestStore, cloudIn, userBlock;
+import 'phone_width_test.dart' show phone;
+
+final now = DateTime.now();
+final tomorrow = DateTime(now.year, now.month, now.day + 1, 16);
+final refillAt = tomorrow.millisecondsSinceEpoch ~/ 1000;
+
+Future<void> show(WidgetTester tester, TestStore t, {bool credits = false}) =>
+    tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: credits
+            ? CreditsPage(store: t.store)
+            : Scaffold(body: ChatPane(store: t.store)),
+      ),
+    );
+
+void main() {
+  const see = rs.CreditsAction.seePlan;
+  const buy = rs.CreditsAction.buyCredits;
+  const review = rs.CreditsAction.reviewPayment;
+  const add = rs.CreditsAction.addEmail;
+  const none = rs.CreditsAction.none;
+  for (final (why, reason, action, label) in const [
+    (
+      rs.WhyOut.daySpent,
+      "Out of credits. Today's credits are used up.",
+      see,
+      "See plan",
+    ),
+    (
+      rs.WhyOut.usedUp,
+      "Out of credits. This week's credits are used up.",
+      buy,
+      "Buy credits",
+    ),
+    (
+      rs.WhyOut.belowZero,
+      "Your balance is 420 credits below zero.",
+      buy,
+      "Buy credits",
+    ),
+    (rs.WhyOut.noPlan, "You need a plan to start a chat.", see, "See plan"),
+    (
+      rs.WhyOut.door,
+      "Add an email address to get 100 free credits each day.",
+      add,
+      "Add email",
+    ),
+    (
+      rs.WhyOut.signIn,
+      "Your free credits were paused while you were away.",
+      none,
+      null,
+    ),
+    (
+      rs.WhyOut.computerSpent,
+      "Your cloud computer is out of credits.",
+      see,
+      "See plan",
+    ),
+    (
+      rs.WhyOut.lapsed,
+      "Your plan is paused because payment is due.",
+      review,
+      "Review payment",
+    ),
+    (rs.WhyOut.ended, "Your plan has ended.", see, "See plan"),
+    (
+      rs.WhyOut.broken,
+      "Your plan has ended and your cloud computer is gone.",
+      see,
+      "See plan",
+    ),
+    (
+      rs.WhyOut.retrying,
+      "Your plan is paused while Apple retries your payment.",
+      review,
+      "Review payment",
+    ),
+    (
+      rs.WhyOut.unknown,
+      "Chat is unavailable because of a credit or plan problem.",
+      none,
+      null,
+    ),
+  ]) {
+    testWidgets(
+      "a blocked composer says why and offers its action for ${why.name}",
+      (tester) async {
+        final summary = creditSummary(
+          standing: rs.OutCreditsStanding(why: why),
+          left: 0,
+          owed: why == rs.WhyOut.belowZero ? 420 : 0,
+          action: action,
+          plan: why == rs.WhyOut.lapsed
+              ? rs.PaymentDueCreditsPlan(
+                  since: refillAt,
+                  graceUntil: refillAt,
+                  paused: true,
+                )
+              : const rs.FreeCreditsPlan(),
+        );
+        final t = TestStore()..signIn();
+        t.store.credits.value = creditsView(why, summary: summary);
+        await show(tester, t);
+        final limit = find.byType(CreditLimit);
+        expect(
+          find.descendant(of: limit, matching: find.text(reason)),
+          findsOne,
+        );
+        expect(find.byType(Composer), findsNothing);
+        final actions = find.descendant(
+          of: limit,
+          matching: find.byType(CreditButton),
+        );
+        expect(
+          tester
+              .widgetList<CreditButton>(actions)
+              .map((button) => button.label),
+          [?label],
+        );
+      },
+    );
+  }
+
+  testWidgets("a spent cloud computer still allows composing on a machine", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    t.store.credits.value = creditsView(
+      rs.WhyOut.computerSpent,
+      summary: creditSummary(
+        standing: const rs.OutCreditsStanding(why: rs.WhyOut.computerSpent),
+      ),
+    );
+    t.apply(
+      rs.HomesUpdate(
+        homes: cloudIn(const rs.AsleepHomeState(), selected: "laptop"),
+      ),
+    );
+    await show(tester, t);
+    expect(find.byType(CreditLimit), findsNothing);
+    expect(find.byType(Composer), findsOne);
+  });
+
+  testWidgets("Cloud announces its spent computer while chat can continue", (
+    tester,
+  ) async {
+    await phone(tester, size: const Size(390, 844));
+    const notice =
+        "Your cloud computer is out of credits. Chat can continue without it.";
+    final t = TestStore()
+      ..signIn()
+      ..openChat([userBlock("u1", "Hi")]);
+    void setAction(rs.CreditsAction action) {
+      t.store.credits.value = creditsView(
+        null,
+        summary: creditSummary(computerSpent: true, action: action),
+      );
+    }
+
+    setAction(see);
+    await show(tester, t);
+    final line = find.text(notice);
+    final plan = find.widgetWithText(OutlinedButton, "See plan");
+    final semantics = tester.ensureSemantics();
+    expect(
+      tester.getSemantics(find.bySemanticsLabel(notice)),
+      matchesSemantics(
+        label: notice,
+        isLiveRegion: true,
+        textDirection: TextDirection.ltr,
+      ),
+    );
+    semantics.dispose();
+    expect(
+      tester.getBottomLeft(line).dy,
+      lessThan(tester.getTopLeft(find.byType(CreditStatus)).dy),
+    );
+    expect(find.byType(Composer), findsOne);
+    await tester.tap(plan);
+    await tester.pumpAndSettle();
+    final credits = find.byType(CreditsPage);
+    expect(find.descendant(of: credits, matching: line), findsOne);
+    Navigator.of(tester.element(credits)).pop();
+    await tester.pumpAndSettle();
+
+    setAction(none);
+    await tester.pump();
+    expect(line, findsOne);
+    expect(plan, findsNothing);
+    t.apply(
+      rs.HomesUpdate(
+        homes: cloudIn(
+          rs.NoComputerHomeState(
+            deletedAt: refillAt,
+            next: rs.NextComputer.whenUsed,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(line, findsNothing);
+    expect(find.byType(Composer), findsOne);
+  });
+
+  testWidgets("a blocked composer can still stop the current reply", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    t.store.credits.value = creditsView(
+      rs.WhyOut.usedUp,
+      summary: creditSummary(
+        standing: const rs.OutCreditsStanding(why: rs.WhyOut.usedUp),
+        action: buy,
+      ),
+    );
+    t.apply(
+      const rs.ChatUpdate(
+        chat: rs.ChatView(
+          id: "a",
+          home: "cloud",
+          title: "Test",
+          run: rs.RunView.thinking,
+          modelQuiet: false,
+          pending: false,
+          held: false,
+          browser: false,
+        ),
+      ),
+    );
+    await show(tester, t);
+    final stop = find.widgetWithText(CreditButton, "Stop");
+    expect(stop, findsOne);
+    await tester.tap(stop);
+    expect(t.dispatched, contains(const rs.StopIntent(chat: "a")));
+  });
+
+  final date = formatDay(refillAt * 1000);
+  for (final (plan, lines) in [
+    (rs.RenewsCreditsPlan(at: refillAt), ["Renews on $date."]),
+    (
+      rs.EndsCreditsPlan(at: refillAt, filesAt: refillAt),
+      [
+        "Ends on $date.",
+        "Cloud files may be deleted from $date. Your chats stay.",
+      ],
+    ),
+    (rs.ComplimentaryCreditsPlan(until: refillAt), ["Free until $date."]),
+    (
+      rs.PaymentDueCreditsPlan(
+        since: refillAt,
+        graceUntil: refillAt,
+        paused: false,
+        failedPrice: r"$25",
+      ),
+      [
+        r"Your $25 payment failed.",
+        "Chat works until ${formatDayAndTime(refillAt * 1000)}.",
+      ],
+    ),
+    (
+      rs.PaymentDueCreditsPlan(
+        since: refillAt,
+        graceUntil: refillAt,
+        paused: true,
+      ),
+      ["Your plan payment is due.", "Paused since $date."],
+    ),
+    (
+      rs.AppleRetryingCreditsPlan(since: refillAt),
+      ["Apple has been retrying your payment since $date."],
+    ),
+    (rs.EndedCreditsPlan(at: refillAt), ["Ended on $date."]),
+    (const rs.UnknownCreditsPlan(), ["The plan status is unavailable."]),
+  ]) {
+    testWidgets("Credits shows ${lines.first}", (tester) async {
+      final t = TestStore()..signIn();
+      final summary = creditSummary(
+        plan: plan,
+        left: 3000,
+        saved: 17,
+        action:
+            plan is rs.PaymentDueCreditsPlan ||
+                plan is rs.AppleRetryingCreditsPlan
+            ? review
+            : none,
+      );
+      t.store.credits.value = creditsView(null, summary: summary);
+      await show(tester, t, credits: true);
+      expect(find.text("3,000 credits left"), findsOne);
+      for (final line in lines) {
+        expect(find.text(line), findsOne);
+      }
+      expect(find.byType(PlanPanel), findsNothing);
+      final breakdown = find.text("Credit breakdown");
+      await tester.ensureVisible(breakdown);
+      await tester.tap(breakdown);
+      await tester.pump();
+      expect(find.textContaining("17 credits saved"), findsOne);
+    });
+  }
+
+  testWidgets(
+    "uses the localized App Store plan price in the overview",
+    (tester) async {
+      await openApple(
+        tester,
+        creditsView(
+          null,
+          summary: creditSummary(
+            planPrice: const rs.AppStoreCreditsPlanPrice(product: planProduct),
+            action: see,
+          ),
+          offer: appleOffer,
+        ),
+      );
+      expect(find.text(r"$29.99 a month"), findsOne);
+      expect(find.textContaining(r"$25"), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final (size, scale, platform) in const [
+    (Size(320, 640), 1.0, TargetPlatform.iOS),
+    (Size(320, 640), 1.0, TargetPlatform.android),
+    (Size(320, 640), 3.12, TargetPlatform.iOS),
+    (Size(320, 640), 3.12, TargetPlatform.android),
+    (Size(1190, 800), 1.0, TargetPlatform.macOS),
+  ]) {
+    testWidgets(
+      "credit status and overview fit $size, $scale on $platform",
+      (tester) async {
+        await phone(tester, size: size);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final semantics = tester.ensureSemantics();
+        final summary = creditSummary(
+          left: 8,
+          standing: const rs.LowCreditsStanding(),
+          refill: rs.DailyCreditsRefill(at: refillAt, credits: 100),
+          action: see,
+        );
+        final t = TestStore()..signIn();
+        t.store.credits.value = creditsView(null, summary: summary);
+        await show(tester, t);
+        final refill = refillLine(summary)!;
+        final status = find.text(
+          "Only 8 credits left · $refill",
+          findRichText: true,
+        );
+        final button = find.ancestor(
+          of: status,
+          matching: find.byType(TextButton),
+        );
+        if (platform != TargetPlatform.macOS) {
+          expect(tester.getSize(button).height, greaterThanOrEqualTo(44));
+        }
+        expect(
+          find.bySemanticsLabel(
+            "Only 8 credits left, back${refill.substring(4)}.",
+          ),
+          findsOne,
+        );
+        semantics.dispose();
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(find.text("Only 8 credits left"), findsOne);
+        expect(find.text(refill), findsOne);
+        final start = find.widgetWithText(FilledButton, "Start plan");
+        await tester.scrollUntilVisible(
+          start,
+          100,
+          scrollable: find.descendant(
+            of: find.byType(CreditsPage),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.pump();
+        expect(start.hitTestable(), findsOne);
+        expect(find.byType(PlanPanel), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
+  }
+
+  testWidgets(
+    "the paid overview opens the existing amount and payment form",
+    (tester) async {
+      final t = TestStore()..signIn();
+      final summary = creditSummary(
+        plan: rs.RenewsCreditsPlan(at: refillAt),
+        action: buy,
+      );
+      t.store.credits.value = creditsView(
+        null,
+        summary: summary,
+        plan: activePlan(refillAt),
+      );
+      await show(tester, t, credits: true);
+      expect(find.text("Buy credits"), findsOne);
+      await tester.tap(find.text("Buy credits"));
+      await tester.pump();
+      expect(find.widgetWithText(TextField, "Amount"), findsOne);
+      expect(find.text("Pay with"), findsOne);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+}

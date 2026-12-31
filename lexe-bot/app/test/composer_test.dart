@@ -511,56 +511,47 @@ void main() {
       }),
     );
 
-    testWidgets(
-      "uploads the result from each picker",
-      (tester) async {
-        final calls = <String>[];
-        final t = await pumpComposer(
-          tester,
-          takePhoto: () async {
-            calls.add("camera");
-            return XFile.fromData(png, path: "image_picker_ABC-123.png");
-          },
-          pickPhotos: (limit) async {
-            calls.add("photos");
-            expect(limit, maxAttachments() - 1);
-            return [
-              XFile.fromData(png, path: "first.png"),
-              XFile.fromData(png, path: "second.png"),
-            ];
-          },
-          pickFiles: () async {
-            calls.add("files");
-            return [pickedFile("notes.txt")];
-          },
-        );
-        for (final (label, name) in [
-          ("Take photo", "Photo.png"),
-          ("Photos", "second.png"),
-          ("Files", "notes.txt"),
-        ]) {
-          await chooseAttachment(tester, label);
-          await drawUntil(tester, () => t.attached.contains(name), what: name);
-        }
-        final files = t.store.files("a").value;
-        expect(calls, ["camera", "photos", "files"]);
-        expect(t.attached, [
-          "Photo.png",
-          "first.png",
-          "second.png",
-          "notes.txt",
-        ]);
-        expect(
-          [for (final file in files) file.mediaType],
-          ["image/png", "image/png", "image/png", "text/plain"],
-        );
-        expect(find.byTooltip("Remove Photo.png"), findsOne);
-        expect(find.byTooltip("Remove first.png"), findsOne);
-        expect(find.byTooltip("Remove second.png"), findsOne);
-        expect(find.text("notes.txt"), findsOne);
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-    );
+    testWidgets("uploads the result from each picker", (tester) async {
+      final calls = <String>[];
+      final t = await pumpComposer(
+        tester,
+        takePhoto: () async {
+          calls.add("camera");
+          return XFile.fromData(png, path: "image_picker_ABC-123.png");
+        },
+        pickPhotos: (limit) async {
+          calls.add("photos");
+          expect(limit, maxAttachments() - 1);
+          return [
+            XFile.fromData(png, path: "first.png"),
+            XFile.fromData(png, path: "second.png"),
+          ];
+        },
+        pickFiles: () async {
+          calls.add("files");
+          return [pickedFile("notes.txt")];
+        },
+      );
+      for (final (label, name) in [
+        ("Take photo", "Photo.png"),
+        ("Photos", "second.png"),
+        ("Files", "notes.txt"),
+      ]) {
+        await chooseAttachment(tester, label);
+        await drawUntil(tester, () => t.attached.contains(name), what: name);
+      }
+      final files = t.store.files("a").value;
+      expect(calls, ["camera", "photos", "files"]);
+      expect(t.attached, ["Photo.png", "first.png", "second.png", "notes.txt"]);
+      expect(
+        [for (final file in files) file.mediaType],
+        ["image/png", "image/png", "image/png", "text/plain"],
+      );
+      expect(find.byTooltip("Remove Photo.png"), findsOne);
+      expect(find.byTooltip("Remove first.png"), findsOne);
+      expect(find.byTooltip("Remove second.png"), findsOne);
+      expect(find.text("notes.txt"), findsOne);
+    }, variant: phone);
 
     testWidgets(
       "numbers temporary photo names around names already in use",
@@ -601,168 +592,156 @@ void main() {
     );
 
     for (final label in labels) {
-      testWidgets(
-        "canceling $label keeps the draft",
-        (tester) async {
-          final calls = <String>[];
-          final t = await pumpComposer(
-            tester,
-            takePhoto: () async {
-              calls.add("Take photo");
-              return null;
-            },
-            pickPhotos: (_) async {
-              calls.add("Photos");
-              return [];
-            },
-            pickFiles: () async {
-              calls.add("Files");
-              return [];
-            },
-          );
-          await tester.enterText(find.byType(TextField), "My draft");
-          await chooseAttachment(tester, label);
-          expect(calls, [label]);
-          expect(find.byType(BottomSheet), findsNothing);
-          expect(find.text("My draft"), findsOne);
-          expect(t.store.drafts["a"], "My draft");
-          expect(t.store.files("a").value, isEmpty);
-          expect(t.attached, isEmpty);
-        },
-        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-      );
-    }
-
-    testWidgets(
-      "reports refused camera permission and keeps the draft",
-      (tester) async {
+      testWidgets("canceling $label keeps the draft", (tester) async {
+        final calls = <String>[];
         final t = await pumpComposer(
           tester,
-          takePhoto: () async =>
-              throw PlatformException(code: "camera_access_denied"),
-        );
-        await tester.enterText(find.byType(TextField), "My draft");
-        await chooseAttachment(tester, "Take photo");
-        expect(find.text("Camera access was denied."), findsOne);
-        expect(find.text("My draft"), findsOne);
-        expect(t.store.drafts["a"], "My draft");
-        expect(t.attached, isEmpty);
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-    );
-
-    testWidgets(
-      "refuses oversized or excess camera pictures by name",
-      (tester) async {
-        var photo = XFile.fromData(
-          png,
-          path: "image_picker_ABC-123.png",
-          length: maxAttachmentBytes() + 1,
-        );
-        final full = [for (var i = 0; i < maxAttachments(); i++) "file$i.txt"];
-        final t = await pumpComposer(
-          tester,
-          takePhoto: () async => photo,
-          picked: full.map(pickedFile).toList(),
-        );
-        await chooseAttachment(tester, "Take photo");
-        expect(find.text("Photo.png is over 33 MB."), findsOne);
-        expect(t.attached, isEmpty);
-
-        await chooseAttachment(tester, "Files");
-        await drawUntil(tester, () => t.attached.length == full.length);
-        photo = XFile.fromData(png, path: "image_picker_ABC-456.png");
-        await chooseAttachment(tester, "Take photo");
-        expect(
-          find.text(
-            "A message can have at most 10 files, so Photo.png "
-            "isn't attached.",
-          ),
-          findsOne,
-        );
-        expect(t.attached, full);
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-    );
-
-    testWidgets(
-      "asks for the available slots and checks every photo",
-      (tester) async {
-        final existing = [
-          for (var i = 0; i < maxAttachments() - 2; i++) "file$i.txt",
-        ];
-        final t = await pumpComposer(
-          tester,
-          picked: existing.map(pickedFile).toList(),
-          pickPhotos: (limit) async {
-            expect(limit, 2);
-            // A system picker fallback can return more than requested.
-            return [
-              XFile.fromData(png, path: "first.png"),
-              XFile.fromData(
-                png,
-                path: "large.png",
-                length: maxAttachmentBytes() + 1,
-              ),
-              XFile.fromData(png, path: "second.png"),
-              XFile.fromData(png, path: "extra.png"),
-            ];
+          takePhoto: () async {
+            calls.add("Take photo");
+            return null;
+          },
+          pickPhotos: (_) async {
+            calls.add("Photos");
+            return [];
+          },
+          pickFiles: () async {
+            calls.add("Files");
+            return [];
           },
         );
-        await chooseAttachment(tester, "Files");
-        await drawUntil(tester, () => t.attached.length == existing.length);
-        await chooseAttachment(tester, "Photos");
-        await drawUntil(tester, () => t.attached.length == maxAttachments());
-        expect(find.text("large.png is over 33 MB."), findsOne);
-        expect(
-          find.text(
-            "A message can have at most 10 files, so extra.png "
-            "isn't attached.",
-          ),
-          findsOne,
-        );
-        expect(t.attached, [...existing, "first.png", "second.png"]);
+        await tester.enterText(find.byType(TextField), "My draft");
+        await chooseAttachment(tester, label);
+        expect(calls, [label]);
+        expect(find.byType(BottomSheet), findsNothing);
+        expect(find.text("My draft"), findsOne);
+        expect(t.store.drafts["a"], "My draft");
+        expect(t.store.files("a").value, isEmpty);
+        expect(t.attached, isEmpty);
+      }, variant: phone);
+    }
 
-        await tapPaperclip(tester);
-        await tester.pumpAndSettle();
-        final photos = tester.widget<ListTile>(
-          find.widgetWithText(ListTile, "Photos"),
-        );
-        expect(photos.enabled, isFalse);
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-    );
+    testWidgets("reports refused camera permission and keeps the draft", (
+      tester,
+    ) async {
+      final t = await pumpComposer(
+        tester,
+        takePhoto: () async =>
+            throw PlatformException(code: "camera_access_denied"),
+      );
+      await tester.enterText(find.byType(TextField), "My draft");
+      await chooseAttachment(tester, "Take photo");
+      expect(find.text("Camera access was denied."), findsOne);
+      expect(find.text("My draft"), findsOne);
+      expect(t.store.drafts["a"], "My draft");
+      expect(t.attached, isEmpty);
+    }, variant: phone);
+
+    testWidgets("refuses oversized or excess camera pictures by name", (
+      tester,
+    ) async {
+      var photo = XFile.fromData(
+        png,
+        path: "image_picker_ABC-123.png",
+        length: maxAttachmentBytes() + 1,
+      );
+      final full = [for (var i = 0; i < maxAttachments(); i++) "file$i.txt"];
+      final t = await pumpComposer(
+        tester,
+        takePhoto: () async => photo,
+        picked: full.map(pickedFile).toList(),
+      );
+      await chooseAttachment(tester, "Take photo");
+      expect(find.text("Photo.png is over 33 MB."), findsOne);
+      expect(t.attached, isEmpty);
+
+      await chooseAttachment(tester, "Files");
+      await drawUntil(tester, () => t.attached.length == full.length);
+      photo = XFile.fromData(png, path: "image_picker_ABC-456.png");
+      await chooseAttachment(tester, "Take photo");
+      expect(
+        find.text(
+          "A message can have at most 10 files, so Photo.png "
+          "isn't attached.",
+        ),
+        findsOne,
+      );
+      expect(t.attached, full);
+    }, variant: phone);
+
+    testWidgets("asks for the available slots and checks every photo", (
+      tester,
+    ) async {
+      final existing = [
+        for (var i = 0; i < maxAttachments() - 2; i++) "file$i.txt",
+      ];
+      final t = await pumpComposer(
+        tester,
+        picked: existing.map(pickedFile).toList(),
+        pickPhotos: (limit) async {
+          expect(limit, 2);
+          // A system picker fallback can return more than requested.
+          return [
+            XFile.fromData(png, path: "first.png"),
+            XFile.fromData(
+              png,
+              path: "large.png",
+              length: maxAttachmentBytes() + 1,
+            ),
+            XFile.fromData(png, path: "second.png"),
+            XFile.fromData(png, path: "extra.png"),
+          ];
+        },
+      );
+      await chooseAttachment(tester, "Files");
+      await drawUntil(tester, () => t.attached.length == existing.length);
+      await chooseAttachment(tester, "Photos");
+      await drawUntil(tester, () => t.attached.length == maxAttachments());
+      expect(find.text("large.png is over 33 MB."), findsOne);
+      expect(
+        find.text(
+          "A message can have at most 10 files, so extra.png "
+          "isn't attached.",
+        ),
+        findsOne,
+      );
+      expect(t.attached, [...existing, "first.png", "second.png"]);
+
+      await tapPaperclip(tester);
+      await tester.pumpAndSettle();
+      final photos = tester.widget<ListTile>(
+        find.widgetWithText(ListTile, "Photos"),
+      );
+      expect(photos.enabled, isFalse);
+    }, variant: phone);
 
     for (final scale in [1.0, 3.0]) {
-      testWidgets(
-        "works above the keyboard at 320 points and $scale text",
-        (tester) async {
-          tester.view.physicalSize =
-              const Size(320, 640) * tester.view.devicePixelRatio;
-          addTearDown(tester.view.reset);
-          tester.platformDispatcher.textScaleFactorTestValue = scale;
-          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-          await pumpComposer(tester);
-          await tester.enterText(find.byType(TextField), "My draft");
-          tester.view.viewInsets = FakeViewPadding(
-            bottom: 280 * tester.view.devicePixelRatio,
-          );
-          await tester.pump();
-          await tapPaperclip(tester);
+      testWidgets("works above the keyboard at 320 points and $scale text", (
+        tester,
+      ) async {
+        tester.view.physicalSize =
+            const Size(320, 640) * tester.view.devicePixelRatio;
+        addTearDown(tester.view.reset);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await pumpComposer(tester);
+        await tester.enterText(find.byType(TextField), "My draft");
+        tester.view.viewInsets = FakeViewPadding(
+          bottom: 280 * tester.view.devicePixelRatio,
+        );
+        await tester.pump();
+        await tapPaperclip(tester);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        for (final label in labels) {
+          final tile = find.widgetWithText(ListTile, label);
+          await tester.ensureVisible(tile);
           await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull);
-          for (final label in labels) {
-            final tile = find.widgetWithText(ListTile, label);
-            await tester.ensureVisible(tile);
-            await tester.pumpAndSettle();
-            expect(tile.hitTestable(), findsOne);
-            final box = tester.getRect(tile);
-            expect(box.height, greaterThanOrEqualTo(44));
-            expect(box.bottom, lessThanOrEqualTo(640 - 280));
-          }
-        },
-        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-      );
+          expect(tile.hitTestable(), findsOne);
+          final box = tester.getRect(tile);
+          expect(box.height, greaterThanOrEqualTo(44));
+          expect(box.bottom, lessThanOrEqualTo(640 - 280));
+        }
+      }, variant: phone);
     }
   });
 

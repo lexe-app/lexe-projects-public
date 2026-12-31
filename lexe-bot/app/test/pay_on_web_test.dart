@@ -675,8 +675,9 @@ void main() {
     }, variant: ios);
   });
 
-  testWidgets("on iOS, free time that ends says only when, by the credit "
-      "line and on the credit page", (tester) async {
+  testWidgets("on iOS, free time that ends is detailed on the credit page", (
+    tester,
+  ) async {
     inStore(tester, "USA");
     final until = day(3);
     final free = creditsView(
@@ -685,8 +686,7 @@ void main() {
       connectWallet: true,
     );
     await pumpApp(tester, credits: free);
-    final ends = date_format.formatDay(until * 1000);
-    expect(find.text("Your free plan ends $ends."), findsOneWidget);
+    expect(find.textContaining("Your free plan ends"), findsNothing);
     expect(find.textContaining("Add a payment method"), findsNothing);
 
     await openPage(tester, free);
@@ -812,8 +812,9 @@ void main() {
         connectWallet: true,
       );
       await pumpApp(tester, credits: free);
-      final ends = date_format.formatDay(until * 1000);
-      expect(find.text("Your free plan ends $ends."), findsOneWidget);
+      expect(find.textContaining("Your free plan ends"), findsNothing);
+      await openPage(tester, free);
+      says(["Free until ${dayOf(until)}", "Ends on ${dayOf(until)}"]);
       expect(find.textContaining("Add a payment method"), findsNothing);
     }, variant: stores);
 

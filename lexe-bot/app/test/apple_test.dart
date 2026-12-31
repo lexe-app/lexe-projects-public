@@ -312,8 +312,9 @@ void main() {
           home: CreditsPage(store: store),
         ),
       );
+      await untilShown(tester, find.text("Start plan"));
+      await tester.tap(find.text("Start plan"));
       await untilShown(tester, find.text("Subscribe"));
-
       await tester.tap(find.text("Subscribe"));
       // The credit update can arrive before the purchase outcome.
       final renewal = find.text("Renews through the App Store.");
@@ -324,6 +325,9 @@ void main() {
       );
       expect(appStore.bought, [(product: planProduct, token: token)]);
       expect(appStore.finished, hasLength(1));
+      await tester.ensureVisible(find.text("Payment methods"));
+      await tester.tap(find.text("Payment methods"));
+      await tester.pump();
       expect(find.text(appStoreMethod), findsOneWidget);
       expect(find.text("Subscribe"), findsNothing);
     }, variant: ios);
