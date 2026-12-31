@@ -1,3 +1,5 @@
+import 'dart:math' show max, min;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,7 +7,7 @@ import 'package:lexe_bot/credits_simple.dart' show refillLine;
 import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/credit_status.dart'
     show CreditLimit, CreditStatus;
@@ -33,15 +35,28 @@ rs.CreditsView spentComputer(rs.CreditsAction action) => creditsView(
   summary: creditSummary(computerSpent: true, action: action),
 );
 
-Future<void> show(WidgetTester tester, TestStore t, {bool credits = false}) =>
-    tester.pumpWidget(
-      MaterialApp(
-        theme: LxTheme.light(),
-        home: credits
-            ? CreditsPage(store: t.store)
-            : Scaffold(body: ChatPane(store: t.store)),
-      ),
-    );
+Future<void> show(
+  WidgetTester tester,
+  TestStore t, {
+  bool credits = false,
+  ThemeData? theme,
+}) => tester.pumpWidget(
+  MaterialApp(
+    theme: theme ?? LxTheme.light(),
+    home: credits
+        ? CreditsPage(store: t.store)
+        : Scaffold(body: ChatPane(store: t.store)),
+  ),
+);
+
+void _expectTextContrast(Color foreground, Color background) {
+  final fg = foreground.computeLuminance();
+  final bg = background.computeLuminance();
+  expect(
+    (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05),
+    greaterThanOrEqualTo(4.5),
+  );
+}
 
 void main() {
   const see = rs.CreditsAction.seePlan;
@@ -49,6 +64,37 @@ void main() {
   const review = rs.CreditsAction.reviewPayment;
   const add = rs.CreditsAction.addEmail;
   const none = rs.CreditsAction.none;
+  for (final theme in [LxTheme.light(), LxTheme.dark()]) {
+    testWidgets(
+      "credit breakdown is readable in ${theme.brightness}",
+      (tester) async {
+        await phone(tester, size: const Size(390, 844));
+        final t = TestStore()..signIn();
+        t.store.credits.value = creditsView(
+          null,
+          summary: creditSummary(
+            plan: rs.RenewsCreditsPlan(at: refillAt),
+            saved: 12345,
+          ),
+        );
+        await show(tester, t, credits: true, theme: theme);
+        await tester.tap(find.text("Credit breakdown"));
+        await tester.pump();
+        for (final line in [
+          "3,000 weekly credits left",
+          "12,345 credits saved",
+        ]) {
+          final note = find.textContaining(line);
+          final palette = LxPalette.of(tester.element(note));
+          _expectTextContrast(
+            tester.widget<Text>(note).style!.color!,
+            palette.background,
+          );
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
   for (final (why, reason, action, label) in const [
     (
       rs.WhyOut.daySpent,

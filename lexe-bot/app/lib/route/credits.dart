@@ -627,7 +627,7 @@ class _Note extends StatelessWidget {
     child: Text(
       this.text,
       style: Fonts.fontUI.copyWith(
-        color: LxPalette.of(context).fgTertiary,
+        color: LxPalette.of(context).fgSecondary,
         fontSize: Fonts.size200,
         height: 1.4,
       ),
@@ -668,10 +668,7 @@ class _EntryRow extends StatelessWidget {
                 Text(entryLabel(entry), style: Fonts.fontUI),
                 if (entry.note case final note?)
                   Text(note, style: small.copyWith(fontSize: Fonts.size200)),
-                Text(
-                  entryWhen(entry),
-                  style: small.copyWith(color: p.fgTertiary),
-                ),
+                Text(entryWhen(entry), style: small),
               ],
             ),
           ),
