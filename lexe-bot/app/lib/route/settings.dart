@@ -87,6 +87,7 @@ import 'package:lexe_bot/widget/components.dart'
         dialogMargin,
         insetAppBar,
         openPage,
+        smallButton,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
@@ -112,6 +113,7 @@ import 'package:lexe_bot/widget/panes.dart'
     show CardStyle, CardTitle, Section, SectionPanes, Subsection, panesWidth;
 import 'package:lexe_bot/widget/pick_menu.dart' show PickCaption, PickWaits;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
+import 'package:lexe_bot/widget/shared_link.dart' show CopyLink;
 import 'package:lexe_bot/widget/sync.dart' show erasesEntries;
 
 /// The narrowest window that has room for Settings' two panes, with a
@@ -134,6 +136,7 @@ Future<void> openSettings(
   required ValueChanged<String?> onChat,
   String? homeOf,
   String? memoryOf,
+  bool sharedLinks = false,
   bool about = false,
   bool verification = false,
   bool privacy = false,
@@ -145,6 +148,7 @@ Future<void> openSettings(
     inDialog: inDialog,
     homeOf: homeOf,
     memoryOf: memoryOf,
+    sharedLinks: sharedLinks,
     about: about,
     verification: verification,
     privacy: privacy,
@@ -170,6 +174,7 @@ class SettingsPage extends StatefulWidget {
     this.inDialog = false,
     this.homeOf,
     this.memoryOf,
+    this.sharedLinks = false,
     this.about = false,
     this.verification = false,
     this.privacy = false,
@@ -188,6 +193,9 @@ class SettingsPage extends StatefulWidget {
 
   /// The home whose memory it opens scrolled to.
   final String? memoryOf;
+
+  /// Opens at the account's shared links.
+  final bool sharedLinks;
 
   /// Opens scrolled to what the user set about themselves.
   final bool about;
@@ -299,6 +307,7 @@ class _SettingsPageState extends State<SettingsPage> {
               target: switch (this.widget) {
                 _ when this.shown => null,
                 SettingsPage(:final homeOf?) => _homeId(homeOf),
+                SettingsPage(sharedLinks: true) => _sharedLinksId,
                 SettingsPage(about: true) => _aboutId,
                 SettingsPage(privacy: true) => _privacyId,
                 _ => null,
@@ -463,6 +472,17 @@ class _SettingsPageState extends State<SettingsPage> {
               dispatch: store.dispatch,
               deviceZone: app_rs.localTimeZone(),
               reveal: this.widget.about && !panes,
+            ),
+          ),
+        if (account.shares.isNotEmpty ||
+            store.homes.value.any((home) => home.sharesFiles))
+          Subsection(
+            id: _sharedLinksId,
+            title: "Shared links",
+            headed: false,
+            child: _Place(
+              reveal: this.widget.sharedLinks && !panes && !this.shown,
+              child: _SharedLinks(store: store, shares: account.shares),
             ),
           ),
       ],
@@ -756,6 +776,78 @@ class _Version extends StatelessWidget {
           fontSize: this.size,
         ),
       ),
+    );
+  }
+}
+
+const String _sharedLinksId = "shared-links";
+
+class _SharedLinks extends StatelessWidget {
+  const _SharedLinks({required this.store, required this.shares});
+
+  final ClientStore store;
+  final List<rs.ShareView> shares;
+
+  Future<void> stop(BuildContext context, rs.ShareView share) async {
+    final confirmed = await confirmForGood(
+      context,
+      scrollable: true,
+      title: "Stop sharing ${share.fileName}?",
+      body:
+          "The link will stop working. Anyone who already saved a copy "
+          "keeps it.",
+      action: "Stop sharing",
+    );
+    if (!confirmed || !context.mounted) return;
+    this.store.dispatch(
+      rs.StopShareIntent(id: share.id, revision: share.revision),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (!InCard.of(context)) const PartHeading("Shared links"),
+      Padding(
+        padding: InCard.margin(context, _partPadding),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Space.s400,
+          children: [
+            if (this.shares.isEmpty)
+              const Description(
+                "In Files, open a file’s menu and choose Share.",
+              ),
+            for (final share in this.shares) this.row(context, share),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  Widget row(BuildContext context, rs.ShareView share) {
+    final home = this.store.home(share.home)?.name ?? "Home unavailable";
+    final when = date_format.formatDayAndTime(share.publishedAt);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: Space.s100,
+      children: [
+        Text(share.fileName),
+        Description("$home · $when"),
+        Wrap(
+          spacing: Space.s200,
+          children: [
+            CopyLink(share),
+            if (!share.stopping)
+              OutlinedButton(
+                onPressed: () => this.stop(context, share),
+                style: smallButton,
+                child: const Text("Stop sharing"),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }

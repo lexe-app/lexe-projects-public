@@ -239,6 +239,7 @@ Future<bool> confirmForGood(
   required String body,
   String cancel = "Cancel",
   required String action,
+  bool scrollable = false,
   Settles<bool>? settles,
 }) async {
   final p = LxPalette.of(context);
@@ -247,6 +248,7 @@ Future<bool> confirmForGood(
     builder: (context) => SelfAnswering(
       settles: settles,
       child: AlertDialog(
+        scrollable: scrollable,
         title: title == null ? null : Text(title),
         // Untitled, it is the question.
         content: DialogWords(
