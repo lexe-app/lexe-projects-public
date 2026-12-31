@@ -145,6 +145,11 @@ describe("the Credits overview on the fake", () => {
       const card = target.querySelector(".purchase")!;
       expect(words(card)).toContain(state);
       expect(words(card)).toContain(detail);
+      if (scenario === "plan_apple_retrying") {
+        expect(words(card)).not.toContain("a month");
+      } else {
+        expect(words(card)).toContain("$25 a month");
+      }
       expect([...card.querySelectorAll("button")].map(words)).toEqual([action]);
       expect(
         words(target.querySelector(".overview"))?.includes(

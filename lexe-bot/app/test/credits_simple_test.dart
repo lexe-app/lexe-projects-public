@@ -9,7 +9,7 @@ rs.CreditsSummary creditSummary({
   rs.CreditsRefill? refill,
   rs.CreditsPlan plan = const rs.FreeCreditsPlan(),
   rs.CreditsAction action = rs.CreditsAction.none,
-  rs.CreditsPlanPrice planPrice = const rs.UsdCreditsPlanPrice(amount: r"$25"),
+  rs.CreditsPlanPrice? planPrice = const rs.UsdCreditsPlanPrice(amount: r"$25"),
   int saved = 0,
   int owed = 0,
   int? dailyCredits = 100,

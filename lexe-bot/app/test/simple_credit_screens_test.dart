@@ -446,6 +446,50 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  testWidgets(
+    "shows the card plan price during grace on iOS",
+    (tester) async {
+      await phone(tester, size: const Size(390, 844));
+      await openApple(
+        tester,
+        creditsView(
+          null,
+          summary: creditSummary(
+            plan: rs.PaymentDueCreditsPlan(
+              since: refillAt,
+              graceUntil: refillAt,
+              paused: false,
+              failedPrice: r"$25",
+            ),
+          ),
+          offer: appleOffer,
+        ),
+      );
+      expect(find.text(r"$25 a month"), findsOne);
+      expect(find.text(r"Your $25 payment failed."), findsOne);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    "omits a plan price the app cannot display",
+    (tester) async {
+      await phone(tester, size: const Size(390, 844));
+      final t = TestStore()..signIn();
+      t.store.credits.value = creditsView(
+        null,
+        summary: creditSummary(
+          plan: rs.RenewsCreditsPlan(at: refillAt),
+          planPrice: null,
+        ),
+      );
+      await show(tester, t, credits: true);
+      expect(find.text("Plan"), findsOne);
+      expect(find.textContaining("a month"), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   for (final (size, scale, platform) in const [
     (Size(320, 640), 1.0, TargetPlatform.iOS),
     (Size(320, 640), 1.0, TargetPlatform.android),

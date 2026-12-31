@@ -56,14 +56,7 @@ impl Credits {
         let refill = self.summary_refill(&plan, daily_credits);
         let pays = pays.given(&self.offer);
         let action = self.summary_action(pays, &plan, why_out);
-        let plan_price = match (pays, &self.offer.apple) {
-            (Pays::ThroughApple, Some(apple)) => CreditsPlanPrice::AppStore {
-                product: apple.plan_product.clone(),
-            },
-            _ => CreditsPlanPrice::Usd {
-                amount: credit::dollars(self.offer.plan_cents),
-            },
-        };
+        let plan_price = self.summary_plan_price(pays);
         let trial_waiting = free
             .filter(|day| day.trial.state == Some(TrialState::Waiting))
             .map(|day| credit::helpers::free_credits(day.trial.micro));
@@ -82,6 +75,30 @@ impl Credits {
             trial_waiting,
             computer_spent: self.computer_spent(),
         }
+    }
+
+    /// An existing plan uses its own payment method. The USD offer stands
+    /// in for the plan's monthly price, which its record does not carry.
+    fn summary_plan_price(&self, pays: Pays) -> Option<CreditsPlanPrice> {
+        let apple = match &self.plan {
+            Some(plan) => plan.method == PayMethod::Apple,
+            None => pays == Pays::ThroughApple,
+        };
+        if apple {
+            if pays != Pays::ThroughApple {
+                return None;
+            }
+            let offer = self.offer.apple.as_ref()?;
+            return (!offer.plan_product.is_empty()).then(|| {
+                CreditsPlanPrice::AppStore {
+                    product: offer.plan_product.clone(),
+                }
+            });
+        }
+        let cents = self.due().map_or(self.offer.plan_cents, |due| due.cents);
+        Some(CreditsPlanPrice::Usd {
+            amount: credit::dollars(cents),
+        })
     }
 
     fn summary_plan(&self) -> CreditsPlan {

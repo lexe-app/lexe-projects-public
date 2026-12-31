@@ -5841,7 +5841,7 @@ class CreditsSummary {
   final CreditsStanding standing;
   final CreditsAction action;
   final CreditsPlan plan;
-  final CreditsPlanPrice planPrice;
+  final CreditsPlanPrice? planPrice;
   final int planWeeklyCredits;
   final int weeklyLeft;
   final int saved;
@@ -5855,7 +5855,7 @@ class CreditsSummary {
     required this.standing,
     required this.action,
     required this.plan,
-    required this.planPrice,
+    this.planPrice,
     required this.planWeeklyCredits,
     required this.weeklyLeft,
     required this.saved,
@@ -5931,7 +5931,7 @@ class FfiConverterCreditsSummary {
     );
     final plan = plan_lifted.value;
     new_offset += plan_lifted.bytesRead;
-    final planPrice_lifted = FfiConverterCreditsPlanPrice.read(
+    final planPrice_lifted = FfiConverterOptionalCreditsPlanPrice.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final planPrice = planPrice_lifted.value;
@@ -5998,7 +5998,7 @@ class FfiConverterCreditsSummary {
         FfiConverterCreditsStanding.allocationSize(value.standing) +
         FfiConverterCreditsAction.allocationSize(value.action) +
         FfiConverterCreditsPlan.allocationSize(value.plan) +
-        FfiConverterCreditsPlanPrice.allocationSize(value.planPrice) +
+        FfiConverterOptionalCreditsPlanPrice.allocationSize(value.planPrice) +
         FfiConverterUInt64.allocationSize(value.planWeeklyCredits) +
         FfiConverterUInt64.allocationSize(value.weeklyLeft) +
         FfiConverterUInt64.allocationSize(value.saved) +
@@ -6034,7 +6034,7 @@ class FfiConverterCreditsSummary {
       value.plan,
       Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += FfiConverterCreditsPlanPrice.write(
+    new_offset += FfiConverterOptionalCreditsPlanPrice.write(
       value.planPrice,
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -6075,7 +6075,7 @@ class FfiConverterCreditsSummary {
         FfiConverterCreditsStanding.allocationSize(value.standing) +
         FfiConverterCreditsAction.allocationSize(value.action) +
         FfiConverterCreditsPlan.allocationSize(value.plan) +
-        FfiConverterCreditsPlanPrice.allocationSize(value.planPrice) +
+        FfiConverterOptionalCreditsPlanPrice.allocationSize(value.planPrice) +
         FfiConverterUInt64.allocationSize(value.planWeeklyCredits) +
         FfiConverterUInt64.allocationSize(value.weeklyLeft) +
         FfiConverterUInt64.allocationSize(value.saved) +
@@ -43899,6 +43899,52 @@ class FfiConverterOptionalCreditsChange {
     }
     buf[0] = 1;
     return FfiConverterCreditsChange.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalCreditsPlanPrice {
+  static CreditsPlanPrice? lift(RustBuffer buf) {
+    return FfiConverterOptionalCreditsPlanPrice.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CreditsPlanPrice?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterCreditsPlanPrice.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<CreditsPlanPrice?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([CreditsPlanPrice? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterCreditsPlanPrice.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(CreditsPlanPrice? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalCreditsPlanPrice.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalCreditsPlanPrice.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(CreditsPlanPrice? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterCreditsPlanPrice.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

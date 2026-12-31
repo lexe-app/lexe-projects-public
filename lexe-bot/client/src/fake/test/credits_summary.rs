@@ -28,9 +28,7 @@ fn expected() -> CreditsSummary {
         standing: CreditsStanding::Normal,
         action: CreditsAction::None,
         plan: CreditsPlan::NoPlan,
-        plan_price: CreditsPlanPrice::Usd {
-            amount: "$25".to_owned(),
-        },
+        plan_price: Some(usd_price("$25")),
         plan_weekly_credits: 5_000,
         weekly_left: 0,
         saved: 0,
@@ -159,6 +157,10 @@ async fn active_credits_summaries() {
                 standing,
                 action: CreditsAction::BuyCredits,
                 plan,
+                plan_price: match scenario {
+                    PlanApple | PlanAppleEnds | PlanAppleThenCard => None,
+                    _ => Some(usd_price("$25")),
+                },
                 weekly_left,
                 saved,
                 owed,
@@ -226,7 +228,7 @@ async fn payment_problems_have_no_refill() {
                 since,
                 files_at: Some(breaks_at)
             },
-            plan_price: store_price(),
+            plan_price: Some(store_price()),
             saved: 12_345,
             ..expected()
         },
@@ -247,10 +249,8 @@ async fn storefront_actions() {
     ] {
         let view = read(scenario, Pays::Elsewhere).await.summary.unwrap();
         assert_eq!(view.action, elsewhere, "{scenario:?}");
-        assert_eq!(view.plan_price, expected().plan_price);
         let view = read(scenario, Pays::ThroughApple).await.summary.unwrap();
         assert_eq!(view.action, apple, "{scenario:?}");
-        assert_eq!(view.plan_price, store_price());
     }
 
     let mut world = World::new(Some(EMAIL.to_owned()), NOW * 1000);
@@ -259,6 +259,52 @@ async fn storefront_actions() {
     assert_eq!(world_summary(&world).action, CreditsAction::None);
     world.offer.apple = Option::None;
     assert_eq!(world_summary(&world).action, CreditsAction::None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn price_follows_the_plan_payment_method() {
+    use Scenario::*;
+
+    let usd = || usd_price("$25");
+    for (scenario, here, apple) in [
+        (FreeDayLeft, Some(usd()), store_price()),
+        (PlanNone, Some(usd()), store_price()),
+        (SignedIn, Some(usd()), usd()),
+        (PlanCancelled, Some(usd()), usd()),
+        (PlanDueCard, Some(usd()), usd()),
+        (PlanApple, None, store_price()),
+        (PlanAppleEnds, None, store_price()),
+        (PlanAppleThenCard, None, store_price()),
+        (PlanAppleRetrying, None, store_price()),
+    ] {
+        for (pays, price) in [
+            (Pays::Here, here.clone()),
+            (Pays::Elsewhere, here),
+            (Pays::ThroughApple, Some(apple)),
+        ] {
+            let summary = read(scenario, pays).await.summary.unwrap();
+            assert_eq!(summary.plan_price, price, "{scenario:?}, {pays:?}");
+        }
+    }
+}
+
+#[test]
+fn price_uses_due_cents_and_needs_an_apple_product() {
+    let mut world = World::seed(NOW * 1000);
+    world.methods_scenario(Scenario::PlanDueCard, NOW * 1000);
+    world.offer.plan_cents = 1_800;
+    for pays in [Pays::Here, Pays::ThroughApple] {
+        world.pays = pays;
+        assert_eq!(world_summary(&world).plan_price, Some(usd_price("$25")));
+    }
+
+    let mut world = World::seed(NOW * 1000);
+    world.apple_scenario(Scenario::PlanApple, NOW * 1000);
+    world.pays = Pays::ThroughApple;
+    world.offer.apple.as_mut().unwrap().plan_product.clear();
+    assert_eq!(world_summary(&world).plan_price, None);
+    world.offer.apple = None;
+    assert_eq!(world_summary(&world).plan_price, None);
 }
 
 #[test]
@@ -371,6 +417,12 @@ fn a_due_plan_omits_even_a_refill_during_grace() {
 fn store_price() -> CreditsPlanPrice {
     CreditsPlanPrice::AppStore {
         product: "bot.lexe.plan.monthly".to_owned(),
+    }
+}
+
+fn usd_price(amount: &str) -> CreditsPlanPrice {
+    CreditsPlanPrice::Usd {
+        amount: amount.to_owned(),
     }
 }
 

@@ -3598,7 +3598,8 @@ pub struct CreditsSummary {
     pub standing: CreditsStanding,
     pub action: CreditsAction,
     pub plan: CreditsPlan,
-    pub plan_price: CreditsPlanPrice,
+    /// The monthly price, when the client can show it for this plan.
+    pub plan_price: Option<CreditsPlanPrice>,
     pub plan_weekly_credits: u64,
     pub weekly_left: u64,
     /// Non-expiring credits, including those kept while access is paused.

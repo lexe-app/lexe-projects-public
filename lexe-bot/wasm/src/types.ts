@@ -1254,7 +1254,11 @@ export type CreditsSummary = {
  * Rounds up when spending daily credits is possible, down otherwise.
  * Zero with Normal or Low is a positive balance under one credit.
  */
-left: number, refill: CreditsRefill | null, standing: CreditsStanding, action: CreditsAction, plan: CreditsPlan, plan_price: CreditsPlanPrice, plan_weekly_credits: number, weekly_left: number, 
+left: number, refill: CreditsRefill | null, standing: CreditsStanding, action: CreditsAction, plan: CreditsPlan, 
+/**
+ * The monthly price, when the client can show it for this plan.
+ */
+plan_price: CreditsPlanPrice | null, plan_weekly_credits: number, weekly_left: number, 
 /**
  * Non-expiring credits, including those kept while access is paused.
  */

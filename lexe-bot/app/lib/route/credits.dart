@@ -303,6 +303,7 @@ class _CreditsPageState extends State<CreditsPage> {
           rs.AppStoreCreditsPlanPrice(:final product) => applePurchasesOf(
             store,
           )?.price(product),
+          null => null,
         },
         action: switch (summary.action) {
           CreditsAction.seePlan => CreditButton(
