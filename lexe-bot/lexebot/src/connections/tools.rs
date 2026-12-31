@@ -23,7 +23,7 @@ use lexe_bot_agent::{
     },
 };
 use lexe_bot_core::{
-    ids::{ChatId, HomeId, NodeId},
+    ids::{ChatId, ConnectionId, HomeId, NodeId},
     log::{
         Connection, ConnectionProvider, ConnectionState, Gate, Grant, Mode,
         Payload, Request, SendMode, Unnamed,
@@ -140,11 +140,11 @@ struct Reach {
     http: reqwest::Client,
 }
 
-/// The connection a tool reached: its name, which answers give, and its
-/// address, which the calendar tools compare with attendees'.
+/// The calendar connection and its account.
 struct Reached {
-    name: String,
     address: String,
+    id: ConnectionId,
+    name: String,
 }
 
 struct ListConnections(Arc<Reach>);
@@ -494,6 +494,49 @@ impl Reach {
         })
     }
 
+    fn approved_connection(&self, bound: &Value) -> Result<Connection, String> {
+        let id = bound
+            .get("connection")
+            .and_then(|value| ConnectionId::deserialize(value).ok())
+            .ok_or_else(|| helpers::APPROVAL_WITHOUT_ACCOUNT.to_owned())?;
+        self.source
+            .connections()
+            .into_iter()
+            .find(|connection| {
+                connection.id == id && !connection.state.is_disconnected()
+            })
+            .ok_or_else(|| helpers::APPROVED_ACCOUNT_GONE.to_owned())
+    }
+
+    fn connection_for_call(
+        &self,
+        grant: Grant,
+        account: Option<&str>,
+        bound: Option<&Value>,
+    ) -> Result<Connection, String> {
+        let Some(bound) = bound else {
+            return self.connection(grant, account);
+        };
+        let approved = self.approved_connection(bound)?;
+        if approved.state == ConnectionState::Connected
+            && approved.grants.contains(&grant)
+        {
+            Ok(approved)
+        } else {
+            Err(helpers::APPROVED_ACCOUNT_GONE.to_owned())
+        }
+    }
+
+    fn bind_account(
+        &self,
+        grant: Grant,
+        input: &Value,
+    ) -> Result<ConnectionId, ToolError> {
+        self.connection(grant, input["account"].as_str())
+            .map(|connection| connection.id)
+            .map_err(ToolError::Failed)
+    }
+
     /// The home's connection that `account` names, working or broken: of
     /// several at one address, the one that grants `grant`, if only one
     /// does.
@@ -529,8 +572,10 @@ impl Reach {
     fn mailbox(
         &self,
         account: Option<&str>,
+        bound: Option<&Value>,
     ) -> Result<(String, Box<dyn Mailbox>), String> {
-        let connection = self.connection(Grant::Mail, account)?;
+        let connection =
+            self.connection_for_call(Grant::Mail, account, bound)?;
         let name = self.name(&connection);
         let mailbox = match connection.provider {
             ConnectionProvider::Google =>
@@ -545,15 +590,46 @@ impl Reach {
         Ok((name, mailbox))
     }
 
+    async fn bind_outgoing(
+        &self,
+        tool: &dyn Tool,
+        input: &Value,
+        computer: &dyn Computer,
+    ) -> Result<Bound, ToolError> {
+        let id = self.bind_account(Grant::Mail, input)?;
+        let files = helpers::bind_files(tool, input, computer).await?;
+        let details = Map::from_iter([("files".to_owned(), files)]);
+        Ok(helpers::bound_account(id, details).into())
+    }
+
+    async fn outgoing(
+        &self,
+        tool: &dyn Tool,
+        input: &Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<(String, Box<dyn Mailbox>, Outgoing), ToolError> {
+        let mail =
+            args::read::<MailInput>(tool, input).map_err(ToolError::Failed)?;
+        let (account, mailbox) = self
+            .mailbox(mail.account.as_deref(), cx.bound())
+            .map_err(ToolError::Failed)?;
+        let files = helpers::files(tool, input, cx).await?;
+        let mail = helpers::outgoing(mail).map_err(ToolError::Failed)?;
+        Ok((account, mailbox, mail.with_attachments(files)))
+    }
+
     /// The calendars at `account`, if named, and their connection.
     fn calendar(
         &self,
         account: Option<&str>,
+        bound: Option<&Value>,
     ) -> Result<(Reached, Box<dyn Calendar>), String> {
-        let connection = self.connection(Grant::Calendar, account)?;
+        let connection =
+            self.connection_for_call(Grant::Calendar, account, bound)?;
         let reached = Reached {
-            name: self.name(&connection),
             address: connection.address.clone(),
+            id: connection.id,
+            name: self.name(&connection),
         };
         let (source, http) = (self.source.clone(), self.http.clone());
         let calendar = match connection.provider {
@@ -1070,9 +1146,16 @@ fn offer_hint(
 
 impl DisconnectAccount {
     /// Disconnects the account `input` names, and says so.
-    async fn disconnect(&self, input: Value) -> Result<String, String> {
+    async fn disconnect(
+        &self,
+        input: Value,
+        bound: Option<&Value>,
+    ) -> Result<String, String> {
         let input = args::read::<DisconnectInput>(self, &input)?;
-        let connection = self.0.named(&input.account, None)?;
+        let connection = match bound {
+            Some(bound) => self.0.approved_connection(bound)?,
+            None => self.0.named(&input.account, None)?,
+        };
         // Named before it goes, while it may share its address.
         let name = self.0.name(&connection);
         let revoked = self.0.source.disconnect(&connection.id).await?;
@@ -1141,12 +1224,30 @@ impl Tool for DisconnectAccount {
         self.0.source.ready().await
     }
 
+    async fn bind(
+        &self,
+        input: &Value,
+        _: &dyn Computer,
+        _: Option<NodeId>,
+        _: Option<&str>,
+    ) -> Result<Bound, ToolError> {
+        let input = args::read::<DisconnectInput>(self, input)
+            .map_err(ToolError::Failed)?;
+        let connection = self
+            .0
+            .named(&input.account, None)
+            .map_err(ToolError::Failed)?;
+        Ok(helpers::bound_account(connection.id, Map::new()).into())
+    }
+
     async fn run(
         &self,
         input: Value,
-        _: &mut ToolContext<'_>,
+        cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        self.disconnect(input).await.map_err(ToolError::Failed)
+        self.disconnect(input, cx.bound())
+            .await
+            .map_err(ToolError::Failed)
     }
 }
 
@@ -1159,7 +1260,8 @@ impl SearchMail {
 
     async fn search(&self, input: Value) -> Result<String, String> {
         let input = args::read::<SearchInput>(self, &input)?;
-        let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
+        let (account, mailbox) =
+            self.0.mailbox(input.account.as_deref(), None)?;
         let limit = input.limit.map_or(Self::LIMIT, |limit| {
             (limit.max(1.0) as usize).min(Self::MAX_LIMIT)
         });
@@ -1280,7 +1382,8 @@ impl Tool for SearchMail {
 impl ReadMail {
     async fn read(&self, input: Value) -> Result<String, String> {
         let input = args::read::<ReadInput>(self, &input)?;
-        let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
+        let (account, mailbox) =
+            self.0.mailbox(input.account.as_deref(), None)?;
         let mail = mailbox
             .read(&input.id)
             .await
@@ -1357,8 +1460,10 @@ impl SaveAttachment {
         }
         let position = position as usize;
         let account = input.account.as_deref();
-        let (account, mailbox) =
-            self.0.mailbox(account).map_err(ToolError::Failed)?;
+        let (account, mailbox) = self
+            .0
+            .mailbox(account, cx.bound())
+            .map_err(ToolError::Failed)?;
         let computer = cx.computer().await?;
         let fetched = mailbox.attachment(&input.id, position, MAX_WRITE).await;
         let (attachment, data) = fetched.map_err(|error| {
@@ -1467,6 +1572,17 @@ impl Tool for SaveAttachment {
         self.0.source.ready().await
     }
 
+    async fn bind(
+        &self,
+        input: &Value,
+        _: &dyn Computer,
+        _: Option<NodeId>,
+        _: Option<&str>,
+    ) -> Result<Bound, ToolError> {
+        let id = self.0.bind_account(Grant::Mail, input)?;
+        Ok(helpers::bound_account(id, Map::new()).into())
+    }
+
     async fn run(
         &self,
         input: Value,
@@ -1479,12 +1595,10 @@ impl Tool for SaveAttachment {
 impl DraftMail {
     async fn draft(
         &self,
-        input: Value,
-        files: Vec<NewAttachment>,
+        account: String,
+        mailbox: Box<dyn Mailbox>,
+        mail: Outgoing,
     ) -> Result<String, String> {
-        let input = args::read::<MailInput>(self, &input)?;
-        let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
-        let mail = helpers::outgoing(input)?.with_attachments(files);
         let drafted = mailbox
             .draft(&mail)
             .await
@@ -1544,7 +1658,7 @@ impl Tool for DraftMail {
         _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        helpers::bind(self, input, computer).await.map(Bound::from)
+        self.0.bind_outgoing(self, input, computer).await
     }
 
     async fn run(
@@ -1552,22 +1666,22 @@ impl Tool for DraftMail {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let files = helpers::files(self, &input, cx).await?;
-        self.draft(input, files).await.map_err(ToolError::Failed)
+        let (account, mailbox, mail) =
+            self.0.outgoing(self, &input, cx).await?;
+        self.draft(account, mailbox, mail)
+            .await
+            .map_err(ToolError::Failed)
     }
 }
 
 impl SendMail {
-    /// Sends exactly what `input`, the approved input, says, with `files`.
     async fn send(
         &self,
-        input: Value,
-        files: Vec<NewAttachment>,
+        account: String,
+        mailbox: Box<dyn Mailbox>,
+        mail: Outgoing,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let input = args::read::<MailInput>(self, &input)?;
-        let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
-        let mail = helpers::outgoing(input)?.with_attachments(files);
         let sent = mailbox
             .send(&mail)
             .await
@@ -1648,7 +1762,7 @@ impl Tool for SendMail {
         _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        helpers::bind(self, input, computer).await.map(Bound::from)
+        self.0.bind_outgoing(self, input, computer).await
     }
 
     async fn run(
@@ -1656,8 +1770,11 @@ impl Tool for SendMail {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let files = helpers::files(self, &input, cx).await?;
-        self.send(input, files, cx).await.map_err(ToolError::Failed)
+        let (account, mailbox, mail) =
+            self.0.outgoing(self, &input, cx).await?;
+        self.send(account, mailbox, mail, cx)
+            .await
+            .map_err(ToolError::Failed)
     }
 }
 
@@ -1667,7 +1784,7 @@ impl ListCalendars {
     async fn list(&self, input: Value) -> Result<String, String> {
         let input = args::read::<AccountInput>(self, &input)?;
         let (Reached { name, .. }, calendar) =
-            self.0.calendar(input.account.as_deref())?;
+            self.0.calendar(input.account.as_deref(), None)?;
         let calendars = calendar
             .calendars()
             .await
@@ -1736,7 +1853,7 @@ impl ListEvents {
     async fn list(&self, input: Value) -> Result<String, String> {
         let input = args::read::<EventsInput>(self, &input)?;
         let (Reached { name, .. }, calendar) =
-            self.0.calendar(input.account.as_deref())?;
+            self.0.calendar(input.account.as_deref(), None)?;
         let from =
             Moment::parse(&input.from).map_err(|e| format!("`from`: {e}"))?;
         let to = Moment::parse(&input.to).map_err(|e| format!("`to`: {e}"))?;
@@ -1854,9 +1971,11 @@ impl CreateEvent {
         &self,
         input: &Value,
         time_zone: Option<&str>,
+        bound: Option<&Value>,
     ) -> Result<PlannedCreate, String> {
         let input = args::read::<CreateInput>(self, input)?;
-        let (reached, calendar) = self.0.calendar(input.account.as_deref())?;
+        let (reached, calendar) =
+            self.0.calendar(input.account.as_deref(), bound)?;
         let start = Given::parse("start", &input.start)?;
         let end = Given::parse("end", &input.end)?;
         let user = time_zone.and_then(Zone::get);
@@ -1889,10 +2008,10 @@ impl CreateEvent {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let planned = self.plan(&input, cx.time_zone())?;
+        let planned = self.plan(&input, cx.time_zone(), cx.bound())?;
         let others = planned.invited().next().is_some();
         let PlannedCreate {
-            reached: Reached { name, address },
+            reached: Reached { name, address, .. },
             calendar,
             on,
             event,
@@ -2058,9 +2177,11 @@ impl Tool for CreateEvent {
         time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let user = time_zone.and_then(Zone::get);
-        let planned = self.plan(input, time_zone).ok();
+        let id = self.0.bind_account(Grant::Calendar, input)?;
+        let value = helpers::bound_account(id, Map::new());
+        let planned = self.plan(input, time_zone, Some(&value)).ok();
         Ok(Bound {
-            value: Value::Null,
+            value,
             preview: planned
                 .map(|planned| preview::create(&planned, user.as_ref())),
         })
@@ -2103,9 +2224,11 @@ impl UpdateEvent {
         &self,
         input: Value,
         time_zone: Option<&str>,
+        bound: Option<&Value>,
     ) -> Result<PlannedUpdate, String> {
         let input = args::read::<UpdateInput>(self, &input)?;
-        let (reached, calendar) = self.0.calendar(input.account.as_deref())?;
+        let (reached, calendar) =
+            self.0.calendar(input.account.as_deref(), bound)?;
         let given = |field: &str, text: Option<String>| {
             text.map(|text| Given::parse(field, &text)).transpose()
         };
@@ -2188,10 +2311,10 @@ impl UpdateEvent {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let planned = self.plan(input, cx.time_zone()).await?;
+        let planned = self.plan(input, cx.time_zone(), cx.bound()).await?;
         let own_copy = planned.own_copy();
         let PlannedUpdate {
-            reached: Reached { name, address },
+            reached: Reached { name, address, .. },
             calendar,
             on,
             id,
@@ -2385,13 +2508,16 @@ impl Tool for UpdateEvent {
         _: Option<NodeId>,
         time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        let planned = self.plan(input.clone(), time_zone).await;
+        let planned = self.plan(input.clone(), time_zone, None).await;
         let planned = planned.map_err(ToolError::Failed)?;
         planned.check().await.map_err(ToolError::Failed)?;
         let PlannedUpdate { reached, event, .. } = &planned;
         let user = time_zone.and_then(Zone::get);
         Ok(Bound {
-            value: helpers::bind_guests(event, &reached.address),
+            value: helpers::bound_account(
+                reached.id,
+                helpers::bind_guests(event, &reached.address),
+            ),
             preview: Some(preview::update(&planned, user.as_ref())),
         })
     }
@@ -2427,9 +2553,14 @@ impl DeleteEvent {
     /// now; or why the tool refuses it. Nothing is written, and what the
     /// provider would refuse is left to [`PlannedDelete::check`] and to the
     /// write.
-    async fn plan(&self, input: Value) -> Result<PlannedDelete, String> {
+    async fn plan(
+        &self,
+        input: Value,
+        bound: Option<&Value>,
+    ) -> Result<PlannedDelete, String> {
         let input = args::read::<DeleteInput>(self, &input)?;
-        let (reached, calendar) = self.0.calendar(input.account.as_deref())?;
+        let (reached, calendar) =
+            self.0.calendar(input.account.as_deref(), bound)?;
         let on = input.calendar.as_deref();
         let failed = helpers::failed(Grant::Calendar, &reached.name);
         let event = calendar.event(on, &input.id).await.map_err(failed)?;
@@ -2455,10 +2586,10 @@ impl DeleteEvent {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let planned = self.plan(input).await?;
+        let planned = self.plan(input, cx.bound()).await?;
         let own_copy = planned.own_copy();
         let PlannedDelete {
-            reached: Reached { name, address },
+            reached: Reached { name, address, .. },
             calendar,
             on,
             id,
@@ -2557,13 +2688,16 @@ impl Tool for DeleteEvent {
         _: Option<NodeId>,
         time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        let planned = self.plan(input.clone()).await;
+        let planned = self.plan(input.clone(), None).await;
         let planned = planned.map_err(ToolError::Failed)?;
         planned.check().await.map_err(ToolError::Failed)?;
         let PlannedDelete { reached, event, .. } = &planned;
         let user = time_zone.and_then(Zone::get);
         Ok(Bound {
-            value: helpers::bind_guests(event, &reached.address),
+            value: helpers::bound_account(
+                reached.id,
+                helpers::bind_guests(event, &reached.address),
+            ),
             preview: Some(preview::delete(&planned, user.as_ref())),
         })
     }
@@ -2726,6 +2860,17 @@ mod frame {
 
 mod helpers {
     use super::*;
+
+    pub(super) const APPROVAL_WITHOUT_ACCOUNT: &str = "This approval did not bind an account. Nothing was changed. Ask for approval again.";
+    pub(super) const APPROVED_ACCOUNT_GONE: &str = "The approved account is no longer available. Nothing was changed. Ask for approval again.";
+
+    pub(super) fn bound_account(
+        id: ConnectionId,
+        mut details: Map<String, Value>,
+    ) -> Value {
+        details.insert("connection".to_owned(), json!(id));
+        Value::Object(details)
+    }
 
     /// Why a connection's provider is out of reach.
     pub(super) const UNREACHED: &str =
@@ -2974,8 +3119,11 @@ mod helpers {
     /// What a change or a delete of `event`, reached at `address`, binds
     /// its approval to: whom the event reaches besides the account, as
     /// [`Event::guests`] lists them.
-    pub(super) fn bind_guests(event: &Event, address: &str) -> Value {
-        json!({ "guests": event.guests(address) })
+    pub(super) fn bind_guests(
+        event: &Event,
+        address: &str,
+    ) -> Map<String, Value> {
+        Map::from_iter([("guests".to_owned(), json!(event.guests(address)))])
     }
 
     /// Refuses a change or a delete of `event`, reached at `address`, if
@@ -3001,7 +3149,7 @@ mod helpers {
 
     /// What a mail's `input` binds its approval to: the size and SHA-256
     /// of each file it attaches, read now.
-    pub(super) async fn bind(
+    pub(super) async fn bind_files(
         tool: &dyn Tool,
         input: &Value,
         computer: &dyn Computer,
@@ -3030,12 +3178,11 @@ mod helpers {
         let Some(asked) = cx.bound() else {
             return Ok(files);
         };
-        // An approval asked before approvals bound files covers none.
-        let Some(asked) = asked.as_array().filter(|a| a.len() == files.len())
+        let Some(asked) =
+            asked["files"].as_array().filter(|a| a.len() == files.len())
         else {
             return Err(ToolError::Failed(
-                "The approval was asked before lexebot bound approvals to \
-                 files, so it doesn't cover them. Ask again."
+                "The approval does not cover these files. Ask again."
                     .to_owned(),
             ));
         };

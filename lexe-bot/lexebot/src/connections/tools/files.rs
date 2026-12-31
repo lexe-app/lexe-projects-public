@@ -18,7 +18,7 @@ use lexe_bot_core::{
     log::{ConnectionProvider, Gate, Grant, Mode},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{GUIDELINES, Reach, frame, helpers};
 use crate::{
@@ -110,8 +110,13 @@ struct UploadInput {
 
 impl Reach {
     /// The drive at `account`, if named.
-    fn drive(&self, account: Option<&str>) -> Result<Opened, String> {
-        let connection = self.connection(Grant::Files, account)?;
+    fn drive(
+        &self,
+        account: Option<&str>,
+        bound: Option<&Value>,
+    ) -> Result<Opened, String> {
+        let connection =
+            self.connection_for_call(Grant::Files, account, bound)?;
         let (name, provider) = (self.name(&connection), connection.provider);
         let (source, http) = (self.source.clone(), self.http.clone());
         let drive = match provider {
@@ -167,7 +172,7 @@ impl SearchFiles {
             ));
         }
         let page = cloud::page(input.page.as_deref())?;
-        let opened = self.0.drive(input.account.as_deref())?;
+        let opened = self.0.drive(input.account.as_deref(), None)?;
         let found = opened.drive.search(query, page).await;
         let found = found.map_err(opened.failed())?;
         Ok(cloud::listed(opened.answer(), found).to_string())
@@ -233,7 +238,7 @@ impl ListFolder {
         let folder = input.folder.as_deref();
         let folder = folder.map(|id| cloud::id(id, "folder")).transpose()?;
         let page = cloud::page(input.page.as_deref())?;
-        let opened = self.0.drive(input.account.as_deref())?;
+        let opened = self.0.drive(input.account.as_deref(), None)?;
         let listed = opened.drive.list(folder, page).await;
         let listed = listed.map_err(opened.failed())?;
         Ok(cloud::listed(opened.answer(), listed).to_string())
@@ -298,7 +303,7 @@ impl Tool for ListFolder {
 impl ReadFile {
     async fn read(&self, input: Value) -> Result<String, String> {
         let input = args::read::<ReadInput>(self, &input)?;
-        let opened = self.0.drive(input.account.as_deref())?;
+        let opened = self.0.drive(input.account.as_deref(), None)?;
         let item = opened.item(&input.id).await?;
         let mut answer = opened.answer();
         answer["file"] = cloud::item(&item);
@@ -408,7 +413,10 @@ impl SaveFile {
     ) -> Result<String, ToolError> {
         let failed = |why: String| ToolError::Failed(why);
         let input = args::read::<SaveInput>(self, &input).map_err(failed)?;
-        let opened = self.0.drive(input.account.as_deref()).map_err(failed)?;
+        let opened = self
+            .0
+            .drive(input.account.as_deref(), cx.bound())
+            .map_err(failed)?;
         let item = opened.item(&input.id).await.map_err(failed)?;
         let computer = cx.computer().await?;
 
@@ -501,6 +509,17 @@ impl Tool for SaveFile {
         self.0.source.ready().await
     }
 
+    async fn bind(
+        &self,
+        input: &Value,
+        _: &dyn Computer,
+        _: Option<NodeId>,
+        _: Option<&str>,
+    ) -> Result<Bound, ToolError> {
+        let id = self.0.bind_account(Grant::Files, input)?;
+        Ok(helpers::bound_account(id, Map::new()).into())
+    }
+
     async fn run(
         &self,
         input: Value,
@@ -520,6 +539,10 @@ impl UploadFile {
     ) -> Result<String, ToolError> {
         let failed = |why: String| ToolError::Failed(why);
         let input = args::read::<UploadInput>(self, &input).map_err(failed)?;
+        let opened = self
+            .0
+            .drive(input.account.as_deref(), cx.bound())
+            .map_err(failed)?;
         let folder = input.folder.as_deref();
         let folder = folder.map(|id| cloud::id(id, "folder")).transpose();
         let folder = folder.map_err(failed)?;
@@ -536,7 +559,7 @@ impl UploadFile {
 
         // The file must be as it was when the approval, if any, was asked.
         if let Some(asked) = cx.bound()
-            && *asked != helpers::bound(&data)
+            && asked["file"] != helpers::bound(&data)
         {
             let shown = &input.path;
             return Err(failed(format!(
@@ -544,7 +567,6 @@ impl UploadFile {
             )));
         }
 
-        let opened = self.0.drive(input.account.as_deref()).map_err(failed)?;
         let uploaded = match convert {
             true => opened.drive.convert(folder, name, &own, &data).await,
             false => opened.drive.upload(folder, name, &data).await,
@@ -720,11 +742,14 @@ impl Tool for UploadFile {
         _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
+        let id = self.0.bind_account(Grant::Files, input)?;
         let input = args::read::<UploadInput>(self, input)
             .map_err(ToolError::Failed)?;
         computer.ready().await?;
         let (_, data) = Self::file(computer, &input.path).await?;
-        Ok(helpers::bound(&data).into())
+        let details =
+            Map::from_iter([("file".to_owned(), helpers::bound(&data))]);
+        Ok(helpers::bound_account(id, details).into())
     }
 
     async fn run(

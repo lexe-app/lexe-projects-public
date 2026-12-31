@@ -641,17 +641,21 @@ async fn refused_unasked(
     why
 }
 
-/// `path`, with the bound stripped from `call`'s node, as a harness older
-/// than [`Tool::bind`] left the node, and whether there was one.
-fn unbound(mut path: Vec<Node>, call: NodeId) -> (Vec<Node>, bool) {
+fn legacy_binding(
+    mut path: Vec<Node>,
+    call: NodeId,
+    bound: Value,
+) -> Vec<Node> {
     let node = path.iter_mut().find(|node| node.id == call).unwrap();
-    let mut took = false;
-    if let Some(entry) = &node.harness {
-        let mut entry = serde_json::from_str::<Value>(entry).unwrap();
-        took = entry.as_object_mut().unwrap().remove("bound").is_some();
-        node.harness = Some(entry.to_string());
+    let mut entry: Value =
+        serde_json::from_str(node.harness.as_deref().unwrap()).unwrap();
+    if bound.is_null() {
+        entry.as_object_mut().unwrap().remove("bound");
+    } else {
+        entry["bound"] = bound;
     }
-    (path, took)
+    node.harness = Some(entry.to_string());
+    path
 }
 
 /// `path`, with `why` taken from the input of `call`'s node, as a home
@@ -1773,11 +1777,8 @@ async fn an_approval_binds_the_files_as_asked() {
     assert_eq!(world.files(false), [files]);
 }
 
-/// An approval asked before an update, by a harness that bound nothing,
-/// covers a mail without files, which is sent, but no file: a mail with
-/// one is refused, and nothing is sent.
 #[tokio::test]
-async fn an_approval_asked_before_binding_covers_no_files() {
+async fn a_mail_approval_without_an_account_must_be_asked_again() {
     let world = World::ada().await;
     let computer = MemoryComputer::new(ComputerState::Ready);
     computer
@@ -1789,22 +1790,172 @@ async fn an_approval_asked_before_binding_covers_no_files() {
     let mut with_file = mail.clone();
     with_file["attachments"] = json!(["notes.txt"]);
 
-    let (path, sink, call) = ask(&world, &computer, "send_mail", mail).await;
-    let (path, took) = unbound(path, call);
-    assert!(!took);
-    let sent = approve(&world, &computer, path, &sink, call).await;
-    assert!(!result(&sent).1);
-    assert_eq!(world.google().sent(&ada()).len(), 1);
+    let files = json!([helpers::bound(b"Notes")]);
+    for (input, bound) in [(mail, Value::Null), (with_file, files)] {
+        let (path, sink, call) =
+            ask(&world, &computer, "send_mail", input).await;
+        let path = legacy_binding(path, call, bound);
+        let calls = world.calls();
+        let refused = approve(&world, &computer, path, &sink, call).await;
+        let why = helpers::APPROVAL_WITHOUT_ACCOUNT.to_owned();
+        assert_eq!(result(&refused), (why, true));
+        assert_eq!(world.calls(), calls);
+    }
+    assert!(world.google().sent(&ada()).is_empty());
+}
 
+#[tokio::test]
+async fn an_upload_approval_without_an_account_must_be_asked_again() {
+    let world = World::new().await;
+    let scopes = ["https://www.googleapis.com/auth/drive.file"];
+    world.connect(&ada(), &[Grant::Files], &scopes);
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    computer
+        .write(Path::new("notes.txt"), b"Notes")
+        .await
+        .unwrap();
+
+    let input = json!({ "path": "notes.txt" });
     let (path, sink, call) =
-        ask(&world, &computer, "send_mail", with_file).await;
-    let (path, took) = unbound(path, call);
-    assert!(took);
+        ask_in(&world, &computer, Mode::Ask, "upload_cloud_file", input).await;
+    let path = legacy_binding(path, call, helpers::bound(b"Notes"));
+    let calls = world.calls();
     let refused = approve(&world, &computer, path, &sink, call).await;
-    let why = "The approval was asked before lexebot bound approvals to \
-               files, so it doesn't cover them. Ask again.";
-    assert_eq!(result(&refused), (why.to_owned(), true));
+    let why = helpers::APPROVAL_WITHOUT_ACCOUNT.to_owned();
+    assert_eq!(result(&refused), (why, true));
+    assert_eq!(world.calls(), calls);
+}
+
+#[tokio::test]
+async fn a_new_ask_offers_access_again_after_refusing_to_send() {
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let name = "ada@example.com";
+    let input = json!({
+        "account": name, "to": "bob@example.com", "subject": "Hi", "text": "Hi"
+    });
+    for broken in [true, false] {
+        let world = World::ada().await;
+        let (path, sink, call) =
+            ask(&world, &computer, "send_mail", input.clone()).await;
+        let mut account = world.connections.connections().pop().unwrap();
+        let fresh_error = if broken {
+            account.state = ConnectionState::Broken {
+                why: "Revoked".to_owned(),
+            };
+            helpers::broken(Grant::Mail, name)
+        } else {
+            account.grants.retain(|grant| *grant != Grant::Mail);
+            "No connection grants the user's mail: offer one with offer_connection".to_owned()
+        };
+        world.connections.replace(account);
+        let calls = world.calls();
+        let refused = approve(&world, &computer, path, &sink, call).await;
+        let why = helpers::APPROVED_ACCOUNT_GONE.to_owned();
+        assert_eq!(result(&refused), (why, true));
+        let retry =
+            refused_unasked(&world, Mode::Auto, "send_mail", input.clone())
+                .await;
+        assert_eq!(retry, fresh_error);
+        assert_eq!(world.calls(), calls);
+    }
+}
+
+#[tokio::test]
+async fn a_second_account_does_not_change_the_approved_mailbox() {
+    let world = World::ada().await;
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let input =
+        json!({ "to": "bob@example.com", "subject": "Hi", "text": "Hi" });
+    let (path, sink, call) = ask(&world, &computer, "send_mail", input).await;
+    world.connect(&bob(), &[Grant::Mail], MAIL);
+
+    let sent = approve(&world, &computer, path, &sink, call).await;
+    let (output, failed) = result(&sent);
+    assert!(!failed, "{output}");
     assert_eq!(world.google().sent(&ada()).len(), 1);
+    assert!(world.google().sent(&bob()).is_empty());
+}
+
+#[tokio::test]
+async fn approved_service_writes_cannot_switch_accounts() {
+    let tools = [
+        "send_mail",
+        "draft_mail",
+        "save_attachment",
+        "create_event",
+        "update_event",
+        "delete_event",
+        "upload_cloud_file",
+        "save_cloud_file",
+    ];
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    computer
+        .write(Path::new("notes.txt"), b"Notes")
+        .await
+        .unwrap();
+
+    for tool in tools {
+        let world = World::new().await;
+        let grants = [Grant::Mail, Grant::Calendar, Grant::Files];
+        let scopes = [
+            MAIL,
+            CALENDAR,
+            &["https://www.googleapis.com/auth/drive.file"],
+        ]
+        .concat();
+        let approved_account = world.connect(&ada(), &grants, &scopes);
+        let mut event =
+            event("Lunch", "2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z", &[]);
+        event["id"] = json!("shared-event");
+        let id = world.add_event(event.clone());
+        let other_id = world.google().add_event(&bob(), None, event);
+        assert_eq!(id, other_id);
+        let input = match tool {
+            "send_mail" | "draft_mail" =>
+                json!({ "to": "bob@example.com", "subject": "Hi", "text": "Hi" }),
+            "save_attachment" =>
+                json!({ "id": "mail", "attachment": 1, "path": "saved.txt" }),
+            "create_event" => json!({
+                "title": "Lunch", "start": "2026-11-20T09:00",
+                "end": "2026-11-20T10:00", "tz": "Europe/Berlin",
+            }),
+            "upload_cloud_file" => json!({ "path": "notes.txt" }),
+            "save_cloud_file" => json!({ "id": "file", "path": "saved.txt" }),
+            _ => json!({ "id": id, "title": "Brunch", "notify": false }),
+        };
+        let (path, sink, call) =
+            ask_in(&world, &computer, Mode::Ask, tool, input).await;
+        world
+            .connections
+            .disconnect(&approved_account.id)
+            .await
+            .unwrap();
+        world.connect(&bob(), &grants, &scopes);
+        let calls = world.calls();
+
+        let refused = approve(&world, &computer, path, &sink, call).await;
+        let why = helpers::APPROVED_ACCOUNT_GONE.to_owned();
+        assert_eq!(result(&refused), (why, true), "{tool}");
+        assert_eq!(world.calls(), calls, "{tool}");
+        assert!(effects(&refused).is_empty(), "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn an_approved_disconnect_cannot_switch_to_a_replacement() {
+    let world = World::ada().await;
+    let account = world.connections.connections().pop().unwrap();
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let input = json!({ "account": account.address });
+    let (path, sink, call) =
+        ask_in(&world, &computer, Mode::Ask, "disconnect_account", input).await;
+    world.connections.disconnect(&account.id).await.unwrap();
+    let replacement = world.connect(&ada(), &[Grant::Mail], MAIL);
+
+    let refused = approve(&world, &computer, path, &sink, call).await;
+    let why = helpers::APPROVED_ACCOUNT_GONE.to_owned();
+    assert_eq!(result(&refused), (why, true));
+    assert_eq!(world.connections.connections(), [replacement]);
 }
 
 // --- Calendar --- //
@@ -2555,11 +2706,8 @@ async fn an_asked_event_call_says_what_it_does() {
     }
 }
 
-/// An approval asked by a home that bound no guests, as before approvals
-/// bound them, covers the call as it did: the change is made, though the
-/// event's guests changed since.
 #[tokio::test]
-async fn an_approval_that_bound_no_guests_covers_the_call() {
+async fn a_calendar_approval_without_an_account_must_be_asked_again() {
     let world = World::ada().await;
     let computer = MemoryComputer::new(ComputerState::Ready);
     let (start, end) = ("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
@@ -2569,15 +2717,14 @@ async fn an_approval_that_bound_no_guests_covers_the_call() {
 
     let (path, sink, call) =
         ask(&world, &computer, "update_event", change).await;
-    let (path, took) = unbound(path, call);
-    assert!(took);
-    let invited = ["ada@example.com", "bob@example.com", "erin@example.com"];
-    world.set_attendees(&id, &invited);
+    let path =
+        legacy_binding(path, call, json!({ "guests": ["bob@example.com"] }));
+    let calls = world.calls();
     let changed = approve(&world, &computer, path, &sink, call).await;
-    let (output, is_error) = result(&changed);
-    assert!(!is_error, "{output}");
-    assert_eq!(effects(&changed)[0].0, "Changed an event with guests");
-    assert_eq!(world.google().notified(&ada()), [(id, "all".to_owned())]);
+    let why = helpers::APPROVAL_WITHOUT_ACCOUNT.to_owned();
+    assert_eq!(result(&changed), (why, true));
+    assert_eq!(world.calls(), calls);
+    assert!(world.google().notified(&ada()).is_empty());
 }
 
 /// An event's description shows its first 2,000 characters, where a

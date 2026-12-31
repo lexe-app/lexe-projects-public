@@ -578,6 +578,7 @@ mod test {
 
     fn ada() -> Reached {
         Reached {
+            id: ConnectionId::from_array([1; 16]),
             name: "Ada".to_owned(),
             address: ADA.to_owned(),
         }

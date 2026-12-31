@@ -75,6 +75,13 @@ impl FakeConnections {
         self.connections.lock().unwrap().push(connection);
     }
 
+    /// Updates the logged connection while keeping its token.
+    pub fn replace(&self, connection: Connection) {
+        let mut connections = self.connections.lock().unwrap();
+        let previous = connections.iter_mut().find(|c| c.id == connection.id);
+        *previous.expect("Replacing an existing connection") = connection;
+    }
+
     /// Has `connection`'s token be `token` once its current one is
     /// invalidated.
     pub fn then(&self, connection: &ConnectionId, token: String) {
