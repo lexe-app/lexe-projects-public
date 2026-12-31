@@ -1,6 +1,7 @@
 /** An account's credit, built by hand for a test. */
 
 import type {
+  CreditsSummary,
   CreditsView,
   DueView,
   FreeView,
@@ -21,6 +22,15 @@ export function creditsView(
   change: Partial<CreditsView> = {},
 ): CreditsView {
   return {
+    summary: creditSummary(
+      why_out
+        ? {
+            left: 0,
+            standing: { kind: "out", why: why_out },
+            action: "see_plan",
+          }
+        : {},
+    ),
     balance_micro: 12_345_678,
     balance: "12,345 credits",
     spendable: why_out ? "0 credits" : "17,345 credits",
@@ -143,3 +153,24 @@ export function walletView(
 
 /** The Visa that the account's methods name. */
 export const VISA = { name: "Visa ending in 4242" };
+
+export function creditSummary(
+  change: Partial<CreditsSummary> = {},
+): CreditsSummary {
+  return {
+    left: 17_345,
+    standing: { kind: "normal" },
+    refill: null,
+    action: "none",
+    plan: { kind: "no_plan" },
+    plan_price: { kind: "usd", amount: "$25" },
+    plan_weekly_credits: 5_000,
+    weekly_left: 5_000,
+    saved: 12_345,
+    owed: 0,
+    daily_credits: null,
+    trial_waiting: null,
+    computer_spent: false,
+    ...change,
+  };
+}
