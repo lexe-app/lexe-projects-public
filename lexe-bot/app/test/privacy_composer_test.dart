@@ -1,11 +1,15 @@
+import 'dart:async' show unawaited;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
 import 'composer_test.dart' show desktop;
 import 'edit_message_test.dart' as editing;
@@ -47,9 +51,7 @@ Future<void> heldDraft(WidgetTester tester, Account app) async {
   expect(find.text(draft), findsOne);
 }
 
-Future<Account> weekend(WidgetTester tester, Size size) async {
-  final app = await account(tester);
-  final store = app.store;
+Future<void> openWeekend(WidgetTester tester, ClientStore store) async {
   String? chat() => store.chats.value
       .where((c) => c.title == "Weekend plans")
       .firstOrNull
@@ -65,7 +67,12 @@ Future<Account> weekend(WidgetTester tester, Size size) async {
     what: "the logged choice in Weekend plans",
     within: lateReply,
   );
-  await showChat(tester, store, size);
+}
+
+Future<Account> weekend(WidgetTester tester, Size size) async {
+  final app = await account(tester);
+  await openWeekend(tester, app.store);
+  await showChat(tester, app.store, size);
   expect(
     find.text("This model runs outside a TEE. TEE models only is on."),
     findsOne,
@@ -77,6 +84,80 @@ Future<Account> weekend(WidgetTester tester, Size size) async {
 }
 
 void main() {
+  testWidgets("keeps a queued re-lock in force under a later restriction", (
+    tester,
+  ) async {
+    final app = await account(tester, "privacy_stacked");
+    final store = app.store;
+    await openWeekend(tester, store);
+    await showChat(tester, store, const Size(360, 780));
+    await tester.enterText(field, draft);
+    await tester.pump();
+    expect(canSend(tester), isTrue);
+
+    Future<void> showPrivacy() async {
+      unawaited(
+        openSettings(
+          tester.element(field),
+          store,
+          onChat: store.openChat,
+          privacy: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await showPrivacy();
+    final restore = find.text("Restore switch confirmations");
+    final saving = find.text("Saving…");
+    expect(tester.widget<SwitchListTile>(lock).value, isFalse);
+    final seen = store.privacyControls!.seen;
+    await press(tester, lock);
+    await drawUntil(
+      tester,
+      () => saving.evaluate().isNotEmpty,
+      within: lateReply,
+      what: "the pending re-lock",
+    );
+    await press(tester, restore);
+    await drawUntil(
+      tester,
+      () =>
+          store.privacyControls?.lastEdit ==
+          const rs.PrivacyEditView(
+            change: rs.WarnOnSwitchPrivacyChangeView(value: true),
+            outcome: rs.PrivacyEditOutcome.pending,
+          ),
+      within: lateReply,
+      what: "the second queued restriction",
+    );
+    await tester.pump();
+    expect(store.privacyControls!.seen, seen);
+    expect(tester.widget<SwitchListTile>(lock).value, isTrue);
+    expect(saving, findsOne);
+    expect(restore, findsNothing);
+    Navigator.of(tester.element(lock)).pop();
+    await tester.pumpAndSettle();
+
+    expect(store.privacyControls!.seen, seen);
+    expect(tester.widget<ModelPicker>(picker).teeOnly, isTrue);
+    await heldDraft(tester, app);
+    await showPrivacy();
+    await drawUntil(
+      tester,
+      () {
+        final prefs = store.privacyControls!;
+        return prefs.lastEdit?.outcome == rs.PrivacyEditOutcome.done &&
+            prefs.teeOnly &&
+            prefs.warnOnSwitch &&
+            saving.evaluate().isEmpty;
+      },
+      within: lateReply,
+      what: "both confirmed restrictions and no Saving status",
+    );
+    expect(tester.widget<SwitchListTile>(lock).value, isTrue);
+  }, variant: desktop);
+
   testWidgets("the draft waits for the logged TEE choice and a new press", (
     tester,
   ) async {

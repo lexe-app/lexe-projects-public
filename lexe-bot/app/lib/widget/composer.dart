@@ -401,7 +401,7 @@ class ComposerState extends State<Composer> {
 
   void rememberModel(String model, rs.PrivacyView? privacy) {
     final store = this.widget.store;
-    if (privacy != null && !privacy.teeOnly) {
+    if (privacy != null && !privacy.inForce.teeOnly) {
       final saved = privacy.unlockedModel;
       final choice = rs.LastUsedModelChoiceView(model: model);
       if (saved is! rs.FixedModelChoiceView && saved != choice) {

@@ -5,13 +5,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 bool allHomesEnforce(List<rs.HomeView> homes) =>
     homes.isNotEmpty && homes.every((home) => home.enforcesTeeOnly);
 
-rs.PrivacyChangeView? pendingEdit(rs.PrivacyView prefs) {
-  final edit = prefs.lastEdit;
-  return edit?.outcome == rs.PrivacyEditOutcome.pending ? edit?.change : null;
-}
-
 String? unlockedDefault(rs.PrivacyView? visible, {required bool free}) {
-  if (visible == null || visible.teeOnly || free) return null;
+  if (visible == null || visible.inForce.teeOnly || free) return null;
   return switch (visible.unlockedModel) {
     rs.UnsetModelChoiceView() => null,
     rs.LastUsedModelChoiceView(:final model) ||
@@ -46,12 +41,8 @@ List<rs.ModelView> privacyModels(
   ];
 }
 
-/// A pending restriction takes effect immediately. An unlock waits for the log.
 bool teeRequired(rs.HomeView? home, rs.PrivacyView? prefs) =>
-    home?.enforcesTeeOnly == true &&
-    (prefs == null ||
-        prefs.teeOnly ||
-        pendingEdit(prefs) == const rs.TeeOnlyPrivacyChangeView(value: true));
+    home?.enforcesTeeOnly == true && (prefs?.inForce.teeOnly ?? true);
 
 enum SendHold { waiting, route, unknown, model }
 

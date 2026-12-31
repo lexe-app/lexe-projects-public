@@ -50,8 +50,7 @@ import 'package:lexe_bot/connections.dart'
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/models.dart'
     show hasPrices, modelChoices, modelsCaption;
-import 'package:lexe_bot/privacy.dart'
-    show pendingEdit, privacyModels, unlockedChoice;
+import 'package:lexe_bot/privacy.dart' show privacyModels, unlockedChoice;
 import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/debug.dart' show openDebug;
@@ -1900,16 +1899,8 @@ class _PrivacySettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final prefs = this.prefs;
-    final pending = pendingEdit(prefs);
-    final locked = pending is rs.TeeOnlyPrivacyChangeView
-        ? pending.value
-        : prefs.teeOnly;
-    final access = pending is rs.NonTeeMemoryPrivacyChangeView
-        ? pending.value
-        : prefs.nonTeeMemory;
-    final unlocked = pending is rs.UnlockedModelPrivacyChangeView
-        ? pending.value
-        : prefs.unlockedModel;
+    final asked = prefs.asked;
+    final unlocked = asked.unlockedModel;
     final status = switch (prefs.lastEdit?.outcome) {
       rs.PrivacyEditOutcome.pending => "Saving…",
       rs.PrivacyEditOutcome.changed =>
@@ -1932,7 +1923,7 @@ class _PrivacySettings extends StatelessWidget {
             "Only send messages to models in secure hardware. You can still "
             "read every chat. Turning this back on can’t undo earlier sharing.",
           ),
-          value: locked,
+          value: asked.teeOnly,
           onChanged: (value) => edit(rs.TeeOnlyPrivacyChangeView(value: value)),
         ),
         this.defaultMenu(
@@ -1959,8 +1950,9 @@ class _PrivacySettings extends StatelessWidget {
             "on and TEE models only off. A chat can still quote earlier "
             "memories.",
           ),
-          value: access,
-          onChanged: access || (this.memory && !locked)
+          value: asked.nonTeeMemory,
+          onChanged:
+              asked.nonTeeMemory || (this.memory && !prefs.inForce.teeOnly)
               ? (value) => edit(rs.NonTeeMemoryPrivacyChangeView(value: value))
               : null,
         ),
@@ -1969,7 +1961,7 @@ class _PrivacySettings extends StatelessWidget {
             padding: margin,
             child: Semantics(liveRegion: true, child: Description(status)),
           ),
-        if (!prefs.warnOnSwitch && pending is! rs.WarnOnSwitchPrivacyChangeView)
+        if (!asked.warnOnSwitch)
           Padding(
             padding: margin,
             child: Align(
@@ -2012,7 +2004,7 @@ class _PrivacySettings extends StatelessWidget {
         store.setPrivacy(
           prefs,
           rs.UnlockedModelPrivacyChangeView(
-            value: unlockedChoice(prefs.unlockedModel, id),
+            value: unlockedChoice(prefs.asked.unlockedModel, id),
           ),
         );
       }

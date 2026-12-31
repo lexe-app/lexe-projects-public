@@ -159,10 +159,10 @@ void main() {
     },
   );
 
-  testWidgets("shows the requested unlock, refusal and competing edit", (
+  testWidgets("shows the requested unlock and keeps memory grants disabled", (
     tester,
   ) async {
-    final (:store, :sent) = await account(tester, "privacy_race");
+    final (:store, sent: _) = await account(tester, "privacy_race");
     await tester.pumpWidget(LexeBotApp(store: store));
     await drawUntil(tester, () => find.byType(Scaffold).evaluate().isNotEmpty);
     unawaited(
@@ -174,7 +174,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final seen = store.privacyControls!.seen;
     await press(tester, lock);
     await drawUntil(
       tester,
@@ -184,20 +183,7 @@ void main() {
     );
     expect(tester.widget<SwitchListTile>(lock).value, isFalse);
     expect(store.privacyControls!.teeOnly, isTrue);
-    await press(tester, memory);
-    expect(sent.whereType<rs.SetPrivacyIntent>().map((i) => i.seen), [
-      seen,
-      seen,
-    ]);
-    await drawUntil(
-      tester,
-      () => find
-          .text("Wait for the last privacy change to finish.")
-          .evaluate()
-          .isNotEmpty,
-      within: lateReply,
-      what: "the client's refusal",
-    );
+    expect(tester.widget<SwitchListTile>(memory).onChanged, isNull);
     await drawUntil(
       tester,
       () => find
