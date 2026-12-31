@@ -7,8 +7,7 @@ import type {
   RecoveryChange,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect } from "../lib/views.svelte";
-import { render } from "../test/mount.svelte";
-import SettingsPage from "./SettingsPage.svelte";
+import { openSetting } from "../test/settingsWindow";
 
 vi.mock("../lib/client", async (actual) => ({
   ...(await actual<object>()),
@@ -60,20 +59,22 @@ const LOST = {
 
 /** Settings, its account's code changing as `changeTo` says. */
 function settings(noCode = false) {
-  const page = render(SettingsPage, {
-    section: "account",
-    account: account(null, noCode),
-    ondelete: () => {},
+  const page = openSetting(account(null, noCode), {
+    item: { kind: "recovery_code" },
+    label: "Recovery code",
+    value: null,
   });
   const changeTo = (change: RecoveryChange | null, still = noCode) =>
     page.set({ account: account(change, still) });
   const dialog = () => page.target.querySelector("dialog");
-  /** The recovery code's section, its words, buttons and all. */
+  /** The Recovery code detail, its words, buttons and all. */
   const section = () =>
-    page.target
-      .querySelector("section[aria-labelledby=recovery-title]")
-      ?.textContent?.replace(/\s+/g, " ")
-      .trim();
+    [
+      page.target.querySelector("h1"),
+      page.target.querySelector(".detail .card"),
+    ]
+      .map((part) => part?.textContent?.replace(/\s+/g, " ").trim())
+      .join(" ");
   /** Opens the dialog, and sends `password` from it. */
   const replace = (password: string) => {
     page.click(noCode ? "Make a recovery code" : "Replace recovery code");

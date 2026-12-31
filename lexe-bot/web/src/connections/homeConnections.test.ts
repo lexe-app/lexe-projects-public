@@ -87,13 +87,19 @@ function cloud(
   } as unknown as HomeView;
 }
 
-function section(home: HomeView, connectionId?: string) {
+function section(
+  home: HomeView,
+  place:
+    | { kind: "offers" }
+    | { kind: "connection" | "connector"; id: string } = home.connections[0]
+    ? { kind: "connection", id: home.connections[0].id }
+    : home.connectors[0]
+      ? { kind: "connector", id: home.connectors[0].id }
+      : { kind: "offers" },
+) {
   // The steps read the home from the views, as the core gives them.
   update({ kind: "homes", homes: [home] } as Update);
-  const page = render(HomeConnections, {
-    home,
-    place: connectionId ? { kind: "connection", id: connectionId } : undefined,
-  });
+  const page = render(HomeConnections, { home, place });
   const { target } = page;
   const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
   const buttons = () => [...target.querySelectorAll("button")].map(words);
@@ -142,7 +148,7 @@ function section(home: HomeView, connectionId?: string) {
 describe("a home's connections, in Settings", () => {
   it("changes grants only after the user edits the connection's choices", () => {
     const saved = connection();
-    const { click, step, tick } = section(cloud([saved]), saved.id);
+    const { click, step, tick } = section(cloud([saved]));
     click("Change");
     expect(step()).toEqual({
       prompt: "What can your agent use?",
@@ -380,20 +386,15 @@ describe("connecting from Settings", () => {
 
   it("shows why a home can't connect, and no steps", () => {
     const why = "This home can't open its vault, so it connects nothing";
-    const { lines, text } = section(
-      cloud([connection()], { kind: "unavailable", why }),
-    );
-    expect(lines()).toContain(`${why}.`);
-    expect(text()).not.toContain("Connect a new account");
-    // Its connections show all the same.
-    expect(lines()).toContain("user@example.com");
+    const home = cloud([connection()], { kind: "unavailable", why });
+    const offers = section(home, { kind: "offers" });
+    expect(offers.lines()).toContain(`${why}.`);
+    expect(offers.text()).not.toContain("Connect a new account");
+    expect(section(home).lines()).toContain("user@example.com");
   });
 
   it("says so when there is nothing to show or connect", () => {
-    const { lines, text } = section(
-      cloud([], { kind: "ready", providers: [] }),
-    );
-    expect(text()).toMatch(/^Connections/);
+    const { lines } = section(cloud([], { kind: "ready", providers: [] }));
     expect(lines()).toEqual(["Cloud can't connect mail, calendar or files."]);
   });
 
@@ -415,7 +416,7 @@ describe("connecting from Settings", () => {
     expect(lines()).toEqual(["user@example.com", "Google · Mail"]);
   });
 
-  it("opens Connect again's step in the list's place, of the connection's grants", () => {
+  it("opens Connect again for the connection’s grants and restores focus on Cancel", () => {
     const broken: ConnectionView = {
       ...connection({ kind: "broken", why: "Refused." }),
       provider: "microsoft",
@@ -435,13 +436,7 @@ describe("connecting from Settings", () => {
 
     click("Cancel");
     expect(document.activeElement).toBe(control("Connect again"));
-    expect(heading()).toBe("Connect a new account");
-    expect(buttons()).toEqual([
-      "Connect again",
-      "Disconnect",
-      "Connect",
-      "Connect",
-    ]);
+    expect(buttons()).toEqual(["Connect again", "Disconnect"]);
     expect(sent).toEqual([]);
   });
 
@@ -616,14 +611,16 @@ describe("a home's connectors, in Settings", () => {
   });
 
   it("lists the services not connected, and a server by its address", () => {
-    const { heading, lines, buttons } = section(listing([hey()]));
+    const { heading, lines, buttons } = section(listing([hey()]), {
+      kind: "offers",
+    });
     expect(heading()).toBe("Connect a new account");
     expect(lines()).toContain("TickTick");
     expect(lines()).toContain("Tasks");
     expect(lines()).not.toContain("Mail, calendar and to-dos");
     expect(lines()).toContain("Another service");
     expect(lines()).toContain("Paste the address of its MCP server");
-    expect(buttons()).toEqual(["Disconnect", "Connect", "Add"]);
+    expect(buttons()).toEqual(["Connect", "Add"]);
   });
 
   it("names each row's connector for a screen reader", () => {
@@ -632,12 +629,7 @@ describe("a home's connectors, in Settings", () => {
     const labels = [...target.querySelectorAll("li button")].map((b) =>
       b.getAttribute("aria-label"),
     );
-    expect(labels).toEqual([
-      "Sign in to HEY again",
-      "Disconnect HEY",
-      "Connect TickTick",
-      "Add a service by its address",
-    ]);
+    expect(labels).toEqual(["Sign in to HEY again", "Disconnect HEY"]);
   });
 
   it("says which tools are allowed always, each with Ask again", () => {
@@ -654,7 +646,7 @@ describe("a home's connectors, in Settings", () => {
     ]);
     const again = target.querySelector(".tool button")!;
     expect(again.getAttribute("aria-label")).toBe("Ask again before add_todo");
-    target.querySelector<HTMLDetailsElement>(".tools")!.open = true;
+    expect(target.querySelector<HTMLDetailsElement>(".tools")?.open).toBe(true);
     click("Ask again");
     expect(sent).toEqual([
       { kind: "ask_again", home: "cloud", connector: "c1", tool: "add_todo" },
@@ -989,9 +981,10 @@ describe("a home's connectors, in Settings", () => {
 
   it("sends no token typed for another service's step", () => {
     const why = "HEY refused its sign-in";
-    const { target, click, fill, heading } = section(
-      listing([hey({ kind: "sign_in", why })]),
-    );
+    const home = listing([hey({ kind: "sign_in", why })]);
+    const { target, click, fill, heading, leave } = section(home, {
+      kind: "offers",
+    });
     const value = (selector: string) =>
       target.querySelector<HTMLInputElement>(selector)?.value;
     /** Types a token in TickTick's step, without sending it. */
@@ -1003,13 +996,6 @@ describe("a home's connectors, in Settings", () => {
       click("Use an API token instead");
       fill("input[type=password]", "tt-secret");
     };
-    typeTickTicks();
-    // HEY's step takes TickTick's place, with no token's field.
-    click("Sign in again");
-    expect(heading()).toBe("Sign in to HEY again");
-    expect(target.querySelector("input[type=password]")).toBeNull();
-    click("Agree and continue");
-
     // A server's address's step, opened once TickTick's is cancelled, opens
     // empty too.
     typeTickTicks();
@@ -1025,13 +1011,16 @@ describe("a home's connectors, in Settings", () => {
     fill("input[type=url]", "https://mcp.example.com/mcp");
     click("Agree and continue");
 
+    // A detail for a saved service opens its own sign-in step.
+    typeTickTicks();
+    leave();
+    const saved = section(home);
+    saved.click("Sign in again");
+    expect(saved.heading()).toBe("Sign in to HEY again");
+    expect(saved.target.querySelector("input[type=password]")).toBeNull();
+    saved.click("Agree and continue");
+
     expect(sent).toEqual([
-      {
-        kind: "connect_connector",
-        home: "cloud",
-        target: { kind: "again", connector: "c1" },
-        token: null,
-      },
       {
         kind: "connect_connector",
         home: "cloud",
@@ -1040,6 +1029,12 @@ describe("a home's connectors, in Settings", () => {
           url: "https://mcp.example.com/mcp",
           name: null,
         },
+        token: null,
+      },
+      {
+        kind: "connect_connector",
+        home: "cloud",
+        target: { kind: "again", connector: "c1" },
         token: null,
       },
     ]);

@@ -25,12 +25,6 @@ export default defineConfig(({ command, isPreview }) => {
               '"./test/privacy/FixtureShell.svelte"',
             );
           }
-          if (id.endsWith("/src/settings/SettingsPage.svelte")) {
-            return replace('"../chat/ModelPicker.svelte"', picker).replace(
-              ">Model for new chats</h3>",
-              ">Models and privacy</h3>",
-            );
-          }
           if (id.endsWith("/src/chat/Composer.svelte")) {
             return replace('"./ModelPicker.svelte"', picker);
           }

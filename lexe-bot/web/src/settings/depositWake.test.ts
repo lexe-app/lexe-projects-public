@@ -4,13 +4,11 @@ import type {
   AccountView,
   Client,
   HomeView,
-  SettingsView,
+  SettingsRow,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect, views } from "../lib/views.svelte";
 import { creditsView } from "../test/credits";
-import { render } from "../test/mount.svelte";
-import { verificationView } from "../test/verification";
-import SettingsPage from "./SettingsPage.svelte";
+import { openSetting } from "../test/settingsWindow";
 
 const sent: { kind: string }[] = [];
 connect({
@@ -36,31 +34,10 @@ const account = {
   model_consent: true,
 } as AccountView;
 
-/** The settings, with the key not left. */
-const neverOpened: SettingsView = {
-  model: null,
-  model_fixed: false,
-  new_chat_model: null,
-  mode: "ask",
-  send: {
-    mode: "ask",
-    label: "",
-    detail: "",
-    mail: "",
-    confirm: { title: "", body: "", action: "" },
-  },
-  memory: true,
-  about: {
-    name: null,
-    max_name_chars: 60,
-    tz: null,
-    name_changed: null,
-    tz_changed: null,
-  },
-  deposit: { kind: "not_kept", reason: { kind: "never_opened" } },
-  earlier_deposits: [],
-  verification: verificationView(),
-  version: "lexe.bot 0.1.2",
+const verification: SettingsRow = {
+  item: { kind: "verification" },
+  label: "What this device checked",
+  value: null,
 };
 
 function cloud(state: HomeView["state"]): HomeView {
@@ -95,15 +72,10 @@ function cloud(state: HomeView["state"]): HomeView {
 
 /** Settings with the cloud home in `state`, and the deposit's lines. */
 function settings(state: HomeView["state"]) {
-  views.settings = neverOpened;
   views.homes = [cloud(state)];
   views.credits = creditsView(null);
-  const page = render(SettingsPage, {
-    section: "agent",
-    account,
-    ondelete: () => {},
-  });
-  const deposit = page.target.querySelector(".deposit")!;
+  const page = openSetting(account, verification);
+  const deposit = page.target.querySelector(".cloud-key")!;
   return { ...page, deposit };
 }
 
@@ -118,8 +90,8 @@ describe("the line under While you're away", () => {
     expect(button.textContent?.trim()).toBe("Wake now");
     button.click();
     expect(sent).toEqual([{ kind: "wake", home: "cloud" }]);
-    // The button goes as the home wakes, so focus goes to the block.
-    expect(document.activeElement).toBe(deposit);
+    // The button goes as the home wakes, so focus goes to its heading.
+    expect(document.activeElement).toBe(deposit.querySelector("h2"));
   });
 
   it("offers the wake the home's row offers, by its label", () => {

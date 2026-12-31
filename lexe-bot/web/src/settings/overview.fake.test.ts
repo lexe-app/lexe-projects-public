@@ -131,6 +131,39 @@ describe("the Settings overview", () => {
     );
   });
 
+  it("shows one checked radio in each option detail", {
+    timeout: 30_000,
+  }, async () => {
+    const { target, flushSync, views, fixture } = await pictured();
+    views.settings = {
+      ...fixture.settings,
+      mode: "ask",
+      send: { ...fixture.settings.send, mode: "ask" },
+    };
+    for (const [id, name, count, chosen] of [
+      ["time_zone", "tz", 2, /^Same as my device/],
+      ["approval", "mode", 2, /^Ask me first$/],
+      ["sending", "send", 2, /^Ask me first$/],
+      ["appearance", "theme", 3, /^System$/],
+      ["copies_of_files", "file-cache", 4, /^Up to 100 MB$/],
+    ] as const) {
+      control(id).click();
+      await until(() => expect(target.querySelector(".detail")).toBeTruthy());
+      const inputs = [
+        ...target.querySelectorAll<HTMLInputElement>(
+          `input[type=radio][name="${name}"]`,
+        ),
+      ];
+      expect(inputs).toHaveLength(count);
+      const checked = inputs.filter((input) => input.checked);
+      expect(checked).toHaveLength(1);
+      expect(words(checked[0].closest("label"))).toMatch(chosen);
+      target.querySelector<HTMLAnchorElement>(".detail header a")!.click();
+      flushSync();
+      expect(control(id)).toBeTruthy();
+    }
+  });
+
   it("filters device rows and follows closed client gates", {
     timeout: 30_000,
   }, async () => {

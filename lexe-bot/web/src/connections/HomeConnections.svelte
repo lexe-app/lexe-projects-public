@@ -32,30 +32,21 @@ import {
 } from "./connectors";
 import HomeFlow from "./HomeFlow.svelte";
 
-/**
- * A home's connections to the user's mail, calendar and files, and its
- * connectors to services, in Settings: each with its state and what can be
- * done with it, then the steps that connect a new account, or why the home
- * can't. Connect again, or Sign in again, opens the step before its
- * sign-in in the new account's place. A connector's tool that the user
- * allowed always says so, with Ask again.
- */
+/** One existing connection or the services a home can connect. */
 let {
   home,
   place,
 }: {
   home: HomeView;
   /** Limits the view to the connect choices or one existing connection. */
-  place?: { kind: "offers" } | { kind: "connection" | "connector"; id: string };
+  place: { kind: "offers" } | { kind: "connection" | "connector"; id: string };
 } = $props();
 
 const connections = $derived.by(() => {
-  if (!place) return home.connections;
   if (place.kind !== "connection") return [];
   return home.connections.filter(({ id }) => id === place.id);
 });
 const connectors = $derived.by(() => {
-  if (!place) return home.connectors;
   if (place.kind !== "connector") return [];
   return home.connectors.filter(({ id }) => id === place.id);
 });
@@ -130,7 +121,6 @@ async function remove(connector: ConnectorView) {
 </script>
 
 <div class="connections">
-  {#if !place}<h4>Connections</h4>{/if}
   {#if connections.length || connectors.length}
     <ul>
       {#each connections as connection (connection.id)}
@@ -155,7 +145,7 @@ async function remove(connector: ConnectorView) {
           </div>
           {#if kind === "connected" || kind === "broken"}
             <div class="actions">
-              {#if provider && (kind === "broken" || place?.kind === "connection") && canConnect(home, connection.provider)}
+              {#if provider && canConnect(home, connection.provider)}
                 {@const opener = `${id}-again-${connection.id}`}
                 <button
                   type="button"
@@ -192,7 +182,7 @@ async function remove(connector: ConnectorView) {
               {@const showsSendHint =
                 sendMode === "auto" &&
                 connector.tools.some((tool) => tool.always_asks)}
-              <details class="tools" open={place?.kind === "connector" || undefined}>
+              <details class="tools" open>
                 <summary>Its tools</summary>
                 {#if showsSendHint}
                   <p class="asks tools-hint">
@@ -267,18 +257,18 @@ async function remove(connector: ConnectorView) {
   {/if}
   <HomeFlow home={home.id} flow={home.connect.flow}>
     {#snippet choices(focus)}
-      {#if step && place && place.kind !== "offers"}
-        <ConnectSteps
-          home={home.id}
-          providers={[]}
-          services={null}
-          {asked}
-          {tick}
-          onstart={focus}
-          bind:step
-        />
-      {:else if place && place.kind !== "offers"}
-        <!-- The detail's actions start their own sign-in steps. -->
+      {#if place.kind !== "offers"}
+        {#if step}
+          <ConnectSteps
+            home={home.id}
+            providers={[]}
+            services={null}
+            {asked}
+            {tick}
+            onstart={focus}
+            bind:step
+          />
+        {/if}
       {:else if can?.kind === "unavailable"}
         <p class="hint">{can.why}</p>
       {:else if providers.length || listed}

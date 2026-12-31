@@ -7,11 +7,9 @@ import type {
   EmailChange,
 } from "../../wasm/lexe_bot_wasm.js";
 import { live } from "../lib/announce.svelte";
-import { connect } from "../lib/views.svelte";
-import { render } from "../test/mount.svelte";
+import { connect, views } from "../lib/views.svelte";
+import { emailRow as emailSetting, openSetting } from "../test/settingsWindow";
 import { turns } from "../test/turns";
-import SettingsPage from "./SettingsPage.svelte";
-import type { Section } from "./sections";
 
 vi.mock("../lib/client", async (actual) => ({
   ...(await actual<object>()),
@@ -77,13 +75,9 @@ const RESENT = "A new code is on its way.";
 function settings(
   email: string | null,
   change: EmailChange | null = null,
-  section: Section = "account",
+  row = emailSetting,
 ) {
-  const page = render(SettingsPage, {
-    section,
-    account: account(email, change),
-    ondelete: () => {},
-  });
+  const page = openSetting(account(email, change), row);
   /** The core's change of the email, now `change`. */
   const changeTo = (change: EmailChange | null, to = email) =>
     page.set({ account: account(to, change) });
@@ -94,12 +88,17 @@ function settings(
 const submitButton = (dialog: HTMLDialogElement | null) =>
   dialog?.querySelector<HTMLButtonElement>("button[type=submit]");
 
-/** The words of the email's card, buttons and all. */
+/** The words of the Email detail, without its back link. */
 const emailRow = (target: HTMLElement) =>
-  target
-    .querySelector("[aria-labelledby=email-title]")
-    ?.textContent?.replace(/\s+/g, " ")
-    .trim();
+  [target.querySelector("h1"), target.querySelector(".line.email")]
+    .map((part) => part?.textContent?.replace(/\s+/g, " ").trim())
+    .join(" ");
+
+const password = {
+  item: { kind: "password" },
+  label: "Password",
+  value: null,
+} as const;
 
 describe("the account's email, in Settings", () => {
   it("is none, which the user can add", () => {
@@ -130,13 +129,36 @@ describe("the account's email, in Settings", () => {
   });
 
   it("files the password by it", () => {
-    const { target, click } = settings("user@example.com");
+    const { target, click } = settings("user@example.com", null, password);
     click("Change password");
     const name = target.querySelector<HTMLInputElement>(
       "input[autocomplete=username]",
     );
     expect(name?.value).toBe("user@example.com");
   });
+});
+
+it("keeps a failed change visible in the Password detail", () => {
+  const { click, fill, submit, text } = settings(
+    "user@example.com",
+    null,
+    password,
+  );
+  click("Change password");
+  fill("form.password [autocomplete=current-password]", TYPED);
+  fill("form.password [autocomplete=new-password]", "My next passphrase");
+  fill("form.password .field:nth-of-type(3) input", "My next passphrase");
+  submit();
+  expect(sent).toContainEqual({
+    kind: "change_password",
+    current: TYPED,
+    password: "My next passphrase",
+  });
+  views.passwordChanged = {
+    error: { kind: "bad_login", message: "Wrong password" },
+  };
+  flushSync();
+  expect(text()).toContain("Wrong password");
 });
 
 describe("adding or changing the email", () => {
@@ -449,7 +471,11 @@ describe("signing out", () => {
   /** What the sign-out's dialog says, signed in with `email`. */
   async function signOutWords(email: string | null) {
     confirmDialog.mockResolvedValueOnce(false);
-    const { click } = settings(email, null, "device");
+    const { click } = settings(email, null, {
+      item: { kind: "sign_out" },
+      label: "Sign out",
+      value: null,
+    });
     click("Sign out");
     await turns();
     return confirmDialog.mock.lastCall?.[0].body;

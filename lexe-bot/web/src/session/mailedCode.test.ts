@@ -8,8 +8,8 @@ import type {
   SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect } from "../lib/views.svelte";
-import SettingsPage from "../settings/SettingsPage.svelte";
 import { render } from "../test/mount.svelte";
+import { emailRow, openSetting } from "../test/settingsWindow";
 import { turns } from "../test/turns";
 import CodePage from "./CodePage.svelte";
 import { CODE_TTL_MS } from "./codeStep";
@@ -409,11 +409,7 @@ describe("Settings' email dialog, handed a mailed code", () => {
 
   /** The dialog, awaiting the code mailed to the address sent from it. */
   function awaitingDialog() {
-    const { target, click, fill, set } = render(SettingsPage, {
-      section: "account",
-      account,
-      ondelete: () => {},
-    });
+    const { target, click, fill, set } = openSetting(account, emailRow);
     click("Add");
     fill("dialog input[type=email]", NEW);
     target.querySelector<HTMLFormElement>("dialog form")?.requestSubmit();

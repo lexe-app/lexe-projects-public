@@ -43,21 +43,25 @@ async function start(scenario: FakeScenario) {
 
   const target = document.body.appendChild(document.createElement("div"));
   const cloud = () => views.homes.find((home) => home.name === "Cloud")!;
-  const settings = {
-    get home() {
-      return cloud();
-    },
-  };
   /** The open chat's last block of `kind`. */
   const last = (kind: Block["content"]["kind"]) =>
     views.blocks.items.findLast((block) => block.content.kind === kind)
       ?.content;
-  const show = (which: keyof typeof components) => {
+  const show = (which: keyof typeof components, connector?: string) => {
     unmountShown();
     const chat = views.chat?.id ?? "";
     const kind = which === "offer" ? "connector_offer" : "approval";
     const props =
-      which === "settings" ? settings : { chat, content: last(kind) };
+      which === "settings"
+        ? {
+            get home() {
+              return cloud();
+            },
+            place: connector
+              ? { kind: "connector", id: connector }
+              : { kind: "offers" },
+          }
+        : { chat, content: last(kind) };
     // biome-ignore lint/suspicious/noExplicitAny: each takes its own props.
     const shown = mount(components[which] as any, { target, props });
     unmountShown = () => unmount(shown);
@@ -185,7 +189,7 @@ describe("connectors, on the fake", () => {
     // Until Ask again, in Settings.
     const tools = () =>
       [...document.querySelectorAll(".tool")].map((row) => words(row));
-    show("settings");
+    show("settings", hey()!.id);
     expect(tools()).toContain("Add a to-do Always allowed Ask again");
     expect(tools()).toContain("Send an email Always asks first");
     click("Ask again");
@@ -296,8 +300,8 @@ describe("connectors, on the fake", () => {
       cloud().connectors.find((c) => c.name === "TickTick");
     await until(() => expect(ticktick()).toBeDefined());
 
-    const { lines } = show("settings");
-    expect(lines).toContain("HEY");
+    const { lines } = show("settings", ticktick()!.id);
+    expect(lines).toContain("TickTick");
     expect(lines).toContain("TickTick refused the token.");
     click("Sign in again");
     click("Use an API token instead");
@@ -310,6 +314,8 @@ describe("connectors, on the fake", () => {
     });
     expect(window.open).not.toHaveBeenCalled();
     expect(copied.mock.calls.length).toBe(0);
-    expect(show("settings").lines).not.toContain("TickTick refused the token.");
+    expect(show("settings", ticktick()!.id).lines).not.toContain(
+      "TickTick refused the token.",
+    );
   });
 });

@@ -8,8 +8,8 @@ import type {
   SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect } from "../lib/views.svelte";
-import SettingsPage from "../settings/SettingsPage.svelte";
 import { render } from "../test/mount.svelte";
+import { emailRow, openSetting } from "../test/settingsWindow";
 import { turns } from "../test/turns";
 import SignedOut from "./SignedOut.svelte";
 
@@ -135,12 +135,7 @@ describe("the mail box of Settings' email dialog", () => {
     mail_kept,
     error: null,
   });
-  const settings = () =>
-    render(SettingsPage, {
-      section: "account",
-      account: account(null),
-      ondelete: () => {},
-    });
+  const settings = () => openSetting(account(null), emailRow);
 
   it("starts over once a new code is asked for", async () => {
     const page = settings();

@@ -22,15 +22,14 @@ import OptionList from "./OptionList.svelte";
  * What the user set about themselves, which every home's agent goes by: a
  * name, saved as the user leaves its field or presses Enter, and a time
  * zone, picked by country, then, where its clocks differ, by place, and
- * saved as it is picked. Settings gives it its card, title and intro.
+ * saved as it is picked.
  */
 let {
   about,
   field,
 }: {
   about: AboutView;
-  /** Which field a detail page shows. Omit to show both. */
-  field?: "name" | "time_zone";
+  field: "name" | "time_zone";
 } = $props();
 
 const kept = $derived(about.name ?? "");
@@ -123,7 +122,7 @@ function setTz(tz: string | null) {
 </script>
 
 <div class="about">
-  {#if field !== "time_zone"}
+  {#if field === "name"}
   <div class="name">
     <label class="field">
       <span class="label">Name</span>
@@ -149,8 +148,7 @@ function setTz(tz: string | null) {
       </p>
     {/if}
   </div>
-  {/if}
-  {#if field !== "name"}
+  {:else}
   <fieldset class="choice">
     <legend>Time zone</legend>
     <OptionList
@@ -247,7 +245,6 @@ function setTz(tz: string | null) {
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
-    /* Nearer than another setting would be. */
     margin-top: calc(-1 * var(--space-2));
   }
 

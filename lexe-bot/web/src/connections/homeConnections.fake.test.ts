@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 /**
- * The fake in `scenario`, and a home's Connections section in Settings, as
+ * The fake in `scenario`, and a home's connection controls, as
  * the home stands when `show` mounts it: its lines and buttons.
  */
 async function start(scenario: FakeScenario) {
@@ -53,15 +53,24 @@ async function start(scenario: FakeScenario) {
 
   const home = (name = "Cloud") => views.homes.find((h) => h.name === name)!;
   const target = document.body.appendChild(document.createElement("div"));
-  const show = (name = "Cloud") => {
+  const show = (name = "Cloud", connection?: string) => {
     unmountSection();
-    const shown = mount(Section, { target, props: { home: home(name) } });
+    const shown = mount(Section, {
+      target,
+      props: {
+        home: home(name),
+        place: connection
+          ? { kind: "connection", id: connection }
+          : { kind: "offers" },
+      },
+    });
     unmountSection = () => unmount(shown);
     flushSync();
     const all = (selector: string) =>
       [...target.querySelectorAll(selector)].map(words);
     return { lines: all("p"), buttons: all("button") };
   };
+  const showConnection = () => show("Cloud", home().connections[0].id);
   const click = (name: string) => {
     [...target.querySelectorAll("button")]
       .find((b) => words(b) === name)!
@@ -82,14 +91,14 @@ async function start(scenario: FakeScenario) {
     flushSync();
   };
   const flow = () => home().connect.flow?.state.kind;
-  return { views, home, show, click, open, untick, flow };
+  return { views, home, show, showConnection, click, open, untick, flow };
 }
 
 describe("a home's connections in Settings, on the fake", () => {
   it("connects mail at Google from the steps", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click, open, untick, flow } =
+    const { home, show, showConnection, click, open, untick, flow } =
       await start("connections_none");
     expect(show()).toEqual(LIST);
     open("Google");
@@ -98,7 +107,7 @@ describe("a home's connections in Settings, on the fake", () => {
     await until(() => expect(flow()).toBe("open"));
     expect(show().lines).toContain("Finish signing in at Google.");
     await until(() => expect(home().connections).toHaveLength(1));
-    expect(show().lines.slice(0, 2)).toEqual([
+    expect(showConnection().lines.slice(0, 2)).toEqual([
       "user@example.com",
       "Google · Mail",
     ]);
@@ -107,14 +116,15 @@ describe("a home's connections in Settings, on the fake", () => {
   it("connects files at Dropbox, which asks for nothing more", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click, open, flow } = await start("connections_none");
+    const { home, show, showConnection, click, open, flow } =
+      await start("connections_none");
     show();
     open("Dropbox");
     click("Agree and continue");
     await until(() => expect(flow()).toBe("open"));
     expect(show().lines).toContain("Finish signing in at Dropbox.");
     await until(() => expect(home().connections).toHaveLength(1));
-    expect(show().lines.slice(0, 2)).toEqual([
+    expect(showConnection().lines.slice(0, 2)).toEqual([
       "user@example.com",
       "Dropbox · Files",
     ]);
@@ -123,10 +133,10 @@ describe("a home's connections in Settings, on the fake", () => {
   it("disconnects the user's mail, revoked at Google", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click } = await start("mail_connected");
-    const { lines, buttons } = show();
+    const { home, showConnection, click } = await start("mail_connected");
+    const { lines, buttons } = showConnection();
     expect(lines.slice(0, 2)).toEqual(["user@example.com", "Google · Mail"]);
-    expect(buttons[0]).toBe("Disconnect");
+    expect(buttons).toContain("Disconnect");
     click("Disconnect");
     await until(() =>
       expect(home().connections[0]?.state).toEqual({
@@ -134,22 +144,22 @@ describe("a home's connections in Settings, on the fake", () => {
         revoked: true,
       }),
     );
-    expect(show().lines).toContain("Disconnected");
+    expect(showConnection().lines).toContain("Disconnected");
   });
 
   it("says why Google's broke, which Connect again repairs", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click, flow } = await start("connection_broken");
-    expect(show()).toEqual({
+    const { home, showConnection, click, flow } =
+      await start("connection_broken");
+    expect(showConnection()).toEqual({
       lines: [
         "user@example.com",
         "Google · Mail and calendar",
         "Google no longer accepts lexe.bot's access to this account, so " +
           "connect the account again.",
-        ...LIST.lines,
       ],
-      buttons: ["Connect again", "Disconnect", ...LIST.buttons],
+      buttons: ["Connect again", "Disconnect"],
     });
     const { id } = home().connections[0];
 
@@ -160,17 +170,17 @@ describe("a home's connections in Settings, on the fake", () => {
     expect(home().connections).toMatchObject([
       { id, state: { kind: "connected" } },
     ]);
-    expect(show()).toEqual({
-      lines: ["user@example.com", "Google · Mail and calendar", ...LIST.lines],
-      buttons: ["Disconnect", ...LIST.buttons],
+    expect(showConnection()).toEqual({
+      lines: ["user@example.com", "Google · Mail and calendar"],
+      buttons: ["Change", "Disconnect"],
     });
   });
 
   it("disconnects a broken connection, revoked at Google", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click } = await start("connection_broken");
-    show();
+    const { home, showConnection, click } = await start("connection_broken");
+    showConnection();
     click("Disconnect");
     await until(() =>
       expect(home().connections[0]?.state).toEqual({
@@ -178,25 +188,25 @@ describe("a home's connections in Settings, on the fake", () => {
         revoked: true,
       }),
     );
-    expect(show().lines).toEqual([
+    expect(showConnection().lines).toEqual([
       "user@example.com",
       "Google · Mail and calendar",
       "Disconnected",
-      ...LIST.lines,
     ]);
   });
 
   it("says where to remove lexe.bot once Microsoft's is disconnected", {
     timeout: 30_000,
   }, async () => {
-    const { home, show, click, open, flow } = await start("connections_none");
+    const { home, show, showConnection, click, open, flow } =
+      await start("connections_none");
     show();
     open("Microsoft");
     click("Agree and continue");
     await until(() => expect(flow()).toBe("connected"));
 
     // Microsoft revokes no single app's token.
-    show();
+    showConnection();
     click("Disconnect");
     await until(() =>
       expect(home().connections[0]?.state).toEqual({
@@ -204,12 +214,11 @@ describe("a home's connections in Settings, on the fake", () => {
         revoked: false,
       }),
     );
-    expect(show().lines).toEqual([
+    expect(showConnection().lines).toEqual([
       "user@outlook.com",
       "Microsoft · Mail and calendar",
       "lexe.bot no longer has access, but Microsoft may still list lexe.bot: " +
         "Remove lexe.bot at Microsoft",
-      ...LIST.lines,
     ]);
   });
 

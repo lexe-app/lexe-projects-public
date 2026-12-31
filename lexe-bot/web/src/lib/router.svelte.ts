@@ -8,7 +8,7 @@ import { type Section, sectionAt } from "../settings/sections";
 export type Route =
   /** A chat, or a new one. */
   | { page: "chat"; chat: string | null }
-  /** Settings' page of `section`, or its first page. */
+  /** Settings, optionally focused on a card by its old section URL. */
   | { page: "settings"; section: Section | null }
   | { page: "routines" }
   /** Every bot, with its routines, and the routines in no bot. */
