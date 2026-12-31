@@ -397,45 +397,27 @@ function months(free: number): string {
   return free === 1 ? "two" : `${free + 1}`;
 }
 
-/**
- * The line by a new chat's greeting while a free plan is in force and the
- * account has no chat yet, `freeTimeEnding`'s in its last days; null
- * otherwise.
- */
+/** The first chat's greeting while the account has complimentary time. */
 export function freeTimeLine(
   credits: CreditsView | null,
   chats: number,
   now = Date.now(),
 ): string | null {
-  const standing = credits?.plan?.standing;
-  if (!credits || chats > 0 || standing?.kind !== "active" || !standing.free) {
-    return null;
+  if (chats > 0) return null;
+  const plan = credits?.summary?.plan;
+  if (plan?.kind === "renews" || plan?.kind === "ends") {
+    const standing = credits?.plan?.standing;
+    // The summary doesn't flag complimentary time on a plan with a payer.
+    if (standing?.kind !== "active" || !standing.free) return null;
+    return `lexe.bot is free for you until ${day(plan.at * 1000, { now })}.`;
   }
-  const until = day(standing.until * 1000, { now });
-  return (
-    freeTimeEnding(credits, now) ?? `lexe.bot is free for you until ${until}.`
-  );
-}
-
-/** How many days before its end a free plan says it is ending. */
-const FREE_TIME_ENDING_DAYS = 7;
-
-/**
- * In the last `FREE_TIME_ENDING_DAYS` days of a free plan that nothing would
- * renew, the line that says when it ends; null otherwise. Its days are the
- * device's, by its clock in its zone, as `day` dates them.
- */
-export function freeTimeEnding(
-  credits: CreditsView | null,
-  now = Date.now(),
-): string | null {
-  const standing = credits?.plan?.standing;
-  if (!credits || standing?.kind !== "active" || !standing.free) return null;
-  if (renews(credits)) return null;
-  const at = standing.until * 1000;
-  const left = daysUntil(at, now);
-  if (left < 0 || left > FREE_TIME_ENDING_DAYS) return null;
-  const ends = left === 0 ? "today" : day(at, { now });
+  if (plan?.kind !== "complimentary") return null;
+  const ms = plan.until * 1000;
+  const left = daysUntil(ms, now);
+  if (left < 0) return null;
+  const until = day(ms, { now });
+  if (left > 7) return `lexe.bot is free for you until ${until}.`;
+  const ends = left === 0 ? "today" : until;
   return `Your free plan ends ${ends}. Add a payment method to keep the plan.`;
 }
 

@@ -4,10 +4,10 @@ import type { Block, HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { makeBot } from "../bots/makeBot";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
 import ConnectLine from "../connections/ConnectLine.svelte";
-import { type FreeOut, freeLimitFor, needsPlan, standing } from "../credits/out";
-import PlanWelcome from "../credits/PlanWelcome.svelte";
+import CreditStatus from "../credits/CreditStatus.svelte";
 import { places } from "../credits/places.svelte";
 import { freeTimeLine } from "../credits/plan";
+import { composerLimit } from "../credits/simple";
 import { openDesktopView } from "../desktop/open";
 import { deleteChat } from "../lib/actions";
 import {
@@ -31,7 +31,7 @@ import {
 } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
 import { demoBuild } from "../lib/demo";
-import { timed, waited } from "../lib/format";
+import { waited } from "../lib/format";
 import {
   botPath,
   followLink,
@@ -172,9 +172,11 @@ const account = $derived(
 );
 const sync = $derived(account?.sync.state ?? null);
 const credits = $derived(views.credits);
-const at = $derived(standing(credits));
-/** The plan, in a new chat's place, while the account needs it to run. */
-const plan = $derived(!chat && needsPlan(at));
+const summary = $derived(credits?.summary);
+const creditOut = $derived(
+  summary?.standing.kind === "out" &&
+    (summary.standing.why !== "computer_spent" || home?.kind === "cloud"),
+);
 /** The sync can't yet say whether the account has had a chat. */
 const unsure = $derived(
   account?.sync.first_sync || home?.new_chat.kind === "waiting",
@@ -183,17 +185,9 @@ const unsure = $derived(
 const freeTime = $derived(
   account?.sync.first_sync
     ? null
-    : freeTimeLine(credits, views.chats.length),
+    : freeTimeLine(credits, views.chats.length, now()),
 );
-const freeOut = $derived(freeLimitFor(credits, home?.kind));
-/**
- * The composer waits for the account's standing, and for a chat the address
- * names to open. It gives way to the plan, to a halted home's notice, and
- * to the free tier's limit.
- */
-const composes = $derived(
-  at !== "unread" && !plan && !halt && !awaited && !freeOut,
-);
+const composes = $derived(!!credits && !halt && !awaited && !creditOut);
 
 /** Only a visible opening can mark a send, even when the home has one. */
 const opening = $derived(
@@ -211,23 +205,18 @@ const starts = $derived(
   opening?.tasks ??
     (home?.new_chat.kind === "plain" ? home.new_chat.suggestions : []),
 );
-/**
- * On Cloud, that it goes on without its computer, whose credits are spent,
- * unless the computer was deleted, which the welcome says.
- */
 const spent = $derived(
-  home?.kind === "cloud" && !deleted
-    ? (credits?.free?.computer_spent ?? null)
-    : null,
+  home?.kind === "cloud" && !deleted && summary?.computer_spent,
 );
+const computerNotice =
+  "Your cloud computer is out of credits. Chat can continue without it.";
 
 /** A turn runs in the open chat that Stop can stop. */
 const stoppable = $derived(!!chat && canStop(chat, home));
 
 /** Opens the Credits page with the plan's chooser open. */
 function startPlan(e: MouseEvent) {
-  places.open.add("plan");
-  followLink(e, "/credits");
+  if (followLink(e, "/credits")) places.open.add("plan");
 }
 
 /**
@@ -397,19 +386,17 @@ const exposedHistory = $derived(
     (chat.model_choices !== undefined || switchedOutside),
 );
 let welcomeTitle = $state<HTMLElement>();
-/** Whether the plan showed, as of the last change. */
-let planShown = false;
 let composer = $state<HTMLElement>();
 let composerView = $state<Composer>();
 const held = $derived(composerView?.sendHeld() ?? false);
 /** Whether a halted home's notice showed, as of the last change. */
 let haltShown = false;
-/** The free tier's limit, in the composer's place. */
-let freeWhy = $state<HTMLElement>();
+/** The credit notice in the composer’s place. */
+let creditWhy = $state<HTMLElement>();
 /** Whether the composer showed, as of the last change. */
 let composed = false;
-/** Whether the free tier's limit showed, as of the last change. */
-let freeShown = false;
+
+let outShown = false;
 /** Files dragged over the page: the depth of elements they've entered. */
 let dragDepth = $state(0);
 
@@ -431,15 +418,6 @@ function ondrop(e: DragEvent) {
   if (composes) composerView?.attach([...e.dataTransfer!.files]);
 }
 
-// When the plan is paid and the welcome takes its place, focus that went
-// with the plan goes to the welcome; the payment's toast says it was paid.
-$effect(() => {
-  if (planShown && !plan && !chat) {
-    if (document.activeElement === document.body) welcomeTitle?.focus();
-  }
-  planShown = plan;
-});
-
 // Once the home starts over, the composer takes its notice's place, so
 // focus lost with the notice moves to the composer, except on a touch
 // screen, where focus would open the keyboard.
@@ -451,18 +429,21 @@ $effect(() => {
   haltShown = !!halt;
 });
 
-// The free tier's limit and the composer take each other's place, and
-// focus lost with one goes to the other: to the limit, which says why, and
-// back to the box, except on a touch screen, where it would open the
-// keyboard.
+// Restore focus when the composer and credit notice replace one another.
+// Focusing the composer on a touch screen would open the keyboard.
 $effect(() => {
   const lost = document.activeElement === document.body;
-  if (composed && freeOut && lost) freeWhy?.focus();
-  if (freeShown && composes && lost && !matchMedia("(pointer: coarse)").matches) {
+  if (composed && creditOut && lost) creditWhy?.focus();
+  if (
+    outShown &&
+    composes &&
+    lost &&
+    !matchMedia("(pointer: coarse)").matches
+  ) {
     composer?.querySelector("textarea")?.focus();
   }
   composed = composes;
-  freeShown = !!freeOut;
+  outShown = !!creditOut;
 });
 
 // Before the list mounts, which may start at the fragment's block.
@@ -520,33 +501,39 @@ $effect.pre(() => {
 });
 </script>
 
-<!-- The free tier's limit: why, beside Stop while the open chat's turn can
-     be stopped, and the controls its words offer. In a new chat the first
-     is solid; in an open chat, which the person came to read, none is. -->
-{#snippet freeLimit(out: FreeOut, solid: boolean)}
-  <div class="why">
-    <p tabindex="-1" bind:this={freeWhy}>{out.why}</p>
-    {#if chat && stoppable}<StopButton {chat} />{/if}
-  </div>
-  {#if out.email || out.plan}
-    <div class="controls">
-      {#if out.email}
+{#snippet creditLimit()}
+  {#if summary}
+    <div class="credit-limit">
+      <p role="status" tabindex="-1" bind:this={creditWhy}>
+        {composerLimit(summary, now())}
+      </p>
+      {#if summary.action === "add_email"}
         <a
-          class={["button", !solid && "secondary"]}
+          class="button"
           href={settingsPath("account")}
           onclick={(e) => openSettings(e, "account", { id: ADD_EMAIL })}
         >
-          Add an email address
+          Add email
+        </a>
+      {:else if summary.action !== "none"}
+        {@const action = {
+          see_plan: { path: "/credits", label: "See plan" },
+          buy_credits: { path: "/credits#buy-credits", label: "Buy credits" },
+          review_payment: {
+            path: "/credits#manage-plan",
+            label: "Review payment",
+          },
+        }[summary.action]}
+        <a
+          class="button"
+          href={action.path}
+          onclick={(e) => followLink(e, action.path)}
+        >
+          {action.label}
         </a>
       {/if}
-      {#if out.plan}
-        <a
-          class={["button", (!solid || out.email) && "secondary"]}
-          href="/credits"
-          onclick={startPlan}
-        >
-          Start the plan
-        </a>
+      {#if chat && stoppable}
+        <StopButton {chat} />
       {/if}
     </div>
   {/if}
@@ -751,7 +738,7 @@ $effect.pre(() => {
               ? tryAgainFrom(blocks, at)
               : null}
             oncontinue={at === blocks.length - 1 ? () => goOn(block) : null}
-            sends={!freeOut && !held}
+            sends={!creditOut && !held}
           />
         {/snippet}
         <VirtualList
@@ -799,7 +786,7 @@ $effect.pre(() => {
                   >
                     Try again
                   </button>
-                {:else if action?.kind === "credits"}
+                {:else if action?.kind === "credits" && !creditOut}
                   <a
                     class="button secondary sm"
                     href="/credits"
@@ -818,20 +805,15 @@ $effect.pre(() => {
         <h2>{halt.title}</h2>
         <HaltNotice home={home.id} {halt} />
       </div>
-    {:else if credits && !awaited && needsPlan(at)}
-      <div class="welcome">
-        <PlanWelcome {credits} need={at} {deleted} />
-      </div>
-    {:else if freeOut && !awaited}
-      <!-- The free tier's limit stands in the welcome's place. -->
-      <div class="welcome free-out" role="status">
-        {#if deleted}
+    {:else if creditOut && !awaited}
+      <div class="welcome out">
+        {#if deleted && summary?.plan.kind !== "broken"}
           <p class="muted">{deleted}</p>
         {/if}
         {#if failed}
           <p><HostFailedLine /></p>
         {/if}
-        {@render freeLimit(freeOut, true)}
+        {@render creditLimit()}
       </div>
     {:else if !credits || awaited || unsure}
       <!-- Quiet until the account's standing says what invites a message,
@@ -861,23 +843,14 @@ $effect.pre(() => {
         {/if}
         {#if deleted}
           <p class="muted">{deleted}</p>
-        {:else if at === "out"}
-          <p class="muted">
-            {credits.why_out_message}
-            <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
-              See your credit
-            </a>
-          </p>
         {:else if spent}
-          <p class="muted">{spent.words}</p>
+          <p class="muted">{computerNotice}</p>
         {:else if !opening}
           <p class="muted">{newChatLead(home)}</p>
         {/if}
-        {#if spent?.offers_plan}
+        {#if spent && summary?.action === "see_plan"}
           <div class="spent">
-            <a class="button" href="/credits" onclick={startPlan}>
-              Start the plan
-            </a>
+            <a class="button" href="/credits" onclick={startPlan}>See plan</a>
           </div>
         {/if}
         {#if failed}
@@ -933,24 +906,24 @@ $effect.pre(() => {
     <div class="foot">
       <HaltNotice home={home.id} {halt} />
     </div>
-  {:else if chat && freeOut}
-    <div class="foot free-out" role="status">
-      {@render freeLimit(freeOut, false)}
+  {:else if chat && creditOut}
+    <div class="foot out">
+      {@render creditLimit()}
     </div>
   {:else if composes}
     <div class="foot" bind:this={composer}>
       {#if chat && spent}
         <div class="spent" role="status">
-          <p>{spent.words}</p>
-          {#if spent.offers_plan}
+          <p>{computerNotice}</p>
+          {#if summary?.action === "see_plan"}
             <a class="button secondary sm" href="/credits" onclick={startPlan}>
-              Start the plan
+              See plan
             </a>
           {/if}
         </div>
       {/if}
-      {#if credits?.free?.low}
-        <p class="low" role="status">{timed(credits.free.low)}</p>
+      {#if summary && summary.standing.kind !== "out"}
+        <CreditStatus {summary} />
       {/if}
       <Composer {chat} opening={drawn} bind:this={composerView} {onsend} />
       {#if demoBuild}
@@ -1266,35 +1239,38 @@ $effect.pre(() => {
     padding: 0 var(--gutter) calc(var(--space-2) + env(safe-area-inset-bottom));
   }
 
-  .free-out {
+  .out {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    align-items: center;
-    color: var(--text-2);
-    text-align: center;
     text-wrap: pretty;
   }
 
-  .foot.free-out {
+  .foot.out {
     padding-top: var(--space-3);
   }
 
-  .free-out .why {
-    display: flex;
-    gap: var(--space-3);
-    align-items: center;
-  }
-
-  .free-out .why p {
-    outline: none;
-  }
-
-  .free-out .controls {
+  .credit-limit {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
     gap: var(--space-2);
-    justify-content: center;
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--text-strong);
+    font-size: var(--fs-sm);
+  }
+
+  .credit-limit p {
+    flex: 1 1 13rem;
+    overflow-wrap: anywhere;
+  }
+
+  .credit-limit a {
+    min-height: 2.75rem;
   }
 
   /* Cloud goes on without its computer. */
@@ -1309,14 +1285,6 @@ $effect.pre(() => {
     justify-content: center;
     padding: var(--space-2) 0;
     color: var(--text-2);
-    font-size: var(--fs-sm);
-    text-align: center;
-    text-wrap: pretty;
-  }
-
-  .low {
-    margin-bottom: var(--space-2);
-    color: var(--text-muted);
     font-size: var(--fs-sm);
     text-align: center;
     text-wrap: pretty;
@@ -1341,12 +1309,11 @@ $effect.pre(() => {
     }
 
     /* A finger's reach. */
-    .free-out .button,
     .spent .button {
       height: 2.75rem;
     }
 
-    .free-out :global(.stop) {
+    .credit-limit :global(.stop) {
       width: 2.75rem;
       height: 2.75rem;
     }

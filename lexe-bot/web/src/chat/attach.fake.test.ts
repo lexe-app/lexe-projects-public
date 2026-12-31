@@ -335,8 +335,8 @@ describe("attaching files, on the fake", () => {
   it("shows a message's files while it is sent", {
     timeout: 30_000,
   }, async () => {
-    // The allowance is used up, so the message waits.
-    const { views, send, pick, uploaded, page } = await start("plan_used_up");
+    // The message waits because the log cannot sync.
+    const { views, send, pick, uploaded, page } = await start("sync_offline");
     pick(file("notes.txt"));
     await uploaded(1);
     send().click();

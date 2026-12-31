@@ -6,6 +6,7 @@ import type {
   ChatView,
   Client,
   ConnectState,
+  CreditsAction,
   HomeView,
   Intent,
   ModelView,
@@ -15,10 +16,14 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { newBot } from "../bots/newBot.svelte";
 import { forgetSignIns } from "../connections/signInTabs";
-import { timed } from "../lib/format";
 import { connect, views } from "../lib/views.svelte";
 import { computerDeleted } from "../main/homes";
-import { activePlan, creditsView, freeView } from "../test/credits";
+import {
+  activePlan,
+  creditSummary,
+  creditsView,
+  freeView,
+} from "../test/credits";
 import { render } from "../test/mount.svelte";
 import { verificationView } from "../test/verification";
 import ChatPage from "./ChatPage.svelte";
@@ -82,14 +87,13 @@ describe("a chat's page, until the credit is read", () => {
     views.homes = [cloud];
     views.credits = null;
     const { target, text } = render(ChatPage, {});
-    expect(text()).not.toContain("Start your plan");
+    expect(text()).not.toContain("See plan");
     expect(target.querySelector("textarea")).toBeNull();
 
     views.credits = creditsView("no_plan");
     flushSync();
-    expect(target.querySelector("h2")?.textContent?.trim()).toBe(
-      "Start your plan",
-    );
+    expect(text()).toContain("You need a plan to start a chat.");
+    expect(text()).toContain("See plan");
     expect(text()).not.toContain("What should we do?");
     expect(target.querySelector("textarea")).toBeNull();
   });
@@ -132,24 +136,27 @@ describe("a chat's page, until the credit is read", () => {
     expect(target.querySelector("[aria-label=Messages]")).not.toBeNull();
     expect(target.querySelector("textarea")).toBeNull();
 
-    views.credits = creditsView("no_plan");
+    views.credits = creditsView(null);
     flushSync();
     expect(target.querySelector("textarea")).not.toBeNull();
   });
 });
 
 describe("the free tier's limit, in the composer's place", () => {
-  const LIMIT = "You have used your free credits for now.";
-  /** Out on the free tier for `why`, its words offering the plan or not. */
-  const out = (why: WhyOut, offers_plan: boolean) =>
+  const LIMIT = "Out of credits. Today's credits are used up.";
+  const out = (why: WhyOut, action: CreditsAction) =>
     creditsView(why, {
-      free: freeView("Free", {
-        lead: { before: LIMIT, at: null, after: "" },
-        offers_plan,
+      summary: creditSummary({
+        left: 0,
+        standing: { kind: "out", why },
+        action,
+        plan: { kind: "free" },
+        owed: 420,
+        daily_credits: 100,
       }),
     });
   const left = creditsView(null, {
-    free: freeView("62 free credits left today"),
+    summary: creditSummary({ left: 62, plan: { kind: "free" } }),
   });
   const chat: ChatView = {
     id: "c",
@@ -167,13 +174,11 @@ describe("the free tier's limit, in the composer's place", () => {
     level: null,
   };
   /** The limit: in a new chat's welcome, or an open chat's foot. */
-  const limit = (target: HTMLElement) => target.querySelector(".free-out");
-  /** The limit's controls, by their words, each outlined or not. */
+  const limit = (target: HTMLElement) => target.querySelector(".out");
   const controls = (target: HTMLElement) =>
-    [...(limit(target)?.querySelectorAll(".controls a") ?? [])].map((a) => [
+    [...(limit(target)?.querySelectorAll(".credit-limit a") ?? [])].map((a) =>
       a.textContent?.trim(),
-      a.classList.contains("secondary"),
-    ]);
+    );
   /** The intents sent, of `kind`. */
   let sent: (kind: Intent["kind"]) => Intent[];
 
@@ -196,17 +201,12 @@ describe("the free tier's limit, in the composer's place", () => {
     draft.focus();
     draft.value = "Go on";
     draft.dispatchEvent(new Event("input", { bubbles: true }));
-    const low = {
-      before: "10 of 100 free credits left today. They go back to 100 at ",
-      at: 1_794_614_400_000,
-      after: ".",
-    };
     views.credits = creditsView(null, {
-      free: freeView("10 free credits left today", { low }),
+      summary: creditSummary({ left: 8, standing: { kind: "low" } }),
     });
     flushSync();
-    const warning = () => target.querySelector(".foot .low[role=status]");
-    expect(warning()?.textContent).toBe(timed(low));
+    const warning = () => target.querySelector(".foot .low");
+    expect(warning()?.textContent).toBe("Only 8 credits left");
     expect(document.activeElement).toBe(draft);
     expect(draft.value).toBe("Go on");
 
@@ -217,12 +217,14 @@ describe("the free tier's limit, in the composer's place", () => {
   });
 
   it("stands in a new chat's welcome, with nothing in the foot", () => {
-    views.credits = out("day_spent", true);
+    views.credits = out("day_spent", "see_plan");
     const { target } = render(ChatPage, {});
     expect(limit(target)?.classList.contains("welcome")).toBe(true);
-    expect(limit(target)?.getAttribute("role")).toBe("status");
-    expect(limit(target)?.querySelector(".why p")?.textContent).toBe(LIMIT);
-    expect(controls(target)).toEqual([["Start the plan", false]]);
+    expect(limit(target)?.querySelector("p")?.getAttribute("role")).toBe(
+      "status",
+    );
+    expect(limit(target)?.querySelector("p")?.textContent?.trim()).toBe(LIMIT);
+    expect(controls(target)).toEqual(["See plan"]);
     expect(target.querySelector(".foot")).toBeNull();
     expect(target.querySelector("h2")).toBeNull();
   });
@@ -242,7 +244,7 @@ describe("the free tier's limit, in the composer's place", () => {
       send: {},
       verification: verificationView({ cloud_home: failed }),
     } as unknown as SettingsView;
-    views.credits = out("day_spent", true);
+    views.credits = out("day_spent", "see_plan");
     const { text } = render(ChatPage, {});
     expect(text()).toContain(computerDeleted(gone));
     expect(text()).toContain("Cloud's server failed a check");
@@ -256,15 +258,14 @@ describe("the free tier's limit, in the composer's place", () => {
     fill(".composer textarea", "Plan a trip");
     target.querySelector<HTMLElement>(".composer textarea")!.focus();
 
-    views.credits = out("day_spent", true);
+    views.credits = out("day_spent", "see_plan");
     flushSync();
     expect(target.querySelector("textarea")).toBeNull();
-    const foot = target.querySelector(".foot.free-out");
-    expect(foot?.getAttribute("role")).toBe("status");
+    const foot = target.querySelector(".foot.out");
+    expect(foot?.querySelector("p")?.getAttribute("role")).toBe("status");
     expect(document.activeElement).toBe(foot?.querySelector("p"));
-    expect(document.activeElement?.textContent).toBe(LIMIT);
-    // Outlined, as the person came to read the chat.
-    expect(controls(target)).toEqual([["Start the plan", true]]);
+    expect(document.activeElement?.textContent?.trim()).toBe(LIMIT);
+    expect(controls(target)).toEqual(["See plan"]);
 
     views.credits = left;
     flushSync();
@@ -275,10 +276,10 @@ describe("the free tier's limit, in the composer's place", () => {
 
   it("shows Stop beside it while the open chat's turn can stop", () => {
     views.chat = { ...chat, run: "thinking" };
-    views.credits = out("day_spent", true);
+    views.credits = out("day_spent", "see_plan");
     const { target } = render(ChatPage, { routed: chat.id });
     const stop = () =>
-      limit(target)?.querySelector<HTMLElement>(".why [aria-label=Stop]");
+      limit(target)?.querySelector<HTMLElement>("[aria-label=Stop]");
     stop()?.click();
     expect(sent("stop")).toEqual([{ kind: "stop", chat: chat.id }]);
 
@@ -287,37 +288,77 @@ describe("the free tier's limit, in the composer's place", () => {
     expect(stop()).toBeNull();
   });
 
-  it("offers the plan by a button only where its words do", () => {
-    const cases: [WhyOut, boolean][] = [
-      ["day_spent", true],
-      ["day_spent", false],
-      ["sign_in", false],
-    ];
-    for (const [why, offers] of cases) {
-      views.credits = out(why, offers);
-      const { target } = render(ChatPage, {});
-      expect(limit(target)?.querySelector("p")?.textContent).toBe(LIMIT);
-      const plan = offers ? [["Start the plan", false]] : [];
-      expect(controls(target), why).toEqual(plan);
-    }
-  });
+  const reasons = [
+    ["day_spent", "see_plan", LIMIT, "See plan"],
+    ["day_spent", "none", LIMIT, null],
+    [
+      "used_up",
+      "buy_credits",
+      "Out of credits. This week's credits are used up.",
+      "Buy credits",
+    ],
+    [
+      "below_zero",
+      "buy_credits",
+      "Your balance is 420 credits below zero.",
+      "Buy credits",
+    ],
+    [
+      "door",
+      "add_email",
+      "Add an email address to get 100 free credits each day.",
+      "Add email",
+    ],
+    [
+      "sign_in",
+      "none",
+      "Your free credits were paused while you were away.",
+      null,
+    ],
+    ["no_plan", "see_plan", "You need a plan to start a chat.", "See plan"],
+    ["lapsed", "review_payment", "Your plan has lapsed.", "Review payment"],
+    ["ended", "see_plan", "Your plan has ended.", "See plan"],
+    [
+      "broken",
+      "see_plan",
+      "Your plan has ended and your cloud computer is gone.",
+      "See plan",
+    ],
+    [
+      "retrying",
+      "review_payment",
+      "Your plan is paused while Apple retries your payment.",
+      "Review payment",
+    ],
+    [
+      "computer_spent",
+      "see_plan",
+      "Your cloud computer is out of credits.",
+      "See plan",
+    ],
+    [
+      "unknown",
+      "none",
+      "Chat is unavailable because of a credit or plan problem.",
+      null,
+    ],
+  ] as const;
 
-  it("offers a door's own step first, the plan after it if offered", () => {
-    for (const offers of [true, false]) {
-      views.credits = out("door", offers);
+  it.each(reasons)(
+    "shows the sentence and action for %s / %s",
+    (why, action, reason, label) => {
+      views.credits = out(why, action);
       const { target } = render(ChatPage, {});
-      expect(controls(target)).toEqual([
-        ["Add an email address", false],
-        ...(offers ? [["Start the plan", true]] : []),
-      ]);
-    }
-  });
+      expect(limit(target)?.querySelector("p")?.textContent?.trim()).toBe(
+        reason,
+      );
+      expect(controls(target)).toEqual(label ? [label] : []);
+      expect(target.querySelector("textarea")).toBeNull();
+    },
+  );
 
-  it("leaves the box where it has no words", () => {
-    views.credits = creditsView("day_spent", {
-      why_out_message: null,
-      free: freeView("Free"),
-    });
+  it("keeps the composer available for an old fixture without a summary", () => {
+    views.credits = creditsView(null, { summary: undefined });
     const { target } = render(ChatPage, {});
     expect(limit(target)).toBeNull();
     expect(target.querySelector(".composer textarea")).not.toBeNull();
@@ -331,7 +372,7 @@ describe("the free tier's limit, in the composer's place", () => {
       confirm: "Start Cloud over?",
     };
     views.homes = [{ ...cloud, state: { kind: "halted", halt } }];
-    views.credits = out("day_spent", true);
+    views.credits = out("day_spent", "see_plan");
     const { target, text } = render(ChatPage, {});
     expect(text()).toContain(halt.body);
     expect(limit(target)).toBeNull();
@@ -341,16 +382,14 @@ describe("the free tier's limit, in the composer's place", () => {
 
 describe("Cloud's computer, its credits spent", () => {
   const GOES_ON =
-    "You have used the credits your cloud computer runs on. Your agent goes " +
-    "on without it, or start the plan to give it one again.";
-  const STOPS =
-    "You have used the credits your cloud computer runs on. Start the plan " +
-    "to go on.";
-  /** Cloud goes on without its computer, its words offering the plan or not. */
-  const goesOn = (offers_plan: boolean) =>
+    "Your cloud computer is out of credits. Chat can continue without it.";
+  const STOPS = "Your cloud computer is out of credits.";
+  const goesOn = (offersPlan: boolean) =>
     creditsView(null, {
-      free: freeView("62 free credits left today", {
-        computer_spent: { words: GOES_ON, offers_plan },
+      summary: creditSummary({
+        plan: { kind: "free" },
+        action: offersPlan ? "see_plan" : "none",
+        computer_spent: true,
       }),
     });
   const laptop: HomeView = {
@@ -394,7 +433,7 @@ describe("Cloud's computer, its credits spent", () => {
     views.credits = goesOn(true);
     const { target } = render(ChatPage, {});
     expect(target.querySelector("h2 + p")?.textContent?.trim()).toBe(GOES_ON);
-    expect(plan(target)).toEqual([["Start the plan", false]]);
+    expect(plan(target)).toEqual([["See plan", false]]);
     expect(box(target)).not.toBeNull();
   });
 
@@ -405,7 +444,7 @@ describe("Cloud's computer, its credits spent", () => {
     const spent = target.querySelector(".foot .spent");
     expect(spent?.getAttribute("role")).toBe("status");
     expect(spent?.querySelector("p")?.textContent).toBe(GOES_ON);
-    expect(plan(target)).toEqual([["Start the plan", true]]);
+    expect(plan(target)).toEqual([["See plan", true]]);
     expect(box(target)).not.toBeNull();
   });
 
@@ -431,15 +470,10 @@ describe("Cloud's computer, its credits spent", () => {
   });
 
   it("stops Cloud's chats alone where Cloud can't go on", () => {
-    views.credits = creditsView("computer_spent", {
-      why_out_message: STOPS,
-      free: freeView("62 free credits left today", {
-        lead: { before: STOPS, at: null, after: "" },
-        offers_plan: true,
-      }),
-    });
+    views.credits = creditsView("computer_spent");
     const { target } = render(ChatPage, {});
-    const why = () => target.querySelector(".free-out .why p")?.textContent;
+    const why = () =>
+      target.querySelector(".credit-limit p")?.textContent?.trim();
     expect(why()).toBe(STOPS);
     expect(box(target)).toBeNull();
 
@@ -463,19 +497,22 @@ describe("the plan, for a home whose computer was deleted", () => {
     },
   };
 
-  it("says so under either heading, in the lead's place", () => {
+  it("keeps the deleted computer notice with the credit notice", () => {
     views.homes = [gone];
-    views.credits = creditsView("broken");
+    views.credits = creditsView("no_plan");
     const { target } = render(ChatPage, {});
-    const lead = () => [
-      target.querySelector("h2")?.textContent?.trim(),
-      target.querySelector("h2 + p")?.textContent,
-    ];
-    expect(lead()).toEqual(["Start your plan", computerDeleted(gone)]);
+    const lead = () =>
+      [...target.querySelectorAll(".welcome p")].map((p) =>
+        p.textContent?.trim(),
+      );
+    expect(lead()).toEqual([
+      computerDeleted(gone),
+      "You need a plan to start a chat.",
+    ]);
 
     views.credits = creditsView("lapsed");
     flushSync();
-    expect(lead()).toEqual(["Your plan has lapsed", computerDeleted(gone)]);
+    expect(lead()).toEqual([computerDeleted(gone), "Your plan has lapsed."]);
   });
 });
 
@@ -500,7 +537,10 @@ describe("the welcome on a computer", () => {
 
     views.credits = creditsView("used_up");
     flushSync();
-    expect(lead()).toBe("Out: used_up. See your credit");
+    expect(lead()).toBeUndefined();
+    expect(target.querySelector(".credit-limit p")?.textContent?.trim()).toBe(
+      "Out of credits. This week's credits are used up.",
+    );
   });
 });
 
@@ -844,7 +884,15 @@ describe("a plan Lexe gave", () => {
   });
   afterEach(() => vi.useRealTimers());
   /** Free, as Lexe gave it, or paid for. */
-  const plan = (free: boolean) => activePlan(JAN_5, { free });
+  const plan = (free: boolean) =>
+    creditsView(null, {
+      plan: activePlan(JAN_5, { free }),
+      summary: creditSummary({
+        plan: free
+          ? { kind: "complimentary", until: JAN_5, files_at: null }
+          : { kind: "renews", at: JAN_5 },
+      }),
+    });
   const chat: ChatSummary = {
     id: "c",
     home: "h",
@@ -860,7 +908,7 @@ describe("a plan Lexe gave", () => {
 
   it("says it is free by the greeting until the account has a chat", () => {
     views.homes = [cloud];
-    views.credits = creditsView(null, { plan: plan(true) });
+    views.credits = plan(true);
     const { target, text } = render(ChatPage, {});
     expect(text()).toMatch(/lexe\.bot is free for you until Jan 5\b/);
 
@@ -870,7 +918,7 @@ describe("a plan Lexe gave", () => {
 
     // A paid month says nothing of it.
     views.chats = [];
-    views.credits = creditsView(null, { plan: plan(false) });
+    views.credits = plan(false);
     flushSync();
     expect(text()).not.toContain("is free for you");
     expect(target.querySelector("h2")?.textContent).toBe("What should we do?");
@@ -884,7 +932,7 @@ describe("a plan Lexe gave", () => {
       }) as SessionView;
     views.session = session(true, "connecting");
     views.homes = [cloud];
-    views.credits = creditsView(null, { plan: plan(true) });
+    views.credits = plan(true);
     const { target, text } = render(ChatPage, {});
     const busy = () => target.querySelector("[aria-busy=true]");
     expect(busy()?.textContent?.trim()).toBe("Loading");
@@ -903,7 +951,7 @@ describe("a plan Lexe gave", () => {
   it("says it is ending in its last days, in place of that", () => {
     vi.setSystemTime(Date.UTC(2027, 0, 1, 12));
     views.homes = [cloud];
-    views.credits = creditsView(null, { plan: plan(true) });
+    views.credits = plan(true);
     const { text } = render(ChatPage, {});
     expect(text()).toContain(
       "Your free plan ends Jan 5. Add a payment method to keep the plan.",

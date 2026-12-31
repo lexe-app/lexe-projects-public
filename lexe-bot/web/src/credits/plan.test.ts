@@ -9,6 +9,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import {
   activePlan,
+  creditSummary,
   creditsView,
   duePlan,
   planView,
@@ -21,7 +22,6 @@ import {
   appleRetryCard,
   dueCard,
   endedWords,
-  freeTimeEnding,
   freeTimeLine,
   headline,
   lastPlanLine,
@@ -468,55 +468,33 @@ describe("a plan bought through Apple", () => {
 });
 
 describe("the end of a free plan", () => {
-  /** Noon UTC on `day` of `month` (10 for November) of 2026, in unix ms. */
   const at = (month: number, day: number) => Date.UTC(2026, month, day, 12);
-  const free = activePlan(DEC_4, { free: true, renews: false });
-  const comped = credits(free, {
-    methods: { card: null, wallets: [], plan: null, top_up: null },
-  });
+  const comped = (until: number) =>
+    credits(activePlan(until, { free: true }), {
+      summary: creditSummary({
+        plan: { kind: "complimentary", until, files_at: null },
+      }),
+    });
   const ends =
     "Your free plan ends Dec 4. Add a payment method to keep the plan.";
 
-  it("says so in its last 7 days, and on the last that it is today", () => {
-    expect(freeTimeEnding(comped, at(10, 26))).toBeNull();
-    expect(freeTimeEnding(comped, at(10, 27))).toBe(ends);
-    expect(freeTimeEnding(comped, at(11, 3))).toBe(ends);
-    expect(freeTimeEnding(comped, at(11, 4))).toBe(
+  it("warns in its last week, including a change of year", () => {
+    expect(freeTimeLine(comped(DEC_4), 0, at(10, 26))).toBe(
+      "lexe.bot is free for you until Dec 4.",
+    );
+    expect(freeTimeLine(comped(DEC_4), 0, at(10, 27))).toBe(ends);
+    expect(freeTimeLine(comped(DEC_4), 0, at(11, 3))).toBe(ends);
+    expect(freeTimeLine(comped(DEC_4), 0, at(11, 4))).toBe(
       "Your free plan ends today. Add a payment method to keep the plan.",
     );
-    // The plan is over.
-    expect(freeTimeEnding(comped, at(11, 5))).toBeNull();
-
-    // Counted across a month and a year, dated as `day` dates it.
-    const jan3 = { ...comped, plan: activePlan(JAN_3, { free: true }) };
-    expect(freeTimeEnding(jan3, at(11, 26))).toBeNull();
-    expect(freeTimeEnding(jan3, at(11, 27))).toBe(
+    expect(freeTimeLine(comped(DEC_4), 0, at(11, 5))).toBeNull();
+    expect(freeTimeLine(comped(JAN_3), 0, at(11, 27))).toBe(
       "Your free plan ends Jan 3, 2027. Add a payment method to keep the plan.",
     );
   });
 
-  it("says nothing of a plan something would renew", () => {
-    const day = at(11, 3);
-    expect(freeTimeEnding(credits(activePlan(DEC_4)), day)).toBeNull();
-    // A method picked for it, and the switch on.
-    const renewed = credits(activePlan(DEC_4, { free: true }));
-    expect(freeTimeEnding(renewed, day)).toBeNull();
-    // Picked, but off, or unable to pay: nothing renews it.
-    const off = credits(free);
-    expect(freeTimeEnding(off, day)).toBe(ends);
-    const revoked = methods({ wallets: [walletView(1, { pays: false })] });
-    const unable = credits(activePlan(DEC_4, { free: true }), {
-      methods: revoked,
-    });
-    expect(freeTimeEnding(unable, day)).toBe(ends);
-  });
-
-  it("says it by a new chat's greeting in place of saying it is free", () => {
-    expect(freeTimeLine(comped, 0, at(10, 26))).toBe(
-      "lexe.bot is free for you until Dec 4.",
-    );
-    expect(freeTimeLine(comped, 0, at(11, 3))).toBe(ends);
-    expect(freeTimeLine(comped, 1, at(11, 3))).toBeNull();
+  it("only shows by a new chat's greeting", () => {
+    expect(freeTimeLine(comped(DEC_4), 1, at(11, 3))).toBeNull();
     expect(freeTimeLine(credits(activePlan(DEC_4)), 0, at(10, 26))).toBeNull();
     expect(freeTimeLine(null, 0, at(10, 26))).toBeNull();
   });

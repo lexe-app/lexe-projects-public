@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
-import { time } from "../lib/format";
 import { chatPath } from "../lib/router.svelte";
 import { startApp, until } from "../test/app";
 import { sizeMessageList } from "../test/list";
+import { refillWhen } from "./simple";
 
 // The fake, which the test starts itself, rather than the app's own.
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -15,15 +15,10 @@ vi.mock("../lib/client", async (actual) => ({
 
 sizeMessageList();
 
-const LIMIT =
-  "You have used your free credits for now. 100 more arrive at <time>, or " +
-  "start the plan to go on.";
-const DOOR =
-  "Add an email address in Settings to get 100 free credits each day, or " +
-  "start the plan to go on.";
+const LIMIT = "Out of credits. More <time>.";
+const DOOR = "Add an email address to get 100 free credits each day.";
 const GOES_ON =
-  "You have used the credits your cloud computer runs on. Your agent goes on " +
-  "without it, or start the plan to give it one again.";
+  "Your cloud computer is out of credits. Chat can continue without it.";
 
 /** The app on the fake in `scenario`, at `path`, once its credit is read. */
 async function start(scenario: FakeScenario, path = "/") {
@@ -34,12 +29,12 @@ async function start(scenario: FakeScenario, path = "/") {
   const line = () => app.target.querySelector(".nav.credits");
   const composer = () => app.target.querySelector(".foot textarea");
   /** The free tier's limit: in a new chat's welcome, or an open chat's foot. */
-  const limit = () => app.target.querySelector(".free-out");
-  const foot = () => app.target.querySelector(".foot.free-out");
+  const limit = () => app.target.querySelector(".out");
+  const foot = () => app.target.querySelector(".foot.out");
   /** `words`, with `<time>` as the device writes the day's reset. */
   const at = (words: string) => {
-    const reset = app.views.credits?.free?.lead?.at;
-    return words.replace("<time>", reset ? time(reset) : "");
+    const reset = app.views.credits?.summary?.refill?.at;
+    return words.replace("<time>", reset ? refillWhen(reset) : "");
   };
   return { ...app, line, composer, limit, foot, at };
 }
@@ -84,6 +79,22 @@ describe("the free tier on the fake", () => {
     }
   });
 
+  it("marks the low amount beside the composer", {
+    timeout: 30_000,
+  }, async () => {
+    const { target, at } = await start("free_day_low");
+    const status = () =>
+      target.querySelector(".chat-page .foot a[href='/credits']");
+    await until(() =>
+      expect(status()?.getAttribute("aria-label")).toBe(
+        at("Only 8 credits left, back to 100 <time>."),
+      ),
+    );
+    expect(status()?.querySelector("strong.low")?.textContent).toBe(
+      "Only 8 credits left",
+    );
+  });
+
   it("chats while the day lasts", { timeout: 30_000 }, async () => {
     const { composer, limit, shows } = await start("free_day_left");
     await shows("What should we do?");
@@ -98,19 +109,22 @@ describe("the free tier on the fake", () => {
       await start("free_day_spent");
     await until(() => expect(limit()).not.toBeNull());
     const words = limit()?.textContent?.replace(/\s+/g, " ").trim();
-    expect(words).toBe(`${at(LIMIT)} Start the plan`);
+    expect(words).toBe(`${at(LIMIT)} See plan`);
     expect(limit()?.classList.contains("welcome")).toBe(true);
-    expect(limit()?.getAttribute("role")).toBe("status");
+    expect(limit()?.querySelector("p")?.getAttribute("role")).toBe("status");
     expect(composer()).toBeNull();
     expect(foot()).toBeNull();
     expect(target.querySelector(".welcome h2")).toBeNull();
 
-    // Its button opens the Credits page at the plan's chooser.
+    // The notice leads to the plan offer.
     limit()?.querySelector<HTMLElement>("a")?.click();
     flushSync();
     expect(location.pathname).toBe("/credits");
-    const chooser = () => target.querySelector("section.plan .chooser");
-    await until(() => expect(chooser()).not.toBeNull());
+    await until(() =>
+      expect(target.querySelector("section.plan")?.textContent).toContain(
+        "Start the plan",
+      ),
+    );
   });
 
   it("says the limit in an open chat's box", { timeout: 30_000 }, async () => {
@@ -188,10 +202,9 @@ describe("the free tier on the fake", () => {
   }, async () => {
     const { limit, target, flushSync } = await start("free_door");
     await until(() => expect(limit()?.textContent).toContain(DOOR));
-    const controls = [...(limit()?.querySelectorAll(".controls a") ?? [])];
+    const controls = [...(limit()?.querySelectorAll(".credit-limit a") ?? [])];
     expect(controls.map((control) => control.textContent?.trim())).toEqual([
-      "Add an email address",
-      "Start the plan",
+      "Add email",
     ]);
     (controls[0] as HTMLElement).click();
     flushSync();
@@ -251,7 +264,7 @@ describe("the free tier on the fake", () => {
     ]);
     const tee = "(who can read it: only you)";
     expect(shown).toEqual([
-      [`DeepSeek V4.1 Flash 1214 ${tee} Cheapest`, false],
+      [`DeepSeek V4.1 Flash 1214 ${tee}`, false],
       [`GLM 5.3 ${tee} With a plan`, true],
       [`Kimi K3.1 Pro ${tee} With a plan`, true],
     ]);
@@ -260,7 +273,6 @@ describe("the free tier on the fake", () => {
     expect(views.settings?.model).toBeNull();
     rows[0].click();
     flushSync();
-    await new Promise((resolve) => setTimeout(resolve, 100));
     expect(views.settings?.model).toBeNull();
   });
 
