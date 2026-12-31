@@ -10,27 +10,38 @@ let unmountComposer = () => {};
 afterEach(() => {
   unmountComposer();
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
 });
 
-/** A new chat's composer on the fake, its box, and typing in it. */
+/**
+ * The composer of the chat that is open on the fake, a new one at first; its
+ * box, and typing in it.
+ */
 async function mountComposer() {
   vi.resetModules();
-  const { views } = await startFake("signed_in");
+  const { views, dispatch } = await startFake("signed_in");
   // The composer, after the fake, so that both use the same Svelte and
   // views.
   const { flushSync, mount, unmount } = await import("svelte");
   const Composer = (await import("./Composer.svelte")).default;
   await until(() => expect(views.homes.length).toBeGreaterThan(0));
   const target = document.body.appendChild(document.createElement("div"));
-  const shown = mount(Composer, { target, props: { chat: null } });
+  const shown = mount(Composer, {
+    target,
+    props: {
+      get chat() {
+        return views.chat;
+      },
+    },
+  });
   unmountComposer = () => unmount(shown);
   flushSync();
-  const box = target.querySelector(BOX)!;
+  const box = target.querySelector<HTMLElement>(BOX)!;
   const type = (value: string) => {
     fillBox(box, value);
     flushSync();
   };
-  return { views, flushSync, box, type };
+  return { views, dispatch, flushSync, target, box, type };
 }
 
 describe("a refused send, on the fake", () => {
@@ -102,5 +113,126 @@ describe("Stop, on the fake", () => {
       expect(stop()?.classList).not.toContain("secondary");
     });
     await until(() => expect(stop()?.classList).toContain("secondary"));
+  });
+});
+
+describe("a pick of a model or an effort, on the fake", () => {
+  type Shown = Awaited<ReturnType<typeof mountComposer>>;
+
+  /**
+   * The button of the menu named `label`, once the menu can be opened and,
+   * after a pick, the button no longer has the name it had `before`.
+   */
+  async function ready(
+    { target, flushSync }: Shown,
+    label: string,
+    before: string | null = null,
+  ) {
+    const button = () =>
+      target.querySelector<HTMLButtonElement>(
+        `[aria-label^="${label}: "]:not([aria-busy], :disabled)`,
+      );
+    await until(() => {
+      flushSync();
+      expect(button()).not.toBeNull();
+      expect(button()?.getAttribute("aria-label")).not.toBe(before);
+    });
+    return button()!;
+  }
+
+  /** Opens that menu: its button, and the choice the focus starts on. */
+  async function open(shown: Shown, label: string) {
+    const button = await ready(shown, label);
+    button.focus();
+    button.click();
+    await until(() =>
+      expect(document.activeElement?.role).toBe("menuitemradio"),
+    );
+    return { button, picked: document.activeElement as HTMLElement };
+  }
+
+  /** Another choice of the open menu than `picked`. */
+  const another = (picked: HTMLElement) =>
+    [
+      ...document.querySelectorAll<HTMLElement>(
+        "[role=menuitemradio]:not(:disabled)",
+      ),
+    ].find((row) => row !== picked)!;
+
+  const closed = () => expect(document.querySelector("[role=menu]")).toBeNull();
+
+  /** Makes the open chat one that the fake has answered in. */
+  async function openChat({ views, dispatch, flushSync }: Shown) {
+    dispatch({ kind: "send", chat: null, text: "Hello", model: null });
+    await until(() => {
+      flushSync();
+      expect(views.chat?.pending).toBe(false);
+    });
+  }
+
+  for (const where of ["a new chat", "an open chat"]) {
+    for (const label of ["Model", "Reasoning effort"]) {
+      it(`focuses the box in ${where}: ${label}`, {
+        timeout: 30_000,
+      }, async () => {
+        const shown = await mountComposer();
+        if (where === "an open chat") await openChat(shown);
+
+        const first = await open(shown, label);
+        const before = first.button.getAttribute("aria-label");
+        another(first.picked).click();
+        await until(() => expect(document.activeElement).toBe(shown.box));
+        closed();
+
+        // It stays there once the pick has taken effect.
+        await ready(shown, label, before);
+        expect(document.activeElement).toBe(shown.box);
+
+        // The choice already picked counts too.
+        const again = await open(shown, label);
+        again.picked.click();
+        await until(() => expect(document.activeElement).toBe(shown.box));
+        closed();
+      });
+    }
+  }
+
+  it("leaves the focus on the menu's button on a touch screen", {
+    timeout: 30_000,
+  }, async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(pointer: coarse)",
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    const shown = await mountComposer();
+    const focused = vi.fn();
+    shown.box.addEventListener("focus", focused);
+    for (const label of ["Model", "Reasoning effort"]) {
+      const { button, picked } = await open(shown, label);
+      const before = button.getAttribute("aria-label");
+      another(picked).click();
+      await ready(shown, label, before);
+      closed();
+      expect(document.activeElement).toBe(button);
+    }
+    expect(focused).not.toHaveBeenCalled();
+  });
+
+  it("leaves the focus on the menu's button on Escape", {
+    timeout: 30_000,
+  }, async () => {
+    const shown = await mountComposer();
+    const focused = vi.fn();
+    shown.box.addEventListener("focus", focused);
+    for (const label of ["Model", "Reasoning effort"]) {
+      const { button, picked } = await open(shown, label);
+      picked.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      await until(closed);
+      expect(document.activeElement).toBe(button);
+    }
+    expect(focused).not.toHaveBeenCalled();
   });
 });

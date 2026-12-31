@@ -18,7 +18,7 @@ import {
   placeholder as emptyText,
   keymap,
 } from "@codemirror/view";
-import { untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import type { ChatView, DrawnOpening } from "../../wasm/lexe_bot_wasm.js";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { demoBuild } from "../lib/demo";
@@ -213,9 +213,24 @@ $effect(() => {
   if (choice?.outcome.kind === "done") requestedModel = null;
 });
 
+/** Focuses the box, but for a touch screen, whose keyboard that would open. */
+function focusBox() {
+  if (!touch.matches) editor?.focus();
+}
+
+/**
+ * Focuses the box after a pick, for the user to type at once. The pick's
+ * menu gives the focus back to its button as it closes, so this comes after.
+ */
+function focusAfterPick() {
+  tick().then(focusBox);
+}
+
 function chooseModel(intent: ChooseModel) {
   requestedModel = intent.model;
   dispatch(intent);
+  // A choice confirmed in a dialog leaves the focus where the dialog does.
+  if (intent.warning === "none") focusAfterPick();
 }
 
 /**
@@ -224,9 +239,9 @@ function chooseModel(intent: ChooseModel) {
  */
 function pick(next: string) {
   const target = views.models.find((m) => m.id === next);
-  if (locked && target?.level !== "tee") return;
+  if (switching || (locked && target?.level !== "tee")) return;
+  focusAfterPick();
   if (chat) {
-    if (switching) return;
     const seen = chat.model_selection_seen;
     if (seen != null && target?.level === "tee") {
       requestedModel = next;
@@ -270,6 +285,7 @@ function pick(next: string) {
  * new chats too unless they fix theirs.
  */
 function pickEffort(next: string | null) {
+  focusAfterPick();
   if (chat) {
     return dispatch({ kind: "set_effort", chat: chat.id, effort: next });
   }
@@ -299,15 +315,17 @@ function send() {
   requestedModel = null;
   refused = [];
   if (!demoBuild) onsend?.();
-  // Send's button, if it was clicked, is disabled or gone: back to the box,
-  // but for a touch screen, whose keyboard that would open.
-  if (!touch.matches) editor?.focus();
+  // Send's button, if it was clicked, is disabled or gone: back to the box.
+  focusBox();
 }
 
-/** Sends on Enter and breaks the line on Shift+Enter: see `composerKey`. */
+/**
+ * Sends on Enter and breaks the line on Shift+Enter: see `composerKey`. An
+ * Enter held since it made a pick repeats in the box, and doesn't send.
+ */
 function onkey(view: EditorView, e: KeyboardEvent): boolean {
   const key = composerKey(e, { touch: touch.matches });
-  if (key === "send") send();
+  if (key === "send" && !e.repeat) send();
   else if (key === "newline") insertNewline(view);
   return key !== null;
 }

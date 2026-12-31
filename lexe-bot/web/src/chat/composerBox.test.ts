@@ -1,9 +1,14 @@
 // @vitest-environment happy-dom
-import { flushSync } from "svelte";
+import { flushSync, tick } from "svelte";
 import { compile } from "svelte/compiler";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatView, Client, Intent } from "../../wasm/lexe_bot_wasm.js";
-import { connect } from "../lib/views.svelte";
+import type {
+  ChatView,
+  Client,
+  Intent,
+  ModelChoiceOption,
+} from "../../wasm/lexe_bot_wasm.js";
+import { connect, views } from "../lib/views.svelte";
 import {
   BOX,
   boxCursorMargin,
@@ -16,6 +21,7 @@ import {
   typeInBox,
 } from "../test/box";
 import { render } from "../test/mount.svelte";
+import { bay, birch } from "../test/privacy/data";
 import Composer from "./Composer.svelte";
 import { draftOf } from "./drafts.svelte";
 
@@ -48,6 +54,7 @@ beforeEach(() => {
 afterEach(() => {
   draftOf(null).clear();
   draftOf(chat.id).clear();
+  views.models = [];
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -86,6 +93,14 @@ describe("the composer's box", () => {
     press("Enter");
     expect(sends()).toMatchObject([{ text: "Day\n one" }]);
     expect(boxText(box)).toBe("");
+  });
+
+  it("sends nothing for an Enter still held from a pick", () => {
+    const { box, press } = show();
+    fillBox(box, "Day one");
+    expect(press("Enter", { repeat: true }).defaultPrevented).toBe(true);
+    expect(boxText(box)).toBe("Day one");
+    expect(sends()).toEqual([]);
   });
 
   it("draws bold and italics as typed, and sends the text as typed", () => {
@@ -239,6 +254,71 @@ describe("the composer's box", () => {
     expect(box.getAttribute("autocorrect")).toBe("on");
     expect(box.getAttribute("autocapitalize")).toBe("sentences");
     expect(box.getAttribute("writingsuggestions")).toBe("true");
+  });
+});
+
+describe("a choice of model in a chat whose home offers them", () => {
+  /** What the home offers: Birch at once, and Bay once confirmed. */
+  const option = (
+    model: string,
+    level: "tee" | "zdr",
+    warns: boolean,
+  ): ModelChoiceOption => ({
+    model,
+    level,
+    warns,
+    seen: `seen-${model}`,
+    unavailable: null,
+  });
+
+  /** The composer of that chat, once the model `name` is picked in it. */
+  async function pick(name: string) {
+    views.models = [birch, bay];
+    const page = show({
+      chat: {
+        ...chat,
+        model: birch.id,
+        model_choices: [
+          option(birch.id, "tee", false),
+          option(bay.id, "zdr", true),
+        ],
+      },
+    });
+    const button = page.target.querySelector<HTMLButtonElement>(
+      '[aria-label^="Model: "]',
+    )!;
+    button.click();
+    await vi.waitFor(() =>
+      expect(document.activeElement?.role).toBe("menuitemradio"),
+    );
+    [...page.target.querySelectorAll<HTMLElement>("[role=menuitemradio]")]
+      .find((row) => row.querySelector(".name")?.textContent === name)!
+      .click();
+    return { ...page, button };
+  }
+
+  it("focuses the box", async () => {
+    const { box } = await pick(birch.name);
+    await vi.waitFor(() => expect(document.activeElement).toBe(box));
+    expect(sent).toMatchObject([
+      { kind: "choose_model", model: birch.id, warning: "none" },
+      { kind: "focus" },
+    ]);
+  });
+
+  it("leaves the focus where its warning does, once confirmed", async () => {
+    const { button, control, click } = await pick(bay.name);
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(control("Cancel")),
+    );
+    click("Switch model");
+    // For a focus of the box, which would come after the dialog closes.
+    await tick();
+    await tick();
+    expect(document.activeElement).toBe(button);
+    expect(sent).toMatchObject([
+      { kind: "choose_model", model: bay.id, warning: "confirmed" },
+    ]);
   });
 });
 
