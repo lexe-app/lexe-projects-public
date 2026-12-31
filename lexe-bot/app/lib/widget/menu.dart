@@ -15,7 +15,7 @@ class MoreMenuItem {
 
   final IconData icon;
   final String label;
-  final VoidCallback onSelected;
+  final VoidCallback? onSelected;
   final bool destructive;
 }
 
@@ -60,12 +60,17 @@ class MoreMenu extends StatelessWidget {
         for (final item in this.items)
           PopupMenuItem(
             value: item.onSelected,
+            enabled: item.onSelected != null,
             child: Row(
               children: [
                 Icon(
                   item.icon,
                   size: 18,
-                  color: item.destructive ? p.error : p.fgSecondary,
+                  color: item.onSelected == null
+                      ? p.fgTertiary
+                      : item.destructive
+                      ? p.error
+                      : p.fgSecondary,
                 ),
                 const SizedBox(width: Space.s300),
                 Flexible(

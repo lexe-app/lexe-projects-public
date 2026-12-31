@@ -1,10 +1,14 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/date_format.dart' show formatDayAndTime;
+import 'package:lexe_bot/route/files.dart' show FilesPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/menu.dart' show MoreMenu;
 
-import 'fake.dart' show drawUntil;
+import 'fake.dart' show drawUntil, untilShown;
 import 'fixtures.dart' show copies, readyAccount;
 import 'model_setting_test.dart' show showSettings, startOnFake;
 import 'privacy_settings_test.dart' show press;
@@ -80,7 +84,122 @@ Future<void> copy(
   expectPrivate(tester, store);
 }
 
+Future<void> files(WidgetTester tester, ClientStore store) async {
+  await tester.pumpWidget(
+    AppearanceScope(
+      appearance: Appearance(ThemeMode.system),
+      child: MaterialApp(
+        theme: LxTheme.light(),
+        home: FilesPage(store: store),
+      ),
+    ),
+  );
+  if (store.selectedHome?.state is rs.AsleepHomeState) {
+    await untilShown(tester, find.text("Wake now"));
+    await tester.tap(find.text("Wake now"));
+  }
+  await drawUntil(
+    tester,
+    () => find.text("data.csv").evaluate().isNotEmpty,
+    what: "Cloud's files",
+    within: const Duration(seconds: 40),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> menu(WidgetTester tester, String name) async {
+  await press(tester, find.byTooltip("More for $name"));
+  await tester.pumpAndSettle();
+}
+
+Future<void> askShare(WidgetTester tester, String name) async {
+  await menu(tester, name);
+  await tester.tap(find.text("Share"));
+  await tester.pumpAndSettle();
+  expect(find.text("Share $name?"), findsOne);
+  expect(find.text("Anyone with the link can read this copy."), findsOne);
+}
+
 void main() {
+  testWidgets("Files has no Share by default", (tester) async {
+    final app = await start(tester, scenario: "signed_in");
+    await files(tester, app.store);
+    await menu(tester, "data.csv");
+    expect(find.text("Download"), findsOne);
+    absent();
+  });
+
+  testWidgets("Share asks first, waits and copies the new record", (
+    tester,
+  ) async {
+    final (:store, :sent) = await start(tester);
+    final clipboard = copies(tester);
+    await files(tester, store);
+    await menu(tester, "notes");
+    expect(find.text("Rename"), findsOne);
+    expect(find.text("Share"), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text("notes"));
+    await untilShown(tester, find.text("summary.md"));
+    await askShare(tester, "summary.md");
+    await tester.tap(find.text("Cancel"));
+    await tester.pumpAndSettle();
+    await askShare(tester, "summary.md");
+    expect(sent.whereType<rs.ShareFileIntent>(), isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, "Share"));
+    await untilShown(tester, find.text("Sharing summary.md…"));
+    final cloud = store.homes.value.singleWhere((h) => h.name == "Cloud");
+    expect(sent.whereType<rs.ShareFileIntent>(), [
+      rs.ShareFileIntent(home: cloud.id, path: "notes/summary.md"),
+    ]);
+    final more = tester.widget<MoreMenu>(
+      find.byWidgetPredicate(
+        (w) => w is MoreMenu && w.tooltip == "More for summary.md",
+      ),
+    );
+    expect(
+      more.items.singleWhere((i) => i.label == "Share").onSelected,
+      isNull,
+    );
+    await untilShown(tester, find.text("Copy link"));
+    await tester.pumpAndSettle();
+    expect(find.text("Shared summary.md"), findsOne);
+    expect(clipboard.length, 0);
+    // The chat already shared a copy with the same name.
+    final share = links(
+      store,
+    ).singleWhere((s) => s.fileName == "summary.md" && s.source == null);
+    await copy(tester, store, clipboard, share, find.text("Copy link"));
+    await press(tester, find.text("You can stop sharing in Shared links."));
+    await tester.pumpAndSettle();
+    expect(find.text("Shared links").hitTestable(), findsOne);
+    expect(find.text("Stop sharing"), findsNWidgets(3));
+    await tester.tap(find.byTooltip("Close"));
+    await tester.pumpAndSettle();
+    await press(tester, find.text("Dismiss"));
+    expect(find.text("Shared summary.md"), findsNothing);
+  });
+
+  testWidgets("Files can dismiss and retry a failed share", (tester) async {
+    final store = (await start(tester)).store;
+    const why = "The copy was not shared. The file could not be read.";
+    await files(tester, store);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await askShare(tester, "server.log");
+      await tester.tap(find.widgetWithText(FilledButton, "Share"));
+      await untilShown(tester, find.text(why));
+      await tester.pumpAndSettle();
+      expect(find.text("Copy link"), findsNothing);
+      await press(tester, find.text("Dismiss"));
+      expect(find.text(why), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await files(tester, store);
+      expect(find.text(why), findsNothing);
+    }
+  });
+
   testWidgets("Settings has no shared links by default", (tester) async {
     final app = await start(tester, scenario: "signed_in");
     await showSettings(tester, app.store);

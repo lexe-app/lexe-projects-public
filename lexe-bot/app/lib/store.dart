@@ -40,6 +40,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorView,
         ExportParts,
         FailedSessionView,
+        FileShareView,
         HandOverBlockContent,
         HomeView,
         HomesUpdate,
@@ -1132,6 +1133,7 @@ class ClientStore {
       this._refusal = null;
     }
     if (gone) {
+      this._dismissedShares.clear();
       this.homes.value = const [];
       this._clearPicks();
       this._forget({
@@ -1209,7 +1211,20 @@ class ClientStore {
     }
   }
 
+  /// A dismissed result stays hidden across visits to Files.
+  final Set<String> _dismissedShares = {};
+
+  FileShareView? fileShare(HomeView home) =>
+      this._dismissedShares.contains(home.id) ? null : home.fileShare;
+
+  void dismissShare(String home) => this._dismissedShares.add(home);
+
   void _updateHomes(List<HomeView> homes) {
+    this._dismissedShares.removeWhere(
+      (id) =>
+          this.home(id)?.fileShare !=
+          homes.where((home) => home.id == id).firstOrNull?.fileShare,
+    );
     if (this.session.value is! ReadySessionView) {
       this.homes.value = homes;
       return;

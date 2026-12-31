@@ -14,11 +14,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         BinaryFileState,
         CloseFileIntent,
         CopyView,
+        FailedFileShareView,
         FailedFileState,
         FailedFolderState,
         FailedTrashState,
         FileEntryView,
         FileKind,
+        FileShareView,
         FileState,
         FootnotesMdBlock,
         HeadingMdBlock,
@@ -34,6 +36,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         MdBlock,
         Newer,
         ReadFileIntent,
+        ShareFileIntent,
+        SharedFileShareView,
+        SharingFileShareView,
         TextFileState,
         TooLargeFileState,
         TrashEntryView,
@@ -67,6 +72,7 @@ import 'package:lexe_bot/files.dart'
         textPieces,
         trailText;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
@@ -74,6 +80,7 @@ import 'package:lexe_bot/transfers.dart' show FileCalls, openPdf;
 import 'package:lexe_bot/widget/blocks.dart' show MessageSelection, formatBytes;
 import 'package:lexe_bot/widget/components.dart'
     show
+        DialogWords,
         ErrorLine,
         Spinner,
         WarningCallout,
@@ -99,6 +106,7 @@ import 'package:lexe_bot/widget/homes.dart' show showPairDialog;
 import 'package:lexe_bot/widget/markdown.dart' show Markdown;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 import 'package:lexe_bot/widget/pager.dart' show Pager;
+import 'package:lexe_bot/widget/shared_link.dart' show CopyLink, sharedLinks;
 import 'package:lexe_bot/widget/transfers.dart' show TransferList;
 
 /// Opens the files of `home`, else of the home where new chats go: a page
@@ -879,6 +887,35 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     await this.change((calls, home) => calls.emptyTrash(home: home));
   }
 
+  Future<void> share(String home, String path) async {
+    final confirmed = await showDialog<bool>(
+      context: this.context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text("Share ${baseName(path)}?"),
+        content: DialogWords(
+          "Anyone with the link can read this copy.",
+          color: LxPalette.of(context).fgSecondary,
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text("Cancel"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text("Share"),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !this.mounted) return;
+    // The result appears above the listing, even for a file far down.
+    this.setState(() => this.scroller = GlobalKey());
+    this.store.dispatch(ShareFileIntent(home: home, path: path));
+  }
+
   void download(String home, String path, int size, {Uint8List? data}) =>
       unawaited(this.store.transfers.download(home, path, size, data: data));
 
@@ -1242,6 +1279,52 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
         },
       );
 
+  Widget shareResult(HomeView home, FileShareView result) {
+    final dismiss = TextButton(
+      onPressed: () => this.setState(() => this.store.dismissShare(home.id)),
+      child: const Text("Dismiss"),
+    );
+    switch (result) {
+      case SharingFileShareView(:final path):
+        return Row(
+          children: [
+            const Spinner(),
+            const SizedBox(width: Space.s200),
+            Expanded(child: Text("Sharing ${baseName(path)}…")),
+          ],
+        );
+      case FailedFileShareView(:final why):
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [ErrorLine(why), dismiss],
+        );
+      case SharedFileShareView(:final id):
+        return ValueListenableBuilder(
+          valueListenable: this.store.session,
+          builder: (context, session, _) {
+            final links = sharedLinks(session);
+            final share = links?.where((s) => s.id == id).firstOrNull;
+            if (share == null) return const SizedBox.shrink();
+            return _Notice(
+              icon: LxIcons.link,
+              title: "Shared ${share.fileName}",
+              text: "You can stop sharing in Shared links.",
+              onTap: () => openSettings(
+                context,
+                this.store,
+                onChat: this.store.openChat,
+                sharedLinks: true,
+              ),
+              action: Wrap(
+                spacing: Space.s200,
+                children: [CopyLink(share), dismiss],
+              ),
+            );
+          },
+        );
+    }
+  }
+
   /// The folder's trail, the transfers, and the folder or file, as slivers.
   /// An open file's head stays, opaque, in the page's `background`.
   List<Widget> sections(
@@ -1293,6 +1376,13 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
       SelectionContainer.disabled(
         child: TransferList(transfers: this.store.transfers),
       ),
+      if (this.store.fileShare(home) case final result?)
+        SelectionContainer.disabled(
+          child: Semantics(
+            liveRegion: true,
+            child: this.shareResult(home, result),
+          ),
+        ),
       if (this.problem case final problem?)
         SelectionContainer.disabled(
           child: Padding(
@@ -1370,6 +1460,18 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
             wake: notice != null && copy != null ? home.name : null,
             callable: callable,
             changeable: changeable,
+            share: notice == null && home.sharesFiles
+                ? (entry) => MoreMenuItem(
+                    LxIcons.link,
+                    "Share",
+                    home.fileShare is SharingFileShareView
+                        ? null
+                        : () => this.share(
+                            home.id,
+                            childPath(folder, entry.name),
+                          ),
+                  )
+                : null,
             onOpen: (entry) {
               final path = childPath(folder, entry.name);
               if (entry.kind != FileKind.dir) return this.openFile(path, entry);
@@ -2003,7 +2105,7 @@ class _Trail extends StatelessWidget {
 /// A folder's entries, as a sliver that lays out only those in view: each
 /// folder and file opens on a tap, but with `wake`, one this device has no
 /// copy of is greyed out until that home wakes; and with `callable`, its
-/// menu downloads a file, and with `changeable`, renames or deletes it.
+/// menu downloads a file. Sharing is independent of permission to edit.
 class _Entries extends StatelessWidget {
   const _Entries({
     required this.label,
@@ -2013,6 +2115,7 @@ class _Entries extends StatelessWidget {
     required this.changeable,
     required this.onOpen,
     required this.onDownload,
+    required this.share,
     required this.onRename,
     required this.onDelete,
   });
@@ -2028,6 +2131,7 @@ class _Entries extends StatelessWidget {
   final bool changeable;
   final ValueChanged<FileEntryView> onOpen;
   final ValueChanged<FileEntryView> onDownload;
+  final MoreMenuItem Function(FileEntryView)? share;
   final ValueChanged<FileEntryView> onRename;
   final ValueChanged<FileEntryView> onDelete;
 
@@ -2086,18 +2190,21 @@ class _Entries extends StatelessWidget {
                           ? detail.copyWith(color: p.fgTertiary)
                           : detail,
                     ),
-                  if (this.callable &&
-                      (this.changeable || entry.kind == FileKind.file))
+                  if (this.changeable ||
+                      (entry.kind == FileKind.file &&
+                          (this.callable || this.share != null)))
                     MoreMenu(
                       tooltip: "More for ${entry.name}",
                       color: p.fgSecondary,
                       items: [
-                        if (entry.kind == FileKind.file)
+                        if (entry.kind == FileKind.file && this.callable)
                           MoreMenuItem(
                             LxIcons.download,
                             "Download",
                             () => this.onDownload(entry),
                           ),
+                        if (entry.kind == FileKind.file)
+                          ?this.share?.call(entry),
                         if (this.changeable) ...[
                           MoreMenuItem(
                             LxIcons.edit,
@@ -2370,12 +2477,14 @@ class _Notice extends StatelessWidget {
     this.title,
     required this.text,
     required this.action,
+    this.onTap,
   });
 
   final IconData icon;
   final String? title;
   final String text;
   final Widget? action;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -2403,7 +2512,20 @@ class _Notice extends StatelessWidget {
                       fontVariations: [Fonts.weightSemiBold],
                     ),
                   ),
-                Text(this.text, style: style),
+                if (this.onTap == null)
+                  Text(this.text, style: style)
+                else
+                  TextButton(
+                    onPressed: this.onTap,
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      alignment: Alignment.centerLeft,
+                    ),
+                    child: Text(
+                      this.text,
+                      style: style.copyWith(color: p.link),
+                    ),
+                  ),
                 if (this.action case final action?) ...[
                   const SizedBox(height: Space.s300),
                   action,

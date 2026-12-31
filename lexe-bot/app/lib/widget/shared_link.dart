@@ -1,7 +1,15 @@
-import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show ShareView;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show ReadySessionView, SessionView, ShareView;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/widget/components.dart'
     show Description, copyText, smallButton;
+
+/// Until the first sync finishes, a missing record says nothing.
+List<ShareView>? sharedLinks(SessionView? session) => switch (session) {
+  ReadySessionView(:final account) when !account.sync_.firstSync =>
+    account.shares,
+  _ => null,
+};
 
 /// A shared copy in Files, chat or Settings.
 class CopyLink extends StatelessWidget {

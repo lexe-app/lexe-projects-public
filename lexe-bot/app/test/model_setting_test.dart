@@ -23,6 +23,7 @@ import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/transfers.dart' show ClientFileCalls;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
@@ -98,6 +99,7 @@ Future<({ClientStore store, List<Intent> sent})> startOnFake(
         client.dispatch(intent: intent);
       },
       nextUpdates: client.nextUpdates,
+      fileCalls: ClientFileCalls(client),
       onClose: () {
         client.close();
         client.dispose();
