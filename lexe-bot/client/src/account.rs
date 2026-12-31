@@ -100,6 +100,7 @@ use crate::{
     tape::{self, Role, TapedBody},
 };
 
+mod credits_summary;
 mod privacy;
 mod selection;
 mod shares;
@@ -5553,11 +5554,13 @@ impl Credits {
     /// the user `pays` for it ([`Self::pays`]).
     fn view(&self, pays: Pays, without_computer: bool) -> CreditsView {
         let why_out = self.why_out(without_computer);
+        let summary = self.summary(pays, why_out);
         let pays = self.pays(pays);
         let free = self.free.as_ref();
         let why_out_message =
             why_out.map(|why| why.message(self.balance_micro, free, pays));
         CreditsView {
+            summary: Some(summary),
             balance_micro: self.balance_micro,
             balance: credit::words(self.balance_micro),
             spendable: credit::words(self.spendable_micro),
@@ -5629,6 +5632,7 @@ impl Credits {
             .runs_computer()
             .then(|| "Your cloud computer runs on them.".to_owned());
 
+        // TODO(ai): Remove once the web and the app show the credits summary.
         let line = match (&balance, day_left) {
             (Some(_), _) => credit::words(self.spendable_micro),
             (None, Some(left)) =>
@@ -5713,8 +5717,7 @@ impl Credits {
             )
         });
         let low = why_out.is_none()
-            && day_left
-                .is_some_and(|left| (1..=daily_micro / 10).contains(&left));
+            && day_left.is_some_and(|left| credit::is_low(left, daily_micro));
         Some(FreeView {
             line,
             low: if low { lead.clone() } else { None },
@@ -5757,6 +5760,7 @@ impl Credits {
 
     /// Where what the account may spend comes from: see
     /// [`CreditsView::spendable_from`].
+    // TODO(ai): Remove once the web and the app show the credits summary.
     fn spendable_from(&self) -> Option<String> {
         if self.spendable_micro < credit::CREDIT_MICRO {
             return None;

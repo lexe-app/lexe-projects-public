@@ -5835,7 +5835,260 @@ class FfiConverterCreditHistoryView {
   }
 }
 
+class CreditsSummary {
+  final int left;
+  final CreditsRefill? refill;
+  final CreditsStanding standing;
+  final CreditsAction action;
+  final CreditsPlan plan;
+  final CreditsPlanPrice planPrice;
+  final int planWeeklyCredits;
+  final int weeklyLeft;
+  final int saved;
+  final int owed;
+  final int? dailyCredits;
+  final int? trialWaiting;
+  final bool computerSpent;
+  const CreditsSummary({
+    required this.left,
+    this.refill,
+    required this.standing,
+    required this.action,
+    required this.plan,
+    required this.planPrice,
+    required this.planWeeklyCredits,
+    required this.weeklyLeft,
+    required this.saved,
+    required this.owed,
+    this.dailyCredits,
+    this.trialWaiting,
+    required this.computerSpent,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is CreditsSummary &&
+          left == other.left &&
+          refill == other.refill &&
+          standing == other.standing &&
+          action == other.action &&
+          plan == other.plan &&
+          planPrice == other.planPrice &&
+          planWeeklyCredits == other.planWeeklyCredits &&
+          weeklyLeft == other.weeklyLeft &&
+          saved == other.saved &&
+          owed == other.owed &&
+          dailyCredits == other.dailyCredits &&
+          trialWaiting == other.trialWaiting &&
+          computerSpent == other.computerSpent;
+  @override
+  get hashCode => (
+    left,
+    refill,
+    standing,
+    action,
+    plan,
+    planPrice,
+    planWeeklyCredits,
+    weeklyLeft,
+    saved,
+    owed,
+    dailyCredits,
+    trialWaiting,
+    computerSpent,
+  ).hashCode;
+}
+
+class FfiConverterCreditsSummary {
+  static CreditsSummary lift(RustBuffer buf) {
+    return FfiConverterCreditsSummary.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CreditsSummary> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final left_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final left = left_lifted.value;
+    new_offset += left_lifted.bytesRead;
+    final refill_lifted = FfiConverterOptionalCreditsRefill.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final refill = refill_lifted.value;
+    new_offset += refill_lifted.bytesRead;
+    final standing_lifted = FfiConverterCreditsStanding.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final standing = standing_lifted.value;
+    new_offset += standing_lifted.bytesRead;
+    final action_lifted = FfiConverterCreditsAction.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final action = action_lifted.value;
+    new_offset += action_lifted.bytesRead;
+    final plan_lifted = FfiConverterCreditsPlan.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final plan = plan_lifted.value;
+    new_offset += plan_lifted.bytesRead;
+    final planPrice_lifted = FfiConverterCreditsPlanPrice.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final planPrice = planPrice_lifted.value;
+    new_offset += planPrice_lifted.bytesRead;
+    final planWeeklyCredits_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final planWeeklyCredits = planWeeklyCredits_lifted.value;
+    new_offset += planWeeklyCredits_lifted.bytesRead;
+    final weeklyLeft_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final weeklyLeft = weeklyLeft_lifted.value;
+    new_offset += weeklyLeft_lifted.bytesRead;
+    final saved_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final saved = saved_lifted.value;
+    new_offset += saved_lifted.bytesRead;
+    final owed_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final owed = owed_lifted.value;
+    new_offset += owed_lifted.bytesRead;
+    final dailyCredits_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final dailyCredits = dailyCredits_lifted.value;
+    new_offset += dailyCredits_lifted.bytesRead;
+    final trialWaiting_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final trialWaiting = trialWaiting_lifted.value;
+    new_offset += trialWaiting_lifted.bytesRead;
+    final computerSpent_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final computerSpent = computerSpent_lifted.value;
+    new_offset += computerSpent_lifted.bytesRead;
+    return LiftRetVal(
+      CreditsSummary(
+        left: left,
+        refill: refill,
+        standing: standing,
+        action: action,
+        plan: plan,
+        planPrice: planPrice,
+        planWeeklyCredits: planWeeklyCredits,
+        weeklyLeft: weeklyLeft,
+        saved: saved,
+        owed: owed,
+        dailyCredits: dailyCredits,
+        trialWaiting: trialWaiting,
+        computerSpent: computerSpent,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(CreditsSummary value) {
+    final total_length =
+        FfiConverterUInt64.allocationSize(value.left) +
+        FfiConverterOptionalCreditsRefill.allocationSize(value.refill) +
+        FfiConverterCreditsStanding.allocationSize(value.standing) +
+        FfiConverterCreditsAction.allocationSize(value.action) +
+        FfiConverterCreditsPlan.allocationSize(value.plan) +
+        FfiConverterCreditsPlanPrice.allocationSize(value.planPrice) +
+        FfiConverterUInt64.allocationSize(value.planWeeklyCredits) +
+        FfiConverterUInt64.allocationSize(value.weeklyLeft) +
+        FfiConverterUInt64.allocationSize(value.saved) +
+        FfiConverterUInt64.allocationSize(value.owed) +
+        FfiConverterOptionalUInt64.allocationSize(value.dailyCredits) +
+        FfiConverterOptionalUInt64.allocationSize(value.trialWaiting) +
+        FfiConverterBool.allocationSize(value.computerSpent) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(CreditsSummary value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterUInt64.write(
+      value.left,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalCreditsRefill.write(
+      value.refill,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterCreditsStanding.write(
+      value.standing,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterCreditsAction.write(
+      value.action,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterCreditsPlan.write(
+      value.plan,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterCreditsPlanPrice.write(
+      value.planPrice,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.planWeeklyCredits,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.weeklyLeft,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.saved,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.owed,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      value.dailyCredits,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      value.trialWaiting,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.computerSpent,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(CreditsSummary value) {
+    return FfiConverterUInt64.allocationSize(value.left) +
+        FfiConverterOptionalCreditsRefill.allocationSize(value.refill) +
+        FfiConverterCreditsStanding.allocationSize(value.standing) +
+        FfiConverterCreditsAction.allocationSize(value.action) +
+        FfiConverterCreditsPlan.allocationSize(value.plan) +
+        FfiConverterCreditsPlanPrice.allocationSize(value.planPrice) +
+        FfiConverterUInt64.allocationSize(value.planWeeklyCredits) +
+        FfiConverterUInt64.allocationSize(value.weeklyLeft) +
+        FfiConverterUInt64.allocationSize(value.saved) +
+        FfiConverterUInt64.allocationSize(value.owed) +
+        FfiConverterOptionalUInt64.allocationSize(value.dailyCredits) +
+        FfiConverterOptionalUInt64.allocationSize(value.trialWaiting) +
+        FfiConverterBool.allocationSize(value.computerSpent) +
+        0;
+  }
+}
+
 class CreditsView {
+  final CreditsSummary? summary;
   final int balanceMicro;
   final String balance;
   final String spendable;
@@ -5854,6 +6107,7 @@ class CreditsView {
   final PortalView? portal;
   final CreditsChange? changing;
   const CreditsView({
+    this.summary = null,
     required this.balanceMicro,
     required this.balance,
     required this.spendable,
@@ -5876,6 +6130,7 @@ class CreditsView {
   operator ==(other) =>
       identical(this, other) ||
       other is CreditsView &&
+          summary == other.summary &&
           balanceMicro == other.balanceMicro &&
           balance == other.balance &&
           spendable == other.spendable &&
@@ -5895,6 +6150,7 @@ class CreditsView {
           changing == other.changing;
   @override
   get hashCode => (
+    summary,
     balanceMicro,
     balance,
     spendable,
@@ -5922,6 +6178,11 @@ class FfiConverterCreditsView {
 
   static LiftRetVal<CreditsView> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
+    final summary_lifted = FfiConverterOptionalCreditsSummary.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final summary = summary_lifted.value;
+    new_offset += summary_lifted.bytesRead;
     final balanceMicro_lifted = FfiConverterInt64.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -6009,6 +6270,7 @@ class FfiConverterCreditsView {
     new_offset += changing_lifted.bytesRead;
     return LiftRetVal(
       CreditsView(
+        summary: summary,
         balanceMicro: balanceMicro,
         balance: balance,
         spendable: spendable,
@@ -6033,6 +6295,7 @@ class FfiConverterCreditsView {
 
   static RustBuffer lower(CreditsView value) {
     final total_length =
+        FfiConverterOptionalCreditsSummary.allocationSize(value.summary) +
         FfiConverterInt64.allocationSize(value.balanceMicro) +
         FfiConverterString.allocationSize(value.balance) +
         FfiConverterString.allocationSize(value.spendable) +
@@ -6058,6 +6321,10 @@ class FfiConverterCreditsView {
 
   static int write(CreditsView value, Uint8List buf) {
     int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterOptionalCreditsSummary.write(
+      value.summary,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterInt64.write(
       value.balanceMicro,
       Uint8List.view(buf.buffer, new_offset),
@@ -6130,7 +6397,8 @@ class FfiConverterCreditsView {
   }
 
   static int allocationSize(CreditsView value) {
-    return FfiConverterInt64.allocationSize(value.balanceMicro) +
+    return FfiConverterOptionalCreditsSummary.allocationSize(value.summary) +
+        FfiConverterInt64.allocationSize(value.balanceMicro) +
         FfiConverterString.allocationSize(value.balance) +
         FfiConverterString.allocationSize(value.spendable) +
         FfiConverterOptionalString.allocationSize(value.spendableFrom) +
@@ -30152,6 +30420,48 @@ class FfiConverterCreditKind {
   }
 }
 
+enum CreditsAction { seePlan, buyCredits, reviewPayment, addEmail, none }
+
+class FfiConverterCreditsAction {
+  static LiftRetVal<CreditsAction> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(CreditsAction.seePlan, 4);
+      case 2:
+        return LiftRetVal(CreditsAction.buyCredits, 4);
+      case 3:
+        return LiftRetVal(CreditsAction.reviewPayment, 4);
+      case 4:
+        return LiftRetVal(CreditsAction.addEmail, 4);
+      case 5:
+        return LiftRetVal(CreditsAction.none, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static CreditsAction lift(RustBuffer buffer) {
+    return FfiConverterCreditsAction.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(CreditsAction input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(CreditsAction _value) {
+    return 4;
+  }
+
+  static int write(CreditsAction value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 sealed class CreditsChange {
   const CreditsChange();
   RustBuffer lower();
@@ -30329,6 +30639,1087 @@ class RemoveWalletCreditsChange extends CreditsChange {
       other is RemoveWalletCreditsChange && id == other.id;
   @override
   get hashCode => id.hashCode;
+}
+
+sealed class CreditsPlan {
+  const CreditsPlan();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterCreditsPlan {
+  static CreditsPlan lift(RustBuffer buffer) {
+    return FfiConverterCreditsPlan.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<CreditsPlan> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = FreeCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = NoPlanCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = RenewsCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 4:
+        final lifted = EndsCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 5:
+        final lifted = ComplimentaryCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 6:
+        final lifted = PaymentDueCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 7:
+        final lifted = AppleRetryingCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 8:
+        final lifted = EndedCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 9:
+        final lifted = BrokenCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 10:
+        final lifted = UnknownCreditsPlan.read(subview);
+        return LiftRetVal<CreditsPlan>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(CreditsPlan value) {
+    return value.lower();
+  }
+
+  static int allocationSize(CreditsPlan value) {
+    return value.allocationSize();
+  }
+
+  static int write(CreditsPlan value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class FreeCreditsPlan extends CreditsPlan {
+  const FreeCreditsPlan();
+  FreeCreditsPlan._();
+  static LiftRetVal<FreeCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(FreeCreditsPlan._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is FreeCreditsPlan;
+  @override
+  get hashCode => 0;
+}
+
+class NoPlanCreditsPlan extends CreditsPlan {
+  const NoPlanCreditsPlan();
+  NoPlanCreditsPlan._();
+  static LiftRetVal<NoPlanCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(NoPlanCreditsPlan._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is NoPlanCreditsPlan;
+  @override
+  get hashCode => 0;
+}
+
+class RenewsCreditsPlan extends CreditsPlan {
+  final int at;
+  const RenewsCreditsPlan({required this.at});
+  RenewsCreditsPlan._(int this.at);
+  static LiftRetVal<RenewsCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final at_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final at = at_lifted.value;
+    new_offset += at_lifted.bytesRead;
+    return LiftRetVal(RenewsCreditsPlan._(at), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(at) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      at,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is RenewsCreditsPlan && at == other.at;
+  @override
+  get hashCode => at.hashCode;
+}
+
+class EndsCreditsPlan extends CreditsPlan {
+  final int at;
+  final int? filesAt;
+  const EndsCreditsPlan({required this.at, this.filesAt});
+  EndsCreditsPlan._(int this.at, int? this.filesAt);
+  static LiftRetVal<EndsCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final at_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final at = at_lifted.value;
+    new_offset += at_lifted.bytesRead;
+    final filesAt_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final filesAt = filesAt_lifted.value;
+    new_offset += filesAt_lifted.bytesRead;
+    return LiftRetVal(EndsCreditsPlan._(at, filesAt), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(at) +
+        FfiConverterOptionalUInt64.allocationSize(filesAt) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      at,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      filesAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is EndsCreditsPlan && at == other.at && filesAt == other.filesAt;
+  @override
+  get hashCode => (at, filesAt).hashCode;
+}
+
+class ComplimentaryCreditsPlan extends CreditsPlan {
+  final int until;
+  final int? filesAt;
+  const ComplimentaryCreditsPlan({required this.until, this.filesAt});
+  ComplimentaryCreditsPlan._(int this.until, int? this.filesAt);
+  static LiftRetVal<ComplimentaryCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final until_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final until = until_lifted.value;
+    new_offset += until_lifted.bytesRead;
+    final filesAt_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final filesAt = filesAt_lifted.value;
+    new_offset += filesAt_lifted.bytesRead;
+    return LiftRetVal(ComplimentaryCreditsPlan._(until, filesAt), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(until) +
+        FfiConverterOptionalUInt64.allocationSize(filesAt) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 5);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      until,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      filesAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ComplimentaryCreditsPlan &&
+          until == other.until &&
+          filesAt == other.filesAt;
+  @override
+  get hashCode => (until, filesAt).hashCode;
+}
+
+class PaymentDueCreditsPlan extends CreditsPlan {
+  final int since;
+  final int graceUntil;
+  final bool paused;
+  final int? filesAt;
+  final String? failedPrice;
+  const PaymentDueCreditsPlan({
+    required this.since,
+    required this.graceUntil,
+    required this.paused,
+    this.filesAt,
+    this.failedPrice,
+  });
+  PaymentDueCreditsPlan._(
+    int this.since,
+    int this.graceUntil,
+    bool this.paused,
+    int? this.filesAt,
+    String? this.failedPrice,
+  );
+  static LiftRetVal<PaymentDueCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final since_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final since = since_lifted.value;
+    new_offset += since_lifted.bytesRead;
+    final graceUntil_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final graceUntil = graceUntil_lifted.value;
+    new_offset += graceUntil_lifted.bytesRead;
+    final paused_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final paused = paused_lifted.value;
+    new_offset += paused_lifted.bytesRead;
+    final filesAt_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final filesAt = filesAt_lifted.value;
+    new_offset += filesAt_lifted.bytesRead;
+    final failedPrice_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final failedPrice = failedPrice_lifted.value;
+    new_offset += failedPrice_lifted.bytesRead;
+    return LiftRetVal(
+      PaymentDueCreditsPlan._(since, graceUntil, paused, filesAt, failedPrice),
+      new_offset,
+    );
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(since) +
+        FfiConverterUInt64.allocationSize(graceUntil) +
+        FfiConverterBool.allocationSize(paused) +
+        FfiConverterOptionalUInt64.allocationSize(filesAt) +
+        FfiConverterOptionalString.allocationSize(failedPrice) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 6);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      since,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      graceUntil,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      paused,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      filesAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      failedPrice,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PaymentDueCreditsPlan &&
+          since == other.since &&
+          graceUntil == other.graceUntil &&
+          paused == other.paused &&
+          filesAt == other.filesAt &&
+          failedPrice == other.failedPrice;
+  @override
+  get hashCode => (since, graceUntil, paused, filesAt, failedPrice).hashCode;
+}
+
+class AppleRetryingCreditsPlan extends CreditsPlan {
+  final int since;
+  final int? filesAt;
+  const AppleRetryingCreditsPlan({required this.since, this.filesAt});
+  AppleRetryingCreditsPlan._(int this.since, int? this.filesAt);
+  static LiftRetVal<AppleRetryingCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final since_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final since = since_lifted.value;
+    new_offset += since_lifted.bytesRead;
+    final filesAt_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final filesAt = filesAt_lifted.value;
+    new_offset += filesAt_lifted.bytesRead;
+    return LiftRetVal(AppleRetryingCreditsPlan._(since, filesAt), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(since) +
+        FfiConverterOptionalUInt64.allocationSize(filesAt) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 7);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      since,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      filesAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is AppleRetryingCreditsPlan &&
+          since == other.since &&
+          filesAt == other.filesAt;
+  @override
+  get hashCode => (since, filesAt).hashCode;
+}
+
+class EndedCreditsPlan extends CreditsPlan {
+  final int at;
+  final int? filesAt;
+  const EndedCreditsPlan({required this.at, this.filesAt});
+  EndedCreditsPlan._(int this.at, int? this.filesAt);
+  static LiftRetVal<EndedCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final at_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final at = at_lifted.value;
+    new_offset += at_lifted.bytesRead;
+    final filesAt_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final filesAt = filesAt_lifted.value;
+    new_offset += filesAt_lifted.bytesRead;
+    return LiftRetVal(EndedCreditsPlan._(at, filesAt), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(at) +
+        FfiConverterOptionalUInt64.allocationSize(filesAt) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 8);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      at,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      filesAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is EndedCreditsPlan && at == other.at && filesAt == other.filesAt;
+  @override
+  get hashCode => (at, filesAt).hashCode;
+}
+
+class BrokenCreditsPlan extends CreditsPlan {
+  final int at;
+  const BrokenCreditsPlan({required this.at});
+  BrokenCreditsPlan._(int this.at);
+  static LiftRetVal<BrokenCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final at_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final at = at_lifted.value;
+    new_offset += at_lifted.bytesRead;
+    return LiftRetVal(BrokenCreditsPlan._(at), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(at) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 9);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      at,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is BrokenCreditsPlan && at == other.at;
+  @override
+  get hashCode => at.hashCode;
+}
+
+class UnknownCreditsPlan extends CreditsPlan {
+  const UnknownCreditsPlan();
+  UnknownCreditsPlan._();
+  static LiftRetVal<UnknownCreditsPlan> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(UnknownCreditsPlan._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 10);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is UnknownCreditsPlan;
+  @override
+  get hashCode => 0;
+}
+
+sealed class CreditsPlanPrice {
+  const CreditsPlanPrice();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterCreditsPlanPrice {
+  static CreditsPlanPrice lift(RustBuffer buffer) {
+    return FfiConverterCreditsPlanPrice.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<CreditsPlanPrice> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = UsdCreditsPlanPrice.read(subview);
+        return LiftRetVal<CreditsPlanPrice>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = AppStoreCreditsPlanPrice.read(subview);
+        return LiftRetVal<CreditsPlanPrice>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(CreditsPlanPrice value) {
+    return value.lower();
+  }
+
+  static int allocationSize(CreditsPlanPrice value) {
+    return value.allocationSize();
+  }
+
+  static int write(CreditsPlanPrice value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class UsdCreditsPlanPrice extends CreditsPlanPrice {
+  final String amount;
+  const UsdCreditsPlanPrice({required this.amount});
+  UsdCreditsPlanPrice._(String this.amount);
+  static LiftRetVal<UsdCreditsPlanPrice> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final amount_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final amount = amount_lifted.value;
+    new_offset += amount_lifted.bytesRead;
+    return LiftRetVal(UsdCreditsPlanPrice._(amount), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(amount) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      amount,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is UsdCreditsPlanPrice && amount == other.amount;
+  @override
+  get hashCode => amount.hashCode;
+}
+
+class AppStoreCreditsPlanPrice extends CreditsPlanPrice {
+  final String product;
+  const AppStoreCreditsPlanPrice({required this.product});
+  AppStoreCreditsPlanPrice._(String this.product);
+  static LiftRetVal<AppStoreCreditsPlanPrice> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final product_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final product = product_lifted.value;
+    new_offset += product_lifted.bytesRead;
+    return LiftRetVal(AppStoreCreditsPlanPrice._(product), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(product) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      product,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is AppStoreCreditsPlanPrice && product == other.product;
+  @override
+  get hashCode => product.hashCode;
+}
+
+sealed class CreditsRefill {
+  const CreditsRefill();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterCreditsRefill {
+  static CreditsRefill lift(RustBuffer buffer) {
+    return FfiConverterCreditsRefill.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<CreditsRefill> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = DailyCreditsRefill.read(subview);
+        return LiftRetVal<CreditsRefill>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = WeeklyCreditsRefill.read(subview);
+        return LiftRetVal<CreditsRefill>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(CreditsRefill value) {
+    return value.lower();
+  }
+
+  static int allocationSize(CreditsRefill value) {
+    return value.allocationSize();
+  }
+
+  static int write(CreditsRefill value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class DailyCreditsRefill extends CreditsRefill {
+  final int credits;
+  final int at;
+  const DailyCreditsRefill({required this.credits, required this.at});
+  DailyCreditsRefill._(int this.credits, int this.at);
+  static LiftRetVal<DailyCreditsRefill> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final credits_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final credits = credits_lifted.value;
+    new_offset += credits_lifted.bytesRead;
+    final at_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final at = at_lifted.value;
+    new_offset += at_lifted.bytesRead;
+    return LiftRetVal(DailyCreditsRefill._(credits, at), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(credits) +
+        FfiConverterUInt64.allocationSize(at) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      credits,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      at,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is DailyCreditsRefill && credits == other.credits && at == other.at;
+  @override
+  get hashCode => (credits, at).hashCode;
+}
+
+class WeeklyCreditsRefill extends CreditsRefill {
+  final int at;
+  const WeeklyCreditsRefill({required this.at});
+  WeeklyCreditsRefill._(int this.at);
+  static LiftRetVal<WeeklyCreditsRefill> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final at_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final at = at_lifted.value;
+    new_offset += at_lifted.bytesRead;
+    return LiftRetVal(WeeklyCreditsRefill._(at), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(at) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      at,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is WeeklyCreditsRefill && at == other.at;
+  @override
+  get hashCode => at.hashCode;
+}
+
+sealed class CreditsStanding {
+  const CreditsStanding();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterCreditsStanding {
+  static CreditsStanding lift(RustBuffer buffer) {
+    return FfiConverterCreditsStanding.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<CreditsStanding> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = NormalCreditsStanding.read(subview);
+        return LiftRetVal<CreditsStanding>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = LowCreditsStanding.read(subview);
+        return LiftRetVal<CreditsStanding>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = OutCreditsStanding.read(subview);
+        return LiftRetVal<CreditsStanding>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(CreditsStanding value) {
+    return value.lower();
+  }
+
+  static int allocationSize(CreditsStanding value) {
+    return value.allocationSize();
+  }
+
+  static int write(CreditsStanding value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class NormalCreditsStanding extends CreditsStanding {
+  const NormalCreditsStanding();
+  NormalCreditsStanding._();
+  static LiftRetVal<NormalCreditsStanding> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(NormalCreditsStanding._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is NormalCreditsStanding;
+  @override
+  get hashCode => 0;
+}
+
+class LowCreditsStanding extends CreditsStanding {
+  const LowCreditsStanding();
+  LowCreditsStanding._();
+  static LiftRetVal<LowCreditsStanding> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(LowCreditsStanding._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is LowCreditsStanding;
+  @override
+  get hashCode => 0;
+}
+
+class OutCreditsStanding extends CreditsStanding {
+  final WhyOut why;
+  const OutCreditsStanding({required this.why});
+  OutCreditsStanding._(WhyOut this.why);
+  static LiftRetVal<OutCreditsStanding> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final why_lifted = FfiConverterWhyOut.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final why = why_lifted.value;
+    new_offset += why_lifted.bytesRead;
+    return LiftRetVal(OutCreditsStanding._(why), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterWhyOut.allocationSize(why) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterWhyOut.write(
+      why,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is OutCreditsStanding && why == other.why;
+  @override
+  get hashCode => why.hashCode;
 }
 
 sealed class DeletionState {
@@ -40187,6 +41578,98 @@ class FfiConverterOptionalCreditsChange {
     }
     buf[0] = 1;
     return FfiConverterCreditsChange.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalCreditsRefill {
+  static CreditsRefill? lift(RustBuffer buf) {
+    return FfiConverterOptionalCreditsRefill.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CreditsRefill?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterCreditsRefill.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<CreditsRefill?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([CreditsRefill? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterCreditsRefill.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(CreditsRefill? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalCreditsRefill.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalCreditsRefill.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(CreditsRefill? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterCreditsRefill.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalCreditsSummary {
+  static CreditsSummary? lift(RustBuffer buf) {
+    return FfiConverterOptionalCreditsSummary.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CreditsSummary?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterCreditsSummary.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<CreditsSummary?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([CreditsSummary? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterCreditsSummary.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(CreditsSummary? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalCreditsSummary.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalCreditsSummary.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(CreditsSummary? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterCreditsSummary.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

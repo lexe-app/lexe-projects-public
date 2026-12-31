@@ -44,6 +44,11 @@ pub(crate) fn day_spendable(micro: i64, balance_micro: i64) -> i64 {
     micro.saturating_add(balance_micro.min(0)).max(0)
 }
 
+/// Whether a positive balance is in the last tenth of its allowance.
+pub(crate) fn is_low(left_micro: i64, allowance_micro: i64) -> bool {
+    (1..=allowance_micro / 10).contains(&left_micro)
+}
+
 /// How far below zero a balance of `micro` USD micro-dollars is, as
 /// [`words`] reads it without the sign: `15,000 credits` for −15,000.
 pub(crate) fn below_zero_words(micro: i64) -> String {
@@ -156,13 +161,13 @@ pub(crate) mod helpers {
     }
 
     /// `micro` USD micro-dollars in whole credits, rounded up.
-    pub(super) fn credits_up(micro: u64) -> u64 {
+    pub(crate) fn credits_up(micro: u64) -> u64 {
         micro.div_ceil(super::CREDIT_MICRO.unsigned_abs())
     }
 
     /// `micro` USD micro-dollars of the free tier's credits in whole
     /// credits, rounded up, none below zero.
-    pub(super) fn free_credits(micro: i64) -> u64 {
+    pub(crate) fn free_credits(micro: i64) -> u64 {
         credits_up(micro.max(0).unsigned_abs())
     }
 

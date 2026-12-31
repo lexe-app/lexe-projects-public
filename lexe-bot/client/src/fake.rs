@@ -431,6 +431,8 @@ pub enum Scenario {
     /// Signed in, with the week's allowance used up, 1,234 credits owed past
     /// it, and no credit.
     PlanUsedUp,
+    /// Signed in, at zero on the plan with a weekly refill ahead.
+    PlanWeekSpent,
     /// Signed in, with the plan ended 40 days ago as its renewal was off:
     /// restarting it buys a month from now.
     PlanLapsed,
@@ -716,6 +718,8 @@ pub enum Scenario {
     /// credit, and 62 of the day's 100 free credits left, on which a wake
     /// starts the cloud home without its computer.
     FreeDayLeft,
+    /// As [`Scenario::FreeDayLeft`], with eight credits left today.
+    FreeDayLow,
     /// As [`Scenario::FreeDayLeft`], with the day's free credits used up.
     FreeDaySpent,
     /// As [`Scenario::FreeDayLeft`], with no email, so that the day's free
@@ -808,10 +812,13 @@ impl Client {
             Scenario::EmailChanging =>
                 world.new_email = Some(NEW_EMAIL.to_owned()),
             Scenario::EmailUndeliverable => world.email_refused = true,
-            Scenario::NoCredit | Scenario::PlanUsedUp => {
+            Scenario::NoCredit
+            | Scenario::PlanUsedUp
+            | Scenario::PlanWeekSpent => {
                 let (owed_micro, balance_micro) = match scenario {
                     Scenario::NoCredit => (0, -420_000),
-                    _ => (1_234_000, 0),
+                    Scenario::PlanUsedUp => (1_234_000, 0),
+                    _ => (0, 0),
                 };
                 let allowance = plan.allowance.as_mut().expect("Active");
                 allowance.used_micro = allowance.micro + owed_micro;
@@ -858,6 +865,7 @@ impl Client {
                 world.apple_scenario(scenario, now),
             Scenario::FirstChatFree
             | Scenario::FreeDayLeft
+            | Scenario::FreeDayLow
             | Scenario::FreeDaySpent
             | Scenario::FreeDoor
             | Scenario::FreeTrial
@@ -2654,6 +2662,7 @@ impl Ctx {
             | Scenario::UpdateRefused
             | Scenario::PlanNone
             | Scenario::PlanUsedUp
+            | Scenario::PlanWeekSpent
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
             | Scenario::PlanApple
@@ -2661,6 +2670,7 @@ impl Ctx {
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying
             | Scenario::FreeDayLeft
+            | Scenario::FreeDayLow
             | Scenario::FreeDaySpent
             | Scenario::FreeDoor
             | Scenario::FreeTrial
@@ -2943,6 +2953,7 @@ impl Ctx {
             | Scenario::UpdateRefused
             | Scenario::PlanNone
             | Scenario::PlanUsedUp
+            | Scenario::PlanWeekSpent
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
             | Scenario::PlanApple
@@ -2950,6 +2961,7 @@ impl Ctx {
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying
             | Scenario::FreeDayLeft
+            | Scenario::FreeDayLow
             | Scenario::FreeDaySpent
             | Scenario::FreeDoor
             | Scenario::FreeTrial
@@ -9119,6 +9131,7 @@ impl World {
             },
         };
         match scenario {
+            Scenario::FreeDayLow => free.used_micro = 92_000,
             Scenario::FreeDaySpent => free.used_micro = free.daily_micro,
             Scenario::FreeDoor => {
                 self.email = None;
@@ -12185,6 +12198,7 @@ mod test {
 
     mod browser;
     mod cost;
+    mod credits_summary;
     mod cut;
     mod demo;
     mod desktop;
@@ -14311,6 +14325,7 @@ mod test {
             ("update_refused", Scenario::UpdateRefused),
             ("plan_none", Scenario::PlanNone),
             ("plan_used_up", Scenario::PlanUsedUp),
+            ("plan_week_spent", Scenario::PlanWeekSpent),
             ("plan_lapsed", Scenario::PlanLapsed),
             ("plan_cancelled", Scenario::PlanCancelled),
             ("plan_comped", Scenario::PlanComped),
@@ -14399,6 +14414,7 @@ mod test {
             ("plan_apple_then_card", Scenario::PlanAppleThenCard),
             ("plan_apple_retrying", Scenario::PlanAppleRetrying),
             ("free_day_left", Scenario::FreeDayLeft),
+            ("free_day_low", Scenario::FreeDayLow),
             ("free_day_spent", Scenario::FreeDaySpent),
             ("free_door", Scenario::FreeDoor),
             ("free_trial", Scenario::FreeTrial),

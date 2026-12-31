@@ -806,6 +806,7 @@ breaks_at: number, };
 /**
  * On the free tier, that Cloud goes on without its computer, whose
  * balance is spent.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 export type ComputerSpentView = { 
 /**
@@ -1214,15 +1215,75 @@ error: ErrorView | null, };
 export type CreditKind = "payment" | "top_up" | "adjustment" | "compute" | "models" | "web_search" | "other";
 
 /**
+ * The primary action available in this client.
+ */
+export type CreditsAction = "see_plan" | "buy_credits" | "review_payment" | "add_email" | "none";
+
+/**
  * A change of the plan or of what pays, tagged by its `kind`, which this
  * device asked for: `set_plan_method`, `set_renewal` or `remove_wallet`.
  */
 export type CreditsChange = { "kind": "plan_method" } | { "kind": "renewal", renews: boolean, } | { "kind": "remove_wallet", id: number, };
 
 /**
+ * The plan's status at the top of Credits. Times are in Unix seconds.
+ */
+export type CreditsPlan = { "kind": "free" } | { "kind": "no_plan" } | { "kind": "renews", at: number, } | { "kind": "ends", at: number, files_at: number | null, } | { "kind": "complimentary", until: number, files_at: number | null, } | { "kind": "payment_due", since: number, grace_until: number, paused: boolean, files_at: number | null, failed_price: string | null, } | { "kind": "apple_retrying", since: number, files_at: number | null, } | { "kind": "ended", at: number, files_at: number | null, } | { "kind": "broken", at: number, } | { "kind": "unknown" };
+
+/**
+ * The monthly plan price or the StoreKit product that supplies it.
+ */
+export type CreditsPlanPrice = { "kind": "usd", amount: string, } | { "kind": "app_store", product: string, };
+
+/**
+ * The next credit refill. Times are in Unix seconds.
+ */
+export type CreditsRefill = { "kind": "daily", credits: number, at: number, } | { "kind": "weekly", at: number, };
+
+/**
+ * Whether chat can spend and whether its usable credits are low.
+ */
+export type CreditsStanding = { "kind": "normal" } | { "kind": "low" } | { "kind": "out", why: WhyOut, };
+
+/**
+ * What chat and Credits show from the last read of the account.
+ */
+export type CreditsSummary = { 
+/**
+ * Credits usable by chat. Includes saved credits that can be spent.
+ * Rounds up when spending daily credits is possible, down otherwise.
+ * Zero with Normal or Low is a positive balance under one credit.
+ */
+left: number, refill: CreditsRefill | null, standing: CreditsStanding, action: CreditsAction, plan: CreditsPlan, plan_price: CreditsPlanPrice, plan_weekly_credits: number, weekly_left: number, 
+/**
+ * Non-expiring credits, including those kept while access is paused.
+ */
+saved: number, 
+/**
+ * Outstanding debt, rounded up to whole credits.
+ */
+owed: number, 
+/**
+ * What the daily tier would refill to without an eligibility pause.
+ */
+daily_credits: number | null, 
+/**
+ * The amount of a trial grant still waiting to arrive.
+ */
+trial_waiting: number | null, 
+/**
+ * Cloud's computer has spent its pool while other homes can still run.
+ */
+computer_spent: boolean, };
+
+/**
  * The account's credit and plan, and what the user may do about them.
  */
 export type CreditsView = { 
+/**
+ * The same summary for chat and Credits. Present on account reads.
+ */
+summary?: CreditsSummary, 
 /**
  * The credit bought or given, in USD micro-dollars, as the server says
  * it. It never expires, and is spent once the week's allowance is,
@@ -1236,6 +1297,7 @@ balance: string,
 /**
  * What the account may spend now, in words: while the plan is active,
  * what is left of the week's allowance and the balance, else nothing.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 spendable: string, 
 /**
@@ -1245,6 +1307,7 @@ spendable: string,
  * extra credits.`, `None of this week's 5,000 weekly credits are left,
  * and 10,000 are extra credits, less the 1,234 you owe.` Absent while
  * the account may spend under a credit.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 spendable_from: string | null, 
 /**
@@ -1258,10 +1321,12 @@ spendable_from: string | null,
 worth: string, 
 /**
  * The account can spend nothing, so turns end and wakes are refused.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 out_of_credit: boolean, 
 /**
  * Why, while out of credit.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 why_out: WhyOut | null, 
 /**
@@ -1588,7 +1653,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "demo" | "first_chat" | "first_chat_free" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "sync_connecting" | "sync_slow" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "photos" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "event_add_waiting" | "event_change_silent_waiting" | "event_delete_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "files_fall_asleep" | "model_quiet" | "effort_fixed" | "effort_refused" | "memory_undated" | "memory_empty" | "memory_full" | "memory_off" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "cut_thinking" | "cut_answer" | "cut_after_calls" | "continued_thinking" | "continued_answer" | "continued_after_calls" | "continued_cut_again" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent" | "model_choice_slow" | "model_choice_refused" | "privacy_race" | "privacy_lock" | "privacy_stacked" | "shared_links" | "privacy_model_choice";
+export type FakeScenario = "signed_out" | "signed_in" | "demo" | "first_chat" | "first_chat_free" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "sync_connecting" | "sync_slow" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_week_spent" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "photos" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "event_add_waiting" | "event_change_silent_waiting" | "event_delete_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "files_fall_asleep" | "model_quiet" | "effort_fixed" | "effort_refused" | "memory_undated" | "memory_empty" | "memory_full" | "memory_off" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "cut_thinking" | "cut_answer" | "cut_after_calls" | "continued_thinking" | "continued_answer" | "continued_after_calls" | "continued_cut_again" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_low" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent" | "model_choice_slow" | "model_choice_refused" | "privacy_race" | "privacy_lock" | "privacy_stacked" | "shared_links" | "privacy_model_choice";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -1782,6 +1847,7 @@ export type FreeView = {
  * else what is left of the day's credits to spend, `62 free credits
  * left today`; or `Free`, while they are paused. The day's credits pay
  * no debt, so a balance below zero takes from what they may spend.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 line: string, 
 /**
@@ -1797,10 +1863,12 @@ line: string,
  * start it here; or why they don't pay, or Cloud doesn't run, as
  * [`CreditsView::why_out_message`] says it. None while they are paused
  * for a reason this version doesn't know.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 lead: TimedWords | null, 
 /**
  * By the composer while at most a tenth of the day's credits remain.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 low: TimedWords | null, 
 /**
@@ -1808,6 +1876,7 @@ low: TimedWords | null,
  * below zero, the wait for an email address and a spent computer do
  * where the user may start it here, so that a button beside it may
  * start it.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 offers_plan: boolean, 
 /**
@@ -1819,12 +1888,14 @@ balance: string | null,
  * While the balance the cloud computer ran on is spent and the day's
  * credits are not, to a client that starts Cloud without its computer,
  * what a chat on Cloud says beside its box.
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 computer_spent: ComputerSpentView | null, 
 /**
  * While the account's trial waits for a later day: `Today's trials are
  * all taken. Yours, 2,500 credits, arrives on a later day. There is
  * nothing more to do.`
+ * TODO(ai): Remove once the web and the app show the credits summary.
  */
 trial: string | null, 
 /**

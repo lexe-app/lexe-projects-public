@@ -86,6 +86,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   update_ready: "Signed in, with Work laptop's update ready",
   update_refused: "Signed in, where Work laptop refuses its update",
   plan_none: "Signed in, with no plan",
+  plan_week_spent: "Signed in, with the week's credits used up and no debt",
   plan_used_up: "Signed in, owing 1,234 credits past the week's allowance",
   plan_lapsed: "Signed in, with the plan ended 40 days ago, renewal off",
   plan_cancelled: "Signed in, with the plan cancelled",
@@ -210,6 +211,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   plan_apple_retrying:
     "Signed in, with the plan paused while Apple retries its charge",
   free_day_left: "Signed in on Free, with 62 of the day's 100 credits left",
+  free_day_low: "Signed in on Free, with 8 of the day's 100 credits left",
   free_day_spent: "Signed in on Free, with the day's credits used up",
   free_door: "Signed in on Free, with no email, so the day's credits wait",
   free_trial: "Signed in on Free, with 2,400 of a trial's credits left",

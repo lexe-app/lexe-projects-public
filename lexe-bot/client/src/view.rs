@@ -3509,6 +3509,11 @@ pub enum ComputerView {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CreditsView {
+    /// The same summary for chat and Credits. Present on account reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub summary: Option<CreditsSummary>,
     /// The credit bought or given, in USD micro-dollars, as the server says
     /// it. It never expires, and is spent once the week's allowance is,
     /// while the plan is active.
@@ -3517,6 +3522,7 @@ pub struct CreditsView {
     pub balance: String,
     /// What the account may spend now, in words: while the plan is active,
     /// what is left of the week's allowance and the balance, else nothing.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub spendable: String,
     /// Where `spendable` comes from: what is left of this week's allowance
     /// and the balance, in whole credits that add up to it, less what either
@@ -3524,6 +3530,7 @@ pub struct CreditsView {
     /// extra credits.`, `None of this week's 5,000 weekly credits are left,
     /// and 10,000 are extra credits, less the 1,234 you owe.` Absent while
     /// the account may spend under a credit.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub spendable_from: Option<String>,
     /// What a credit is worth and what spends credits, as the Credits page
     /// says under its lead: `1,000 credits are worth $1. Credits pay for
@@ -3533,8 +3540,10 @@ pub struct CreditsView {
     /// words leave the computer out.
     pub worth: String,
     /// The account can spend nothing, so turns end and wakes are refused.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub out_of_credit: bool,
     /// Why, while out of credit.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub why_out: Option<WhyOut>,
     /// The same in words, as a refusal for want of credit says it.
     pub why_out_message: Option<String>,
@@ -3558,6 +3567,118 @@ pub struct CreditsView {
     pub portal: Option<PortalView>,
     /// The change this device asked for, while the server answers.
     pub changing: Option<CreditsChange>,
+}
+
+/// What chat and Credits show from the last read of the account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct CreditsSummary {
+    /// Credits usable by chat. Includes saved credits that can be spent.
+    /// Rounds up when spending daily credits is possible, down otherwise.
+    /// Zero with Normal or Low is a positive balance under one credit.
+    pub left: u64,
+    pub refill: Option<CreditsRefill>,
+    pub standing: CreditsStanding,
+    pub action: CreditsAction,
+    pub plan: CreditsPlan,
+    pub plan_price: CreditsPlanPrice,
+    pub plan_weekly_credits: u64,
+    pub weekly_left: u64,
+    /// Non-expiring credits, including those kept while access is paused.
+    pub saved: u64,
+    /// Outstanding debt, rounded up to whole credits.
+    pub owed: u64,
+    /// What the daily tier would refill to without an eligibility pause.
+    pub daily_credits: Option<u64>,
+    /// The amount of a trial grant still waiting to arrive.
+    pub trial_waiting: Option<u64>,
+    /// Cloud's computer has spent its pool while other homes can still run.
+    pub computer_spent: bool,
+}
+
+/// The next credit refill. Times are in Unix seconds.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CreditsRefill {
+    Daily { credits: u64, at: u64 },
+    Weekly { at: u64 },
+}
+
+/// Whether chat can spend and whether its usable credits are low.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CreditsStanding {
+    Normal,
+    Low,
+    Out { why: WhyOut },
+}
+
+/// The primary action available in this client.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CreditsAction {
+    SeePlan,
+    BuyCredits,
+    ReviewPayment,
+    AddEmail,
+    None,
+}
+
+/// The plan's status at the top of Credits. Times are in Unix seconds.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CreditsPlan {
+    Free,
+    NoPlan,
+    Renews {
+        at: u64,
+    },
+    Ends {
+        at: u64,
+        files_at: Option<u64>,
+    },
+    Complimentary {
+        until: u64,
+        files_at: Option<u64>,
+    },
+    PaymentDue {
+        since: u64,
+        grace_until: u64,
+        paused: bool,
+        files_at: Option<u64>,
+        failed_price: Option<String>,
+    },
+    AppleRetrying {
+        since: u64,
+        files_at: Option<u64>,
+    },
+    Ended {
+        at: u64,
+        files_at: Option<u64>,
+    },
+    Broken {
+        at: u64,
+    },
+    Unknown,
+}
+
+/// The monthly plan price or the StoreKit product that supplies it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CreditsPlanPrice {
+    Usd { amount: String },
+    AppStore { product: String },
 }
 
 /// What an account pays with, tagged by its `kind`: the card that Stripe
@@ -3762,6 +3883,7 @@ pub struct FreeView {
     /// else what is left of the day's credits to spend, `62 free credits
     /// left today`; or `Free`, while they are paused. The day's credits pay
     /// no debt, so a balance below zero takes from what they may spend.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub line: String,
     /// What the Credits page leads with, which also stands in the chat
     /// box's place while the account can spend nothing for want of the
@@ -3775,13 +3897,16 @@ pub struct FreeView {
     /// start it here; or why they don't pay, or Cloud doesn't run, as
     /// [`CreditsView::why_out_message`] says it. None while they are paused
     /// for a reason this version doesn't know.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub lead: Option<TimedWords>,
     /// By the composer while at most a tenth of the day's credits remain.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub low: Option<TimedWords>,
     /// Whether [`Self::lead`] offers the plan, as the limit, a balance
     /// below zero, the wait for an email address and a spent computer do
     /// where the user may start it here, so that a button beside it may
     /// start it.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub offers_plan: bool,
     /// What the balance pays for, while it is at least a credit, said under
     /// its amount: `Your cloud computer runs on them.`
@@ -3789,10 +3914,12 @@ pub struct FreeView {
     /// While the balance the cloud computer ran on is spent and the day's
     /// credits are not, to a client that starts Cloud without its computer,
     /// what a chat on Cloud says beside its box.
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub computer_spent: Option<ComputerSpentView>,
     /// While the account's trial waits for a later day: `Today's trials are
     /// all taken. Yours, 2,500 credits, arrives on a later day. There is
     /// nothing more to do.`
+    /// TODO(ai): Remove once the web and the app show the credits summary.
     pub trial: Option<String>,
     /// What the Routines page says of them: `With a plan, routines on Cloud
     /// run at their set times. Without one, a routine on Cloud runs when
@@ -3805,6 +3932,7 @@ pub struct FreeView {
 
 /// On the free tier, that Cloud goes on without its computer, whose
 /// balance is spent.
+/// TODO(ai): Remove once the web and the app show the credits summary.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -3818,6 +3946,7 @@ pub struct ComputerSpentView {
     pub offers_plan: bool,
 }
 
+// TODO(ai): Remove once the web and the app show the credits summary.
 /// Words around a time, which each client writes as a time of day in the
 /// device's time zone: `before`, then the time `at` if there is one, in
 /// unix milliseconds, then `after`.
