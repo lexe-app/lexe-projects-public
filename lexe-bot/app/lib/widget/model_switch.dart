@@ -96,7 +96,14 @@ class ModelSwitchWarning extends StatefulWidget {
 }
 
 class _ModelSwitchWarningState extends State<ModelSwitchWarning> {
+  final ScrollController scroll = ScrollController();
   bool suppress = false;
+
+  @override
+  void dispose() {
+    this.scroll.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -112,41 +119,12 @@ class _ModelSwitchWarningState extends State<ModelSwitchWarning> {
       null => "We can’t tell who can read your next message on this route.",
     };
     const target = Size.square(kMinInteractiveDimension);
-    return AlertDialog(
-      scrollable: true,
-      insetPadding: const EdgeInsets.symmetric(
-        horizontal: Space.s400,
-        vertical: Space.s200,
-      ),
-      title: Text("Switch this chat to ${this.widget.name}?"),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: Space.s300,
-          children: [
-            Text(route),
-            const Text(
-              "Your next message can include this chat’s history, attachments, "
-              "summaries and tool results, including memories quoted in them.",
-            ),
-            if (this.widget.sharedMemory)
-              const Text("It can also include new shared memory."),
-            const Text("Switching back can’t undo what you send."),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              visualDensity: VisualDensity.standard,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: const Text("Don’t show again"),
-              value: this.suppress,
-              onChanged: (value) =>
-                  this.setState(() => this.suppress = value ?? false),
-            ),
-          ],
-        ),
-      ),
-      actions: [
+    final actions = OverflowBar(
+      alignment: MainAxisAlignment.end,
+      overflowAlignment: OverflowBarAlignment.end,
+      spacing: Space.s200,
+      overflowSpacing: Space.s200,
+      children: [
         TextButton(
           autofocus: true,
           onPressed: navigator.pop,
@@ -165,10 +143,66 @@ class _ModelSwitchWarningState extends State<ModelSwitchWarning> {
           style: FilledButton.styleFrom(
             minimumSize: target,
             visualDensity: VisualDensity.standard,
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s500,
+              vertical: Space.s200,
+            ),
           ),
-          child: const Text("Switch model"),
+          child: const Text("Switch model", textAlign: TextAlign.center),
         ),
       ],
+    );
+    return Dialog(
+      clipBehavior: Clip.antiAlias,
+      insetPadding: const EdgeInsets.symmetric(
+        horizontal: Space.s400,
+        vertical: Space.s200,
+      ),
+      constraints: const BoxConstraints(maxWidth: 400),
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: Scrollbar(
+          controller: this.scroll,
+          thumbVisibility: true,
+          child: SingleChildScrollView(
+            controller: this.scroll,
+            padding: const EdgeInsets.all(Space.s500),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: Space.s300,
+              children: [
+                Semantics(
+                  namesRoute: true,
+                  child: Text(
+                    "Switch this chat to ${this.widget.name}?",
+                    style: DialogTheme.of(context).titleTextStyle,
+                  ),
+                ),
+                Text(route),
+                const Text(
+                  "Your next message can include this chat’s history, "
+                  "attachments, summaries and tool results, including "
+                  "memories quoted in them.",
+                ),
+                if (this.widget.sharedMemory)
+                  const Text("It can also include new shared memory."),
+                const Text("Switching back can’t undo what you send."),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.standard,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text("Don’t show again"),
+                  value: this.suppress,
+                  onChanged: (value) =>
+                      this.setState(() => this.suppress = value ?? false),
+                ),
+                actions,
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

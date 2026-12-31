@@ -649,7 +649,7 @@ void main() {
     }
   }
 
-  for (final scale in [1.0, 2.0]) {
+  for (final scale in [1.0, 3.1]) {
     testWidgets(
       "fits the phone warning above the keyboard at text scale $scale",
       (tester) async {
@@ -668,14 +668,40 @@ void main() {
         await selectBay(tester);
         expect(find.text(warningTitle), findsOne);
         expect(tester.takeException(), isNull);
+        final lastSentence = find.text(
+          "Switching back can’t undo what you send.",
+        );
+        final scrollbar = find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(Scrollbar),
+        );
+        expect(tester.widget<Scrollbar>(scrollbar).thumbVisibility, isTrue);
+        if (scale > 1) {
+          expect(lastSentence.hitTestable(), findsNothing);
+          expect(confirm.hitTestable(), findsNothing);
+        }
+        await tester.ensureVisible(lastSentence);
+        await tester.pumpAndSettle();
+        expect(lastSentence.hitTestable(), findsOne);
+        await tester.ensureVisible(suppress);
+        await tester.pumpAndSettle();
+        expect(suppress.hitTestable(), findsOne);
+        expect(tester.getSize(suppress).height, greaterThanOrEqualTo(44));
         for (final control in [cancel, confirm]) {
+          await tester.ensureVisible(control);
+          await tester.pumpAndSettle();
           expect(control.hitTestable(), findsOne);
           final size = tester.getSize(control);
           expect(size.width, greaterThanOrEqualTo(44));
           expect(size.height, greaterThanOrEqualTo(44));
         }
-        await tester.ensureVisible(suppress);
-        expect(tester.getSize(suppress).height, greaterThanOrEqualTo(44));
+        if (scale > 1) {
+          expect(
+            tester.getRect(cancel).bottom,
+            lessThan(tester.getRect(confirm).top),
+          );
+        }
+        expect(tester.takeException(), isNull);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
         expect(find.text(warningTitle), findsNothing);
