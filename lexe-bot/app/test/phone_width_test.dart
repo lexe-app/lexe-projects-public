@@ -8,6 +8,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatView,
         CronScheduleView,
         DeleteRoutineIntent,
+        PrivacyLevelView,
         RoutineView,
         RoutinesUpdate,
         RunRoutineIntent,
@@ -184,6 +185,53 @@ void main() {
     expect(find.bySemanticsLabel("See the agent's browser"), findsOne);
     expect(paragraph(tester, "Weekend in Porto").didExceedMaxLines, isFalse);
   });
+
+  testWidgets(
+    "the 320-point Cloud header fits Three days in Lisbon",
+    (tester) async {
+      await phone(tester, size: const Size(320, 640));
+      final t = TestStore()..signIn();
+      const title = "Three days in Lisbon";
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: ChatHeader(
+              store: t.store,
+              chat: const ChatView(
+                id: "lisbon",
+                home: "cloud",
+                title: title,
+                level: PrivacyLevelView.tee,
+                run: RunView.idle,
+                modelQuiet: false,
+                pending: false,
+                held: true,
+                browser: false,
+              ),
+              leading: IconButton(
+                tooltip: "Chats",
+                onPressed: () {},
+                icon: Icon(LxIcons.back),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(lines(tester, title), 2);
+      expect(paragraph(tester, title).didExceedMaxLines, isFalse);
+      for (final label in ["Rename chat", "Desktop", "Chat actions"]) {
+        final action = find.byTooltip(label);
+        expect(tester.getSize(action).width, greaterThanOrEqualTo(44));
+        expect(action.hitTestable(), findsOne);
+      }
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
 
   testWidgets(
     "the feedback invitation wraps on a narrow phone with the keyboard open",

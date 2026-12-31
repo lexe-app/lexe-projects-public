@@ -816,7 +816,7 @@ class ChatHeader extends StatelessWidget {
           constraints: const BoxConstraints(minHeight: 56),
           padding: EdgeInsets.only(
             left: this.leading == null ? Space.s500 : Space.s100,
-            right: Space.s200,
+            right: isDesktop ? Space.s200 : Space.s100,
           ),
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: p.border)),
@@ -1125,6 +1125,7 @@ class _HeaderButton extends StatelessWidget {
     if (MediaQuery.sizeOf(context).width < LxBreakpoints.wide) {
       return IconButton(
         tooltip: this.label,
+        style: isDesktop ? null : phoneIconTarget,
         onPressed: this.onPressed,
         icon: Icon(this.icon),
       );
@@ -1161,6 +1162,7 @@ class _ChatMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
     tooltip: "Chat actions",
+    style: isDesktop ? null : phoneIconTarget,
     icon: const Icon(LxIcons.more),
     position: PopupMenuPosition.under,
     onSelected: (choice) {
