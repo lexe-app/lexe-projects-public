@@ -321,6 +321,11 @@ function relist() {
   dispatch({ kind: "list_files", home: homeId, path });
 }
 
+/** Lists the folder again, as Refresh does, where a folder shows. */
+export function relistFolder() {
+  if (filePath === null && !trashShown) relist();
+}
+
 /** Lists the Trash again, what it shows kept meanwhile. */
 function relistTrash() {
   if (!homeId) return;

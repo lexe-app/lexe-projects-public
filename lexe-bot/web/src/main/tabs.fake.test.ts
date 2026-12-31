@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Block } from "../../wasm/lexe_bot_wasm.js";
 import BlockView from "../chat/BlockView.svelte";
-import { chatPath, navigate } from "../lib/router.svelte";
+import FilesTab from "../files/FilesTab.svelte";
+import { chatPath, folderPlace, navigate } from "../lib/router.svelte";
+import * as client from "../lib/views.svelte";
 import { startFake } from "../test/fake";
 import { render } from "../test/mount.svelte";
 import SidePane from "./SidePane.svelte";
@@ -17,6 +20,7 @@ const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 10_000, interval: 10 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   happyDOM.setViewport({ width: originalWidth });
 });
 
@@ -33,7 +37,7 @@ async function openLinks() {
     expect(views.chat?.id).toBe(chat.id);
     expect(reply()).toBeDefined();
   });
-  return { chat: chat.id, reply: reply()! };
+  return { views, chat: chat.id, home: chat.home, reply: reply()! };
 }
 
 describe("the panel's tabs, on the fake", () => {
@@ -80,5 +84,44 @@ describe("the panel's tabs, on the fake", () => {
     flushSync();
     expect(modified.defaultPrevented).toBe(false);
     expect(tabs()).toEqual(["brief.md*", "acme"]);
+  });
+
+  it("lists its folder again as a call that changes files ends in its chat", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, chat, home } = await openLinks();
+    const place = folderPlace(home, "~/companies/acme");
+    const asks = vi.spyOn(client, "dispatch");
+    const lists = () =>
+      asks.mock.calls.filter(([intent]) => intent.kind === "list_files");
+    const shown = render(FilesTab, { chat, place, onmove: () => {} });
+    await until(() => expect(shown.text()).toContain("brief.md"));
+    // Once as it shows, whatever calls had ended.
+    expect(lists()).toHaveLength(1);
+    asks.mockClear();
+
+    // The chat's call, ended again as a call of the tool `name`.
+    const call = views.blocks.items.find(
+      (b) => b.content.kind === "tool_call",
+    )!;
+    const end = (name: string, status = "done") => {
+      const content = { ...call.content, name, status };
+      const ended = { ...call, key: `${call.key}-${name}`, content } as Block;
+      views.blocks = { ...views.blocks, items: [...views.blocks.items, ended] };
+      flushSync();
+    };
+    end("read");
+    end("edit", "running");
+    expect(lists()).toEqual([]);
+    end("write");
+    expect(lists()).toEqual([
+      [{ kind: "list_files", home, path: "~/companies/acme" }],
+    ]);
+
+    // A call that ends while the tab shows a file lists nothing.
+    shown.set({ place: folderPlace(home, place.path, `${place.path}/log.md`) });
+    asks.mockClear();
+    end("shell");
+    expect(lists()).toEqual([]);
   });
 });

@@ -236,6 +236,19 @@ export function badName(name: string): string | null {
 /** The tools that write the file their `path` names: the agent's, and the fake's. */
 const WRITERS = new Set(["write", "edit", "write_file"]);
 
+/** Every tool whose call can change files on its home. */
+const CHANGERS = new Set([
+  ...WRITERS,
+  "save_attachment",
+  "save_cloud_file",
+  "shell",
+]);
+
+/** Whether a call of the tool `name` can change files on its home. */
+export function changesFiles(name: string | null): boolean {
+  return CHANGERS.has(name ?? "");
+}
+
 /** The file that a finished call wrote, as its `path` says, if it wrote one. */
 export function writtenFile(
   name: string | null,

@@ -340,6 +340,7 @@ function onkeydown(e: KeyboardEvent) {
             />
           {:else}
             <FilesTab
+              {chat}
               place={content.place}
               onmove={(place) => tabs?.move(tab.id, place)}
             />
