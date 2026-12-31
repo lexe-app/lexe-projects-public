@@ -723,8 +723,8 @@ class _RenameDialogState extends State<_RenameDialog> {
   late final TextEditingController controller =
       TextEditingController(text: this.widget.title)
         ..selection = TextSelection(
-          baseOffset: 0,
-          extentOffset: this.widget.title.length,
+          baseOffset: this.widget.title.length,
+          extentOffset: 0,
         );
 
   @override
@@ -736,11 +736,17 @@ class _RenameDialogState extends State<_RenameDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text("Rename chat"),
+    scrollable: true,
     content: SizedBox(
       width: 380,
       child: TextField(
         controller: this.controller,
         autofocus: true,
+        minLines: 1,
+        maxLines: 3,
+        keyboardType: TextInputType.text,
+        inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
+        textInputAction: TextInputAction.done,
         onSubmitted: (title) => Navigator.of(context).pop(title),
       ),
     ),
