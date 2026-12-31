@@ -59,15 +59,21 @@ class ChatModelPicker extends StatelessWidget {
       checked: option.model == this.model,
       touchTarget: true,
       onPick: reason == null ? () => this.onSelected(option) : null,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: Space.s100,
-        children: [
-          if (model == null) Text(option.model) else ModelChoice(model: model),
-          Text(modelExposure(option.level), style: detail),
-          if (reason != null) Text(reason, style: detail),
-        ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: Space.s200),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Space.s100,
+          children: [
+            if (model == null)
+              Text(option.model)
+            else
+              ModelChoice(model: model),
+            Text(modelExposure(option.level), style: detail),
+            if (reason != null) Text(reason, style: detail),
+          ],
+        ),
       ),
     );
   }
