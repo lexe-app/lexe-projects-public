@@ -121,8 +121,8 @@ describe("the free tier on the fake", () => {
     flushSync();
     expect(location.pathname).toBe("/credits");
     await until(() =>
-      expect(target.querySelector("section.plan")?.textContent).toContain(
-        "Start the plan",
+      expect(target.querySelector(".purchase")?.textContent).toContain(
+        "Start plan",
       ),
     );
   });
@@ -228,21 +228,14 @@ describe("the free tier on the fake", () => {
     expect(app.composer()).not.toBeNull();
   });
 
-  it("leads the Credits page with the day", { timeout: 30_000 }, async () => {
-    const { shows, at, text, target } = await start("free_trial", "/credits");
-    await shows(
-      at("62 of 100 free credits left today. They go back to 100 at <time>."),
-    );
-    // What the balance pays for, under its amount.
-    await shows("Your cloud computer runs on them.");
-    const extra = target.querySelector(".extra");
-    expect(extra?.querySelector(".value")?.textContent?.trim()).toBe(
-      "2,400 credits",
-    );
-    expect(extra?.querySelector(".about")?.textContent).toBe(
-      "Your cloud computer runs on them.",
-    );
-    expect(text()).not.toContain("You have 2,400 credits");
+  it("includes the trial's saved credits in the total", {
+    timeout: 30_000,
+  }, async () => {
+    const { at, click, shows } = await start("free_trial", "/credits");
+    await shows("2,462 credits left");
+    await shows(at("Daily credits go back to 100 <time>"));
+    click("Credit breakdown");
+    await shows("2,400 credits saved.");
   });
 
   it("runs the cheapest model, the others a plan's", async () => {
@@ -299,7 +292,7 @@ describe("a plan account on the fake", () => {
     app.unload();
 
     const page = await start("signed_in", "/credits");
-    await page.shows("You have 15,345 credits");
+    await page.shows("15,345 credits left");
     expect(page.text()).not.toContain("free credits");
   });
 });

@@ -12,19 +12,28 @@ describe("the plan's renewal, on the fake", () => {
   beforeEach(() => vi.resetModules());
 
   /** The renewal's switch, once it shows. */
-  async function renewal(target: HTMLElement) {
+  async function renewal({
+    target,
+    shows,
+    click,
+  }: Awaited<ReturnType<typeof startApp>>) {
+    await shows("Manage plan");
+    click("Manage plan");
     let toggle: HTMLInputElement | null = null;
     await until(() => {
-      toggle = target.querySelector<HTMLInputElement>("[role=switch]");
+      toggle = target.querySelector<HTMLInputElement>(
+        "details[open] [role=switch]",
+      );
       expect(toggle).not.toBeNull();
     });
     return toggle as unknown as HTMLInputElement;
   }
 
   it("turns off and on", { timeout: 30_000 }, async () => {
-    const { target, shows } = await startApp("signed_in", "/credits");
+    const app = await startApp("signed_in", "/credits");
+    const { shows } = app;
     await shows("Renews on");
-    const toggle = await renewal(target);
+    const toggle = await renewal(app);
     toggle.click();
     // No dialog: the plan runs until its end, then ends.
     expect(document.querySelector("dialog")).toBeNull();
@@ -37,8 +46,9 @@ describe("the plan's renewal, on the fake", () => {
   it("ends a due plan at once, once confirmed", {
     timeout: 30_000,
   }, async () => {
-    const { target, shows, flushSync } = await startApp("plan_due", "/credits");
-    const toggle = await renewal(target);
+    const app = await startApp("plan_due", "/credits");
+    const { shows, flushSync } = app;
+    const toggle = await renewal(app);
     toggle.click();
     let dialog: HTMLDialogElement | null = null;
     await until(() => {
@@ -50,19 +60,20 @@ describe("the plan's renewal, on the fake", () => {
     ).querySelector<HTMLButtonElement>("button:not(.ghost)");
     confirm?.click();
     flushSync();
-    await shows("Your plan ended on");
+    await shows("Ended on");
   });
 
   it("says why nothing can turn it on", { timeout: 30_000 }, async () => {
-    const { target, shows } = await startApp("resume_refused", "/credits");
+    const app = await startApp("resume_refused", "/credits");
+    const { shows } = app;
     await shows("Ends on");
-    (await renewal(target)).click();
+    (await renewal(app)).click();
     // The core's words, in a toast; the plan then has nothing to renew it.
     await until(() =>
       expect(document.body.textContent).toContain(
         "Nothing can renew this plan",
       ),
     );
-    await shows("Paid until");
+    await shows("Ends on");
   });
 });

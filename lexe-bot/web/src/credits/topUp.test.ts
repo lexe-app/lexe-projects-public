@@ -1,21 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OfferView, PlanView } from "../../wasm/lexe_bot_wasm.js";
-import {
-  activePlan,
-  creditsView,
-  duePlan,
-  freeView,
-  planView,
-} from "../test/credits";
-import {
-  allowed,
-  centsOf,
-  extraAbout,
-  extraActive,
-  lacking,
-  showsExtra,
-  startingDollars,
-} from "./topUp";
+import { activePlan, creditsView, duePlan, planView } from "../test/credits";
+import { allowed, centsOf, extraActive, startingDollars } from "./topUp";
 
 const offer: OfferView = {
   plan_price: "$25",
@@ -69,41 +55,5 @@ describe("extra credits", () => {
     expect(extraActive(view(duePlan(DEC_4, { paused: true })))).toBe(false);
     expect(extraActive(view(ended))).toBe(false);
     expect(extraActive(view(null))).toBe(false);
-  });
-
-  it("show while they may be bought, or some are left", () => {
-    expect(showsExtra(view(activePlan(DEC_4)))).toBe(true);
-    expect(showsExtra(view(null))).toBe(false);
-    expect(showsExtra(view(null, 1))).toBe(true);
-  });
-
-  it("show on the free tier while the core says what they pay for", () => {
-    const free = (balance_micro: number, balance: string | null) =>
-      creditsView(null, { balance_micro, free: freeView("Free", { balance }) });
-    expect(showsExtra(free(600, null))).toBe(false);
-    const runs = "Your cloud computer runs on them.";
-    expect(showsExtra(free(1000, runs))).toBe(true);
-    expect(extraAbout(free(1000, runs))).toBe(runs);
-  });
-
-  it("say what they are, or that they're kept", () => {
-    expect(extraAbout(view(activePlan(DEC_4)))).toBe(
-      "Extra credits are used once this week's credits run out, and never " +
-        "expire.",
-    );
-    expect(extraAbout(view(duePlan(DEC_4, { paused: true })))).toBe(
-      "Extra credits are kept, and work again once the plan is paid.",
-    );
-    for (const plan of [ended, null]) {
-      expect(extraAbout(view(plan, 1))).toBe(
-        "Extra credits are kept, and work again with a plan.",
-      );
-    }
-  });
-
-  it("are lacking while out of credit with none left", () => {
-    expect(lacking(creditsView("used_up", { balance_micro: 0 }))).toBe(true);
-    expect(lacking(creditsView("no_plan"))).toBe(false);
-    expect(lacking(creditsView(null, { balance_micro: 0 }))).toBe(false);
   });
 });

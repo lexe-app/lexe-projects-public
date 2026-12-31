@@ -631,6 +631,7 @@ describe("a home's connectors, in Settings", () => {
     ]);
     const again = target.querySelector(".tool button")!;
     expect(again.getAttribute("aria-label")).toBe("Ask again before add_todo");
+    target.querySelector<HTMLDetailsElement>(".tools")!.open = true;
     click("Ask again");
     expect(sent).toEqual([
       { kind: "ask_again", home: "cloud", connector: "c1", tool: "add_todo" },

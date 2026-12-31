@@ -61,6 +61,7 @@ describe("signing up with an email", () => {
     expect(lose.querySelector("summary")?.textContent).toBe(
       "What if I lose my password?",
     );
+    lose.open = true;
     expect(lines()).toContain(
       "Your recovery code, which you get next, lets you set a new password. " +
         "If you lose the password and the code, a link mailed to this " +

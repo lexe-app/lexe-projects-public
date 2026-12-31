@@ -7,7 +7,6 @@ import { keepFocus } from "../ui/refocus.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import Switch from "../ui/Switch.svelte";
 import Chooser from "./Chooser.svelte";
-import ExtraCredits from "./ExtraCredits.svelte";
 import {
   type Choice,
   cantPay,
@@ -53,21 +52,8 @@ import {
   UNKNOWN_PLAN,
 } from "./plan";
 
-/**
- * The plan. Not subscribed, its offer and a way to start it; subscribed,
- * where it stands and this week's credits, then the extra
- * credits, then its payment method and its renewal; ended, when its
- * computer goes and a way to restart it. Without the plan, the extra
- * credits left, if any are.
- */
-let {
-  credits,
-  labelledby,
-}: {
-  credits: CreditsView;
-  /** The id of a heading outside that names the panel, which then has none. */
-  labelledby?: string;
-} = $props();
+/** The offer, payment, renewal and recovery controls under plan details. */
+let { credits }: { credits: CreditsView } = $props();
 
 const id = $props.id();
 const kind = $derived(planKind(credits));
@@ -103,9 +89,9 @@ let retryPayment = $state<HTMLElement>();
 
 // Focus that went with what closed goes to the button that acted, or,
 // once that went as the plan changed, to the panel's heading; "Retry now"'s
-// goes to its payment. An open chooser keeps it, as extra credits do theirs.
+// goes to its payment.
 keepFocus(
-  (focused) => !!section?.contains(focused) && !focused.closest(".extra"),
+  (focused) => !!section?.contains(focused),
   () => [credits, choosing],
   () => {
     if (choosing) return null;
@@ -207,23 +193,19 @@ async function switchRenewal(on: boolean) {
 
 <section
   class="card plan"
-  aria-labelledby={labelledby ?? `${id}-title`}
+  aria-labelledby="{id}-title"
   bind:this={section}
 >
-  {#if !labelledby}
-    <h2 id="{id}-title" class="label" tabindex="-1" bind:this={titleEl}>
-      Plan
-    </h2>
-  {/if}
+  <h2 id="{id}-title" class="label" tabindex="-1" bind:this={titleEl}>
+    Plan
+  </h2>
 
   {#if kind === "unknown"}
     <p>{UNKNOWN_PLAN}</p>
   {:else if kind === "none"}
-    {@const last = lastPlanLine(credits, views.homes, { full: !labelledby })}
+    {@const last = lastPlanLine(credits, views.homes, { full: true })}
     {@const { price, covers, after, includes } = planOffer(offer)}
     {#if last}
-      <!-- On the new chat's page, whose lead says the computer went, only
-        when the plan ended. -->
       <p class="last">{last}</p>
     {/if}
     <div class="offer">
@@ -240,7 +222,6 @@ async function switchRenewal(on: boolean) {
     {:else}
       {@render startButtonFor("Start the plan", true)}
     {/if}
-    <ExtraCredits {credits} />
   {:else if kind === "ended" && standing?.kind === "ended"}
     {@const words = endedWords(standing)}
     <div class="stands">
@@ -261,7 +242,6 @@ async function switchRenewal(on: boolean) {
         {@render startButtonFor("Restart the plan", false)}
       {/if}
     </div>
-    <ExtraCredits {credits} />
   {:else}
     {@const allowance = credits.plan?.allowance ?? null}
     <div class="stands">
@@ -321,8 +301,6 @@ async function switchRenewal(on: boolean) {
         </div>
       {/if}
     </div>
-
-    <ExtraCredits {credits} />
 
     <div class="settings">
       <div class="setting">

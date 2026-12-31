@@ -52,7 +52,7 @@ describe("where payments show and what follows them, on the fake", () => {
   }, async () => {
     const { views, plan, click, shows, flushSync } =
       await credits("checkout_fails");
-    click("Start the plan");
+    click("Start plan");
     click("Continue to Stripe");
     await shows("Your $25 card payment didn't go through.");
     // In red, over the chooser's buttons, to try again or pick another.
@@ -71,6 +71,7 @@ describe("where payments show and what follows them, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { plan, click, shows } = await credits("plan_retry_fails");
+    click("Review payment");
     await shows("Retry now");
     click("Retry now");
     await shows("We tried just now.");
@@ -82,6 +83,7 @@ describe("where payments show and what follows them, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { plan, click, pick, shows, text } = await credits("methods");
+    click("Manage plan");
     click("Change");
     pick("Coinos");
     click("Use Coinos");
@@ -95,14 +97,14 @@ describe("where payments show and what follows them, on the fake", () => {
   it("buys extra credits from a wallet, then says so and closes", {
     timeout: 30_000,
   }, async () => {
-    const { plan, click, shows, flushSync } = await credits("methods");
-    click("Buy extra credits");
+    const { target, click, shows, flushSync } = await credits("methods");
+    click("Buy credits");
     // Coinos, picked for extra credits before, pays at once.
     click("Pay $25 with Coinos");
     await shows("Paid. 25,000 credits were added.");
     await until(() => {
       flushSync();
-      expect(plan().querySelector(".extra form")).toBeNull();
+      expect(target.querySelector(".extra form")).toBeNull();
     });
   });
 
@@ -111,7 +113,7 @@ describe("where payments show and what follows them, on the fake", () => {
   }, async () => {
     const { plan, click, shows, flushSync, target } =
       await credits("plan_none");
-    click("Start the plan");
+    click("Start plan");
     click("Continue to Stripe");
     await shows("Waiting for Stripe…");
 
@@ -139,17 +141,17 @@ describe("where payments show and what follows them, on the fake", () => {
   it("shows a payment by what it is for, where no place is known", {
     timeout: 30_000,
   }, async () => {
-    const { plan, dispatch, flushSync } = await credits("signed_in");
+    const { target, dispatch, flushSync } = await credits("signed_in");
     // As after a reload: the core has it, this page doesn't.
     dispatch({ kind: "buy_credits", cents: 4000, by: { kind: "card" } });
     await until(() => {
       flushSync();
-      expect(words(plan().querySelector(".extra .panel"))).toContain(
+      expect(words(target.querySelector(".extra .panel"))).toContain(
         "Waiting for Stripe…",
       );
     });
-    const amount = plan().querySelector<HTMLInputElement>(".extra input");
+    const amount = target.querySelector<HTMLInputElement>(".extra input");
     expect(amount?.value).toBe("40");
-    expect(plan().querySelectorAll(".chooser")).toHaveLength(1);
+    expect(target.querySelectorAll(".chooser")).toHaveLength(1);
   });
 });

@@ -1,10 +1,4 @@
-/**
- * Extra credits: bought once, used once the week's credits run
- * out, never expiring, and bought only while the plan is active. Their
- * amount, as the user types it in dollars, is the one place the web reads
- * money, to send the core its cents. Every amount it shows is the core's
- * words.
- */
+/** The amount for a credit purchase. */
 
 import type { CreditsView, OfferView } from "../../wasm/lexe_bot_wasm.js";
 
@@ -30,8 +24,7 @@ export function allowed(cents: number | null, offer: OfferView): boolean {
 }
 
 /**
- * Whether extra credits can be spent and bought: the plan is paid for, or
- * due within its grace.
+ * Whether an existing credit purchase can proceed on this plan.
  */
 export function extraActive({ plan }: CreditsView): boolean {
   const standing = plan?.standing;
@@ -39,36 +32,4 @@ export function extraActive({ plan }: CreditsView): boolean {
     standing?.kind === "active" ||
     (standing?.kind === "due" && !standing.due.paused)
   );
-}
-
-/**
- * Whether extra credits show: while they may be bought, or any are left; on
- * the free tier, while the core says what they pay for, from one credit.
- */
-export function showsExtra(credits: CreditsView): boolean {
-  if (credits.free) return credits.free.balance !== null;
-  return extraActive(credits) || credits.balance_micro > 0;
-}
-
-/**
- * Under their amount: what they are, or, while the plan can't spend them,
- * that they're kept.
- */
-export function extraAbout(credits: CreditsView): string {
-  if (extraActive(credits)) {
-    return (
-      "Extra credits are used once this week's credits run out, and never " +
-      "expire."
-    );
-  }
-  // On the free tier, what they pay for.
-  if (credits.free?.balance) return credits.free.balance;
-  return credits.plan?.standing.kind === "due"
-    ? "Extra credits are kept, and work again once the plan is paid."
-    : "Extra credits are kept, and work again with a plan.";
-}
-
-/** Out of credit for want of credits, as no plan or a lapsed one isn't. */
-export function lacking(credits: CreditsView): boolean {
-  return credits.out_of_credit && credits.balance_micro <= 0;
 }

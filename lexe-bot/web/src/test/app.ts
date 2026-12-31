@@ -53,7 +53,7 @@ export async function startApp(scenario: FakeScenario, path = "/") {
     flushSync();
   };
   const click = (name: string) => {
-    const buttons = target.querySelectorAll<HTMLElement>("button");
+    const buttons = target.querySelectorAll<HTMLElement>("button, summary");
     [...buttons]
       .filter(inShown)
       .find((b) => b.textContent?.trim() === name)

@@ -158,7 +158,7 @@ describe("a new chat's page, on the fake", () => {
     expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
 
     show({ page: "credits" });
-    control("Restart the plan")?.click();
+    control("Restart plan")?.click();
     flushSync();
     expect(words(document.querySelector(".chooser .hint"))).toMatch(
       /^\$25 pays for the plan from today until \w+ \d+(, \d{4})?\.$/,
@@ -169,7 +169,7 @@ describe("a new chat's page, on the fake", () => {
     const { views, show, control, flushSync } =
       await start("wallet_charge_slow");
     show({ page: "credits" });
-    control("Start the plan")?.click();
+    control("Start plan")?.click();
     flushSync();
     // The wallet connected is picked first.
     const name = views.credits?.methods.wallets[0]?.name;
@@ -191,7 +191,7 @@ describe("a new chat's page, on the fake", () => {
   }, async () => {
     const { show, control, flushSync } = await start("plan_none");
     show({ page: "credits" });
-    control("Start the plan")?.click();
+    control("Start plan")?.click();
     flushSync();
     const panel = () => words(document.querySelector(".chooser .panel"));
     control("Continue to Stripe")?.click();
@@ -212,7 +212,7 @@ describe("a new chat's page, on the fake", () => {
     const { page, show, control, said, opened, cloud, flushSync, views } =
       await start("checkout_paid");
     show({ page: "credits" });
-    control("Start the plan")?.click();
+    control("Start plan")?.click();
     flushSync();
     control("Continue to Stripe")?.click();
     await until(() => expect(control("Continue on Stripe")).toBeDefined());
@@ -223,6 +223,7 @@ describe("a new chat's page, on the fake", () => {
     // The fake pays without a reload. The return to chat can then compose.
     await until(() => {
       expect(views.credits?.summary?.standing.kind).toBe("normal");
+      expect(document.querySelector(".chooser")).toBeNull();
     });
     show({ page: "chat", chat: null });
     await until(() =>
@@ -1039,8 +1040,8 @@ describe("an effort picked in the composer, on the fake", () => {
 describe("connecting a wallet in the plan's chooser, on the fake", () => {
   // The plan to start, and a lapsed plan's way back, for its price.
   const ways = [
-    ["plan_none", "Start the plan", "$25"],
-    ["plan_lapsed", "Restart the plan", "$25"],
+    ["plan_none", "Start plan", "$25"],
+    ["plan_lapsed", "Restart plan", "$25"],
   ] as const;
 
   for (const [scenario, opens, price] of ways) {
@@ -1084,7 +1085,7 @@ describe("connecting a wallet in the plan's chooser, on the fake", () => {
     const { views, show, control, pick, opened, tab, flushSync } =
       await start("plan_none");
     show({ page: "credits" });
-    control("Start the plan")?.click();
+    control("Start plan")?.click();
     flushSync();
     pick("Connect a wallet");
     control("Coinos")?.click();

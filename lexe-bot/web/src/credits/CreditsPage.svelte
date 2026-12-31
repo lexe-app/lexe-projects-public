@@ -1,6 +1,5 @@
 <script lang="ts">
 import { onMount, type Snippet, tick } from "svelte";
-import { hasPrices } from "../lib/models";
 import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -13,17 +12,9 @@ import {
   historyState,
   kindsNote,
 } from "./history";
-import MethodsPanel from "./MethodsPanel.svelte";
-import ModelPrices from "./ModelPrices.svelte";
-import PlanPanel from "./PlanPanel.svelte";
-import { summary } from "./summary";
+import SimpleCredits from "./SimpleCredits.svelte";
 
-/**
- * The account's credit: what it may spend, its plan and balance, the
- * models' prices, and its history, newest first, which the page reads as it
- * shows, a page at a time, showing its first few entries until asked for
- * more. Every amount is the core's words.
- */
+/** The credit overview and billing details, with activity paged newest first. */
 let {
   menuButton,
 }: {
@@ -35,8 +26,7 @@ let {
 const SKELETON_ROWS = Array.from({ length: FIRST_ENTRIES }, (_, i) => i);
 
 const history = $derived(views.creditHistory);
-/** As the history's first page said it, or the account since. */
-const credits = $derived(history?.credits ?? views.credits);
+const credits = $derived(views.credits ?? history?.credits);
 const shown = $derived(historyState(history));
 /** Whether "Load more" was pressed, so that every entry read shows. */
 let expanded = $state(false);
@@ -100,6 +90,94 @@ async function more(button: HTMLElement) {
   </div>
 {/snippet}
 
+{#snippet activity()}
+  <section class="history" aria-labelledby="history-title">
+    <div class="history-head">
+      <h2 id="history-title" tabindex="-1" bind:this={historyTitle}>
+        Activity
+      </h2>
+      {#if shown === "entries"}
+        <button
+          type="button"
+          class="secondary sm"
+          aria-disabled={!!busy}
+          onclick={(e) => read("refresh", e.currentTarget)}
+        >
+          {#if busy === "refresh"}
+            <Spinner size={14} />
+          {/if}
+          Refresh
+        </button>
+      {/if}
+    </div>
+    <p class="kinds">Credits update after charges post.</p>
+    <p class="kinds">{kindsNote(credits?.offer.search_price ?? null)}</p>
+
+    {#if shown === "loading"}
+      <ul class="entries" aria-busy="true" aria-label="Loading activity">
+        {#each SKELETON_ROWS as row (row)}
+          <li class="entry skeleton" aria-hidden="true">
+            <span></span><span></span>
+          </li>
+        {/each}
+      </ul>
+    {:else if shown === "failed"}
+      {@render failed()}
+    {:else if shown === "empty"}
+      <p class="none">No charges or payments yet</p>
+    {:else if history}
+      {#if history.error && asked === "refresh"}
+        {@render failed()}
+      {/if}
+      <ul class="entries" aria-labelledby="history-title">
+        {#each entries as entry, i (i)}
+          {@const { amount, paid, under } = entryAmount(entry)}
+          <li class="entry">
+            <div class="what">
+              <span class="kind">{entryLabel(entry)}</span>
+              {#if entry.note}
+                <span class="note">{entry.note}</span>
+              {/if}
+              <span class="when">{entryWhen(entry)}</span>
+            </div>
+            <div class="money">
+              <span class={["amount", entry.micro > 0 && "credit"]}>
+                {amount}
+                {#if paid}
+                  <span class="paid">{paid}</span>
+                {/if}
+              </span>
+              {#if under}
+                <span class="under">{under}</span>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      </ul>
+      {#if moreFailed}
+        <div class="callout bad" role="alert">
+          <Icon name="alert" size={16} />
+          <p>{history.error?.message}</p>
+        </div>
+      {/if}
+      <!-- One button for both, so that focus stays on it. -->
+      {#if folded || history.more || moreFailed}
+        <button
+          type="button"
+          class="secondary more"
+          aria-disabled={!!busy}
+          onclick={(e) => more(e.currentTarget)}
+        >
+          {#if busy === "more"}
+            <Spinner size={14} />
+          {/if}
+          {moreFailed ? "Try again" : "Load more"}
+        </button>
+      {/if}
+    {/if}
+  </section>
+{/snippet}
+
 <div class="credits">
   <header class="credits-head">
     {@render menuButton?.()}
@@ -108,112 +186,15 @@ async function more(button: HTMLElement) {
 
   <div class="sections credit-cards">
     {#if credits}
-      {@const top = summary(credits)}
-      <div class="summary">
-        {#if top.kind === "free"}
-          {#if top.lead}<p class="lead">{top.lead}</p>{/if}
-          {#if top.trial}<p class="from">{top.trial}</p>{/if}
-        {:else if top.kind === "out"}
-          <div class="callout bad" role="note">
-            <Icon name="alert" size={16} />
-            <p>{top.why}</p>
-          </div>
-        {:else}
-          <p class="balance">{top.left}</p>
-          {#if top.from}<p class="from">{top.from}</p>{/if}
-        {/if}
-        <p class="worth">{credits.worth}</p>
-      </div>
       <FollowStripe {credits} />
-      <PlanPanel {credits} />
-      <MethodsPanel {credits} />
-      {#if hasPrices(views.models)}
-        <section class="card" aria-labelledby="prices-title">
-          <ModelPrices id="prices-title" models={views.models} />
-        </section>
-      {/if}
+      <SimpleCredits {credits} {activity} />
     {:else}
       <section class="card" aria-label="Credits">
-        <p class="balance placeholder" aria-busy="true">
+        <p class="placeholder" aria-busy="true">
           <span class="sr-only">Loading</span>
         </p>
       </section>
     {/if}
-
-    <section class="history" aria-labelledby="history-title">
-      <div class="history-head">
-        <h2 id="history-title" tabindex="-1" bind:this={historyTitle}>
-          History
-        </h2>
-        {#if shown === "entries"}
-          <button
-            type="button"
-            class="secondary sm"
-            aria-disabled={!!busy}
-            onclick={(e) => read("refresh", e.currentTarget)}
-          >
-            {#if busy === "refresh"}<Spinner size={14} />{/if}
-            Refresh
-          </button>
-        {/if}
-      </div>
-      <p class="kinds">{kindsNote(credits?.offer.search_price ?? null)}</p>
-
-      {#if shown === "loading"}
-        <ul class="entries" aria-busy="true" aria-label="Loading the history">
-          {#each SKELETON_ROWS as row (row)}
-            <li class="entry skeleton" aria-hidden="true">
-              <span></span><span></span>
-            </li>
-          {/each}
-        </ul>
-      {:else if shown === "failed"}
-        {@render failed()}
-      {:else if shown === "empty"}
-        <p class="none">No charges or payments yet</p>
-      {:else if history}
-        {#if history.error && asked === "refresh"}
-          {@render failed()}
-        {/if}
-        <ul class="entries" aria-labelledby="history-title">
-          {#each entries as entry, i (i)}
-            {@const { amount, paid, under } = entryAmount(entry)}
-            <li class="entry">
-              <div class="what">
-                <span class="kind">{entryLabel(entry)}</span>
-                {#if entry.note}<span class="note">{entry.note}</span>{/if}
-                <span class="when">{entryWhen(entry)}</span>
-              </div>
-              <div class="money">
-                <span class={["amount", entry.micro > 0 && "credit"]}>
-                  {amount}
-                  {#if paid}<span class="paid">{paid}</span>{/if}
-                </span>
-                {#if under}<span class="under">{under}</span>{/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
-        {#if moreFailed}
-          <div class="callout bad" role="alert">
-            <Icon name="alert" size={16} />
-            <p>{history.error?.message}</p>
-          </div>
-        {/if}
-        <!-- One button for both, so that focus stays on it. -->
-        {#if folded || history.more || moreFailed}
-          <button
-            type="button"
-            class="secondary more"
-            aria-disabled={!!busy}
-            onclick={(e) => more(e.currentTarget)}
-          >
-            {#if busy === "more"}<Spinner size={14} />{/if}
-            {moreFailed ? "Try again" : "Load more"}
-          </button>
-        {/if}
-      {/if}
-    </section>
   </div>
 </div>
 
@@ -244,48 +225,14 @@ async function more(button: HTMLElement) {
     flex-direction: column;
     gap: var(--space-5);
     width: 100%;
-    max-width: 40rem;
+    max-width: 35rem;
     margin: 0 auto;
     padding: var(--space-4) var(--gutter) var(--space-12);
   }
 
-  .sections :global(.balance) {
-    color: var(--text-strong);
-    font-size: var(--fs-2xl);
-    font-weight: var(--fw-strong);
-    font-variant-numeric: tabular-nums;
-    line-height: 1.2;
-  }
-
-  .summary {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-  }
-
-  .from {
-    color: var(--text-2);
-  }
-
-  /* The free tier's day, a sentence or two. */
-  .lead {
-    color: var(--text-strong);
-    font-size: var(--fs-lg);
-    font-weight: var(--fw-strong);
-  }
-
-  .worth,
   .kinds {
     color: var(--text-muted);
     font-size: var(--fs-sm);
-  }
-
-  .summary .worth {
-    margin-top: var(--space-2);
-  }
-
-  .summary p {
-    text-wrap: pretty;
   }
 
   .placeholder {
@@ -420,5 +367,4 @@ async function more(button: HTMLElement) {
   .more {
     align-self: center;
   }
-
 </style>

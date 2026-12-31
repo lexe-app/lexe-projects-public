@@ -62,7 +62,7 @@ function pick(target: HTMLElement, key: string) {
   flushSync();
 }
 
-describe("extra credits", () => {
+describe("buying credits", () => {
   let open: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
     forgetPlaces();
@@ -72,14 +72,10 @@ describe("extra credits", () => {
 
   it("buys an amount by the way picked", () => {
     const { target, lines, control, click, fill } = render(ExtraCredits, {
+      offered: true,
       credits: credits(),
     });
-    expect(lines()).toEqual([
-      "12,345 credits",
-      "Extra credits are used once this week's credits run out, and never " +
-        "expire.",
-    ]);
-    click("Buy extra credits");
+    click("Buy credits");
     const amount = target.querySelector<HTMLInputElement>(
       "input[inputmode=decimal]",
     );
@@ -105,9 +101,10 @@ describe("extra credits", () => {
 
   it("names each way's button, and opens Stripe's page for the card", () => {
     const { target, control, click } = render(ExtraCredits, {
+      offered: true,
       credits: credits(),
     });
-    click("Buy extra credits");
+    click("Buy credits");
     pick(target, "invoice");
     expect(control("Show the invoice")).toBeTruthy();
     pick(target, "card");
@@ -120,9 +117,10 @@ describe("extra credits", () => {
 
   it("buys nothing out of the offer's range", () => {
     const { target, lines, control, fill } = render(ExtraCredits, {
+      offered: true,
       credits: credits(),
     });
-    control("Buy extra credits").click();
+    control("Buy credits").click();
     flushSync();
     fill("input[inputmode=decimal]", "5");
     const button = control("Pay with Alby Hub") as HTMLButtonElement;
@@ -140,12 +138,13 @@ describe("extra credits", () => {
   it("starts from the method picked for them last", () => {
     const base = credits();
     const { target, click } = render(ExtraCredits, {
+      offered: true,
       credits: {
         ...base,
         methods: { ...base.methods, top_up: { kind: "card" } },
       },
     });
-    click("Buy extra credits");
+    click("Buy credits");
     expect(radios(target)[1]).toEqual(["Visa ending in 4242", true]);
   });
 
@@ -161,6 +160,7 @@ describe("extra credits", () => {
       wallet: null,
     };
     const { target, lines, click } = render(ExtraCredits, {
+      offered: true,
       credits: credits({ payment }),
     });
     // Open for it, with its amount, as after a reload.
@@ -180,33 +180,31 @@ describe("extra credits", () => {
 
   it("closes, forgetting the amount", () => {
     const { text, click, fill, target } = render(ExtraCredits, {
+      offered: true,
       credits: credits(),
     });
-    click("Buy extra credits");
+    click("Buy credits");
     fill("input[inputmode=decimal]", "70");
     click("Cancel");
     expect(text()).not.toContain("Amount");
-    click("Buy extra credits");
+    click("Buy credits");
     expect(
       target.querySelector<HTMLInputElement>("input[inputmode=decimal]")?.value,
     ).toBe("25");
     expect(sent).toEqual([]);
   });
 
-  it("only says those left while the plan can't spend them", () => {
+  it("hides the purchase while the plan is paused", () => {
     const paused = credits({
       plan: duePlan(DEC_4, { paused: true }),
     });
-    const { lines, text } = render(ExtraCredits, { credits: paused });
-    expect(lines()).toEqual([
-      "12,345 credits",
-      "Extra credits are kept, and work again once the plan is paid.",
-    ]);
-    expect(text()).not.toContain("Buy extra credits");
+    const { text } = render(ExtraCredits, { credits: paused, offered: false });
+    expect(text()).not.toContain("Buy credits");
   });
 
   it("shows nothing with none left and none to buy", () => {
     const { target } = render(ExtraCredits, {
+      offered: false,
       credits: credits({ plan: null, balance_micro: 0 }),
     });
     expect(target.querySelector("section")).toBeNull();

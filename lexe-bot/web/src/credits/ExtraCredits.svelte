@@ -12,23 +12,9 @@ import {
   places,
   startPayment,
 } from "./places.svelte";
-import {
-  allowed,
-  centsOf,
-  extraAbout,
-  extraActive,
-  lacking,
-  showsExtra,
-  startingDollars,
-} from "./topUp";
+import { allowed, centsOf, extraActive, startingDollars } from "./topUp";
 
-/**
- * The Plan panel's extra credits, bought once, used once the week's
- * credits run out, never expiring. While the plan is active,
- * a form in place buys more, paid by a method, a new card, or an invoice;
- * else only those left show, if any are.
- */
-let { credits }: { credits: CreditsView } = $props();
+let { credits, offered }: { credits: CreditsView; offered: boolean } = $props();
 
 const id = $props.id();
 const offer = $derived(credits.offer);
@@ -59,8 +45,9 @@ keepFocus(
   () => (open ? null : buyButton),
 );
 
-async function openForm() {
-  places.dollars = startingDollars(offer);
+export async function openForm() {
+  if (!offered) return;
+  places.dollars ??= startingDollars(offer);
   places.open.add("extra");
   await tick();
   amount?.focus();
@@ -74,29 +61,13 @@ function act(choice: Choice) {
 }
 </script>
 
-<!-- None left, and none to buy without the plan: nothing at all. -->
-{#if showsExtra(credits)}
-  <section class="extra" aria-labelledby="{id}-title" bind:this={section}>
-    <div class="head">
-      <div class="text">
-        <h3 class="name" id="{id}-title">Extra credits</h3>
-        <p class={["value", lacking(credits) && "negative"]}>
-          {credits.balance}
-        </p>
-      </div>
-      {#if active && !open}
-        <button
-          type="button"
-          class="secondary sm"
-          aria-describedby="{id}-title"
-          bind:this={buyButton}
-          onclick={openForm}
-        >
-          Buy extra credits
-        </button>
-      {/if}
-    </div>
-    <p class="about">{extraAbout(credits)}</p>
+{#if offered || open}
+  <section class="extra" aria-label="Buy credits" bind:this={section}>
+    {#if offered && !open}
+      <button type="button" bind:this={buyButton} onclick={openForm}>
+        Buy credits
+      </button>
+    {/if}
 
     {#if open && places.dollars !== null}
       <form class="buy" onsubmit={(e) => e.preventDefault()} novalidate>
@@ -140,57 +111,15 @@ function act(choice: Choice) {
 {/if}
 
 <style>
-  /* A group of the Plan panel, under its rule, as its settings are. */
-  .extra {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    margin-top: var(--space-3);
-    padding-top: var(--space-5);
-    border-top: 1px solid var(--border);
-  }
-
-  .head {
-    display: flex;
-    gap: var(--space-4);
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .text {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    min-width: 0;
-  }
-
-  .name {
-    margin: 0;
-    color: var(--text-strong);
-    font-size: var(--fs-base);
-    font-weight: var(--fw-label);
-  }
-
-  .value {
-    color: var(--text-2);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .value.negative {
-    color: var(--bad);
-  }
-
-  .about {
-    color: var(--text-muted);
-    font-size: var(--fs-sm);
-    text-wrap: pretty;
+  button {
+    width: 100%;
+    min-height: 2.75rem;
   }
 
   .buy {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    margin-top: var(--space-4);
   }
 
   .dollars {

@@ -19,6 +19,8 @@ describe("the credit page's history, on the fake", () => {
       "signed_in",
       "/credits",
     );
+    await until(() => expect(target.querySelector(".history")).not.toBeNull());
+    click("Activity");
     const rows = () => target.querySelectorAll(".entry:not(.skeleton)").length;
     await until(() => {
       flushSync();
