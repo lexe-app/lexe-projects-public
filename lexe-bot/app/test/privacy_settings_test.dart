@@ -12,12 +12,23 @@ import 'model_setting_test.dart'
     show menu, showNewChat, showSettings, showing, startOnFake, title, written;
 
 final lock = find.widgetWithText(SwitchListTile, "TEE models only");
-final memory = find.widgetWithText(SwitchListTile, "Non-TEE access to memory");
+final memory = find.widgetWithText(
+  SwitchListTile,
+  "Memory access outside a TEE",
+);
 const unlock = rs.TeeOnlyPrivacyChangeView(value: false);
 const bay = rs.UnlockedModelPrivacyChangeView(
   value: rs.FixedModelChoiceView(model: "bay"),
 );
 const lateReply = Duration(seconds: 30);
+
+void noRetentionClaims() => expect(
+  find.textContaining(
+    RegExp(r'\bZDR\b|zero data retention|non-TEE', caseSensitive: false),
+    findRichText: true,
+  ),
+  findsNothing,
+);
 
 typedef Account = ({ClientStore store, List<rs.Intent> sent});
 
@@ -124,6 +135,27 @@ void main() {
       await tester.ensureVisible(memory);
       await tester.pump();
       expect(tester.widget<SwitchListTile>(memory).onChanged, isNull);
+      expect(
+        find.text(
+          "Let models outside a TEE read and change memory. This requires "
+          "memory on and TEE models only off. A chat can still quote earlier "
+          "memories.",
+        ),
+        findsOne,
+      );
+      noRetentionClaims();
+      await press(tester, menu.last);
+      await tester.pumpAndSettle();
+      expect(find.text("Outside a TEE"), findsOne);
+      expect(
+        find.text(
+          "The model’s host can read the chat when it runs outside a TEE.",
+        ),
+        findsOne,
+      );
+      noRetentionClaims();
+      Navigator.of(tester.element(find.text("Outside a TEE"))).pop();
+      await tester.pumpAndSettle();
       final before = store.settings.value!;
       await choose(tester, menu.first, "GLM 5.3");
       expect(sent.whereType<rs.SetSettingsIntent>(), [

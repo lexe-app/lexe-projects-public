@@ -2036,11 +2036,11 @@ class _PrivacySettings extends StatelessWidget {
           ),
         ),
         SwitchListTile.adaptive(
-          title: const Text("Non-TEE access to memory"),
+          title: const Text("Memory access outside a TEE"),
           subtitle: const Description(
-            "Let non-TEE models read and change memory. This requires memory "
-            "on and TEE models only off. A chat can still quote earlier "
-            "memories.",
+            "Let models outside a TEE read and change memory. This requires "
+            "memory on and TEE models only off. A chat can still quote "
+            "earlier memories.",
           ),
           value: asked.nonTeeMemory,
           onChanged:
@@ -2116,7 +2116,7 @@ class _PrivacySettings extends StatelessWidget {
           DropdownMenuItem(
             enabled: false,
             child: PickCaption(
-              level == rs.PrivacyLevelView.tee ? "TEE" : "Non-TEE",
+              level == rs.PrivacyLevelView.tee ? "TEE" : "Outside a TEE",
             ),
           ),
           for (final m in models)
@@ -2127,13 +2127,10 @@ class _PrivacySettings extends StatelessWidget {
               ),
         ],
       if (direct.isNotEmpty)
-        DropdownMenuItem(
+        const DropdownMenuItem(
           enabled: false,
           child: PickCaption(
-            "${direct.map((m) => m.name).join(", ")} "
-            "${direct.length == 1 ? "uses" : "use"} zero data retention "
-            "(ZDR). The host can read the chat. It promises to keep "
-            "nothing, except flagged content.",
+            "The model’s host can read the chat when it runs outside a TEE.",
           ),
         ),
     ];
