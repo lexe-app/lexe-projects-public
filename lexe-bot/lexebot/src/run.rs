@@ -235,6 +235,7 @@ impl Tasks {
 pub(crate) struct ReleaseGates {
     pub accept_choices: bool,
     pub enforce_tee_only: bool,
+    pub tools_by_grant: bool,
 }
 
 impl Running {
@@ -542,6 +543,9 @@ impl Running {
         let gates = ReleaseGates {
             accept_choices,
             enforce_tee_only: false,
+            // TODO(ai): Remove once tool declarations by grant pass a live
+            // comparison.
+            tools_by_grant: false,
         };
         Self::start_with_gates(start, wiring, gates, share_store).await
     }
@@ -903,6 +907,15 @@ impl Running {
             let send = helpers::send_slow(backend.clone());
             SlowReports::new(id, Self::SLOW_MS, send)
         });
+        let source = connections.clone() as Arc<dyn ConnectionSource>;
+        let connection_tools = connections::tools::registered(source.clone());
+        let declarations = gates.tools_by_grant.then(|| {
+            connections::tools::declarations::Declarations::new(
+                source,
+                &connection_tools,
+                place.has_computer(),
+            )
+        });
         let tap = Tap::new(
             connect,
             cache_secret,
@@ -913,12 +926,14 @@ impl Running {
             slow,
         );
         let privacy = gates.enforce_tee_only.then(|| log.clone());
-        let tap = Arc::new(tap.with_privacy(privacy));
+        let tap = Arc::new(
+            tap.with_privacy(privacy)
+                .with_connection_declarations(declarations),
+        );
         let search = search.map(|server| {
             let tap = tap.clone();
             WebSearch::new(server, Arc::new(move || tap.key()))
         });
-        let source = connections.clone() as Arc<dyn ConnectionSource>;
         // Only a cloud home's computer has a browser for the agent, and only
         // a cloud home keeps the user's secrets.
         let cloud = matches!(place, Place::Cloud { .. });
@@ -953,8 +968,9 @@ impl Running {
             true => skills::Places::CLOUD,
             false => skills::Places::MACHINE,
         });
-        let tools = connections::tools::tools(source)
+        let tools = connection_tools
             .into_iter()
+            .map(|registered| registered.tool)
             .chain(schedule::tools(
                 log.clone(),
                 id,

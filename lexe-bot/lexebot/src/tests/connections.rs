@@ -2,6 +2,8 @@
 //! log at each start; disconnecting; access tokens; and the flow, against
 //! the fake backend and the fakes of the providers' OAuth.
 
+mod declarations;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,

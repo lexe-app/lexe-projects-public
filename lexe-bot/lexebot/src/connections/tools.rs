@@ -1,8 +1,4 @@
-//! The agent's mail and calendar tools (SPEC section 13, "Tools"). Each
-//! reaches a connection's provider through the [`Mailbox`] or the
-//! [`Calendar`] of its kind, so that no tool names a provider, and each is
-//! declared whether or not anything is connected, so that the home's prompt
-//! doesn't change with its connections.
+//! The agent's connection tools (SPEC section 13, "Tools").
 //!
 //! What a stranger wrote (a mail's headers and text, an attachment's name
 //! and type, a calendar's name, an event's title, description, location
@@ -52,32 +48,68 @@ use super::{
 };
 use crate::untrusted;
 
+pub(crate) mod declarations;
 mod files;
 mod preview;
 #[cfg(test)]
 mod test;
 
-/// The mail, calendar and cloud file tools of a home whose connections are
-/// `source`.
-pub fn tools(source: Arc<dyn ConnectionSource>) -> Vec<Arc<dyn Tool>> {
+pub(crate) struct RegisteredTool {
+    grant: Option<Grant>,
+    pub(crate) tool: Arc<dyn Tool>,
+}
+
+pub(crate) fn registered(
+    source: Arc<dyn ConnectionSource>,
+) -> Vec<RegisteredTool> {
     let reach = Arc::new(Reach::new(source));
-    let mut tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(ListConnections(reach.clone())),
-        Arc::new(OfferConnection(reach.clone())),
-        Arc::new(DisconnectAccount(reach.clone())),
-        Arc::new(SearchMail(reach.clone())),
-        Arc::new(ReadMail(reach.clone())),
-        Arc::new(SaveAttachment(reach.clone())),
-        Arc::new(DraftMail(reach.clone())),
-        Arc::new(SendMail(reach.clone())),
-        Arc::new(ListCalendars(reach.clone())),
-        Arc::new(ListEvents(reach.clone())),
-        Arc::new(CreateEvent(reach.clone())),
-        Arc::new(UpdateEvent(reach.clone())),
-        Arc::new(DeleteEvent(reach.clone())),
+    let families: [(Option<Grant>, Vec<Arc<dyn Tool>>); 4] = [
+        (
+            None,
+            vec![
+                Arc::new(ListConnections(reach.clone())),
+                Arc::new(OfferConnection(reach.clone())),
+                Arc::new(DisconnectAccount(reach.clone())),
+            ],
+        ),
+        (
+            Some(Grant::Mail),
+            vec![
+                Arc::new(SearchMail(reach.clone())),
+                Arc::new(ReadMail(reach.clone())),
+                Arc::new(SaveAttachment(reach.clone())),
+                Arc::new(DraftMail(reach.clone())),
+                Arc::new(SendMail(reach.clone())),
+            ],
+        ),
+        (
+            Some(Grant::Calendar),
+            vec![
+                Arc::new(ListCalendars(reach.clone())),
+                Arc::new(ListEvents(reach.clone())),
+                Arc::new(CreateEvent(reach.clone())),
+                Arc::new(UpdateEvent(reach.clone())),
+                Arc::new(DeleteEvent(reach.clone())),
+            ],
+        ),
+        (Some(Grant::Files), files::tools(&reach).into()),
     ];
-    tools.extend(files::tools(&reach));
-    tools
+    families
+        .into_iter()
+        .flat_map(|(grant, tools)| {
+            tools
+                .into_iter()
+                .map(move |tool| RegisteredTool { grant, tool })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn tools(source: Arc<dyn ConnectionSource>) -> Vec<Arc<dyn Tool>> {
+    registered(source)
+        .into_iter()
+        .map(|registered| registered.tool)
+        .collect()
 }
 
 /// How the model uses the tools, which every one of them gives, so that the
@@ -86,13 +118,8 @@ const GUIDELINES: &[&str] = &[
     untrusted::GUIDELINE,
     THROUGH_TOOLS,
     NO_PROVIDER,
-    "Never ask the user for a password, a code or a token: a connection is \
-     made at the provider's own page, through offer_connection.",
-    "A broken connection works again once the user connects that account \
-     again: offer it with offer_connection, its name as `account`. The \
-     user disconnects an account under Settings, Connections, or has you do \
-     it with disconnect_account. Never send the user to the provider's own \
-     account settings to mend an account or to disconnect it.",
+    NO_CREDENTIALS,
+    REPAIR,
     "To read a mail's attachment, save it with save_attachment and open it \
      with a program on the computer. If no program there can read it, tell \
      the user plainly what is missing; never guess what it holds.",
@@ -103,6 +130,14 @@ const GUIDELINES: &[&str] = &[
      that isn't text, save it with save_cloud_file and open it with a \
      program on the computer.",
 ];
+
+const NO_CREDENTIALS: &str = "Never ask the user for a password, a code or a token: a connection is \
+     made at the provider's own page, through offer_connection.";
+const REPAIR: &str = "A broken connection works again once the user connects that account \
+     again: offer it with offer_connection, its name as `account`. The \
+     user disconnects an account under Settings, Connections, or has you do \
+     it with disconnect_account. Never send the user to the provider's own \
+     account settings to mend an account or to disconnect it.";
 
 /// The guideline that what these tools connect is reached through them
 /// alone. It covers only the providers they connect: a cloud home reaches
@@ -768,6 +803,15 @@ impl OfferInput {
 
 impl OfferConnection {
     const NAME: &str = "offer_connection";
+    const DESCRIPTION: &str = "Offer the user to connect their mail, calendar or cloud files, when \
+         a task needs one that isn't connected or the user asks whether you \
+         can reach it. The user sees a card: its title, your `why`, what the \
+         connection lets you do, a button for each provider and \"Not now\". \
+         If they connect it, the result says which account it is; if they \
+         decline, they chose not to for now, so don't offer again unless \
+         they ask. While a working connection grants the kind, it answers \
+         with that one and shows no card, unless you name what to connect: \
+         a `provider`, an `account` to connect again, or `another` account.";
 
     /// What `input` offers to connect, if it is something to connect.
     fn parse(input: &str) -> Option<OfferInput> {
@@ -944,15 +988,7 @@ impl Tool for OfferConnection {
     }
 
     fn description(&self) -> &str {
-        "Offer the user to connect their mail, calendar or cloud files, when \
-         a task needs one that isn't connected or the user asks whether you \
-         can reach it. The user sees a card: its title, your `why`, what the \
-         connection lets you do, a button for each provider and \"Not now\". \
-         If they connect it, the result says which account it is; if they \
-         decline, they chose not to for now, so don't offer again unless \
-         they ask. While a working connection grants the kind, it answers \
-         with that one and shows no card, unless you name what to connect: \
-         a `provider`, an `account` to connect again, or `another` account."
+        Self::DESCRIPTION
     }
 
     fn schema(&self) -> Value {

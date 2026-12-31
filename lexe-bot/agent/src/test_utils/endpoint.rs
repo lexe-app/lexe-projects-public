@@ -31,7 +31,7 @@ pub struct ScriptedEndpoint {
 struct Shared {
     replies: Mutex<VecDeque<Reply>>,
     aside: Mutex<Option<Aside>>,
-    requests: Mutex<Vec<Value>>,
+    requests: Mutex<Vec<Vec<u8>>>,
     /// Each request's bearer key, if it had one.
     keys: Mutex<Vec<Option<String>>>,
     /// Stalled responses whose client has gone.
@@ -63,6 +63,8 @@ pub enum Reply {
     Cut(Vec<Value>),
     /// Fails with this status and body.
     Status(u16, String),
+    /// Waits for [`ScriptedEndpoint::release`], then fails with this status.
+    HeldStatus(u16, String),
 }
 
 impl Reply {
@@ -258,6 +260,17 @@ impl ScriptedEndpoint {
 
     /// The bodies of the requests made so far, in order.
     pub fn requests(&self) -> Vec<Value> {
+        self.shared
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|body| serde_json::from_slice(body).expect("Captured JSON"))
+            .collect()
+    }
+
+    /// The exact HTTP bodies of the requests kept by [`Self::requests`].
+    pub fn request_bytes(&self) -> Vec<Vec<u8>> {
         self.shared.requests.lock().unwrap().clone()
     }
 
@@ -328,10 +341,13 @@ impl Drop for ScriptedEndpoint {
 
 /// Answers requests on `stream` in order until a reply closes it.
 async fn answer(mut stream: TcpStream, shared: Arc<Shared>) {
-    while let Some((body, key)) = read_request(&mut stream).await {
+    while let Some((bytes, key)) = read_request(&mut stream).await {
+        let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+            break;
+        };
         let reply = match shared.set_aside(&body) {
             Some(reply) => reply,
-            None => shared.scripted(body, key),
+            None => shared.scripted(&body, bytes, key),
         };
         if !write_reply(&mut stream, &shared, reply).await {
             break;
@@ -347,6 +363,7 @@ async fn write_reply(
 ) -> bool {
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
                 connection: close\r\n\r\n";
+    let held = matches!(reply, Reply::HeldStatus(..));
     match reply {
         Reply::Stream(chunks) => {
             // A long turn can reuse one port for all its complete replies.
@@ -382,7 +399,10 @@ async fn write_reply(
             let sse = format!("{head}{}", events(&chunks));
             let _ = stream.write_all(sse.as_bytes()).await;
         }
-        Reply::Status(status, body) => {
+        Reply::Status(status, body) | Reply::HeldStatus(status, body) => {
+            if held {
+                shared.released.acquire().await.unwrap().forget();
+            }
             let len = body.len();
             let head = format!(
                 "HTTP/1.1 {status} Scripted\r\n\
@@ -398,9 +418,14 @@ async fn write_reply(
 
 impl Shared {
     /// Keeps `body` and `key`, and returns the script's reply to `body`.
-    fn scripted(&self, body: Value, key: Option<String>) -> Reply {
-        let refusal = bad_arguments(&body);
-        self.requests.lock().unwrap().push(body);
+    fn scripted(
+        &self,
+        body: &Value,
+        bytes: Vec<u8>,
+        key: Option<String>,
+    ) -> Reply {
+        let refusal = bad_arguments(body);
+        self.requests.lock().unwrap().push(bytes);
         self.keys.lock().unwrap().push(key);
         match refusal {
             Some(refusal) => Reply::Status(400, refusal),
@@ -446,10 +471,10 @@ fn bad_arguments(body: &Value) -> Option<String> {
     None
 }
 
-/// The JSON body of the HTTP request on `stream`, and its bearer key.
+/// The body of the HTTP request on `stream`, and its bearer key.
 async fn read_request(
     stream: &mut TcpStream,
-) -> Option<(Value, Option<String>)> {
+) -> Option<(Vec<u8>, Option<String>)> {
     let mut data = Vec::new();
     let mut buf = [0; 4096];
     let head_end = loop {
@@ -475,8 +500,7 @@ async fn read_request(
         let n = stream.read(&mut buf).await.ok().filter(|n| *n > 0)?;
         data.extend_from_slice(&buf[..n]);
     }
-    let body = serde_json::from_slice(&data[head_end..head_end + len]).ok()?;
-    Some((body, key))
+    Some((data[head_end..head_end + len].to_vec(), key))
 }
 
 #[cfg(test)]

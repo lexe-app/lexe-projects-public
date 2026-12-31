@@ -37,7 +37,10 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{log::HomeLog, privacy, secrets::Secrets};
+use crate::{
+    connections::tools::declarations::Declarations, log::HomeLog, privacy,
+    secrets::Secrets,
+};
 
 /// Makes a client of the provider from what `home/start` gives for it.
 pub type Connect =
@@ -50,6 +53,7 @@ pub type SendSlow =
 /// Wraps the provider. See the module docs.
 pub struct Tap {
     connect: Connect,
+    declarations: Option<Declarations>,
     /// The provider's client, which a probe's new key replaces.
     client: Mutex<Client>,
     /// Names the provider's prompt caches, for the account alone.
@@ -285,6 +289,7 @@ impl Tap {
         };
         Self {
             connect,
+            declarations: None,
             client: Mutex::new(client),
             cache,
             models: provider.models.clone(),
@@ -305,6 +310,14 @@ impl Tap {
 
     pub fn with_privacy(mut self, log: Option<Arc<HomeLog>>) -> Self {
         self.privacy = log;
+        self
+    }
+
+    pub(crate) fn with_connection_declarations(
+        mut self,
+        declarations: Option<Declarations>,
+    ) -> Self {
+        self.declarations = declarations;
         self
     }
 
@@ -759,6 +772,11 @@ impl Tap {
                     && allows_memory
                     && (matches!(purpose, Purpose::Summary(_))
                         || privacy::contains_memory(&request));
+                // Grant changes can affect the next request, including the
+                // next step of a turn. Retries reuse this request's snapshot.
+                if let Some(declarations) = &self.declarations {
+                    declarations.apply(&mut request);
+                }
                 self.secrets.scrub_request(&mut request);
                 check_on_retry
             });

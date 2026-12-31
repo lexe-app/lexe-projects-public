@@ -45,6 +45,7 @@ async fn start(world: &mut World, endpoint: &ScriptedEndpoint) -> Running {
     let gates = ReleaseGates {
         accept_choices: true,
         enforce_tee_only: true,
+        ..ReleaseGates::default()
     };
     let running = Running::start_with_gates(
         world.start_config().await,
