@@ -13,7 +13,7 @@ import 'package:lexe_bot/models.dart'
     show ModelOptions, hasPrices, modelChoices, modelsCaption, relativePrice;
 import 'package:lexe_bot/privacy.dart' show privacyModels;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
-import 'package:lexe_bot/widget/components.dart' show openPage;
+import 'package:lexe_bot/widget/components.dart' show isDesktop, openPage;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/pick_menu.dart'
     show PickCaption, PickMenu, PickRow, PickWaits;
@@ -79,6 +79,7 @@ class ModelPicker extends StatelessWidget {
     );
     return PickMenu(
       label: "Model",
+      touchTarget: !isDesktop,
       picked: this.chooseTee ? "Choose a TEE model" : this.name,
       caption: closed && !this.chooseTee ? modelsCaption : null,
       enabled: models.isNotEmpty,

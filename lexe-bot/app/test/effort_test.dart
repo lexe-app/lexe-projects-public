@@ -710,7 +710,11 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
 
-  for (final (width, scale) in [(390.0, 1.0), (320.0, 1.0), (320.0, 3.0)]) {
+  for (final (width, scale, model, stacked) in [
+    (390.0, 1.0, glm, false),
+    (320.0, 1.0, flash, true),
+    (320.0, 3.0, flash, true),
+  ]) {
     testWidgets(
       "fits both pickers, Send and the menu at $width wide and $scale text",
       (tester) async {
@@ -719,7 +723,7 @@ void main() {
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         final t = TestStore()..signIn();
         t.apply(ModelsUpdate(models: models));
-        t.apply(SettingsUpdate(settings: settingsNaming(flash.id)));
+        t.apply(SettingsUpdate(settings: settingsNaming(model.id)));
         await tester.pumpWidget(
           MaterialApp(
             theme: LxTheme.light(),
@@ -746,11 +750,11 @@ void main() {
           ])
             tester.getRect(finder),
         ];
-        if (scale == 1) {
-          expect(effortAt.left, greaterThanOrEqualTo(modelAt.right));
-        } else {
+        if (stacked) {
           expect(effortAt.top, greaterThanOrEqualTo(modelAt.bottom));
           expect(effortAt.left, modelAt.left);
+        } else {
+          expect(effortAt.left, greaterThanOrEqualTo(modelAt.right));
         }
         expect(effortAt.right, lessThanOrEqualTo(sendAt.left));
         expect(sendAt.right, lessThan(width));

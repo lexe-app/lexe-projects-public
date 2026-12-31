@@ -1047,33 +1047,9 @@ class ComposerState extends State<Composer> {
           icon: const Icon(LxIcons.attach, size: 20),
         ),
         Expanded(
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: LayoutBuilder(
-              builder: (context, room) {
-                final textSize = MediaQuery.textScalerOf(
-                  context,
-                ).scale(Fonts.size100);
-                // Allow about seven em per pill before they share a line.
-                if (room.maxWidth < 14 * textSize) {
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [modelPicker, effortPicker],
-                  );
-                }
-                return Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(child: modelPicker),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: room.maxWidth / 2),
-                      child: effortPicker,
-                    ),
-                  ],
-                );
-              },
-            ),
+          child: OverflowBar(
+            overflowAlignment: OverflowBarAlignment.start,
+            children: [modelPicker, effortPicker],
           ),
         ),
         const SizedBox(width: Space.s200),

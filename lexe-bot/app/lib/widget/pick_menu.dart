@@ -200,7 +200,7 @@ class _PickMenuState extends State<PickMenu> {
                     opacity: unnamed ? 0 : 1,
                     child: Text(
                       this.widget.picked,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),

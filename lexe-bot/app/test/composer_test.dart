@@ -38,6 +38,7 @@ import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
@@ -50,6 +51,7 @@ import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart'
     show Composer, ComposerState, PickFiles, PickPhotos, TakePhoto;
+import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/models.dart' show ModelChoice, ModelPicker;
 import 'package:lexe_bot/widget/pick_menu.dart' show PickCaption;
@@ -58,6 +60,7 @@ import 'drops.dart' show dragFiles, dropFiles, dropFolder;
 import 'fake.dart'
     show drawUntil, startFake, until, untilShown, waitForSettings;
 import 'fixtures.dart';
+import 'phone_width_test.dart' show phone;
 
 Future<TestStore> pumpComposer(
   WidgetTester tester, {
@@ -1120,6 +1123,74 @@ void main() {
   });
 
   group("its model picker", () {
+    for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+      for (final (width, scale, name, stacked) in [
+        (402.0, 3.12, "DeepSeek V4.1 Flash 1214", true),
+        (320.0, 1.0, "DeepSeek V4.1 Flash 1214", true),
+        (390.0, 1.0, "Bay Pro", false),
+      ]) {
+        testWidgets(
+          "fits both pickers on $platform at $width and $scale",
+          (tester) async {
+            await phone(tester, size: Size(width, 874));
+            tester.platformDispatcher.textScaleFactorTestValue = scale;
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            final semantics = tester.ensureSemantics();
+            final t = await pumpComposer(tester, chat: null);
+            t.signIn();
+            t.apply(
+              ModelsUpdate(
+                models: [
+                  ModelView(
+                    id: models.first.id,
+                    name: name,
+                    default_: true,
+                    seesImages: true,
+                    level: PrivacyLevelView.tee,
+                    efforts: const ["low", "high"],
+                  ),
+                ],
+              ),
+            );
+            t.apply(SettingsUpdate(settings: settingsNaming(models.first.id)));
+            await tester.pump();
+
+            final picker = find.byTooltip("Model: $name");
+            final effort = find.byType(EffortPicker);
+            final text = tester.renderObject<RenderParagraph>(find.text(name));
+            expect(text.maxLines, 2);
+            final lines = text
+                .getBoxesForSelection(
+                  TextSelection(baseOffset: 0, extentOffset: name.length),
+                )
+                .map((box) => box.top)
+                .toSet();
+            expect(lines, hasLength(scale == 1 ? 1 : 2));
+            if (scale == 1) expect(text.didExceedMaxLines, isFalse);
+            expect(tester.getSize(picker).height, greaterThanOrEqualTo(48));
+            expect(find.bySemanticsLabel("Model: $name"), findsOne);
+            semantics.dispose();
+            if (stacked) {
+              expect(
+                tester.getTopLeft(effort).dy,
+                greaterThanOrEqualTo(tester.getBottomLeft(picker).dy),
+              );
+            } else {
+              expect(tester.getCenter(effort).dy, tester.getCenter(picker).dy);
+              expect(
+                tester.getTopLeft(effort).dx,
+                greaterThanOrEqualTo(tester.getTopRight(picker).dx),
+              );
+            }
+            expect(tester.takeException(), isNull);
+          },
+          variant: TargetPlatformVariant({platform}),
+        );
+      }
+    }
+
     testWidgets("is in its bar, under the field, not in the chat's header", (
       tester,
     ) async {
