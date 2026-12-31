@@ -4084,6 +4084,7 @@ class ChatView {
   final String home;
   final String title;
   final String? model;
+  final String? recordedModel;
   final String? effort;
   final AskedEffortView? askedEffort;
   final String? modelSelectionSeen;
@@ -4102,6 +4103,7 @@ class ChatView {
     required this.home,
     required this.title,
     this.model,
+    this.recordedModel = null,
     this.effort = null,
     this.askedEffort = null,
     this.modelSelectionSeen = null,
@@ -4124,6 +4126,7 @@ class ChatView {
           home == other.home &&
           title == other.title &&
           model == other.model &&
+          recordedModel == other.recordedModel &&
           effort == other.effort &&
           askedEffort == other.askedEffort &&
           modelSelectionSeen == other.modelSelectionSeen &&
@@ -4143,6 +4146,7 @@ class ChatView {
     home,
     title,
     model,
+    recordedModel,
     effort,
     askedEffort,
     modelSelectionSeen,
@@ -4186,6 +4190,11 @@ class FfiConverterChatView {
     );
     final model = model_lifted.value;
     new_offset += model_lifted.bytesRead;
+    final recordedModel_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final recordedModel = recordedModel_lifted.value;
+    new_offset += recordedModel_lifted.bytesRead;
     final effort_lifted = FfiConverterOptionalString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -4257,6 +4266,7 @@ class FfiConverterChatView {
         home: home,
         title: title,
         model: model,
+        recordedModel: recordedModel,
         effort: effort,
         askedEffort: askedEffort,
         modelSelectionSeen: modelSelectionSeen,
@@ -4281,6 +4291,7 @@ class FfiConverterChatView {
         FfiConverterString.allocationSize(value.home) +
         FfiConverterString.allocationSize(value.title) +
         FfiConverterOptionalString.allocationSize(value.model) +
+        FfiConverterOptionalString.allocationSize(value.recordedModel) +
         FfiConverterOptionalString.allocationSize(value.effort) +
         FfiConverterOptionalAskedEffortView.allocationSize(value.askedEffort) +
         FfiConverterOptionalString.allocationSize(value.modelSelectionSeen) +
@@ -4318,6 +4329,10 @@ class FfiConverterChatView {
     );
     new_offset += FfiConverterOptionalString.write(
       value.model,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.recordedModel,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterOptionalString.write(
@@ -4380,6 +4395,7 @@ class FfiConverterChatView {
         FfiConverterString.allocationSize(value.home) +
         FfiConverterString.allocationSize(value.title) +
         FfiConverterOptionalString.allocationSize(value.model) +
+        FfiConverterOptionalString.allocationSize(value.recordedModel) +
         FfiConverterOptionalString.allocationSize(value.effort) +
         FfiConverterOptionalAskedEffortView.allocationSize(value.askedEffort) +
         FfiConverterOptionalString.allocationSize(value.modelSelectionSeen) +
@@ -7548,6 +7564,7 @@ class HomeView {
   final PrivacyLevelView? level;
   final EnclaveCheckView? enclave;
   final bool lacksEffort;
+  final bool enforcesTeeOnly;
   final bool sharesFiles;
   final FileShareView? fileShare;
   const HomeView({
@@ -7571,6 +7588,7 @@ class HomeView {
     this.level,
     this.enclave,
     this.lacksEffort = false,
+    this.enforcesTeeOnly = false,
     this.sharesFiles = false,
     this.fileShare = null,
   });
@@ -7598,6 +7616,7 @@ class HomeView {
           level == other.level &&
           enclave == other.enclave &&
           lacksEffort == other.lacksEffort &&
+          enforcesTeeOnly == other.enforcesTeeOnly &&
           sharesFiles == other.sharesFiles &&
           fileShare == other.fileShare;
   @override
@@ -7622,6 +7641,7 @@ class HomeView {
     level,
     enclave,
     lacksEffort,
+    enforcesTeeOnly,
     sharesFiles,
     fileShare,
   ).hashCode;
@@ -7734,6 +7754,11 @@ class FfiConverterHomeView {
     );
     final lacksEffort = lacksEffort_lifted.value;
     new_offset += lacksEffort_lifted.bytesRead;
+    final enforcesTeeOnly_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final enforcesTeeOnly = enforcesTeeOnly_lifted.value;
+    new_offset += enforcesTeeOnly_lifted.bytesRead;
     final sharesFiles_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -7766,6 +7791,7 @@ class FfiConverterHomeView {
         level: level,
         enclave: enclave,
         lacksEffort: lacksEffort,
+        enforcesTeeOnly: enforcesTeeOnly,
         sharesFiles: sharesFiles,
         fileShare: fileShare,
       ),
@@ -7795,6 +7821,7 @@ class FfiConverterHomeView {
         FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
         FfiConverterOptionalEnclaveCheckView.allocationSize(value.enclave) +
         FfiConverterBool.allocationSize(value.lacksEffort) +
+        FfiConverterBool.allocationSize(value.enforcesTeeOnly) +
         FfiConverterBool.allocationSize(value.sharesFiles) +
         FfiConverterOptionalFileShareView.allocationSize(value.fileShare) +
         0;
@@ -7886,6 +7913,10 @@ class FfiConverterHomeView {
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterBool.write(
+      value.enforcesTeeOnly,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
       value.sharesFiles,
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -7917,6 +7948,7 @@ class FfiConverterHomeView {
         FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
         FfiConverterOptionalEnclaveCheckView.allocationSize(value.enclave) +
         FfiConverterBool.allocationSize(value.lacksEffort) +
+        FfiConverterBool.allocationSize(value.enforcesTeeOnly) +
         FfiConverterBool.allocationSize(value.sharesFiles) +
         FfiConverterOptionalFileShareView.allocationSize(value.fileShare) +
         0;

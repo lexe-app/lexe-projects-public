@@ -737,6 +737,8 @@ pub enum Scenario {
     /// Another device restores the lock before the first unlock reaches
     /// the log.
     PrivacyRace,
+    /// Both homes enforce the lock. One chat uses a non-TEE model.
+    PrivacyLock,
 }
 
 impl FromStr for Scenario {
@@ -947,8 +949,29 @@ impl Client {
                     world.turn_cut(cloud, now, Scenario::CutAnswer);
                 }
             }
-            Scenario::PrivacyRace => {
-                world.privacy_racer = Some(world.next_id());
+            Scenario::PrivacyLock | Scenario::PrivacyRace => {
+                let cloud = world.wake_cloud();
+                world.pair_laptop().enforces_tee_only = true;
+                world.home(cloud).enforces_tee_only = true;
+                if scenario == Scenario::PrivacyRace {
+                    world.privacy_racer = Some(world.next_id());
+                } else {
+                    world.home(cloud).selects_model = true;
+                    let chat = world.next_id();
+                    world.write(
+                        cloud.into(),
+                        now,
+                        Body::Chat {
+                            chat,
+                            home: cloud,
+                            title: "Weekend plans".to_owned(),
+                            model: Some(ModelId::from(script::BAY)),
+                            effort: None,
+                            level: Some(PrivacyLevel::Zdr),
+                            re: None,
+                        },
+                    );
+                }
             }
             Scenario::ModelQuiet => {
                 world.wake_cloud();
@@ -1323,6 +1346,7 @@ impl CodeFlow {
 
 /// A fake `lexebot`.
 struct FakeHome {
+    enforces_tee_only: bool,
     selects_model: bool,
     /// The player answers these chats.
     stories: BTreeSet<ChatId>,
@@ -1433,7 +1457,7 @@ impl Backend for FakeBackend {
                 ctx.lock().uploads.extend(records);
                 ctx.write_settings_after_read().await;
                 let latency = match ctx.scenario {
-                    Scenario::SyncSlow => Ctx::SLOW,
+                    Scenario::SyncSlow | Scenario::PrivacyRace => Ctx::SLOW,
                     _ => Ctx::LATENCY,
                 };
                 ctx.platform.sleep(latency).await;
@@ -2602,6 +2626,7 @@ impl Ctx {
             | Scenario::ModelChoiceSlow
             | Scenario::ModelChoiceRefused
             | Scenario::PrivacyRace
+            | Scenario::PrivacyLock
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2887,6 +2912,7 @@ impl Ctx {
             | Scenario::ModelChoiceSlow
             | Scenario::ModelChoiceRefused
             | Scenario::PrivacyRace
+            | Scenario::PrivacyLock
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -4932,12 +4958,15 @@ impl Ctx {
     /// choice. A confirmation needs consecutive home records.
     fn select_model(&self, home: HomeId, re: RecordRef, chat: Option<ChatId>) {
         let mut world = self.lock();
-        let log = &world.home(home).model;
+        let log = &world.homes[&home].model;
         let target = log.selection_candidate(&re).map(|pick| &pick.target);
         let mut bodies = Vec::new();
-        let outcome = if self.scenario == Scenario::ModelChoiceSlow
-            && let Some(ModelTarget::Tee(model)) = target
-            && script::models()
+        let outcome = if matches!(
+            self.scenario,
+            Scenario::ModelChoiceSlow | Scenario::PrivacyLock
+        ) && let Some(ModelTarget::Tee(model)) = target
+            && world
+                .catalog()
                 .models
                 .iter()
                 .any(|m| m.id == *model && m.level == PrivacyLevel::Tee)
@@ -5079,6 +5108,21 @@ impl Ctx {
     async fn turn(&self, home: HomeId, pending: PendingRequest) {
         let re = pending.re;
         let chat = pending.chat.expect("A turn's chat");
+        if self.lock().home(home).blocks_turn(chat, &pending.request) {
+            let message = "This account sends chats to TEE models only. \
+                           This chat's model or route is outside a TEE.";
+            self.write(
+                home,
+                Body::Ack {
+                    re,
+                    outcome: Outcome::Failed {
+                        message: message.to_owned(),
+                    },
+                    cut: false,
+                },
+            );
+            return;
+        }
         // A `send` moves past the call its chat waits at, if any.
         let moved = match &pending.request {
             Request::Send { .. } => self.move_past(home, chat).await,
@@ -5098,17 +5142,17 @@ impl Ctx {
                 let effort = self.new_chat_effort(home, effort, names_effort);
                 // Recorded, so that a later change of the settings' model
                 // leaves the chat where it is.
-                let picked = || self.lock().turn_model(home, None).id;
-                let model = Some(model.unwrap_or_else(picked));
+                let picked = self.lock().turn_model(home, model.clone());
+                let level = self.level(home).max(picked.level);
                 self.write(
                     home,
                     Body::Chat {
                         chat,
                         home,
                         title: helpers::title(&text),
-                        model,
+                        model: Some(model.unwrap_or(picked.id)),
                         effort,
-                        level: Some(self.level(home)),
+                        level: Some(level),
                         re: None,
                     },
                 );
@@ -8984,6 +9028,10 @@ impl World {
         }
     }
 
+    fn catalog(&self) -> ModelsResponse {
+        script::models(self.homes.values().any(|h| h.enforces_tee_only))
+    }
+
     /// The model that `home` runs a turn on, of a chat that names `named`:
     /// on the free tier, the one model its homes run; else `named` if
     /// listed, else the settings' if listed, else the default.
@@ -8992,7 +9040,7 @@ impl World {
         home: HomeId,
         named: Option<ModelId>,
     ) -> ModelInfo {
-        let ModelsResponse { models, default } = script::models();
+        let ModelsResponse { models, default } = self.catalog();
         let free = self.free_status().is_some();
         let settings = self.home(home).model.settings();
         let setting = settings.and_then(|s| s.model.clone());
@@ -9162,7 +9210,7 @@ impl World {
             ConnectionProvider::Microsoft,
             ConnectionProvider::Dropbox,
         ]);
-        state.set_models(script::models());
+        state.set_models(self.catalog());
         state.sync = SyncState::Live;
         state.caught_up = true;
         Account {
@@ -9214,6 +9262,7 @@ impl FakeHome {
                 _ => Some(SandboxState::InForce),
             },
             runs: BTreeMap::new(),
+            enforces_tee_only: false,
             selects_model: false,
             stories: BTreeSet::new(),
             streamed: BTreeMap::new(),
@@ -9242,6 +9291,24 @@ impl FakeHome {
             tabs: BTreeMap::new(),
             first_chat: None,
         }
+    }
+
+    fn blocks_turn(&self, chat: ChatId, request: &Request) -> bool {
+        if !self.enforces_tee_only || !self.model.privacy().tee_only {
+            return false;
+        }
+        let chosen = match request {
+            Request::NewChat { model, .. } => model.as_ref(),
+            _ => self.model.chat(&chat).and_then(|c| c.model.as_ref()),
+        };
+        let ModelsResponse { models, default } = script::models(true);
+        let id = chosen
+            .or_else(|| self.model.settings()?.model.as_ref())
+            .unwrap_or(&default);
+        self.level() != PrivacyLevel::Tee
+            || !models
+                .iter()
+                .any(|m| &m.id == id && m.level == PrivacyLevel::Tee)
     }
 
     /// The level of the chats it records: the cloud home's checker checks
@@ -9368,7 +9435,7 @@ impl FakeHome {
             sets_effort: self.sets_effort(),
             selects_model: self.selects_model,
             shares_files: false,
-            enforces_tee_only: false,
+            enforces_tee_only: self.enforces_tee_only,
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.
@@ -11588,13 +11655,15 @@ I'll email this to the team.";
     /// The model that takes no effort.
     pub(super) const EFFORTLESS_MODEL: &str = "qwen3.5-coder";
 
+    pub(super) const BAY: &str = "bay";
+
     /// The models the fake offers, each at its provider's list price for
     /// input, cached input and output, in micro-dollars per million tokens,
     /// and priced at 1.5 times that: the default, which is the cheapest,
     /// sees images and is the one a home on the free tier runs, two that
     /// cost about 3.4 and 9.8 times as much, and one without a price. Each
     /// takes the efforts its namesake does, and the last none.
-    pub(super) fn models() -> ModelsResponse {
+    pub(super) fn models(with_bay: bool) -> ModelsResponse {
         let model =
             |id: &str, name: &str, list: Option<[u64; 3]>, efforts: &[&str]| {
                 let price = |[input, cached, output]: [u64; 3]| ModelPrice {
@@ -11614,28 +11683,39 @@ I'll email this to the team.";
                     level: PrivacyLevel::Tee,
                 }
             };
+        let mut models = vec![
+            model(
+                MODEL,
+                "DeepSeek V4.1 Flash 1214",
+                Some([600_000, 10_000, 1_450_000]),
+                &["none", "low", "high", "xhigh", "max"],
+            ),
+            model(
+                "glm-5.3",
+                "GLM 5.3",
+                Some([1_800_000, 450_000, 5_750_000]),
+                &["low", "high", "max"],
+            ),
+            model(
+                "kimi-k3.1-pro",
+                "Kimi K3.1 Pro",
+                Some([4_000_000, 400_000, 20_000_000]),
+                &["low", "high", "max"],
+            ),
+            model(EFFORTLESS_MODEL, "Qwen 3.5 Coder", None, &[]),
+        ];
+        if with_bay {
+            let mut bay = model(
+                BAY,
+                "Bay Pro",
+                Some([1_000_000, 200_000, 3_000_000]),
+                &[],
+            );
+            bay.level = PrivacyLevel::Zdr;
+            models.push(bay);
+        }
         ModelsResponse {
-            models: vec![
-                model(
-                    MODEL,
-                    "DeepSeek V4.1 Flash 1214",
-                    Some([600_000, 10_000, 1_450_000]),
-                    &["none", "low", "high", "xhigh", "max"],
-                ),
-                model(
-                    "glm-5.3",
-                    "GLM 5.3",
-                    Some([1_800_000, 450_000, 5_750_000]),
-                    &["low", "high", "max"],
-                ),
-                model(
-                    "kimi-k3.1-pro",
-                    "Kimi K3.1 Pro",
-                    Some([4_000_000, 400_000, 20_000_000]),
-                    &["low", "high", "max"],
-                ),
-                model(EFFORTLESS_MODEL, "Qwen 3.5 Coder", None, &[]),
-            ],
+            models,
             default: ModelId::from(MODEL),
         }
     }
@@ -14150,6 +14230,7 @@ mod test {
             ("model_choice_slow", Scenario::ModelChoiceSlow),
             ("model_choice_refused", Scenario::ModelChoiceRefused),
             ("privacy_race", Scenario::PrivacyRace),
+            ("privacy_lock", Scenario::PrivacyLock),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

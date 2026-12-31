@@ -1469,10 +1469,13 @@ pub struct ChatView {
     pub id: String,
     pub home: String,
     pub title: String,
-    /// The model its turns run on: its own while the server lists it, else
-    /// the settings' while listed, else the default. `None` while the client
-    /// lists none.
+    /// The model shown in the picker, which can fall back to a listed model.
     pub model: Option<String>,
+    /// The chat's own choice, even if unavailable. Absent for a chat that
+    /// still follows the account default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub recorded_model: Option<String>,
     /// The reasoning effort its turns run with: its own if `model` takes it,
     /// else `None`, the model's default. `None` too on a home that
     /// `lacks_effort`.
@@ -2778,6 +2781,10 @@ pub struct HomeView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub lacks_effort: bool,
+    /// The last status advertised enforcement of the account privacy lock.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub enforces_tee_only: bool,
     /// This UI shows shared links and the session supports sharing from Files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]

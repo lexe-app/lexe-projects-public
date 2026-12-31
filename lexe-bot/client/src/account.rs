@@ -419,6 +419,7 @@ pub(crate) struct AccountState {
     pub lacks_effort: BTreeSet<HomeId>,
     /// The homes whose last status advertised `select_model`.
     pub selects_model: BTreeSet<HomeId>,
+    enforces_tee_only: BTreeSet<HomeId>,
     shares_files: BTreeSet<HomeId>,
     file_shares: BTreeMap<HomeId, shares::FileShare>,
     /// The latest accepted local model choice for each chat.
@@ -1047,6 +1048,7 @@ impl AccountState {
             charged_homes: BTreeSet::new(),
             lacks_effort: BTreeSet::new(),
             selects_model: BTreeSet::new(),
+            enforces_tee_only: BTreeSet::new(),
             shares_files: BTreeSet::new(),
             file_shares: BTreeMap::new(),
             model_selections: BTreeMap::new(),
@@ -1638,7 +1640,7 @@ impl AccountState {
                 shares_files,
                 no_computer,
                 enclaves,
-                enforces_tee_only: _,
+                enforces_tee_only,
             } => {
                 // The session keeps a cloud home's report, which Settings
                 // shows too.
@@ -1648,6 +1650,11 @@ impl AccountState {
                     None => self.model_checks.remove(&home),
                 };
                 self.files_status(home, changes_files, has_trash);
+                if enforces_tee_only {
+                    self.enforces_tee_only.insert(home);
+                } else {
+                    self.enforces_tee_only.remove(&home);
+                }
                 if shares_files {
                     self.shares_files.insert(home);
                 } else {
@@ -3038,6 +3045,7 @@ impl AccountState {
                 home: chat.home.to_string(),
                 title,
                 model: self.turn_model(chat.model.as_ref()),
+                recorded_model: chat.model.as_ref().map(|id| id.0.clone()),
                 effort: self.chat_effort(
                     &chat.home,
                     chat.model.as_ref(),
@@ -3093,6 +3101,7 @@ impl AccountState {
             home: home.to_string(),
             title,
             model: self.turn_model(model),
+            recorded_model: model.map(|id| id.0.clone()),
             effort: self.chat_effort(&home, model, effort),
             asked_effort: self.asked_effort(id),
             model_selection_seen: None,
@@ -4935,6 +4944,9 @@ impl AccountState {
                         .models_check(&home.home)
                         .map(EnclaveCheckView::of),
                     lacks_effort: self.lacks_effort.contains(&home.home),
+                    enforces_tee_only: self
+                        .enforces_tee_only
+                        .contains(&home.home),
                     shares_files: self.can_share_files(&home.home),
                     file_share: self.file_share_view(&home.home),
                 })
@@ -7411,6 +7423,37 @@ mod test {
         assert_eq!(asked(&log), None);
         log.write(device(), ask(Some("high")));
         assert_eq!(asked(&log), view(Some("high")));
+    }
+
+    #[test]
+    fn privacy_enforcement_follows_each_homes_last_status() {
+        let (mut state, cloud, machine) = with_homes();
+        let status = |enforces| {
+            let mut message = serde_json::json!({
+                "kind": "status", "computer": "ready", "runs": []
+            });
+            if enforces {
+                message["enforces_tee_only"] = true.into();
+            }
+            serde_json::from_value(message).unwrap()
+        };
+        let enforcing = |state: &AccountState| {
+            state
+                .home_views()
+                .into_iter()
+                .filter(|h| h.enforces_tee_only)
+                .map(|h| h.id)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(enforcing(&state).is_empty());
+        state.on_message(cloud, status(true), 0);
+        state.on_message(machine, status(false), 0);
+        state.session_ended(cloud, 0);
+        assert_eq!(enforcing(&state), [cloud.to_string()]);
+        state.on_message(machine, status(true), 0);
+        state.on_message(cloud, status(false), 0);
+        assert_eq!(enforcing(&state), [machine.to_string()]);
     }
 
     /// A home lacks efforts once a status of its comes without
