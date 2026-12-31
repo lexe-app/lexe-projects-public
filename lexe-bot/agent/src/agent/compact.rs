@@ -2,6 +2,8 @@
 //! everything before it. The prompts are Pi's (see `THIRD-PARTY.md`), but
 //! for the sentences on times and on the assistant's thinking.
 
+use std::collections::BTreeMap;
+
 use lexe_bot_core::log::Payload;
 
 use crate::{
@@ -71,8 +73,13 @@ const MAX_RESULT_CHARS: usize = 2000;
 /// the last summary, written out as text so that the model reads it and
 /// doesn't continue it, and that summary, which the new one takes in. It
 /// shows the images `shown` shows, after the text.
-pub(super) fn request(items: &[Item], shown: &Shown) -> Message {
-    let conversation = conversation(history::since_summary(items), shown);
+pub(super) fn request(
+    items: &[Item],
+    shown: &Shown,
+    withhold: Option<fn(&str) -> Option<&'static str>>,
+) -> (Message, bool) {
+    let since = history::since_summary(items);
+    let (conversation, changed) = conversation(since, shown, withhold);
     let mut prompt =
         format!("<conversation>\n{conversation}\n</conversation>\n\n");
     match history::summary(items, shown) {
@@ -87,10 +94,13 @@ pub(super) fn request(items: &[Item], shown: &Shown) -> Message {
     let images = history::attachments(items)
         .flat_map(|(node, _)| shown.images(node))
         .collect();
-    Message::User {
-        text: prompt,
-        images,
-    }
+    (
+        Message::User {
+            text: prompt,
+            images,
+        },
+        changed,
+    )
 }
 
 /// The summary that `response`, to [`request`], wrote, unless it was cut off
@@ -107,8 +117,14 @@ pub(super) fn summary(response: Response) -> Result<String, HarnessError> {
 /// `items` as labelled text, with the lines of the images `shown` doesn't
 /// show. Reasoning is left out, as in Pi, but for that of a response that was
 /// [cut off](Item::cut_off).
-fn conversation(items: &[Item], shown: &Shown) -> String {
+fn conversation(
+    items: &[Item],
+    shown: &Shown,
+    withhold: Option<fn(&str) -> Option<&'static str>>,
+) -> (String, bool) {
     let mut parts = Vec::new();
+    let mut withheld = BTreeMap::new();
+    let mut changed = false;
     for item in items {
         match &item.payload {
             Payload::User {
@@ -136,8 +152,13 @@ fn conversation(items: &[Item], shown: &Shown) -> String {
                 let calls = item.entry.iter().flat_map(|entry| &entry.calls);
                 let calls = calls
                     .map(|call| {
-                        let (name, arguments) =
-                            (&call.name, call.arguments.text());
+                        let name = &call.name;
+                        if let Some(text) = withhold.and_then(|f| f(name)) {
+                            withheld.insert(call.id.as_str(), text);
+                            changed = true;
+                            return format!("{name}({{}})");
+                        }
+                        let arguments = call.arguments.text();
                         format!("{name}({arguments})")
                     })
                     .collect::<Vec<_>>();
@@ -146,7 +167,17 @@ fn conversation(items: &[Item], shown: &Shown) -> String {
                     parts.push(format!("[Assistant tool calls]: {calls}"));
                 }
             }
-            Payload::ToolResult { output, .. } => {
+            Payload::ToolCall { call, name, .. } => {
+                if let Some(text) = withhold.and_then(|f| f(name)) {
+                    withheld.insert(call.as_str(), text);
+                }
+            }
+            Payload::ToolResult { call, output, .. } => {
+                if let Some(text) = withheld.remove(call.as_str()) {
+                    parts.push(format!("[Tool result]: {text}"));
+                    changed = true;
+                    continue;
+                }
                 let text = history::output_text(output);
                 let shown = match text.char_indices().nth(MAX_RESULT_CHARS) {
                     Some((end, _)) => {
@@ -165,7 +196,7 @@ fn conversation(items: &[Item], shown: &Shown) -> String {
             _ => (),
         }
     }
-    parts.join("\n\n")
+    (parts.join("\n\n"), changed)
 }
 
 #[cfg(test)]
@@ -237,10 +268,11 @@ mod test {
                 None,
             ),
         ];
+        let shown = Shown::default();
         let Message::User {
             text: request,
             images,
-        } = request(&items, &Shown::default())
+        } = request(&items, &shown, None).0
         else {
             panic!("Not a user message");
         };
@@ -258,6 +290,20 @@ mod test {
         assert!(request.starts_with(&expected), "{request}");
         assert!(request.ends_with(UPDATE));
         assert!(!request.contains("Secret"));
+
+        let (redacted, changed) = super::request(
+            &items,
+            &shown,
+            Some(|name| (name == "read").then_some("[Withheld.]")),
+        );
+        let Message::User { text, .. } = redacted else {
+            panic!("Not a user message");
+        };
+        assert!(changed);
+        assert!(text.contains("[Assistant tool calls]: read({})"));
+        assert!(text.contains("[Tool result]: [Withheld.]"));
+        assert!(text.contains("<previous-summary>\nEarlier"));
+        assert!(!text.contains("\"path\"") && !text.contains('é'));
     }
 
     /// The thinking of a response cut off at its limit with no call is
@@ -292,7 +338,7 @@ mod test {
             said("Sure", "Secret", false, Vec::new()),
         ];
         let Message::User { text: request, .. } =
-            request(&items, &Shown::default())
+            request(&items, &Shown::default(), None).0
         else {
             panic!("Not a user message");
         };

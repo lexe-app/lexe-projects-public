@@ -467,7 +467,7 @@ impl AgentHarness {
                 Message::System {
                     text: compact::SYSTEM.to_owned(),
                 },
-                compact::request(items, shown),
+                compact::request(items, shown, None).0,
             ],
             tools: Vec::new(),
             max_tokens: Some(max_tokens),
@@ -475,7 +475,12 @@ impl AgentHarness {
             cache_secret: None,
             params: Map::new(),
         };
-        let stream = self.provider.stream(request).await;
+        let redact = |withhold| {
+            let (message, changed) =
+                compact::request(items, shown, Some(withhold));
+            changed.then_some(message)
+        };
+        let stream = self.provider.stream_summary(request, &redact).await;
         let response = stream.map_err(helpers::provider)?.response().await;
         response.map_err(helpers::provider)
     }

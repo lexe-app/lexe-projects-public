@@ -34,6 +34,7 @@ mod models;
 mod paired;
 mod panics;
 mod plans;
+mod privacy;
 mod prompt;
 mod proxy;
 mod reads;

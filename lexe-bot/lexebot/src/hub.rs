@@ -115,6 +115,7 @@ struct HubState {
     /// How the latest connect flows ended, which a client that comes back
     /// gets: its device may have left it for the provider's page.
     ended: VecDeque<(ConnectFlowId, ConnectOutcome)>,
+    enforces_tee_only: bool,
 }
 
 struct Client {
@@ -187,6 +188,7 @@ impl Hub {
             answered: VecDeque::new(),
             connections: ConnectionsState::Starting,
             ended: VecDeque::new(),
+            enforces_tee_only: false,
         };
         Self {
             state: Mutex::new(state),
@@ -198,6 +200,11 @@ impl Hub {
 
     pub(crate) fn with_shares(mut self, enabled: bool) -> Self {
         self.state.get_mut().unwrap().shares_files = enabled;
+        self
+    }
+
+    pub fn with_tee_enforcement(mut self, enforces_tee_only: bool) -> Self {
+        self.state.get_mut().unwrap().enforces_tee_only = enforces_tee_only;
         self
     }
 
@@ -568,6 +575,7 @@ impl HubState {
             sets_effort: true,
             selects_model: self.selects_model,
             shares_files: self.shares_files,
+            enforces_tee_only: self.enforces_tee_only,
             no_computer: self.kind == HubKind::ChatOnly,
             enclaves: Some(self.enclaves.clone()),
         }
@@ -716,6 +724,7 @@ mod test {
             sets_effort: true,
             selects_model: false,
             shares_files: false,
+            enforces_tee_only: false,
             no_computer: false,
             enclaves: Some(DIRECT),
         };

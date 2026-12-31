@@ -32,6 +32,7 @@ fn status(disk: Option<DiskUse>, halted: Option<&str>) -> ToClient {
         sets_effort: false,
         selects_model: false,
         shares_files: false,
+        enforces_tee_only: false,
         no_computer: false,
         enclaves: None,
     }
@@ -110,6 +111,7 @@ async fn shows_no_disk_for_a_machine_home() {
         sets_effort: false,
         selects_model: false,
         shares_files: false,
+        enforces_tee_only: false,
         no_computer: false,
         enclaves: None,
     });

@@ -463,6 +463,10 @@ pub enum ToClient {
         #[serde_as(as = "DefaultOnError")]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         enclaves: Option<Enclaves>,
+        /// The home enforces the account's TEE-only and shared-memory
+        /// preferences. Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        enforces_tee_only: bool,
     },
     /// More of an item still being made. After `watch`, a first delta per
     /// open item carries all of it so far.
@@ -2516,12 +2520,13 @@ mod test {
             stops_through: true,
             sets_effort: true,
             selects_model: true,
-            shares_files: false,
+            shares_files: true,
             no_computer: false,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
                 search: Some(EnclaveCheck::Failed),
             }),
+            enforces_tee_only: true,
         }
     }
 
@@ -3273,6 +3278,7 @@ mod test {
                     shares_files: false,
                     no_computer: false,
                     enclaves: None,
+                    enforces_tee_only: false,
                 }),
                 ClientEvent::Message(ToClient::Delta {
                     chat: ChatId::from_array([2; 16]),
@@ -3346,6 +3352,7 @@ mod test {
             sets_effort: false,
             selects_model: false,
             shares_files: false,
+            enforces_tee_only: false,
             no_computer: false,
             enclaves: None,
         };
@@ -4077,6 +4084,8 @@ mod test {
                     "stops_through": true,
                     "sets_effort": true,
                     "selects_model": true,
+                    "shares_files": true,
+                    "enforces_tee_only": true,
                     "enclaves": {
                         "models": { "state": "checking" },
                         "search": { "state": "failed" },
@@ -4101,6 +4110,7 @@ mod test {
                     sets_effort: false,
                     selects_model: false,
                     shares_files: false,
+                    enforces_tee_only: false,
                     no_computer: false,
                     enclaves: None,
                 },
@@ -4133,6 +4143,7 @@ mod test {
                     sets_effort: false,
                     selects_model: false,
                     shares_files: false,
+                    enforces_tee_only: false,
                     no_computer: false,
                     enclaves: None,
                 },

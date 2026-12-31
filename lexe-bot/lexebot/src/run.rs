@@ -231,6 +231,12 @@ impl Tasks {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ReleaseGates {
+    pub accept_choices: bool,
+    pub enforce_tee_only: bool,
+}
+
 impl Running {
     /// How long a stopping home's turns have to end before they are cut
     /// off, short of the 5 seconds hostd waits before it kills.
@@ -532,6 +538,20 @@ impl Running {
         accept_choices: bool,
         share_store: Option<Arc<dyn share::ShareStore>>,
     ) -> anyhow::Result<Self> {
+        // TODO(ai): Remove once devices show the privacy lock.
+        let gates = ReleaseGates {
+            accept_choices,
+            enforce_tee_only: false,
+        };
+        Self::start_with_gates(start, wiring, gates, share_store).await
+    }
+
+    pub(crate) async fn start_with_gates(
+        start: Start,
+        wiring: &dyn Wiring,
+        gates: ReleaseGates,
+        share_store: Option<Arc<dyn share::ShareStore>>,
+    ) -> anyhow::Result<Self> {
         let began = Instant::now();
         let Start {
             credentials,
@@ -760,7 +780,7 @@ impl Running {
             Ok(())
         };
         let discovery = async {
-            if !accept_choices {
+            if !gates.accept_choices {
                 return Ok(false);
             }
             let cant = failing("the conditional log route can't be checked");
@@ -883,7 +903,7 @@ impl Running {
             let send = helpers::send_slow(backend.clone());
             SlowReports::new(id, Self::SLOW_MS, send)
         });
-        let tap = Arc::new(Tap::new(
+        let tap = Tap::new(
             connect,
             cache_secret,
             &started.provider,
@@ -891,7 +911,9 @@ impl Running {
             secrets.clone(),
             Arc::new(funding),
             slow,
-        ));
+        );
+        let privacy = gates.enforce_tee_only.then(|| log.clone());
+        let tap = Arc::new(tap.with_privacy(privacy));
         let search = search.map(|server| {
             let tap = tap.clone();
             WebSearch::new(server, Arc::new(move || tap.key()))
@@ -939,7 +961,7 @@ impl Running {
                 !place.has_computer(),
                 started.bots,
             ))
-            .chain(agent_memory::tools(log.clone(), id))
+            .chain(agent_memory::tools(log.clone(), id, tap.clone()))
             .chain(about::tools(log.clone(), id))
             .chain(web::tools(search, browser.is_some(), fetcher, shell))
             .chain([pictures::tool(keeper.clone())])
@@ -992,7 +1014,8 @@ impl Running {
                 HubKind::of(&place),
                 log.accepts_choices(),
             )
-            .with_shares(share_store.is_some()),
+            .with_shares(share_store.is_some())
+            .with_tee_enforcement(gates.enforce_tee_only),
         );
         let tool = share_store.clone().and_then(|store| {
             let delivery = share::LogDelivery {

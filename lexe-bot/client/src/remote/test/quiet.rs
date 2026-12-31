@@ -90,6 +90,7 @@ impl Chat {
             sets_effort: false,
             selects_model: false,
             shares_files: false,
+            enforces_tee_only: false,
             no_computer: false,
             enclaves: None,
         });

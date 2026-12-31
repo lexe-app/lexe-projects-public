@@ -28,7 +28,21 @@ pub trait Provider: Send + Sync {
         &self,
         request: Request,
     ) -> Result<ResponseStream, ProviderError>;
+
+    /// Sends a summary request. A route with restricted access can replace
+    /// its transcript with the redacted message from `redact`.
+    async fn stream_summary(
+        &self,
+        request: Request,
+        _redact: &SummaryRedaction<'_>,
+    ) -> Result<ResponseStream, ProviderError> {
+        self.stream(request).await
+    }
 }
+
+/// Renders the transcript again if any tool's content needs replacing.
+pub type SummaryRedaction<'a> =
+    dyn Fn(fn(&str) -> Option<&'static str>) -> Option<Message> + Sync + 'a;
 
 /// A request for the model's next message.
 #[derive(Clone, Debug, PartialEq)]

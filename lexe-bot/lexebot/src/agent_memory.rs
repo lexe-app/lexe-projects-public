@@ -51,6 +51,8 @@ use serde_json::{Value, json};
 
 use crate::{
     log::{self, AppendError, HomeLog},
+    privacy,
+    tap::Tap,
     time,
 };
 
@@ -123,8 +125,12 @@ pub fn prompt(
 /// is on or off, so that the prompt doesn't change with the switch. With
 /// them comes `edit_memory`, which no new chat is told of and which only
 /// refuses.
-pub fn tools(log: Arc<HomeLog>, home: HomeId) -> Vec<Arc<dyn Tool>> {
-    let notes = Arc::new(Notes { log, home });
+pub fn tools(
+    log: Arc<HomeLog>,
+    home: HomeId,
+    tap: Arc<Tap>,
+) -> Vec<Arc<dyn Tool>> {
+    let notes = Arc::new(Notes { log, home, tap });
     vec![
         Arc::new(Remember(notes.clone())),
         Arc::new(ChangeMemory(notes.clone())),
@@ -145,6 +151,7 @@ pub fn note_id(seq: u64) -> String {
 struct Notes {
     log: Arc<HomeLog>,
     home: HomeId,
+    tap: Arc<Tap>,
 }
 
 struct Remember(Arc<Notes>);
@@ -177,8 +184,19 @@ impl Notes {
         if unattended {
             return Err(UNATTENDED.to_owned());
         }
-        if !self.log.read(helpers::memory_on) {
+        self.log.read(|model| self.may_access(model))
+    }
+
+    fn may_access(&self, model: &Model) -> Result<(), String> {
+        if !helpers::memory_on(model) {
             return Err(OFF.to_owned());
+        }
+        if self.tap.enforces_tee_only() {
+            let allowed = privacy::TURN_MODEL
+                .try_with(|chosen| self.tap.allows_memory(model, chosen));
+            if !allowed.unwrap_or(false) {
+                return Err(privacy::MEMORY_OFF.to_owned());
+            }
         }
         Ok(())
     }
@@ -191,12 +209,17 @@ impl Notes {
         self.may_change(unattended)?;
         let tidied = self.log.tidy_memory().await;
         tidied.map_err(|e| e.to_string())?;
-        Ok(self.now())
+        self.now()
     }
 
     /// The home's memory as it trusts it now.
-    fn now(&self) -> HomeMemory {
-        self.log.read(|model| self.log.memory(model))
+    fn now(&self) -> Result<HomeMemory, String> {
+        self.log.read(|model| {
+            if self.tap.enforces_tee_only() {
+                self.may_access(model)?;
+            }
+            Ok(self.log.memory(model))
+        })
     }
 
     /// Writes `op` as the home's record; returns the record's name, and
@@ -206,9 +229,28 @@ impl Notes {
         op: EntryOp,
     ) -> Result<(RecordRef, HomeMemory), AppendError> {
         let home = self.home;
-        let names = self.log.append(vec![Body::MemoryEntry { home, op }]);
-        let name = names.await?[0];
-        Ok((name, self.now()))
+        let entry = Body::MemoryEntry { home, op };
+        let names = if self.tap.enforces_tee_only() {
+            let mut refused = None;
+            let names = self
+                .log
+                .append_if(|model| match self.may_access(model) {
+                    Ok(()) => vec![entry],
+                    Err(why) => {
+                        refused = Some(why);
+                        Vec::new()
+                    }
+                })
+                .await?;
+            if let Some(why) = refused {
+                return Err(AppendError::Refused(why));
+            }
+            names
+        } else {
+            self.log.append(vec![entry]).await?
+        };
+        let memory = self.now().map_err(AppendError::Refused)?;
+        Ok((names[0], memory))
     }
 
     /// Writes `op`, which changes the note that the agent named `id`, and
@@ -228,7 +270,7 @@ impl Notes {
                 // order again: the answer shows it as it then is.
                 let tidied = self.log.tidy_memory().await;
                 tidied.map_err(|e| e.to_string())?;
-                Err(helpers::no_note(id, &self.now(), zone))
+                Err(helpers::no_note(id, &self.now()?, zone))
             }
             Err(error) => Err(error.to_string()),
         }

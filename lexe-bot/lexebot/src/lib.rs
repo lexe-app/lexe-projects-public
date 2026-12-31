@@ -54,6 +54,7 @@ mod memory;
 mod pairing;
 mod pictures;
 mod plan;
+mod privacy;
 pub mod proxy;
 mod relay;
 pub mod release;

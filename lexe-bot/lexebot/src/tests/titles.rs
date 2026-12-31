@@ -1061,7 +1061,7 @@ fn assert_no_writer(running: &Running, chat: ChatId) {
     let home = &running.home;
     home.log.read(|model| {
         let found = model.chat(&chat).unwrap();
-        assert_eq!(title::writer(&Rules::of(home), found), None);
+        assert_eq!(title::writer(&Rules::of(home), model, found), None);
     });
 }
 

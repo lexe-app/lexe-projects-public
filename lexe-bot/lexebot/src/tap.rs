@@ -18,14 +18,14 @@ use async_trait::async_trait;
 use futures_util::{future::BoxFuture, stream};
 use lexe_bot_agent::provider::{
     self, Event, FirstByte, Provider, ProviderError, Request, Response,
-    ResponseStream,
+    ResponseStream, SummaryRedaction,
 };
 use lexe_bot_core::{
     api::{self, RequestEnd, SlowRequest, StartTimings},
     enclave::PrivacyLevel,
     ids::{ChatId, Effort, HomeId, ModelId, NodeId},
     keys::CacheSecret,
-    log::Usage,
+    log::{Usage, model::Model},
 };
 use lexe_byte_array::ByteArray;
 use lexe_hex::hex;
@@ -37,7 +37,7 @@ use tokio::{
     time::Instant,
 };
 
-use crate::secrets::Secrets;
+use crate::{log::HomeLog, privacy, secrets::Secrets};
 
 /// Makes a client of the provider from what `home/start` gives for it.
 pub type Connect =
@@ -76,6 +76,7 @@ pub struct Tap {
     refills: RwLock<()>,
     /// A cloud home's reports of its slow requests.
     slow: Option<Arc<SlowReports>>,
+    privacy: Option<Arc<HomeLog>>,
 }
 
 /// Only a personal machine can be configured to call a provider directly.
@@ -148,9 +149,10 @@ struct Listing {
 
 /// Permission for a turn never extends to automatic titles or prefills.
 #[derive(Copy, Clone)]
-enum Purpose {
+enum Purpose<'a> {
     Turn,
     Background,
+    Summary(&'a SummaryRedaction<'a>),
 }
 
 /// The provider's client, the key it calls with and the models still served.
@@ -297,7 +299,35 @@ impl Tap {
             funding,
             refills: RwLock::new(()),
             slow: slow.map(Arc::new),
+            privacy: None,
         }
+    }
+
+    pub fn with_privacy(mut self, log: Option<Arc<HomeLog>>) -> Self {
+        self.privacy = log;
+        self
+    }
+
+    pub fn enforces_tee_only(&self) -> bool {
+        self.privacy.is_some()
+    }
+
+    pub fn check_lock(
+        &self,
+        model: &Model,
+        level: PrivacyLevel,
+    ) -> Result<(), &'static str> {
+        if self.enforces_tee_only() {
+            privacy::authorize(model, level)?;
+        }
+        Ok(())
+    }
+
+    pub fn allows_memory(&self, model: &Model, chosen: &ModelId) -> bool {
+        !self.enforces_tee_only()
+            || self
+                .authorize(chosen)
+                .is_ok_and(|level| privacy::allows_memory(model, level))
     }
 
     /// Whether a panic poisoned one of its locks.
@@ -588,6 +618,15 @@ impl Provider for Tap {
         let stream = self.send(request, Purpose::Turn).await;
         stream.inspect_err(|e| tracing::warn!("A model request failed: {e:?}"))
     }
+
+    async fn stream_summary(
+        &self,
+        request: Request,
+        redact: &SummaryRedaction<'_>,
+    ) -> Result<ResponseStream, ProviderError> {
+        let stream = self.send(request, Purpose::Summary(redact)).await;
+        stream.inspect_err(|e| tracing::warn!("A model request failed: {e:?}"))
+    }
 }
 
 impl Tap {
@@ -600,7 +639,7 @@ impl Tap {
     async fn send(
         &self,
         request: Request,
-        purpose: Purpose,
+        purpose: Purpose<'_>,
     ) -> Result<ResponseStream, ProviderError> {
         // The provider merges params into the body after writing the model.
         if request.params.contains_key("model") {
@@ -615,24 +654,71 @@ impl Tap {
             cache_secret: Some(self.cache_namespace()),
             ..request
         };
-        self.secrets.scrub_request(&mut request);
-
+        let mut sent_memory = None;
         let mut step = Self::RETRY_WAIT;
         let mut tries = 1;
         let mut attempt = 0;
         let mut cap_deadline = None;
         let mut probed_key = None;
         let (inner, clock) = loop {
-            let (inner, key_generation) = {
+            let authorize = |account: Option<&Model>| {
                 let client = self.client.lock().unwrap();
-                match purpose {
-                    Purpose::Turn => client.authorize_turn(self.route, &model),
+                let level = match purpose {
                     Purpose::Background =>
                         client.authorize_background(self.route, &model),
-                }
-                .map_err(|why| ProviderError::Failed(Some(why.to_owned())))?;
-                (client.inner.clone(), client.key_generation)
+                    Purpose::Turn | Purpose::Summary(_) =>
+                        client.authorize_turn(self.route, &model),
+                }?;
+                let allows_memory = match account {
+                    Some(account) => {
+                        privacy::authorize(account, level)?;
+                        privacy::allows_memory(account, level)
+                    }
+                    None => true,
+                };
+                Ok((client.inner.clone(), client.key_generation, allows_memory))
             };
+            let (inner, key_generation, allows_memory) = match &self.privacy {
+                Some(log) => log.read(|account| authorize(Some(account))),
+                None => authorize(None),
+            }
+            .map_err(privacy::provider_failure)?;
+
+            // Retries keep the same body. If access was revoked, check
+            // whether the original body contained a memory exchange.
+            if !allows_memory && sent_memory == Some(true) {
+                let has_memory = match purpose {
+                    Purpose::Summary(redact) =>
+                        redact(privacy::withhold_tool).is_some(),
+                    _ => true,
+                };
+                if has_memory {
+                    return Err(privacy::provider_failure(privacy::MEMORY_OFF));
+                }
+            }
+            sent_memory.get_or_insert_with(|| {
+                if !allows_memory {
+                    match purpose {
+                        Purpose::Summary(redact) => {
+                            if let Some(message) =
+                                redact(privacy::withhold_tool)
+                            {
+                                *request
+                                    .messages
+                                    .last_mut()
+                                    .expect("Summary transcript") = message;
+                            }
+                        }
+                        _ => privacy::redact(&mut request),
+                    }
+                }
+                let check_on_retry = self.enforces_tee_only()
+                    && allows_memory
+                    && (matches!(purpose, Purpose::Summary(_))
+                        || privacy::contains_memory(&request));
+                self.secrets.scrub_request(&mut request);
+                check_on_retry
+            });
             attempt += 1;
             let slow = self.slow.clone();
             let mut clock = RequestClock::new(model.clone(), attempt, slow);
@@ -641,7 +727,7 @@ impl Tap {
             match sent {
                 Ok(inner) => break (inner, clock),
                 Err(ProviderError::AtCap(message))
-                    if matches!(purpose, Purpose::Turn) =>
+                    if !matches!(purpose, Purpose::Background) =>
                 {
                     let deadline = *cap_deadline
                         .get_or_insert_with(|| Instant::now() + Self::CAP_WAIT);
@@ -1230,7 +1316,7 @@ mod test {
         use PrivacyLevel::{Tee, Unchecked, Zdr};
         let (glm, kimi) = (ModelId::from("glm-5-3"), ModelId::from("kimi-k3"));
         let provider = api::Provider {
-            models: vec![glm.clone(), kimi.clone()],
+            models: vec![glm.clone(), kimi.clone(), "unlisted-level".into()],
             levels: BTreeMap::from([(glm.clone(), Tee), (kimi.clone(), Zdr)]),
             ..provider("key")
         };
@@ -1258,7 +1344,8 @@ mod test {
         assert_eq!(cloud.title_model(), None);
         assert!(!cloud.can_prefill(Tee));
         assert!(cloud.ask(request("glm-5-3", None)).await.is_err());
-        for (id, model) in [(1, "kimi-k3"), (2, "gone")] {
+        for (id, model) in [(1, "kimi-k3"), (2, "gone"), (3, "unlisted-level")]
+        {
             assert!(checked.stream(request(model, None)).await.is_err());
             assert!(checked.ask(request(model, None)).await.is_err());
             let chat = ChatId::from_array([id; 16]);

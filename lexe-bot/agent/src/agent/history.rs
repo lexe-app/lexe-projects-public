@@ -1725,7 +1725,8 @@ mod test {
             user_message(&format!("Continue{SENT}")),
         ];
         assert_eq!(messages(&view, "Fresh".to_owned(), &shown, None), expected);
-        let Message::User { text, images } = compact::request(&view, &shown)
+        let Message::User { text, images } =
+            compact::request(&view, &shown, None).0
         else {
             panic!("Expected a summary request");
         };

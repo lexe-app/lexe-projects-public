@@ -171,7 +171,7 @@ impl<F: Fn() -> bool> Restricted<F> {
     /// The message asking for a summary of the same projection.
     pub fn summary(&self) -> Option<Message> {
         self.is_current()
-            .then(|| compact::request(&self.items, &self.shown))
+            .then(|| compact::request(&self.items, &self.shown, None).0)
     }
 }
 

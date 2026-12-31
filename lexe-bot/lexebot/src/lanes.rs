@@ -55,7 +55,7 @@ use crate::{
     log::{Append, AppendError},
     mark::Marks,
     plan::{self, Answers, Plan, Rules, TurnPlan},
-    schedule,
+    privacy, schedule,
     secrets::Streamed,
     share, time,
     timings::Step,
@@ -398,16 +398,28 @@ impl ChatLane {
     /// of a connection or a connector that the log now shows, or at a
     /// request for a folder that the list now shares.
     fn approval(&self) -> Option<Request> {
-        let home = self.home.id();
+        let home = &self.home;
+        let home_id = home.id();
         let chat = self.chat;
-        let folders = self.home.folders.as_deref();
-        self.home.log.read(|model| {
+        let folders = home.folders.as_deref();
+        home.log.read(|model| {
             let connector =
-                || connectors::tools::offer_approval(model, &home, chat);
+                || connectors::tools::offer_approval(model, &home_id, chat);
             let folder = || request::approval(model, chat, folders?);
-            tools::offer_approval(model, &home, chat)
+            let approval = tools::offer_approval(model, &home_id, chat)
                 .or_else(connector)
-                .or_else(folder)
+                .or_else(folder)?;
+            if home.tap.enforces_tee_only() {
+                let rules = Rules::of(home);
+                let found = model.chat(&chat)?;
+                let chosen = rules.turn_model(model, found.model.as_ref());
+                if let Ok(level) = rules.authorize(found, &chosen) {
+                    // A refusal leaves the call waiting. Don't keep
+                    // writing the same approval while the lock is on.
+                    home.tap.check_lock(model, level).ok()?;
+                }
+            }
+            Some(approval)
         })
     }
 
@@ -511,6 +523,7 @@ impl ChatLane {
             first_token: FirstToken::Unasked,
             preparation: Preparation::Queued(preparing, nodes),
         };
+        let route = home.tap.enforces_tee_only().then(|| turn.model.clone());
         let mut refused = BTreeSet::new();
         // A change being answered, polled beside the turn, so that neither
         // waits on the other. A change waits for the check.
@@ -520,6 +533,12 @@ impl ChatLane {
         let end = {
             let run =
                 home.harness.run(turn, &*home.computer, &mut sink, &mut ctl);
+            let run = async {
+                match route {
+                    Some(model) => privacy::TURN_MODEL.scope(model, run).await,
+                    None => run.await,
+                }
+            };
             let run = AssertUnwindSafe(run).catch_unwind();
             tokio::pin!(run);
             loop {
@@ -669,9 +688,15 @@ impl ChatLane {
                 Outcome::Steps { steps }
             }
             Err(error) => {
-                tracing::warn!("A turn of chat {chat} failed: {error:?}");
-                let message = error.to_string();
-                Outcome::Failed { message }
+                if home.tap.enforces_tee_only()
+                    && let Some(outcome) = privacy::refusal(&error)
+                {
+                    outcome
+                } else {
+                    tracing::warn!("A turn of chat {chat} failed: {error:?}");
+                    let message = error.to_string();
+                    Outcome::Failed { message }
+                }
             }
         };
         let done = outcome == Outcome::Done;

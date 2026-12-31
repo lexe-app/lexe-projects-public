@@ -67,7 +67,7 @@ pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
             .read(|model| match due(model, home.id(), chat, &first) {
                 Due::Now(found) | Due::Later(found) => {
                     let rules = Rules::of(home);
-                    let writer = writer(&rules, found)?;
+                    let writer = writer(&rules, model, found)?;
                     let request =
                         request(model, writer, found, text, attachments);
                     Some((request, model.user_node(&opener.re)))
@@ -140,9 +140,14 @@ fn due<'a>(
 }
 
 /// A title must respect the chat's level too.
-pub(super) fn writer(rules: &Rules<'_>, chat: &Chat) -> Option<ModelId> {
+pub(super) fn writer(
+    rules: &Rules<'_>,
+    model: &Model,
+    chat: &Chat,
+) -> Option<ModelId> {
     let writer = rules.tap.title_model()?;
-    rules.authorize(chat, writer).ok()?;
+    let level = rules.authorize(chat, writer).ok()?;
+    rules.tap.check_lock(model, level).ok()?;
     Some(writer.clone())
 }
 
@@ -206,7 +211,7 @@ fn request(
 pub(super) async fn held_title(home: Arc<Home>, chat: ChatId, first: NodeId) {
     let (title, request) = home.log.read(|model| {
         let found = model.chat(&chat).unwrap();
-        let writer = writer(&Rules::of(&home), found).unwrap();
+        let writer = writer(&Rules::of(&home), model, found).unwrap();
         let request = request(model, writer, found, &found.title, &[]);
         (found.title.clone(), request)
     });

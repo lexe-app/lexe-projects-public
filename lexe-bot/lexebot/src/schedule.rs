@@ -40,7 +40,7 @@ use crate::{
     cron::Cron,
     home::Home,
     log::{AppendError, Changed, HomeLog},
-    plan::{self, Answers},
+    plan::{self, Answers, Rules},
     start::Place,
     time,
 };
@@ -100,11 +100,7 @@ pub async fn run_now(
     };
 
     // The acks went with the run or try.
-    let answered = helpers::fire(home, &routine, mark, Some(re))
-        .await?
-        .into_iter()
-        .map(|re| (re, Outcome::Done))
-        .collect();
+    let answered = helpers::fire(home, &routine, mark, Some(re)).await?;
     Ok(Answers {
         bodies: Vec::new(),
         answered,
@@ -993,7 +989,7 @@ mod helpers {
         routine: &Routine,
         mark: Mark,
         asked: Option<RecordRef>,
-    ) -> Result<Vec<RecordRef>, AppendError> {
+    ) -> Result<Vec<(RecordRef, Outcome)>, AppendError> {
         let home_id = home.id();
         let (run, trial) = match mark {
             Mark::Run(at) => {
@@ -1029,16 +1025,36 @@ mod helpers {
                 if in_bot && chat.is_none() {
                     return Vec::new();
                 }
-                let request = request(chat);
-                let acks = asks.iter().map(|&re| Body::Ack {
-                    re,
-                    outcome: Outcome::Done,
+                // Scheduled runs keep their normal occurrence and let
+                // the chat lane show a failed turn. Answer a manual run
+                // directly when the account already bars its route.
+                if asked.is_some() && home.tap.enforces_tee_only() {
+                    let rules = Rules::of(home);
+                    let found = chat.and_then(|id| model.chat(&id));
+                    let chosen = rules.turn_model(
+                        model,
+                        found.and_then(|chat| chat.model.as_ref()),
+                    );
+                    let authorized = match found {
+                        Some(chat) => rules.authorize(chat, &chosen),
+                        None => home.tap.authorize(&chosen),
+                    };
+                    if let Ok(level) = authorized
+                        && let Err(why) = home.tap.check_lock(model, level)
+                    {
+                        let refused = Answers::refused(asks, why);
+                        answered = refused.answered;
+                        return refused.bodies;
+                    }
+                }
+                answered =
+                    asks.into_iter().map(|re| (re, Outcome::Done)).collect();
+                let acks = answered.iter().map(|(re, outcome)| Body::Ack {
+                    re: *re,
+                    outcome: outcome.clone(),
                     cut: false,
                 });
-                let bodies =
-                    iter::once(request).chain(acks).collect::<Vec<_>>();
-                answered = asks;
-                bodies
+                iter::once(request(chat)).chain(acks).collect()
             })
             .await;
         // Each record applies on its own, so the acks stand whatever the

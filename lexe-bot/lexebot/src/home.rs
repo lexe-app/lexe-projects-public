@@ -23,9 +23,7 @@ use lexe_bot_core::{
 use tokio::sync::{mpsc, watch};
 
 use crate::{
-    about,
     agent::Agent,
-    agent_memory,
     backend::Backend,
     browser::{self, Browser},
     connections::{Connections, flow},
@@ -309,12 +307,7 @@ impl Home {
         let turn_model = rules.turn_model(model, wanted);
         let effort = rules.turn_effort(&turn_model, effort);
         let sections = rules.sections(model, *chat, &path);
-        let prompt = agent_memory::prompt(
-            model,
-            &self.log.memory(model),
-            plan::opening_zone(&path),
-            &about::prompt(model, prompt),
-        );
+        let prompt = rules.prompt(model, &turn_model, &path, prompt);
         Turn {
             chat: *chat,
             path,
@@ -431,6 +424,7 @@ impl Home {
                     let turn = home.turn(model, &chat, None);
                     let rules = Rules::of(&home);
                     let level = rules.authorize(found, &turn.model).ok()?;
+                    rules.tap.check_lock(model, level).ok()?;
                     rules.tap.can_prefill(level).then_some(turn)
                 })
             });

@@ -1178,7 +1178,8 @@ async fn memory_tool(
     input: Value,
 ) -> Result<String, String> {
     let home = &running.home;
-    let tools = agent_memory::tools(home.log.clone(), home.id());
+    let tools =
+        agent_memory::tools(home.log.clone(), home.id(), home.tap.clone());
     let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
     let mut sink = RecordingSink::default();
     let item = NodeId::from_rng(&mut SysRng::new());

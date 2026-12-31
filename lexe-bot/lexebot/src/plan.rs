@@ -169,6 +169,26 @@ impl<'a> Rules<'a> {
         Ok(level)
     }
 
+    pub fn prompt(
+        &self,
+        model: &Model,
+        chosen: &ModelId,
+        path: &[Node],
+        base: &Prompt,
+    ) -> Prompt {
+        let prompt = about::prompt(model, base);
+        if self.tap.allows_memory(model, chosen) {
+            agent_memory::prompt(
+                model,
+                &self.log.memory(model),
+                opening_zone(path),
+                &prompt,
+            )
+        } else {
+            prompt
+        }
+    }
+
     /// The effort a turn on `turn_model` runs at: `chat_effort`, if the
     /// model takes it, else none, the model's default.
     pub fn turn_effort(
@@ -279,12 +299,7 @@ impl TurnPlan {
 
         let runs = runs(model, &path);
         let sections = rules.sections(model, chat, &path);
-        let prompt = agent_memory::prompt(
-            model,
-            &rules.log.memory(model),
-            opening_zone(&path),
-            &about::prompt(model, prompt),
-        );
+        let prompt = rules.prompt(model, &self.model, &path, prompt);
         Turn {
             chat,
             path,
@@ -710,46 +725,47 @@ fn turn(
         };
     // A resumed turn takes the chat's current choice, even when the
     // opener was a new chat. Record the exact model we checked.
-    let (turn_model, effort, record) = if let Some(found) = model.chat(&chat) {
-        let chosen = rules.turn_model(model, found.model.as_ref());
-        let level = match rules.authorize(found, &chosen) {
-            Ok(level) => level,
-            Err(why) => return Step::Now(helpers::refuse(opener, why)),
+    let (turn_model, effort, mut record, level) =
+        if let Some(found) = model.chat(&chat) {
+            let chosen = rules.turn_model(model, found.model.as_ref());
+            let level = match rules.authorize(found, &chosen) {
+                Ok(level) => level,
+                Err(why) => return Step::Now(helpers::refuse(opener, why)),
+            };
+            let record = helpers::keep_model(rules, found, &chosen, level);
+            (chosen, found.effort.clone(), record, level)
+        } else {
+            let Request::NewChat {
+                text,
+                attachments,
+                model: wanted,
+                effort,
+                names_effort,
+                ..
+            } = &opener.request
+            else {
+                return Step::Now(helpers::refuse(
+                    opener,
+                    "That chat doesn't exist",
+                ));
+            };
+            let chosen = rules.turn_model(model, wanted.as_ref());
+            let level = match rules.tap.authorize(&chosen) {
+                Ok(level) => level,
+                Err(why) => return Step::Now(helpers::refuse(opener, why)),
+            };
+            let effort = first_effort(model, effort.as_ref(), *names_effort);
+            let record = Body::Chat {
+                chat,
+                home: rules.home,
+                title: title::first(text, attachments),
+                level: Some(level),
+                model: Some(chosen.clone()),
+                effort: effort.clone(),
+                re: None,
+            };
+            (chosen, effort, Some(record), level)
         };
-        let record = helpers::keep_model(rules, found, &chosen, level);
-        (chosen, found.effort.clone(), record)
-    } else {
-        let Request::NewChat {
-            text,
-            attachments,
-            model: wanted,
-            effort,
-            names_effort,
-            ..
-        } = &opener.request
-        else {
-            return Step::Now(helpers::refuse(
-                opener,
-                "That chat doesn't exist",
-            ));
-        };
-        let chosen = rules.turn_model(model, wanted.as_ref());
-        let level = match rules.tap.authorize(&chosen) {
-            Ok(level) => level,
-            Err(why) => return Step::Now(helpers::refuse(opener, why)),
-        };
-        let effort = first_effort(model, effort.as_ref(), *names_effort);
-        let record = Body::Chat {
-            chat,
-            home: rules.home,
-            title: title::first(text, attachments),
-            level: Some(level),
-            model: Some(chosen.clone()),
-            effort: effort.clone(),
-            re: None,
-        };
-        (chosen, effort, Some(record))
-    };
     let effort = rules.turn_effort(&turn_model, effort.as_ref());
     let mut steers = steers(model, chat, opener, &BTreeSet::new(), rng);
     steers.splice(0..0, message.map(|message| (opener.re, message)));
@@ -762,13 +778,12 @@ fn turn(
     // would run only to be stopped, its call begun or not as the stop found
     // it. The plan refuses the approval.
     let mut approval = None;
-    if prepare.is_empty()
+    let resumed_by = if prepare.is_empty()
         && let Some(call) = helpers::awaited(model, head)
     {
-        let first_send = steers
-            .first()
-            .and_then(|(send, _)| pending.iter().find(|p| p.re == *send))
-            .map(|send| send.seq);
+        let first_send = steers.first().and_then(|(send, _)| {
+            pending.iter().find(|p| p.re == *send).copied()
+        });
         // An approval counts only if written before the first `send`, and
         // while nothing behind the turn stops it.
         let stopped = stopped_behind(model, opener);
@@ -781,7 +796,7 @@ fn turn(
                     ..
                 } if !stopped
                     && pending.seq > opener.seq
-                    && first_send.is_none_or(|send| pending.seq < send)
+                    && first_send.is_none_or(|send| pending.seq < send.seq)
                     && asked == call.id =>
                     Some((pending, allow, sig)),
                 _ => None,
@@ -801,10 +816,35 @@ fn turn(
                     sig,
                 };
                 approval = Some((approve.re, answer));
+                Some(approve.re)
             }
             None if first_send.is_none() => return Step::Wait,
-            None => (),
+            None => first_send.map(|send| send.re),
         }
+    } else {
+        None
+    };
+
+    if let Err(why) = rules.tap.check_lock(model, level) {
+        if let Some(re) = resumed_by {
+            // Keep the turn at its gate so it can go on after unlocking.
+            return Step::Now(Plan::Answer(Answers::refused([re], why)));
+        }
+        let mut refused = Answers::refused([opener.re], why);
+        if opener.run.is_some() || opener.trial.is_some() {
+            // Keep a local turn for a scheduled failure, even if the
+            // routine had no chat. No route was used or level established.
+            if model.chat(&chat).is_none()
+                && let Some(Body::Chat { level, model, .. }) = &mut record
+            {
+                *level = None;
+                *model = None;
+                prepare.splice(0..0, record);
+            }
+            prepare.append(&mut refused.bodies);
+            refused.bodies = prepare;
+        }
+        return Step::Now(Plan::Answer(refused));
     }
 
     // A chat that names no model or no level records its turn's. That record

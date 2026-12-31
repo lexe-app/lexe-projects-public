@@ -345,6 +345,7 @@ fn cloud_status(state: &mut AccountState, watches_files: bool) {
         sets_effort: true,
         selects_model: false,
         shares_files: false,
+        enforces_tee_only: false,
         no_computer: false,
         enclaves: None,
     };

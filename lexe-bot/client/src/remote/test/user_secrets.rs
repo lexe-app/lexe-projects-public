@@ -80,6 +80,7 @@ fn status(sets_secret_uses: bool) -> ToClient {
         sets_effort: false,
         selects_model: false,
         shares_files: false,
+        enforces_tee_only: false,
         no_computer: false,
         enclaves: None,
     }

@@ -1638,6 +1638,7 @@ impl AccountState {
                 shares_files,
                 no_computer,
                 enclaves,
+                enforces_tee_only: _,
             } => {
                 // The session keeps a cloud home's report, which Settings
                 // shows too.
@@ -7436,6 +7437,7 @@ mod test {
             sets_effort,
             selects_model: false,
             shares_files: false,
+            enforces_tee_only: false,
             no_computer: false,
             enclaves: None,
         };
@@ -7619,6 +7621,7 @@ mod test {
             sets_effort: false,
             selects_model: false,
             shares_files: false,
+            enforces_tee_only: false,
             no_computer: false,
             enclaves: models.map(|models| Enclaves {
                 models,
