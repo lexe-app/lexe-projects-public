@@ -11992,6 +11992,7 @@ class SettingsView {
   final VerificationView verification;
   final String version;
   final PrivacyView? privacy;
+  final SettingsOverview? overview;
   const SettingsView({
     this.model,
     required this.modelFixed,
@@ -12010,6 +12011,7 @@ class SettingsView {
     required this.verification,
     required this.version,
     this.privacy = null,
+    this.overview = null,
   });
   @override
   operator ==(other) =>
@@ -12031,7 +12033,8 @@ class SettingsView {
           _uniffiDeepEquals(earlierDeposits, other.earlierDeposits) &&
           verification == other.verification &&
           version == other.version &&
-          privacy == other.privacy;
+          privacy == other.privacy &&
+          overview == other.overview;
   @override
   get hashCode => (
     model,
@@ -12051,6 +12054,7 @@ class SettingsView {
     verification,
     version,
     privacy,
+    overview,
   ).hashCode;
 }
 
@@ -12146,6 +12150,11 @@ class FfiConverterSettingsView {
     );
     final privacy = privacy_lifted.value;
     new_offset += privacy_lifted.bytesRead;
+    final overview_lifted = FfiConverterOptionalSettingsOverview.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final overview = overview_lifted.value;
+    new_offset += overview_lifted.bytesRead;
     return LiftRetVal(
       SettingsView(
         model: model,
@@ -12165,6 +12174,7 @@ class FfiConverterSettingsView {
         verification: verification,
         version: version,
         privacy: privacy,
+        overview: overview,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -12191,6 +12201,7 @@ class FfiConverterSettingsView {
         FfiConverterVerificationView.allocationSize(value.verification) +
         FfiConverterString.allocationSize(value.version) +
         FfiConverterOptionalPrivacyView.allocationSize(value.privacy) +
+        FfiConverterOptionalSettingsOverview.allocationSize(value.overview) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -12267,6 +12278,10 @@ class FfiConverterSettingsView {
       value.privacy,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalSettingsOverview.write(
+      value.overview,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -12290,6 +12305,7 @@ class FfiConverterSettingsView {
         FfiConverterVerificationView.allocationSize(value.verification) +
         FfiConverterString.allocationSize(value.version) +
         FfiConverterOptionalPrivacyView.allocationSize(value.privacy) +
+        FfiConverterOptionalSettingsOverview.allocationSize(value.overview) +
         0;
   }
 }
@@ -13005,6 +13021,400 @@ class FfiConverterWalletView {
         FfiConverterOptionalUInt64.allocationSize(value.expiresAt) +
         FfiConverterWalletStanding.allocationSize(value.standing) +
         FfiConverterBool.allocationSize(value.pays) +
+        0;
+  }
+}
+
+class SettingsAttention {
+  final String label;
+  final SettingsAttentionTarget target;
+  const SettingsAttention({required this.label, required this.target});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SettingsAttention &&
+          label == other.label &&
+          target == other.target;
+  @override
+  get hashCode => (label, target).hashCode;
+}
+
+class FfiConverterSettingsAttention {
+  static SettingsAttention lift(RustBuffer buf) {
+    return FfiConverterSettingsAttention.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SettingsAttention> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final label_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final label = label_lifted.value;
+    new_offset += label_lifted.bytesRead;
+    final target_lifted = FfiConverterSettingsAttentionTarget.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final target = target_lifted.value;
+    new_offset += target_lifted.bytesRead;
+    return LiftRetVal(
+      SettingsAttention(label: label, target: target),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(SettingsAttention value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.label) +
+        FfiConverterSettingsAttentionTarget.allocationSize(value.target) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SettingsAttention value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.label,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSettingsAttentionTarget.write(
+      value.target,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(SettingsAttention value) {
+    return FfiConverterString.allocationSize(value.label) +
+        FfiConverterSettingsAttentionTarget.allocationSize(value.target) +
+        0;
+  }
+}
+
+class SettingsCard {
+  final SettingsCardKind kind;
+  final String title;
+  final List<SettingsRow> rows;
+  const SettingsCard({
+    required this.kind,
+    required this.title,
+    required this.rows,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SettingsCard &&
+          kind == other.kind &&
+          title == other.title &&
+          _uniffiDeepEquals(rows, other.rows);
+  @override
+  get hashCode => (kind, title, _uniffiDeepHash(rows)).hashCode;
+}
+
+class FfiConverterSettingsCard {
+  static SettingsCard lift(RustBuffer buf) {
+    return FfiConverterSettingsCard.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SettingsCard> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final kind_lifted = FfiConverterSettingsCardKind.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final kind = kind_lifted.value;
+    new_offset += kind_lifted.bytesRead;
+    final title_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final title = title_lifted.value;
+    new_offset += title_lifted.bytesRead;
+    final rows_lifted = FfiConverterSequenceSettingsRow.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final rows = rows_lifted.value;
+    new_offset += rows_lifted.bytesRead;
+    return LiftRetVal(
+      SettingsCard(kind: kind, title: title, rows: rows),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(SettingsCard value) {
+    final total_length =
+        FfiConverterSettingsCardKind.allocationSize(value.kind) +
+        FfiConverterString.allocationSize(value.title) +
+        FfiConverterSequenceSettingsRow.allocationSize(value.rows) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SettingsCard value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterSettingsCardKind.write(
+      value.kind,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.title,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceSettingsRow.write(
+      value.rows,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(SettingsCard value) {
+    return FfiConverterSettingsCardKind.allocationSize(value.kind) +
+        FfiConverterString.allocationSize(value.title) +
+        FfiConverterSequenceSettingsRow.allocationSize(value.rows) +
+        0;
+  }
+}
+
+class SettingsCreditBalance {
+  final String? tier;
+  final int left;
+  const SettingsCreditBalance({this.tier, required this.left});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SettingsCreditBalance &&
+          tier == other.tier &&
+          left == other.left;
+  @override
+  get hashCode => (tier, left).hashCode;
+}
+
+class FfiConverterSettingsCreditBalance {
+  static SettingsCreditBalance lift(RustBuffer buf) {
+    return FfiConverterSettingsCreditBalance.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SettingsCreditBalance> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final tier_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final tier = tier_lifted.value;
+    new_offset += tier_lifted.bytesRead;
+    final left_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final left = left_lifted.value;
+    new_offset += left_lifted.bytesRead;
+    return LiftRetVal(
+      SettingsCreditBalance(tier: tier, left: left),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(SettingsCreditBalance value) {
+    final total_length =
+        FfiConverterOptionalString.allocationSize(value.tier) +
+        FfiConverterUInt64.allocationSize(value.left) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SettingsCreditBalance value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterOptionalString.write(
+      value.tier,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.left,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(SettingsCreditBalance value) {
+    return FfiConverterOptionalString.allocationSize(value.tier) +
+        FfiConverterUInt64.allocationSize(value.left) +
+        0;
+  }
+}
+
+class SettingsOverview {
+  final List<SettingsCard> cards;
+  final List<SettingsAttention> attention;
+  final SettingsAttention blockedNotifications;
+  const SettingsOverview({
+    required this.cards,
+    required this.attention,
+    required this.blockedNotifications,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SettingsOverview &&
+          _uniffiDeepEquals(cards, other.cards) &&
+          _uniffiDeepEquals(attention, other.attention) &&
+          blockedNotifications == other.blockedNotifications;
+  @override
+  get hashCode => (
+    _uniffiDeepHash(cards),
+    _uniffiDeepHash(attention),
+    blockedNotifications,
+  ).hashCode;
+}
+
+class FfiConverterSettingsOverview {
+  static SettingsOverview lift(RustBuffer buf) {
+    return FfiConverterSettingsOverview.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SettingsOverview> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final cards_lifted = FfiConverterSequenceSettingsCard.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final cards = cards_lifted.value;
+    new_offset += cards_lifted.bytesRead;
+    final attention_lifted = FfiConverterSequenceSettingsAttention.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final attention = attention_lifted.value;
+    new_offset += attention_lifted.bytesRead;
+    final blockedNotifications_lifted = FfiConverterSettingsAttention.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final blockedNotifications = blockedNotifications_lifted.value;
+    new_offset += blockedNotifications_lifted.bytesRead;
+    return LiftRetVal(
+      SettingsOverview(
+        cards: cards,
+        attention: attention,
+        blockedNotifications: blockedNotifications,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(SettingsOverview value) {
+    final total_length =
+        FfiConverterSequenceSettingsCard.allocationSize(value.cards) +
+        FfiConverterSequenceSettingsAttention.allocationSize(value.attention) +
+        FfiConverterSettingsAttention.allocationSize(
+          value.blockedNotifications,
+        ) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SettingsOverview value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterSequenceSettingsCard.write(
+      value.cards,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceSettingsAttention.write(
+      value.attention,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSettingsAttention.write(
+      value.blockedNotifications,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(SettingsOverview value) {
+    return FfiConverterSequenceSettingsCard.allocationSize(value.cards) +
+        FfiConverterSequenceSettingsAttention.allocationSize(value.attention) +
+        FfiConverterSettingsAttention.allocationSize(
+          value.blockedNotifications,
+        ) +
+        0;
+  }
+}
+
+class SettingsRow {
+  final SettingsItem item;
+  final String label;
+  final String? value;
+  const SettingsRow({required this.item, required this.label, this.value});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SettingsRow &&
+          item == other.item &&
+          label == other.label &&
+          value == other.value;
+  @override
+  get hashCode => (item, label, value).hashCode;
+}
+
+class FfiConverterSettingsRow {
+  static SettingsRow lift(RustBuffer buf) {
+    return FfiConverterSettingsRow.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SettingsRow> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final item_lifted = FfiConverterSettingsItem.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final item = item_lifted.value;
+    new_offset += item_lifted.bytesRead;
+    final label_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final label = label_lifted.value;
+    new_offset += label_lifted.bytesRead;
+    final value_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final value = value_lifted.value;
+    new_offset += value_lifted.bytesRead;
+    return LiftRetVal(
+      SettingsRow(item: item, label: label, value: value),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(SettingsRow value) {
+    final total_length =
+        FfiConverterSettingsItem.allocationSize(value.item) +
+        FfiConverterString.allocationSize(value.label) +
+        FfiConverterOptionalString.allocationSize(value.value) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SettingsRow value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterSettingsItem.write(
+      value.item,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.label,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.value,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(SettingsRow value) {
+    return FfiConverterSettingsItem.allocationSize(value.item) +
+        FfiConverterString.allocationSize(value.label) +
+        FfiConverterOptionalString.allocationSize(value.value) +
         0;
   }
 }
@@ -40039,6 +40449,1902 @@ class FfiConverterWhyOut {
   }
 }
 
+sealed class SettingsAttentionTarget {
+  const SettingsAttentionTarget();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterSettingsAttentionTarget {
+  static SettingsAttentionTarget lift(RustBuffer buffer) {
+    return FfiConverterSettingsAttentionTarget.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<SettingsAttentionTarget> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = RecoveryCodeSettingsAttentionTarget.read(subview);
+        return LiftRetVal<SettingsAttentionTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = EmailSettingsAttentionTarget.read(subview);
+        return LiftRetVal<SettingsAttentionTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = ConnectionSettingsAttentionTarget.read(subview);
+        return LiftRetVal<SettingsAttentionTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 4:
+        final lifted = ConnectorSettingsAttentionTarget.read(subview);
+        return LiftRetVal<SettingsAttentionTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 5:
+        final lifted = RoutineKeySettingsAttentionTarget.read(subview);
+        return LiftRetVal<SettingsAttentionTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 6:
+        final lifted = HomeSandboxSettingsAttentionTarget.read(subview);
+        return LiftRetVal<SettingsAttentionTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 7:
+        final lifted = HomeUpdateSettingsAttentionTarget.read(subview);
+        return LiftRetVal<SettingsAttentionTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 8:
+        final lifted = NotificationsSettingsAttentionTarget.read(subview);
+        return LiftRetVal<SettingsAttentionTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(SettingsAttentionTarget value) {
+    return value.lower();
+  }
+
+  static int allocationSize(SettingsAttentionTarget value) {
+    return value.allocationSize();
+  }
+
+  static int write(SettingsAttentionTarget value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class RecoveryCodeSettingsAttentionTarget extends SettingsAttentionTarget {
+  const RecoveryCodeSettingsAttentionTarget();
+  RecoveryCodeSettingsAttentionTarget._();
+  static LiftRetVal<RecoveryCodeSettingsAttentionTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(RecoveryCodeSettingsAttentionTarget._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is RecoveryCodeSettingsAttentionTarget;
+  @override
+  get hashCode => 0;
+}
+
+class EmailSettingsAttentionTarget extends SettingsAttentionTarget {
+  const EmailSettingsAttentionTarget();
+  EmailSettingsAttentionTarget._();
+  static LiftRetVal<EmailSettingsAttentionTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(EmailSettingsAttentionTarget._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is EmailSettingsAttentionTarget;
+  @override
+  get hashCode => 0;
+}
+
+class ConnectionSettingsAttentionTarget extends SettingsAttentionTarget {
+  final String home;
+  final String connection;
+  const ConnectionSettingsAttentionTarget({
+    required this.home,
+    required this.connection,
+  });
+  ConnectionSettingsAttentionTarget._(String this.home, String this.connection);
+  static LiftRetVal<ConnectionSettingsAttentionTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final connection_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final connection = connection_lifted.value;
+    new_offset += connection_lifted.bytesRead;
+    return LiftRetVal(
+      ConnectionSettingsAttentionTarget._(home, connection),
+      new_offset,
+    );
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(connection) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      connection,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ConnectionSettingsAttentionTarget &&
+          home == other.home &&
+          connection == other.connection;
+  @override
+  get hashCode => (home, connection).hashCode;
+}
+
+class ConnectorSettingsAttentionTarget extends SettingsAttentionTarget {
+  final String home;
+  final String connector;
+  const ConnectorSettingsAttentionTarget({
+    required this.home,
+    required this.connector,
+  });
+  ConnectorSettingsAttentionTarget._(String this.home, String this.connector);
+  static LiftRetVal<ConnectorSettingsAttentionTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final connector_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final connector = connector_lifted.value;
+    new_offset += connector_lifted.bytesRead;
+    return LiftRetVal(
+      ConnectorSettingsAttentionTarget._(home, connector),
+      new_offset,
+    );
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(connector) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      connector,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ConnectorSettingsAttentionTarget &&
+          home == other.home &&
+          connector == other.connector;
+  @override
+  get hashCode => (home, connector).hashCode;
+}
+
+class RoutineKeySettingsAttentionTarget extends SettingsAttentionTarget {
+  final String routine;
+  const RoutineKeySettingsAttentionTarget({required this.routine});
+  RoutineKeySettingsAttentionTarget._(String this.routine);
+  static LiftRetVal<RoutineKeySettingsAttentionTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final routine_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final routine = routine_lifted.value;
+    new_offset += routine_lifted.bytesRead;
+    return LiftRetVal(RoutineKeySettingsAttentionTarget._(routine), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(routine) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 5);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      routine,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is RoutineKeySettingsAttentionTarget && routine == other.routine;
+  @override
+  get hashCode => routine.hashCode;
+}
+
+class HomeSandboxSettingsAttentionTarget extends SettingsAttentionTarget {
+  final String home;
+  const HomeSandboxSettingsAttentionTarget({required this.home});
+  HomeSandboxSettingsAttentionTarget._(String this.home);
+  static LiftRetVal<HomeSandboxSettingsAttentionTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    return LiftRetVal(HomeSandboxSettingsAttentionTarget._(home), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 6);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is HomeSandboxSettingsAttentionTarget && home == other.home;
+  @override
+  get hashCode => home.hashCode;
+}
+
+class HomeUpdateSettingsAttentionTarget extends SettingsAttentionTarget {
+  final String home;
+  const HomeUpdateSettingsAttentionTarget({required this.home});
+  HomeUpdateSettingsAttentionTarget._(String this.home);
+  static LiftRetVal<HomeUpdateSettingsAttentionTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    return LiftRetVal(HomeUpdateSettingsAttentionTarget._(home), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 7);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is HomeUpdateSettingsAttentionTarget && home == other.home;
+  @override
+  get hashCode => home.hashCode;
+}
+
+class NotificationsSettingsAttentionTarget extends SettingsAttentionTarget {
+  const NotificationsSettingsAttentionTarget();
+  NotificationsSettingsAttentionTarget._();
+  static LiftRetVal<NotificationsSettingsAttentionTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(NotificationsSettingsAttentionTarget._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 8);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is NotificationsSettingsAttentionTarget;
+  @override
+  get hashCode => 0;
+}
+
+enum SettingsCardKind {
+  agent,
+  you,
+  connections,
+  homes,
+  account,
+  thisDevice,
+  verification,
+}
+
+class FfiConverterSettingsCardKind {
+  static LiftRetVal<SettingsCardKind> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(SettingsCardKind.agent, 4);
+      case 2:
+        return LiftRetVal(SettingsCardKind.you, 4);
+      case 3:
+        return LiftRetVal(SettingsCardKind.connections, 4);
+      case 4:
+        return LiftRetVal(SettingsCardKind.homes, 4);
+      case 5:
+        return LiftRetVal(SettingsCardKind.account, 4);
+      case 6:
+        return LiftRetVal(SettingsCardKind.thisDevice, 4);
+      case 7:
+        return LiftRetVal(SettingsCardKind.verification, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static SettingsCardKind lift(RustBuffer buffer) {
+    return FfiConverterSettingsCardKind.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(SettingsCardKind input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(SettingsCardKind _value) {
+    return 4;
+  }
+
+  static int write(SettingsCardKind value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
+sealed class SettingsItem {
+  const SettingsItem();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterSettingsItem {
+  static SettingsItem lift(RustBuffer buffer) {
+    return FfiConverterSettingsItem.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<SettingsItem> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = ModelSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = EffortSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = ApprovalSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 4:
+        final lifted = SendingSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 5:
+        final lifted = MemorySettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 6:
+        final lifted = PrivacySettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 7:
+        final lifted = BotsAndRoutinesSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 8:
+        final lifted = NameSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 9:
+        final lifted = TimeZoneSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 10:
+        final lifted = ConnectionSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 11:
+        final lifted = ConnectorSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 12:
+        final lifted = ConnectServiceSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 13:
+        final lifted = HomeSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 14:
+        final lifted = AddComputerSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 15:
+        final lifted = RecoveryCodeSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 16:
+        final lifted = EmailSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 17:
+        final lifted = PasswordSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 18:
+        final lifted = AccountNumberSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 19:
+        final lifted = CreditsSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 20:
+        final lifted = SharedLinksSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 21:
+        final lifted = LockSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 22:
+        final lifted = SignOutSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 23:
+        final lifted = DeleteAccountSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 24:
+        final lifted = AppearanceSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 25:
+        final lifted = NotificationsSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 26:
+        final lifted = CopiesOfFilesSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 27:
+        final lifted = KeepBrowserUnlockedSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 28:
+        final lifted = MacDownloadSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 29:
+        final lifted = ShareFeedbackSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 30:
+        final lifted = VerificationSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(SettingsItem value) {
+    return value.lower();
+  }
+
+  static int allocationSize(SettingsItem value) {
+    return value.allocationSize();
+  }
+
+  static int write(SettingsItem value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class ModelSettingsItem extends SettingsItem {
+  final String? model;
+  const ModelSettingsItem({this.model});
+  ModelSettingsItem._(String? this.model);
+  static LiftRetVal<ModelSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final model_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final model = model_lifted.value;
+    new_offset += model_lifted.bytesRead;
+    return LiftRetVal(ModelSettingsItem._(model), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterOptionalString.allocationSize(model) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterOptionalString.write(
+      model,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ModelSettingsItem && model == other.model;
+  @override
+  get hashCode => model.hashCode;
+}
+
+class EffortSettingsItem extends SettingsItem {
+  final List<String> levels;
+  const EffortSettingsItem({required this.levels});
+  EffortSettingsItem._(List<String> this.levels);
+  static LiftRetVal<EffortSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final levels_lifted = FfiConverterSequenceString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final levels = levels_lifted.value;
+    new_offset += levels_lifted.bytesRead;
+    return LiftRetVal(EffortSettingsItem._(levels), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterSequenceString.allocationSize(levels) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterSequenceString.write(
+      levels,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is EffortSettingsItem && _uniffiDeepEquals(levels, other.levels);
+  @override
+  get hashCode => _uniffiDeepHash(levels).hashCode;
+}
+
+class ApprovalSettingsItem extends SettingsItem {
+  const ApprovalSettingsItem();
+  ApprovalSettingsItem._();
+  static LiftRetVal<ApprovalSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(ApprovalSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is ApprovalSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class SendingSettingsItem extends SettingsItem {
+  const SendingSettingsItem();
+  SendingSettingsItem._();
+  static LiftRetVal<SendingSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(SendingSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is SendingSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class MemorySettingsItem extends SettingsItem {
+  const MemorySettingsItem();
+  MemorySettingsItem._();
+  static LiftRetVal<MemorySettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(MemorySettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 5);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is MemorySettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class PrivacySettingsItem extends SettingsItem {
+  const PrivacySettingsItem();
+  PrivacySettingsItem._();
+  static LiftRetVal<PrivacySettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(PrivacySettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 6);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is PrivacySettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class BotsAndRoutinesSettingsItem extends SettingsItem {
+  const BotsAndRoutinesSettingsItem();
+  BotsAndRoutinesSettingsItem._();
+  static LiftRetVal<BotsAndRoutinesSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(BotsAndRoutinesSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 7);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is BotsAndRoutinesSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class NameSettingsItem extends SettingsItem {
+  const NameSettingsItem();
+  NameSettingsItem._();
+  static LiftRetVal<NameSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(NameSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 8);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is NameSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class TimeZoneSettingsItem extends SettingsItem {
+  final String? zone;
+  const TimeZoneSettingsItem({this.zone});
+  TimeZoneSettingsItem._(String? this.zone);
+  static LiftRetVal<TimeZoneSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final zone_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final zone = zone_lifted.value;
+    new_offset += zone_lifted.bytesRead;
+    return LiftRetVal(TimeZoneSettingsItem._(zone), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterOptionalString.allocationSize(zone) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 9);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterOptionalString.write(
+      zone,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is TimeZoneSettingsItem && zone == other.zone;
+  @override
+  get hashCode => zone.hashCode;
+}
+
+class ConnectionSettingsItem extends SettingsItem {
+  final String home;
+  final String connection;
+  const ConnectionSettingsItem({required this.home, required this.connection});
+  ConnectionSettingsItem._(String this.home, String this.connection);
+  static LiftRetVal<ConnectionSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final connection_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final connection = connection_lifted.value;
+    new_offset += connection_lifted.bytesRead;
+    return LiftRetVal(ConnectionSettingsItem._(home, connection), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(connection) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 10);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      connection,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ConnectionSettingsItem &&
+          home == other.home &&
+          connection == other.connection;
+  @override
+  get hashCode => (home, connection).hashCode;
+}
+
+class ConnectorSettingsItem extends SettingsItem {
+  final String home;
+  final String connector;
+  final int? tools;
+  const ConnectorSettingsItem({
+    required this.home,
+    required this.connector,
+    this.tools,
+  });
+  ConnectorSettingsItem._(
+    String this.home,
+    String this.connector,
+    int? this.tools,
+  );
+  static LiftRetVal<ConnectorSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final connector_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final connector = connector_lifted.value;
+    new_offset += connector_lifted.bytesRead;
+    final tools_lifted = FfiConverterOptionalUInt32.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final tools = tools_lifted.value;
+    new_offset += tools_lifted.bytesRead;
+    return LiftRetVal(
+      ConnectorSettingsItem._(home, connector, tools),
+      new_offset,
+    );
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(connector) +
+        FfiConverterOptionalUInt32.allocationSize(tools) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 11);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      connector,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt32.write(
+      tools,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ConnectorSettingsItem &&
+          home == other.home &&
+          connector == other.connector &&
+          tools == other.tools;
+  @override
+  get hashCode => (home, connector, tools).hashCode;
+}
+
+class ConnectServiceSettingsItem extends SettingsItem {
+  final List<String> homes;
+  const ConnectServiceSettingsItem({required this.homes});
+  ConnectServiceSettingsItem._(List<String> this.homes);
+  static LiftRetVal<ConnectServiceSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final homes_lifted = FfiConverterSequenceString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final homes = homes_lifted.value;
+    new_offset += homes_lifted.bytesRead;
+    return LiftRetVal(ConnectServiceSettingsItem._(homes), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterSequenceString.allocationSize(homes) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 12);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterSequenceString.write(
+      homes,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ConnectServiceSettingsItem &&
+          _uniffiDeepEquals(homes, other.homes);
+  @override
+  get hashCode => _uniffiDeepHash(homes).hashCode;
+}
+
+class HomeSettingsItem extends SettingsItem {
+  final String home;
+  const HomeSettingsItem({required this.home});
+  HomeSettingsItem._(String this.home);
+  static LiftRetVal<HomeSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    return LiftRetVal(HomeSettingsItem._(home), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 13);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is HomeSettingsItem && home == other.home;
+  @override
+  get hashCode => home.hashCode;
+}
+
+class AddComputerSettingsItem extends SettingsItem {
+  const AddComputerSettingsItem();
+  AddComputerSettingsItem._();
+  static LiftRetVal<AddComputerSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(AddComputerSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 14);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is AddComputerSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class RecoveryCodeSettingsItem extends SettingsItem {
+  const RecoveryCodeSettingsItem();
+  RecoveryCodeSettingsItem._();
+  static LiftRetVal<RecoveryCodeSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(RecoveryCodeSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 15);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is RecoveryCodeSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class EmailSettingsItem extends SettingsItem {
+  const EmailSettingsItem();
+  EmailSettingsItem._();
+  static LiftRetVal<EmailSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(EmailSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 16);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is EmailSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class PasswordSettingsItem extends SettingsItem {
+  const PasswordSettingsItem();
+  PasswordSettingsItem._();
+  static LiftRetVal<PasswordSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(PasswordSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 17);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is PasswordSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class AccountNumberSettingsItem extends SettingsItem {
+  const AccountNumberSettingsItem();
+  AccountNumberSettingsItem._();
+  static LiftRetVal<AccountNumberSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(AccountNumberSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 18);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is AccountNumberSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class CreditsSettingsItem extends SettingsItem {
+  final SettingsCreditBalance? balance;
+  const CreditsSettingsItem({this.balance});
+  CreditsSettingsItem._(SettingsCreditBalance? this.balance);
+  static LiftRetVal<CreditsSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final balance_lifted = FfiConverterOptionalSettingsCreditBalance.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final balance = balance_lifted.value;
+    new_offset += balance_lifted.bytesRead;
+    return LiftRetVal(CreditsSettingsItem._(balance), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterOptionalSettingsCreditBalance.allocationSize(balance) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 19);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterOptionalSettingsCreditBalance.write(
+      balance,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is CreditsSettingsItem && balance == other.balance;
+  @override
+  get hashCode => balance.hashCode;
+}
+
+class SharedLinksSettingsItem extends SettingsItem {
+  final int count;
+  const SharedLinksSettingsItem({required this.count});
+  SharedLinksSettingsItem._(int this.count);
+  static LiftRetVal<SharedLinksSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final count_lifted = FfiConverterUInt32.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final count = count_lifted.value;
+    new_offset += count_lifted.bytesRead;
+    return LiftRetVal(SharedLinksSettingsItem._(count), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt32.allocationSize(count) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 20);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt32.write(
+      count,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SharedLinksSettingsItem && count == other.count;
+  @override
+  get hashCode => count.hashCode;
+}
+
+class LockSettingsItem extends SettingsItem {
+  const LockSettingsItem();
+  LockSettingsItem._();
+  static LiftRetVal<LockSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(LockSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 21);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is LockSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class SignOutSettingsItem extends SettingsItem {
+  const SignOutSettingsItem();
+  SignOutSettingsItem._();
+  static LiftRetVal<SignOutSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(SignOutSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 22);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is SignOutSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class DeleteAccountSettingsItem extends SettingsItem {
+  const DeleteAccountSettingsItem();
+  DeleteAccountSettingsItem._();
+  static LiftRetVal<DeleteAccountSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(DeleteAccountSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 23);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is DeleteAccountSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class AppearanceSettingsItem extends SettingsItem {
+  const AppearanceSettingsItem();
+  AppearanceSettingsItem._();
+  static LiftRetVal<AppearanceSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(AppearanceSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 24);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is AppearanceSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class NotificationsSettingsItem extends SettingsItem {
+  const NotificationsSettingsItem();
+  NotificationsSettingsItem._();
+  static LiftRetVal<NotificationsSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(NotificationsSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 25);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is NotificationsSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class CopiesOfFilesSettingsItem extends SettingsItem {
+  const CopiesOfFilesSettingsItem();
+  CopiesOfFilesSettingsItem._();
+  static LiftRetVal<CopiesOfFilesSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(CopiesOfFilesSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 26);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is CopiesOfFilesSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class KeepBrowserUnlockedSettingsItem extends SettingsItem {
+  final bool on_;
+  const KeepBrowserUnlockedSettingsItem({required this.on_});
+  KeepBrowserUnlockedSettingsItem._(bool this.on_);
+  static LiftRetVal<KeepBrowserUnlockedSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final on__lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final on_ = on__lifted.value;
+    new_offset += on__lifted.bytesRead;
+    return LiftRetVal(KeepBrowserUnlockedSettingsItem._(on_), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterBool.allocationSize(on_) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 27);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterBool.write(
+      on_,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is KeepBrowserUnlockedSettingsItem && on_ == other.on_;
+  @override
+  get hashCode => on_.hashCode;
+}
+
+class MacDownloadSettingsItem extends SettingsItem {
+  const MacDownloadSettingsItem();
+  MacDownloadSettingsItem._();
+  static LiftRetVal<MacDownloadSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(MacDownloadSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 28);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is MacDownloadSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class ShareFeedbackSettingsItem extends SettingsItem {
+  const ShareFeedbackSettingsItem();
+  ShareFeedbackSettingsItem._();
+  static LiftRetVal<ShareFeedbackSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(ShareFeedbackSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 29);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is ShareFeedbackSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
+class VerificationSettingsItem extends SettingsItem {
+  const VerificationSettingsItem();
+  VerificationSettingsItem._();
+  static LiftRetVal<VerificationSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(VerificationSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 30);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is VerificationSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
 sealed class CountryZones {
   const CountryZones();
   RustBuffer lower();
@@ -44328,6 +46634,105 @@ class FfiConverterOptionalSequenceString {
   }
 }
 
+class FfiConverterOptionalSettingsCreditBalance {
+  static SettingsCreditBalance? lift(RustBuffer buf) {
+    return FfiConverterOptionalSettingsCreditBalance.read(
+      buf.asUint8List(),
+    ).value;
+  }
+
+  static LiftRetVal<SettingsCreditBalance?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterSettingsCreditBalance.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<SettingsCreditBalance?>(
+      result.value,
+      result.bytesRead + 1,
+    );
+  }
+
+  static int allocationSize([SettingsCreditBalance? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterSettingsCreditBalance.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(SettingsCreditBalance? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalSettingsCreditBalance.allocationSize(
+      value,
+    );
+    final buf = Uint8List(length);
+    FfiConverterOptionalSettingsCreditBalance.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SettingsCreditBalance? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterSettingsCreditBalance.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalSettingsOverview {
+  static SettingsOverview? lift(RustBuffer buf) {
+    return FfiConverterOptionalSettingsOverview.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SettingsOverview?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterSettingsOverview.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<SettingsOverview?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([SettingsOverview? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterSettingsOverview.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(SettingsOverview? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalSettingsOverview.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalSettingsOverview.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SettingsOverview? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterSettingsOverview.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalSettingsView {
   static SettingsView? lift(RustBuffer buf) {
     return FfiConverterOptionalSettingsView.read(buf.asUint8List()).value;
@@ -46710,6 +49115,141 @@ class FfiConverterSequenceSessionStep {
   }
 
   static RustBuffer lower(List<SessionStep> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceSettingsAttention {
+  static List<SettingsAttention> lift(RustBuffer buf) {
+    return FfiConverterSequenceSettingsAttention.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<SettingsAttention>> read(Uint8List buf) {
+    List<SettingsAttention> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterSettingsAttention.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<SettingsAttention> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterSettingsAttention.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<SettingsAttention> value) {
+    return value
+            .map((l) => FfiConverterSettingsAttention.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<SettingsAttention> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceSettingsCard {
+  static List<SettingsCard> lift(RustBuffer buf) {
+    return FfiConverterSequenceSettingsCard.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<SettingsCard>> read(Uint8List buf) {
+    List<SettingsCard> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterSettingsCard.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<SettingsCard> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterSettingsCard.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<SettingsCard> value) {
+    return value
+            .map((l) => FfiConverterSettingsCard.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<SettingsCard> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceSettingsRow {
+  static List<SettingsRow> lift(RustBuffer buf) {
+    return FfiConverterSequenceSettingsRow.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<SettingsRow>> read(Uint8List buf) {
+    List<SettingsRow> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterSettingsRow.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<SettingsRow> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterSettingsRow.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<SettingsRow> value) {
+    return value
+            .map((l) => FfiConverterSettingsRow.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<SettingsRow> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

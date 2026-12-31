@@ -12209,6 +12209,7 @@ mod test {
     mod privacy;
     mod render_cost;
     mod searches;
+    mod settings;
     #[cfg(feature = "tape")]
     mod tap;
 
@@ -17578,6 +17579,12 @@ mod test {
             verification: settings.verification,
             version: settings.version,
             privacy: settings.privacy,
+            overview: None,
+        };
+        let current_settings = || {
+            let mut settings = Mirror::snapshot(&client).settings.unwrap();
+            settings.overview = None;
+            settings
         };
         let set = |settings: &SettingsView| Intent::SetSettings {
             model: settings.model.clone(),
@@ -17590,13 +17597,13 @@ mod test {
             effort: Some("max".to_owned()),
         });
         client.dispatch(set(&asking));
-        assert_eq!(Mirror::snapshot(&client).settings, Some(asking.clone()));
+        assert_eq!(current_settings(), asking);
         let remembering = SettingsView {
             memory: true,
             ..asking
         };
         client.dispatch(set(&remembering));
-        assert_eq!(Mirror::snapshot(&client).settings, Some(remembering));
+        assert_eq!(current_settings(), remembering);
 
         // It wakes its home, which writes it.
         let home = ui.mirror.homes[0].id.clone();

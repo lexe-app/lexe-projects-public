@@ -72,7 +72,7 @@ use crate::{
         LinkView, ModelView, NwcWallet, PayWith, PaymentState, PictureView,
         PortalView, RecoveryChange, RenewalView, RoutineView, ScheduleView,
         SearchView, SendMode, SessionStep, SessionTask, SessionView,
-        SettingsView, SignupPolicy,
+        SettingsView, SignupPolicy, settings::SettingsOverview,
     },
 };
 
@@ -1525,8 +1525,19 @@ impl State {
         }
         let routines = state.routine_views(now);
         if routines != self.sent.routines {
-            self.sent.routines = routines.clone();
-            updates.push(Update::Routines { routines });
+            self.sent.routines = routines;
+            let overview = self.sent.settings_overview();
+            if let Some(settings) = &mut self.sent.settings
+                && settings.overview != overview
+            {
+                settings.overview = overview;
+                updates.push(Update::Settings {
+                    settings: self.sent.settings.clone(),
+                });
+            }
+            updates.push(Update::Routines {
+                routines: self.sent.routines.clone(),
+            });
         }
         #[cfg(test)]
         self.check_delta(now);
@@ -1656,7 +1667,7 @@ impl State {
             (Some(open), Some(_)) if blocks => state.blocks(open, now),
             _ => Vec::new(),
         };
-        Views {
+        let mut views = Views {
             session: Some(session),
             search: state.search_view(&chats),
             chats,
@@ -1669,7 +1680,12 @@ impl State {
             settings: Some(state.settings_view()),
             routines: state.routine_views(now),
             bots: state.bots_view(),
+        };
+        let overview = views.settings_overview();
+        if let Some(settings) = &mut views.settings {
+            settings.overview = overview;
         }
+        views
     }
 }
 
@@ -2877,6 +2893,21 @@ impl AccountState {
 }
 
 impl Views {
+    fn settings_overview(&self) -> Option<SettingsOverview> {
+        let Some(SessionView::Ready { account }) = &self.session else {
+            return None;
+        };
+        Some(SettingsOverview::new(
+            account,
+            self.settings.as_ref()?,
+            &self.homes,
+            self.credits.as_ref(),
+            &self.models,
+            &self.routines,
+            self.bots.is_some(),
+        ))
+    }
+
     /// The updates from these views to `next`, which they become.
     fn diff(&mut self, next: Self) -> Vec<Update> {
         let mut updates = Vec::new();

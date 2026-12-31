@@ -4585,6 +4585,7 @@ impl AccountState {
             verification: self.verification_view(),
             version: format!("lexe.bot {build}"),
             privacy: self.privacy_view(),
+            overview: None,
         }
     }
 

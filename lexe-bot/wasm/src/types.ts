@@ -3559,6 +3559,181 @@ error: ErrorView | null,
 keep_unlocked: boolean | null, } | { "kind": "update_required", message: string, };
 
 /**
+ * A Settings warning and the place to act on it.
+ */
+export type SettingsAttention = { 
+/**
+ * The warning's one-line text.
+ */
+label: string, 
+/**
+ * Where a press takes the person.
+ */
+target: SettingsAttentionTarget, };
+
+/**
+ * Destinations for a Settings warning.
+ */
+export type SettingsAttentionTarget = { "kind": "recovery_code" } | { "kind": "email" } | { "kind": "connection", 
+/**
+ * The home that owns the connection.
+ */
+home: string, 
+/**
+ * The provider connection's ID.
+ */
+connection: string, } | { "kind": "connector", 
+/**
+ * The home that owns the connector.
+ */
+home: string, 
+/**
+ * The connector's ID.
+ */
+connector: string, } | { "kind": "routine_key", 
+/**
+ * The routine's ID.
+ */
+routine: string, } | { "kind": "home_sandbox", 
+/**
+ * The affected home's ID.
+ */
+home: string, } | { "kind": "home_update", 
+/**
+ * The affected home's ID.
+ */
+home: string, } | { "kind": "notifications" };
+
+/**
+ * One card of the overview.
+ */
+export type SettingsCard = { 
+/**
+ * Identifies the card for layout and navigation.
+ */
+kind: SettingsCardKind, 
+/**
+ * Heading shared by the web and app.
+ */
+title: string, 
+/**
+ * Rows in reading order.
+ */
+rows: Array<SettingsRow>, };
+
+/**
+ * The sections of Settings.
+ */
+export type SettingsCardKind = "agent" | "you" | "connections" | "homes" | "account" | "this_device" | "verification";
+
+/**
+ * The amount shown on the Credits row.
+ */
+export type SettingsCreditBalance = { 
+/**
+ * `Free` or `Plan` when the account has that tier.
+ */
+tier: string | null, 
+/**
+ * Credits available to chat, rounded as in the Credits summary.
+ */
+left: number, };
+
+/**
+ * The row's identity, with IDs for detail pages that have several entries.
+ */
+export type SettingsItem = { "kind": "model", 
+/**
+ * The effective model ID, including on Last used.
+ */
+model: string | null, } | { "kind": "effort", 
+/**
+ * The nonempty list of levels the model offers.
+ */
+levels: Array<string>, } | { "kind": "approval" } | { "kind": "sending" } | { "kind": "memory" } | { "kind": "privacy" } | { "kind": "bots_and_routines" } | { "kind": "name" } | { "kind": "time_zone", 
+/**
+ * The configured IANA zone, or the device's zone when absent.
+ */
+zone: string | null, } | { "kind": "connection", 
+/**
+ * The home that owns the connection.
+ */
+home: string, 
+/**
+ * The provider connection's ID.
+ */
+connection: string, } | { "kind": "connector", 
+/**
+ * The home that owns the connector.
+ */
+home: string, 
+/**
+ * The connector's ID.
+ */
+connector: string, 
+/**
+ * Known tool count for a service with no shared description.
+ */
+tools: number | null, } | { "kind": "connect_service", 
+/**
+ * Home IDs whose offers can be loaded or are already available.
+ */
+homes: Array<string>, } | { "kind": "home", 
+/**
+ * The home's ID.
+ */
+home: string, } | { "kind": "add_computer" } | { "kind": "recovery_code" } | { "kind": "email" } | { "kind": "password" } | { "kind": "account_number" } | { "kind": "credits", 
+/**
+ * The account's available Credits summary, after the first read.
+ */
+balance: SettingsCreditBalance | null, } | { "kind": "shared_links", 
+/**
+ * Number of links the device can list.
+ */
+count: number, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "delete_account" } | { "kind": "appearance" } | { "kind": "notifications" } | { "kind": "copies_of_files" } | { "kind": "keep_browser_unlocked", 
+/**
+ * Whether the account is kept unlocked.
+ */
+on: boolean, } | { "kind": "mac_download" } | { "kind": "share_feedback" } | { "kind": "verification" };
+
+/**
+ * The Settings page for an unlocked account.
+ */
+export type SettingsOverview = { 
+/**
+ * Cards in reading order, including device-specific row positions.
+ */
+cards: Array<SettingsCard>, 
+/**
+ * Settings actions that need the person, in the order to show them.
+ * Chats marks Settings while this list or the browser's item is shown.
+ */
+attention: Array<SettingsAttention>, 
+/**
+ * The browser appends this to `attention` while it blocks notifications
+ * the person requested.
+ */
+blocked_notifications: SettingsAttention, };
+
+/**
+ * A setting, status or action in a card.
+ */
+export type SettingsRow = { 
+/**
+ * The row's action and any data the UI needs to render it.
+ */
+item: SettingsItem, 
+/**
+ * The row's shared label.
+ */
+label: string, 
+/**
+ * One-line text where the client supplies it. The UI renders local
+ * preferences and formats typed amounts in `item`.
+ */
+value: string | null, };
+
+/**
  * The account's settings, which its homes follow.
  */
 export type SettingsView = { 
@@ -3646,7 +3821,12 @@ version: string,
 /**
  * Account privacy preferences and this device's edits.
  */
-privacy?: PrivacyView | null, };
+privacy?: PrivacyView | null, 
+/**
+ * Ordered Settings cards and attention items, with the ready account's
+ * other views. Absent in older snapshots.
+ */
+overview?: SettingsOverview, };
 
 /**
  * The approved tool card from which the person can copy its link.

@@ -34,6 +34,10 @@ use crate::{
     verification::{EnclaveCheckView, VerificationView},
 };
 
+pub mod settings;
+
+use self::settings::SettingsOverview;
+
 // --- Session --- //
 
 /// The account on this device, tagged by its `kind`.
@@ -679,6 +683,12 @@ pub struct SettingsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub privacy: Option<PrivacyView>,
+    /// Ordered Settings cards and attention items, with the ready account's
+    /// other views. Absent in older snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub overview: Option<SettingsOverview>,
 }
 
 /// Account privacy as read in the log, with this device's pending edits.
