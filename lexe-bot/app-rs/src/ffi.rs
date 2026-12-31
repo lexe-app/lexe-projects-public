@@ -76,6 +76,9 @@ use crate::{logger, secret_store};
 /// one, which each session tells the home.
 const SHOWS_CONNECTORS: bool = true;
 
+/// Whether the app can show links to copies the home shares.
+const SHOWS_SHARED_LINKS: bool = true;
+
 /// The runtime that every client's tasks run on, with the timer, and the IO
 /// that a real client's sockets need.
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
@@ -189,6 +192,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_shared_links: SHOWS_SHARED_LINKS,
             ..Config::dev(backend_url, cloud_url, device_name, app())
         };
         Self::open(config, "dev", &data_dir, &cache_dir, false)
@@ -209,6 +213,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_shared_links: SHOWS_SHARED_LINKS,
             ..Config::deployed(Deployment::Staging, device_name, app())
         };
         Self::open(config, "staging", &data_dir, &cache_dir, mac_keychain)
@@ -228,6 +233,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_shared_links: SHOWS_SHARED_LINKS,
             ..Config::deployed(Deployment::Prod, device_name, app())
         };
         Self::open(config, "prod", &data_dir, &cache_dir, true)
