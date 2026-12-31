@@ -6,6 +6,7 @@ import type {
   FileCache,
   HomeView,
   SettingsView,
+  ShareView,
 } from "../../wasm/lexe_bot_wasm.js";
 import EffortPicker from "../chat/EffortPicker.svelte";
 import ModelPicker from "../chat/ModelPicker.svelte";
@@ -15,6 +16,7 @@ import { openDesktopView } from "../desktop/open";
 import { signOut } from "../lib/actions";
 import { checkPassword } from "../lib/client";
 import { device, type Theme } from "../lib/device.svelte";
+import { when } from "../lib/format";
 import { canNotify } from "../lib/notices.svelte";
 import { followLink, navigate } from "../lib/router.svelte";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
@@ -41,6 +43,7 @@ import KeepUnlocked from "../session/KeepUnlocked.svelte";
 import AccountNumber from "../ui/AccountNumber.svelte";
 import { signInName } from "../ui/accountNumber";
 import ClientBadge from "../ui/ClientBadge.svelte";
+import CopyLink from "../ui/CopyLink.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import MacApp from "../ui/MacApp.svelte";
@@ -67,6 +70,7 @@ import {
   entries,
   homeTitle,
   type Section,
+  SHARED_LINKS_TITLE,
   sectionTitle,
   settingsPath,
 } from "./sections";
@@ -321,6 +325,15 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
 }
 
 const versionClicked = fiveClicks(() => navigate("/debug"));
+
+async function stopSharing({ file_name, id, revision }: ShareView) {
+  const ok = await confirmDialog({
+    title: `Stop sharing ${file_name}?`,
+    body: "The link will stop working. Anyone who already saved a copy keeps it.",
+    confirmLabel: "Stop sharing",
+  });
+  if (ok) dispatch({ kind: "stop_share", id, revision });
+}
 </script>
 
 {#snippet version()}
@@ -588,6 +601,39 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
                 also tell your agent to change the name or time zone.
               </p>
               <AboutYou about={views.settings.about} />
+            </section>
+          {/if}
+
+          {#if account.shares?.length || views.homes.some((home) => home.shares_files)}
+            <section class="card" aria-labelledby={SHARED_LINKS_TITLE}>
+              <h3 id={SHARED_LINKS_TITLE} tabindex="-1">Shared links</h3>
+              {#each account.shares ?? [] as share (share.id)}
+                {@const home = views.homes.find((h) => h.id === share.home)}
+                <div class="line-head part">
+                  <div class="value">
+                    <p>{share.file_name}</p>
+                    <p class="muted small">
+                      {home?.name ?? "Home unavailable"} · {when(share.published_at)}
+                    </p>
+                  </div>
+                  <div class="line-actions">
+                    <CopyLink {share} />
+                    {#if !share.stopping}
+                      <button
+                        type="button"
+                        class="secondary sm"
+                        onclick={() => stopSharing(share)}
+                      >
+                        Stop sharing
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+              {:else}
+                <p class="muted small">
+                  In Files, open a file’s menu and choose Share.
+                </p>
+              {/each}
             </section>
           {/if}
         </div>
@@ -1230,8 +1276,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     font-weight: var(--fw-strong);
   }
 
-  /* The email: its value, its buttons at the right, or under it where they
-   * don't fit. */
+  /* Buttons sit beside the address or file name, or below on a phone. */
   .line {
     display: flex;
     flex-direction: column;
@@ -1245,7 +1290,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     align-items: center;
   }
 
-  .line .value {
+  .line-head .value {
     flex: 1 1 auto;
     min-width: 0;
   }

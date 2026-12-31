@@ -40,6 +40,10 @@ const TYPES: &str = include_str!("types.ts");
 #[cfg(target_arch = "wasm32")]
 const SHOWS_CONNECTORS: bool = true;
 
+/// The web can show the links a home publishes.
+#[cfg(target_arch = "wasm32")]
+const SHOWS_SHARED_LINKS: bool = true;
+
 /// Runs as the module loads.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(start)]
@@ -250,6 +254,7 @@ impl Client {
         use lexe_bot_client::{config::Config, platform::web::WebPlatform};
         let config = Config {
             shows_connectors: SHOWS_CONNECTORS,
+            shows_shared_links: SHOWS_SHARED_LINKS,
             ..config
         };
         // `Client` takes an `Arc` on every target.
