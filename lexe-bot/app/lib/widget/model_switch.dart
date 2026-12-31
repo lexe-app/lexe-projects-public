@@ -7,7 +7,7 @@ import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/models.dart'
     show ModelChoice, openModelPrices, pricesItem;
 import 'package:lexe_bot/widget/pick_menu.dart'
-    show PickMenu, PickRow, PickWaits;
+    show PickMenu, PickPlacement, PickRow, PickWaits;
 
 /// The home supplies the choices. The catalog supplies their names and prices.
 class ChatModelPicker extends StatelessWidget {
@@ -19,6 +19,7 @@ class ChatModelPicker extends StatelessWidget {
     required this.teeOnly,
     required this.chooseTee,
     required this.switching,
+    this.placement = PickPlacement.regular,
     required this.onSelected,
   });
 
@@ -28,6 +29,10 @@ class ChatModelPicker extends StatelessWidget {
   final bool teeOnly;
   final bool chooseTee;
   final bool switching;
+
+  /// Where this picker goes in the composer.
+  final PickPlacement placement;
+
   final ValueChanged<rs.ModelChoiceOption> onSelected;
 
   @override
@@ -35,6 +40,7 @@ class ChatModelPicker extends StatelessWidget {
     final catalog = {for (final model in this.models) model.id: model};
     final name = catalog[this.model]?.name ?? this.model ?? "Default model";
     return PickMenu(
+      placement: this.placement,
       label: "Model",
       picked: this.chooseTee ? "Choose a TEE model" : name,
       touchTarget: true,

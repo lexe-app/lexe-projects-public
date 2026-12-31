@@ -45,6 +45,7 @@ import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste;
 import 'package:lexe_bot/widget/model_switch.dart'
     show ChatModelPicker, ModelSwitchWarning;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker;
+import 'package:lexe_bot/widget/pick_menu.dart' show PickPlacement;
 import 'package:mime/mime.dart' show lookupMimeType;
 
 /// The files the user picks in the system's picker, several at once; none
@@ -1009,10 +1010,11 @@ class ComposerState extends State<Composer> {
     final switching = pending != null;
     final chooseTee =
         !switching && (hold == SendHold.unknown || hold == SendHold.model);
-    final modelPicker = switch (chat) {
+    Widget modelPicker(PickPlacement placement) => switch (chat) {
       rs.ChatView(:final id, modelChoices: final choices)
           when choices.isNotEmpty =>
         ChatModelPicker(
+          placement: placement,
           options: choices,
           models: store.models.value,
           model: pending ?? chat.model,
@@ -1022,6 +1024,7 @@ class ComposerState extends State<Composer> {
           onSelected: (pick) => unawaited(this.chooseModel(id, pick)),
         ),
       _ => ModelPicker(
+        placement: placement,
         model: pending ?? model,
         name: store.modelName(pending ?? model),
         showRelativePrice: false,
@@ -1040,7 +1043,8 @@ class ComposerState extends State<Composer> {
         ),
       ),
     };
-    final effortPicker = EffortPicker(
+    Widget effortPicker(PickPlacement placement) => EffortPicker(
+      placement: placement,
       efforts: store.effortsOf(model, home),
       effort: store.effortOf(id),
       waits: store.effortWaits(id),
@@ -1055,9 +1059,38 @@ class ComposerState extends State<Composer> {
           icon: const Icon(LxIcons.attach, size: 20),
         ),
         Expanded(
-          child: OverflowBar(
-            overflowAlignment: OverflowBarAlignment.start,
-            children: [modelPicker, effortPicker],
+          child: LayoutBuilder(
+            builder: (context, room) {
+              if (isDesktop) {
+                return OverflowBar(
+                  overflowAlignment: OverflowBarAlignment.start,
+                  children: [
+                    modelPicker(PickPlacement.regular),
+                    effortPicker(PickPlacement.regular),
+                  ],
+                );
+              }
+              final scale = MediaQuery.textScalerOf(
+                context,
+              ).scale(Fonts.size100);
+              // Leave room for a useful model name beside the effort.
+              if (room.maxWidth >= 240 && scale <= Fonts.size100) {
+                return Row(
+                  children: [
+                    Flexible(child: modelPicker(PickPlacement.inline)),
+                    effortPicker(PickPlacement.inline),
+                  ],
+                );
+              }
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  modelPicker(PickPlacement.top),
+                  effortPicker(PickPlacement.bottom),
+                ],
+              );
+            },
           ),
         ),
         const SizedBox(width: Space.s200),

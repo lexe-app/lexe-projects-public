@@ -16,7 +16,7 @@ import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show isDesktop, openPage;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/pick_menu.dart'
-    show PickCaption, PickMenu, PickRow, PickWaits;
+    show PickCaption, PickMenu, PickPlacement, PickRow, PickWaits;
 
 /// The item that opens [openModelPrices] from a picker.
 const String pricesItem = "How model prices work";
@@ -34,6 +34,7 @@ class ModelPicker extends StatelessWidget {
     this.teeOnly = false,
     this.chooseTee = false,
     this.showRelativePrice = true,
+    this.placement = PickPlacement.regular,
     required this.onSelected,
   });
 
@@ -58,6 +59,10 @@ class ModelPicker extends StatelessWidget {
 
   /// Shows the relative price badges used in Settings' picker.
   final bool showRelativePrice;
+
+  /// Where this picker goes in the composer.
+  final PickPlacement placement;
+
   final ValueChanged<String> onSelected;
 
   @override
@@ -83,6 +88,7 @@ class ModelPicker extends StatelessWidget {
     );
     return PickMenu(
       label: "Model",
+      placement: this.placement,
       touchTarget: !isDesktop,
       picked: this.chooseTee ? "Choose a TEE model" : this.name,
       caption: closed && !this.chooseTee ? modelsCaption : null,

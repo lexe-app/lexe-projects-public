@@ -1191,11 +1191,16 @@ void main() {
         (402.0, 3.12, "DeepSeek V4.1 Flash 1214", true),
         (320.0, 1.0, "DeepSeek V4.1 Flash 1214", true),
         (390.0, 1.0, "Bay Pro", false),
+        (390.0, 1.0, "DeepSeek V4.1 Flash 1214", false),
+        (390.0, 1.0, "DeepSeek V4.1 Flash 1214 Extended Context", false),
       ]) {
         testWidgets(
-          "fits both pickers on $platform at $width and $scale",
+          "fits $name and effort on $platform at $width and $scale",
           (tester) async {
-            await width_test.phone(tester, size: Size(width, 874));
+            await width_test.phone(
+              tester,
+              size: Size(width, width == 390 ? 844 : 874),
+            );
             tester.platformDispatcher.textScaleFactorTestValue = scale;
             addTearDown(
               tester.platformDispatcher.clearTextScaleFactorTestValue,
@@ -1223,7 +1228,7 @@ void main() {
             final picker = find.byTooltip("Model: $name");
             final effort = find.byType(EffortPicker);
             final text = tester.renderObject<RenderParagraph>(find.text(name));
-            expect(text.maxLines, 2);
+            expect(text.maxLines, stacked ? 2 : 1);
             final lines = text
                 .getBoxesForSelection(
                   TextSelection(baseOffset: 0, extentOffset: name.length),
@@ -1231,11 +1236,29 @@ void main() {
                 .map((box) => box.top)
                 .toSet();
             expect(lines, hasLength(scale == 1 ? 1 : 2));
-            if (scale == 1) expect(text.didExceedMaxLines, isFalse);
+            if (name.endsWith("Extended Context")) {
+              const useful = "DeepSeek V4.1 Flash";
+              expect(text.didExceedMaxLines, isTrue);
+              expect(
+                text.getBoxesForSelection(
+                  const TextSelection(
+                    baseOffset: useful.length - 1,
+                    extentOffset: useful.length,
+                  ),
+                ),
+                isNotEmpty,
+              );
+            } else if (scale == 1) {
+              expect(text.didExceedMaxLines, isFalse);
+            }
             expect(tester.getSize(picker).height, greaterThanOrEqualTo(48));
             expect(find.bySemanticsLabel("Model: $name"), findsOne);
             semantics.dispose();
             if (stacked) {
+              final gap =
+                  tester.getTopLeft(find.text("Default")).dy -
+                  tester.getBottomLeft(find.text(name)).dy;
+              expect(gap, inInclusiveRange(0, Space.s200));
               expect(
                 tester.getTopLeft(effort).dy,
                 greaterThanOrEqualTo(tester.getBottomLeft(picker).dy),

@@ -13,6 +13,9 @@ import 'package:lexe_bot/widget/components.dart'
 /// which it names already, or what it can't name yet.
 enum PickWaits { named, unnamed }
 
+/// The phone composer's one-row pills, or its two rows with adjacent labels.
+enum PickPlacement { regular, inline, top, bottom }
+
 /// A quiet pill naming what is picked, whose menu changes it. The menu opens
 /// upward, so neither the screen's edge nor the keyboard under the composer
 /// covers it, and a long one scrolls. A pill short of room cuts its name.
@@ -29,6 +32,7 @@ class PickMenu extends StatefulWidget {
     this.enabled = true,
     this.waits,
     this.touchTarget = false,
+    this.placement = PickPlacement.regular,
     required this.children,
   });
 
@@ -45,6 +49,9 @@ class PickMenu extends StatefulWidget {
   /// What it waits on, if it waits.
   final PickWaits? waits;
   final bool touchTarget;
+
+  /// Where this pill goes in the composer's controls.
+  final PickPlacement placement;
 
   /// The menu's items, mostly [PickRow]s.
   final List<Widget> children;
@@ -135,6 +142,8 @@ class _PickMenuState extends State<PickMenu> {
     final p = LxPalette.of(context);
     final waits = this.widget.waits;
     final unnamed = waits == PickWaits.unnamed;
+    final placement = this.widget.placement;
+    final phone = placement != PickPlacement.regular;
     final label = unnamed
         ? this.widget.label
         : "${this.widget.label}: ${this.widget.picked}";
@@ -176,11 +185,19 @@ class _PickMenuState extends State<PickMenu> {
             disabledIconColor: p.fgTertiary,
             minimumSize: this.widget.touchTarget
                 ? const Size.square(kMinInteractiveDimension)
-                : const Size(0, 32),
-            visualDensity: this.widget.touchTarget
+                : Size(0, phone ? 44 : 32),
+            visualDensity: this.widget.touchTarget || phone
                 ? VisualDensity.standard
                 : null,
-            padding: const EdgeInsets.symmetric(horizontal: Space.s200),
+            tapTargetSize: phone ? MaterialTapTargetSize.shrinkWrap : null,
+            alignment: switch (placement) {
+              PickPlacement.top => AlignmentDirectional.bottomStart,
+              PickPlacement.bottom => AlignmentDirectional.topStart,
+              _ => Alignment.center,
+            },
+            padding: phone
+                ? const EdgeInsets.symmetric(horizontal: 6, vertical: 2)
+                : const EdgeInsets.symmetric(horizontal: Space.s200),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(LxRadius.r200),
             ),
@@ -200,7 +217,7 @@ class _PickMenuState extends State<PickMenu> {
                     opacity: unnamed ? 0 : 1,
                     child: Text(
                       this.widget.picked,
-                      maxLines: 2,
+                      maxLines: placement == PickPlacement.inline ? 1 : 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),

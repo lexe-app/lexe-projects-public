@@ -2,7 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/widget/pick_menu.dart'
-    show PickMenu, PickRow, PickWaits;
+    show PickMenu, PickPlacement, PickRow, PickWaits;
 
 /// Picks a reasoning effort: "Default", which leaves it to the model, or one
 /// of `efforts`, the levels the model takes. Absent for a model with none.
@@ -12,6 +12,7 @@ class EffortPicker extends StatelessWidget {
     required this.efforts,
     required this.effort,
     this.waits,
+    this.placement = PickPlacement.regular,
     required this.onSelected,
   });
 
@@ -22,6 +23,9 @@ class EffortPicker extends StatelessWidget {
 
   /// What the menu waits on, if it waits.
   final PickWaits? waits;
+
+  /// Where this picker goes in the composer.
+  final PickPlacement placement;
 
   /// Called with the level, or null for "Default".
   final ValueChanged<String?> onSelected;
@@ -40,6 +44,7 @@ class EffortPicker extends StatelessWidget {
     if (this.efforts.isEmpty) return const SizedBox.shrink();
     final picked = this.efforts.contains(this.effort) ? this.effort : null;
     return PickMenu(
+      placement: this.placement,
       label: label,
       picked: nameOf(picked),
       caption: label,
