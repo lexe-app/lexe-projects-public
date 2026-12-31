@@ -673,6 +673,9 @@ pub enum Scenario {
     /// Signed in, where the cloud home's desktop shows a screen recorded
     /// from a real one, still once drawn.
     DesktopShown,
+    /// Signed in, with the cloud home awake and a chat on it whose reply
+    /// links three of its files and a folder.
+    FilesLinked,
     /// Signed in, with no plan, an Alby Hub connected, picked for both the
     /// plan and extra credits, and a Visa ending in 4242 saved after it.
     MethodsNoPlan,
@@ -1136,6 +1139,10 @@ impl Client {
             Scenario::PayingPressWaiting => {
                 let cloud = world.wake_cloud();
                 world.paying_press_waits(cloud, now);
+            }
+            Scenario::FilesLinked => {
+                let cloud = world.wake_cloud();
+                world.files_linked(cloud, now);
             }
             Scenario::CutThinking
             | Scenario::CutAnswer
@@ -2749,6 +2756,7 @@ impl Ctx {
             | Scenario::ContinuedAfterCalls
             | Scenario::ContinuedCutAgain
             | Scenario::DesktopShown
+            | Scenario::FilesLinked
             | Scenario::MethodsNoPlan
             | Scenario::Methods
             | Scenario::PlanExtraInUse
@@ -3038,6 +3046,7 @@ impl Ctx {
             | Scenario::ContinuedAfterCalls
             | Scenario::ContinuedCutAgain
             | Scenario::DesktopShown
+            | Scenario::FilesLinked
             | Scenario::MethodsNoPlan
             | Scenario::Methods
             | Scenario::PlanExtraInUse
@@ -8338,6 +8347,20 @@ impl World {
         });
     }
 
+    /// A chat on `home` from a few minutes before `now` whose agent looked
+    /// through its files and replied with links to three of them and a
+    /// folder, as [`Scenario::FilesLinked`] has it.
+    fn files_linked(&mut self, home: HomeId, now: u64) {
+        let device = self.device.writer;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::LINKS_ASK, "What we have on Acme");
+        let input = script::shell(script::LINKS_COMMAND);
+        let listed = seed.tool_call("shell", &input, None, None);
+        seed.tool_result(&listed, script::LINKS_LISTED, false);
+        seed.assistant(None, script::LINKS_REPLY);
+        seed.ack(Outcome::Done);
+    }
+
     /// A chat on `home` from a few minutes before `now` whose turn was cut
     /// off at the model's limit on output tokens, as `scenario` has it:
     /// [`Scenario::CutThinking`] or one of those like it. Those that go on
@@ -10540,6 +10563,41 @@ Ask me any time to change it.";
 
     pub(super) const SLIDES_REPLY: &str =
         "Here are [your slides](~/artifacts/plan.html).";
+
+    /// What the user asks in [`super::Scenario::FilesLinked`]'s chat, the
+    /// command the agent runs for it, what that lists, and the reply, which
+    /// links three files and a folder.
+    pub(super) const LINKS_ASK: &str = "What do we have on Acme?";
+
+    pub(super) const LINKS_COMMAND: &str = "ls ~/companies/acme ~/notes";
+
+    pub(super) const LINKS_LISTED: &str = "\
+/home/agent/companies/acme:
+brief.md
+log.md
+open-questions.md
+proposal.pdf
+
+/home/agent/notes:
+call-notes.txt
+daily
+drafts
+interview.txt
+latest
+locked
+requests.txt
+summary.md
+windows.txt
+";
+
+    pub(super) const LINKS_REPLY: &str = "\
+Here's what we have on Acme:
+
+- [The brief](~/companies/acme/brief.md): who they are and what they raised.
+- [Open questions](~/companies/acme/open-questions.md) still to settle.
+- [Your notes](~/notes/call-notes.txt) from the call with Raj Patel.
+
+The log and the proposal are in [the Acme folder](~/companies/acme/) too.";
 
     pub(super) fn slides_call() -> String {
         json!({ "path": SLIDES_PATH, "content": SLIDES }).to_string()
@@ -14401,6 +14459,7 @@ mod test {
             ("continued_after_calls", Scenario::ContinuedAfterCalls),
             ("continued_cut_again", Scenario::ContinuedCutAgain),
             ("desktop_shown", Scenario::DesktopShown),
+            ("files_linked", Scenario::FilesLinked),
             ("methods_no_plan", Scenario::MethodsNoPlan),
             ("methods", Scenario::Methods),
             ("plan_extra_in_use", Scenario::PlanExtraInUse),

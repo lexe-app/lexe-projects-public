@@ -192,6 +192,8 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   continued_cut_again:
     "Signed in, with a chat whose turn was cut off again as it went on",
   desktop_shown: "Signed in, with Cloud's desktop showing a recorded screen",
+  files_linked:
+    "Signed in, with a chat whose reply links three files and a folder",
   methods_no_plan: "Signed in, with no plan, an Alby Hub and a Visa",
   methods:
     "Signed in, with the plan renewed by an Alby Hub, extra credits by a " +
