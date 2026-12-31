@@ -1,3 +1,9 @@
+import {
+  defaultTreeAdapter,
+  type DefaultTreeAdapterTypes,
+  parseFragment,
+} from "parse5";
+
 // The signed-in page frame runs its own viewer kit. Shares have no frame
 // scripts or messaging and rebuild only markup with no network behavior.
 const htmlNamespace = "http://www.w3.org/1999/xhtml";
@@ -11,13 +17,15 @@ const tags = new Set(
 );
 const unwrap = new Set(["a", "form", "nav"]);
 
+// Leaves room for html and body below WebKit's 512-level render limit.
+const maxPreviewDepth = 500;
+
 export function htmlPreview(source: string): HTMLIFrameElement {
-  // Template contents are inert, including during parsing. No source node
-  // crosses into the live document or the serialized preview.
-  const sourceTemplate = document.createElement("template");
-  sourceTemplate.innerHTML = source;
+  // Parse an inert tree outside the DOM. WebKit's fragment parser takes
+  // quadratic time on wide forms.
+  const fragment = parseFragment(source);
   const preview = document.createElement("template");
-  copyChildren(sourceTemplate.content, preview.content);
+  copyChildren(fragment, preview.content);
 
   const frame = document.createElement("iframe");
   frame.title = "HTML document preview";
@@ -32,25 +40,44 @@ export function htmlPreview(source: string): HTMLIFrameElement {
   return frame;
 }
 
-function copyChildren(source: Node, destination: Node) {
-  for (const node of source.childNodes) {
-    if (node instanceof Text) {
-      destination.appendChild(document.createTextNode(node.data));
+function copyChildren(
+  source: DefaultTreeAdapterTypes.ParentNode,
+  destination: Node,
+) {
+  // The parsed tree can be deeper than a browser's native HTML tree.
+  const stack = [{ source, destination, depth: 0, index: 0 }];
+  while (stack.length > 0) {
+    const parent = stack[stack.length - 1];
+    const node = parent.source.childNodes[parent.index++];
+    if (!node) {
+      stack.pop();
       continue;
     }
-    if (!(node instanceof Element) || node.namespaceURI !== htmlNamespace) {
+    if (defaultTreeAdapter.isTextNode(node)) {
+      parent.destination.appendChild(document.createTextNode(node.value));
+      continue;
+    }
+    if (
+      !defaultTreeAdapter.isElementNode(node) ||
+      node.namespaceURI !== htmlNamespace
+    ) {
       continue;
     }
 
-    const tag = node.localName;
-    if (unwrap.has(tag)) {
-      copyChildren(node, destination);
-    } else if (tags.has(tag)) {
+    const tag = node.tagName;
+    let { depth, destination } = parent;
+    if (!unwrap.has(tag)) {
+      if (!tags.has(tag)) continue;
+
       const element = document.createElement(tag);
-      const dir = node.getAttribute("dir");
+      const dir = node.attrs.find(({ name }) => name === "dir")?.value;
       if (dir === "auto" || dir === "ltr" || dir === "rtl") element.dir = dir;
-      destination.appendChild(element);
-      copyChildren(node, element);
+      const container =
+        depth === maxPreviewDepth ? destination.parentNode! : destination;
+      container.appendChild(element);
+      destination = element;
+      depth = Math.min(depth + 1, maxPreviewDepth);
     }
+    stack.push({ source: node, destination, depth, index: 0 });
   }
 }

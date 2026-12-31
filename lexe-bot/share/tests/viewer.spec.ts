@@ -259,7 +259,7 @@ test("removes HTML scripts, navigation, contact points and clobbering names", as
       <object data="${sink}/object"></object><embed src="${sink}/embed">
       <template><img src="${sink}/template"></template>
       <form action="${sink}/form" method="post" name="location">
-        <p>Form text stays</p><input name="password"><button>Submit</button>
+        <p dir="rtl">Form text stays</p><input name="password"><button>Submit</button>
       </form>
       <p><a href="${sink}/link" target="_top" ping="${sink}/ping">Leave the frame</a></p>
       <p><a href="#body">Local link</a><a data-href="${sink}/fake">Forged link</a></p>
@@ -280,7 +280,9 @@ test("removes HTML scripts, navigation, contact points and clobbering names", as
   await expect(
     frame.getByRole("heading", { name: "Static page" }),
   ).toBeVisible();
-  await expect(frame.getByText("Form text stays")).toBeVisible();
+  const formText = frame.getByText("Form text stays");
+  await expect(formText).toBeVisible();
+  await expect(formText).toHaveAttribute("dir", "rtl");
   await expect(frame.getByText("Chart caption")).toBeVisible();
   await expect(
     frame.locator(
@@ -361,10 +363,48 @@ test("the frame's own policy and sandbox block connections and parent access", a
   expectPrivateVisit(share);
 });
 
+test.describe("with the viewer CSP bypassed", () => {
+  test.use({ bypassCSP: true });
+
+  test("keeps shared HTML inert during parsing", async ({ page, share }) => {
+    share.document(
+      "text/html",
+      `<h1>Static preview</h1>
+      <img src="${share.sink}/image"
+        onerror="document.documentElement.dataset.sharedHandler = 'ran'">
+      <link rel="stylesheet" href="${share.sink}/style">
+      <video poster="${share.sink}/poster"></video>`,
+    );
+    await open(page, share);
+    const frame = page.frameLocator("iframe");
+    await expect(
+      frame.getByRole("heading", { name: "Static preview" }),
+    ).toBeVisible();
+    await expect(frame.locator("img, link, video")).toHaveCount(0);
+    await expect(page.locator("[data-shared-handler]")).toHaveCount(0);
+    expectPrivateVisit(share);
+  });
+});
+
 test("keeps the end of a wide HTML form while removing its controls", async ({
   page,
   share,
 }) => {
+  // Detect a native parse of the wide source without measuring time.
+  await page.addInitScript(() => {
+    const innerHTML = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "innerHTML",
+    )!;
+    Object.defineProperty(HTMLTemplateElement.prototype, "innerHTML", {
+      ...innerHTML,
+      set(this: HTMLTemplateElement, source: string) {
+        if (source.includes("<!---->"))
+          performance.mark("wide-form-native-parse");
+        innerHTML.set!.call(this, source);
+      },
+    });
+  });
   share.document(
     "text/html",
     `<form>${"<!---->".repeat(100_000)}<p>Last child</p><input></form>`,
@@ -373,6 +413,45 @@ test("keeps the end of a wide HTML form while removing its controls", async ({
   const frame = page.frameLocator("iframe");
   await expect(frame.getByText("Last child")).toBeVisible();
   await expect(frame.locator("form, input")).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName("wide-form-native-parse").length,
+    ),
+  ).toBe(0);
+  expectPrivateVisit(share);
+});
+
+test("bounds the depth of a shared HTML preview", async ({ page, share }) => {
+  const count = 200_000;
+  share.document(
+    "text/html",
+    "<div>".repeat(count - 1) +
+      '<div dir="rtl">Deepest text</div>' +
+      "</div>".repeat(count - 1) +
+      "<p>After the nest</p>",
+  );
+  await open(page, share);
+
+  const frame = page.frameLocator("iframe");
+  const deepest = frame.locator('div[dir="rtl"]');
+  await expect(deepest).toHaveText("Deepest text");
+  await expect(deepest).toBeVisible();
+  const paragraph = frame.locator("body > p");
+  await expect(paragraph).toHaveText("After the nest");
+  await expect(paragraph).toBeVisible();
+
+  const depth = await deepest.evaluate((element) => {
+    let depth = 0;
+    for (
+      let node: Element | null = element;
+      node && node !== document.body;
+      node = node.parentElement
+    ) {
+      depth++;
+    }
+    return depth;
+  });
+  expect(depth).toBeLessThanOrEqual(500);
   expectPrivateVisit(share);
 });
 
