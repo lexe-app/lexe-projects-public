@@ -272,7 +272,7 @@ pub struct ShareView {
     pub source: Option<ShareSourceView>,
     /// This device asked the creator to revoke and is waiting for replay.
     pub stopping: bool,
-    /// Why a queued stop hasn't taken effect yet.
+    /// What stopping waits for if the creator is out of reach.
     pub stop_notice: Option<String>,
 }
 

@@ -3664,7 +3664,7 @@ published_at: number, revision: number, source: ShareSourceView | null,
  */
 stopping: boolean, 
 /**
- * Why a queued stop hasn't taken effect yet.
+ * What stopping waits for if the creator is out of reach.
  */
 stop_notice: string | null, };
 

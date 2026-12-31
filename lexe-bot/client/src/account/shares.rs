@@ -52,8 +52,8 @@ impl AccountState {
                     stopping.contains(&(copy.home, &copy.id, copy.revision));
                 let offline =
                     !self.heard(&copy.home) || self.halted(&copy.home);
-                let stop_notice = (stopping && offline)
-                    .then(|| STOP_OFFLINE_NOTICE.to_owned());
+                let stop_notice =
+                    offline.then(|| STOP_OFFLINE_NOTICE.to_owned());
                 let source = copy.source.map(|source| ShareSourceView {
                     chat: source.chat.to_string(),
                     call: source.call.to_string(),
@@ -268,6 +268,8 @@ mod tests {
         log.write(home().into(), Body::Share(copy));
 
         let view = log.state.share_views().pop().unwrap();
+        assert!(!view.stopping);
+        assert_eq!(view.stop_notice.as_deref(), Some(STOP_OFFLINE_NOTICE));
         let (_, stop) = log.state.stop_share(&view.id, revision).unwrap();
         let body = asks(None, stop);
         log.write(other_device(), body.clone());
@@ -276,7 +278,7 @@ mod tests {
         let record = log.state.write(2, body, &keys()).unwrap();
         let view = log.state.share_views().pop().unwrap();
         assert!(view.stopping);
-        assert!(view.stop_notice.unwrap().contains("stays live"));
+        assert_eq!(view.stop_notice.as_deref(), Some(STOP_OFFLINE_NOTICE));
         assert!(log.state.stop_share(&view.id, revision).is_err());
         log.append(record);
 
@@ -292,6 +294,30 @@ mod tests {
             },
         );
         assert!(log.state.share_views().is_empty());
+    }
+
+    #[test]
+    fn a_reachable_home_has_no_stop_notice() {
+        let mut log = Log::new();
+        log.state.set_sync(SyncState::Live);
+        let home = home();
+        log.state.home_states.insert(
+            home,
+            HomeState::Online {
+                computer: ComputerView::Ready,
+            },
+        );
+        log.write(home.into(), Body::Share(copy()));
+
+        let view = log.state.share_views().pop().unwrap();
+        assert!(!view.stopping);
+        assert_eq!(view.stop_notice, None);
+
+        let (_, stop) = log.state.stop_share(&view.id, view.revision).unwrap();
+        log.state.write(2, asks(None, stop), &keys()).unwrap();
+        let view = log.state.share_views().pop().unwrap();
+        assert!(view.stopping);
+        assert_eq!(view.stop_notice, None);
     }
 
     #[test]
