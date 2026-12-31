@@ -209,7 +209,9 @@ function pick(next: string) {
   if (onFree(views.models, views.credits)) return;
   const prefs = privacy?.preferences;
   if (prefs && !prefs.in_force.tee_only) {
-    const saved = prefs.unlocked_model;
+    // The next new chat keeps the queued default.
+    if (prefs.last_edit?.outcome.kind === "pending") return;
+    const saved = prefs.asked.unlocked_model;
     if (saved.kind === "fixed" || (saved.kind === "last_used" && saved.model === next)) {
       return;
     }

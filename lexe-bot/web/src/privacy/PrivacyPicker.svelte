@@ -41,7 +41,7 @@ const groups = [
     {field}
     disabled={field ? rows.defaultsDisabled : !rows.listed.length}
   >
-    {#if !field && view.preferences.tee_only && rows.selected?.level === "zdr"}
+    {#if !field && view.preferences.in_force.tee_only && rows.selected?.level === "zdr"}
       <p class="caption">
         {rows.selected.name}
         is a non-TEE model. TEE models only is on.

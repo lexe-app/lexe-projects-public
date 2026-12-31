@@ -515,6 +515,41 @@ describe("a model picked on a new chat's page, on the fake", () => {
     expect(sent("set_settings")).toHaveLength(1);
   });
 
+  it("keeps a second pick local while remembering the first", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, choose, picker, said, sent, page } =
+      await start("privacy_stacked");
+    const prefs = () => views.settings?.privacy;
+    const first = { kind: "last_used", model: "glm-5.3" } as const;
+    await until(() => expect(prefs()?.in_force.tee_only).toBe(false));
+    await choose("GLM 5.3");
+    await until(() => {
+      expect(prefs()?.asked.unlocked_model).toEqual(first);
+      expect(prefs()?.last_edit?.outcome.kind).toBe("pending");
+    });
+    await choose("Kimi K3.1 Pro");
+    expect(picker("Model")).toBe("Model: Kimi K3.1 Pro");
+    expect(prefs()?.last_edit?.outcome.kind).toBe("pending");
+
+    await until(() => expect(prefs()?.unlocked_model).toEqual(first));
+    expect(said()).not.toContain("Wait for the last privacy change to finish.");
+    expect(sent("set_privacy")).toMatchObject([
+      { change: { kind: "unlocked_model", value: first } },
+    ]);
+
+    const box =
+      page().querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    box.value = "Hi";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(sent("send")).toMatchObject([
+      { text: "Hi", model: "kimi-k3.1-pro" },
+    ]);
+  });
+
   it("is the new chat's alone while the settings fix their model", {
     timeout: 30_000,
   }, async () => {

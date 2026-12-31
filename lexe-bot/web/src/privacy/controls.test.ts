@@ -128,6 +128,28 @@ describe("Switching this chat", () => {
     expect(page.onrequest).not.toHaveBeenCalled();
   });
 
+  it("explains why a non-TEE choice is excluded during a queued re-lock", async () => {
+    const prefs = unlocked.preferences;
+    const page = show({
+      ...unlocked,
+      chat: { ...unlocked.chat!, model: bay.id, level: "zdr" },
+      preferences: {
+        ...prefs,
+        asked: { ...prefs.asked, tee_only: true },
+        in_force: { ...prefs.in_force, tee_only: true },
+        last_edit: {
+          change: { kind: "tee_only", value: true },
+          outcome: { kind: "pending" },
+        },
+      },
+    });
+    await open();
+    expect(names()).toEqual([birch.name, pine.name]);
+    expect(page.text()).toContain(
+      "Bay Pro is a non-TEE model. TEE models only is on.",
+    );
+  });
+
   it("explains the switch and discards a cancelled opt-out", async () => {
     const page = show();
     await open();
