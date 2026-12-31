@@ -1,15 +1,19 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/date_format.dart' show formatDayAndTime;
+import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/files.dart' show FilesPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/blocks.dart' show ApprovalCard, ToolCallCard;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu;
 
+import 'approval_test.dart' show openChat;
 import 'fake.dart' show drawUntil, untilShown;
-import 'fixtures.dart' show copies, readyAccount;
+import 'fixtures.dart' show copies, readyAccount, syncing;
 import 'model_setting_test.dart' show showSettings, startOnFake;
 import 'privacy_settings_test.dart' show press;
 
@@ -76,6 +80,11 @@ Future<void> copy(
   Finder button,
 ) async {
   expectPrivate(tester, store);
+  final target = find.ancestor(
+    of: button,
+    matching: find.byType(OutlinedButton),
+  );
+  expect(tester.getSize(target).height, greaterThanOrEqualTo(44));
   final before = clipboard.length;
   await press(tester, button);
   expect(clipboard.length, before + 1);
@@ -120,7 +129,130 @@ Future<void> askShare(WidgetTester tester, String name) async {
   expect(find.text("Anyone with the link can read this copy."), findsOne);
 }
 
+Future<void> chat(WidgetTester tester, ClientStore store, String title) async {
+  await tester.pumpWidget(
+    AppearanceScope(
+      appearance: Appearance(ThemeMode.system),
+      child: MaterialApp(
+        theme: LxTheme.light(),
+        home: Scaffold(body: ChatPane(store: store)),
+      ),
+    ),
+  );
+  await tester.runAsync(() => openChat(store, title));
+  await drawUntil(tester, () => store.chat.value?.title == title, what: title);
+  await untilShown(tester, find.byType(ToolCallCard));
+}
+
 void main() {
+  testWidgets("chat has no Copy link by default", (tester) async {
+    final app = await start(tester, scenario: "signed_in");
+    // Keep the approved email above the last turn in view.
+    tester.view.physicalSize =
+        const Size(390, 1800) * tester.view.devicePixelRatio;
+    await chat(tester, app.store, "Weekly report");
+    absent();
+  });
+
+  testWidgets("each approved call copies its own link until stopped", (
+    tester,
+  ) async {
+    final (:store, :sent) = await start(tester);
+    final clipboard = copies(tester);
+    await chat(tester, store, "Share the notes");
+    await untilShown(tester, find.text("Allow"));
+    expect(find.text("Allow: Share this file", findRichText: true), findsOne);
+    expect(
+      find.text("Anyone with the link can read the shared copy."),
+      findsOne,
+    );
+    expect(find.text('File "interview.txt"'), findsOne);
+    expect(find.text('Path "~/notes/interview.txt"'), findsOne);
+    expect(find.text("Always allow"), findsNothing);
+    final button = find.text("Copy link");
+    expect(button, findsOne);
+    expect(
+      find.descendant(of: find.byType(ApprovalCard), matching: button),
+      findsNothing,
+    );
+    expectPrivate(tester, store);
+    await press(tester, find.text("Allow"));
+    await drawUntil(
+      tester,
+      () =>
+          store.chat.value?.run == rs.RunView.idle &&
+          links(store).length == 3 &&
+          button.evaluate().length == 2,
+      what: "two approved calls with links",
+    );
+    expect(sent.whereType<rs.ApproveIntent>().single.allow, isTrue);
+    expect(clipboard.length, 0);
+    for (final name in ["summary.md", "interview.txt"]) {
+      final card = find.ancestor(
+        of: find.text("Shared  $name", findRichText: true),
+        matching: find.byType(ToolCallCard),
+      );
+      final share = links(store).singleWhere((s) => s.fileName == name);
+      final copyHere = find.descendant(of: card, matching: button);
+      await copy(tester, store, clipboard, share, copyHere);
+    }
+
+    final summary = links(store).singleWhere((s) => s.fileName == "summary.md");
+    store.dispatch(
+      rs.StopShareIntent(id: summary.id, revision: summary.revision),
+    );
+    await untilShown(tester, find.text("Link unavailable."));
+    expect(button, findsOne);
+    store.session.value = syncing(
+      const rs.LiveSyncState(),
+      firstSync: true,
+    ).session;
+    await tester.pump();
+    absent();
+  });
+
+  testWidgets("a denied call offers no link at large text", (tester) async {
+    final store = (await start(tester)).store;
+    tester.view.physicalSize =
+        const Size(320, 1800) * tester.view.devicePixelRatio;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await chat(tester, store, "Share the notes");
+    await untilShown(tester, find.text("Deny"));
+    await press(tester, find.text("Deny"));
+    await drawUntil(
+      tester,
+      () =>
+          store.chat.value?.run == rs.RunView.idle &&
+          find.text("Denied").evaluate().isNotEmpty,
+      what: "the denied call",
+    );
+    expect(find.text("Copy link"), findsOne);
+    expect(find.text("Link unavailable."), findsNothing);
+    expect(links(store).length, 2);
+  });
+
+  testWidgets("a clipboard error keeps the link private", (tester) async {
+    final store = (await start(tester)).store;
+    await showSettings(tester, store);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == "Clipboard.setData") {
+          throw PlatformException(
+            code: "failed",
+            message: (call.arguments as Map)["text"] as String,
+          );
+        }
+        return null;
+      },
+    );
+    await press(tester, find.text("Copy link").first);
+    await untilShown(tester, find.text("Couldn't copy the link."));
+    expect(find.text("Link copied"), findsNothing);
+    expectPrivate(tester, store);
+  });
+
   testWidgets("Files has no Share by default", (tester) async {
     final app = await start(tester, scenario: "signed_in");
     await files(tester, app.store);

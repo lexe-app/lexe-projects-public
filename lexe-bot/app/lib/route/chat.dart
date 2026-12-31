@@ -79,6 +79,7 @@ import 'package:lexe_bot/widget/level.dart' show levelIcon, showWhoCanRead;
 import 'package:lexe_bot/widget/opening.dart'
     show ConnectLine, OpeningMessage, drawnOpening, openingOf;
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
+import 'package:lexe_bot/widget/shared_link.dart' show sharedLinks;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
 import 'package:lexe_bot/widget/verified.dart' show HostFailedLine, hostFailed;
@@ -243,6 +244,7 @@ class _ChatPaneState extends State<ChatPane> {
                           models: store.models,
                           homes: store.homes,
                           settings: store.settings,
+                          shares: sharedLinks(store.session.value),
                           modelName: store.modelName,
                           chat: chat.id,
                           chatModel: chat.model,
@@ -715,7 +717,7 @@ class ChatHeader extends StatelessWidget {
         final cost = waits ? null : chat?.cost;
         final figure = cost == null ? "" : " · about ${cost.credits}";
         return Container(
-          height: 56,
+          constraints: const BoxConstraints(minHeight: 56),
           padding: EdgeInsets.only(
             left: this.leading == null ? Space.s500 : Space.s100,
             right: Space.s200,
@@ -727,79 +729,90 @@ class ChatHeader extends StatelessWidget {
             children: [
               ?this.leading,
               Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // On a phone the lock takes taps past the line's edges.
-                    _Overhang(
-                      min: Size(0, isDesktop ? 0 : _LevelButton.reach),
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              chat?.title ?? "New chat",
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Fonts.fontUI.copyWith(
-                                color: p.foreground,
-                                fontSize: Fonts.size300,
-                                fontVariations: [Fonts.weightSemiBold],
-                              ),
-                            ),
-                          ),
-                          if (chat?.level case final level?) ...[
-                            _LevelButton(
-                              level: level,
-                              onPressed: () =>
-                                  showWhoCanRead(context, store, chat!, level),
-                            ),
-                            // The pencil, which takes taps first, starts
-                            // past the lock's.
-                            if (!isDesktop)
-                              const SizedBox(width: _LevelButton.overhang),
-                          ],
-                          if (chat != null)
-                            _RenameButton(
-                              onPressed: () => renameChat(
-                                context,
-                                store.dispatch,
-                                chat.id,
-                                chat.title,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (status != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3),
+                // Keep the lock's full tap target inside the column.
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minHeight: _LevelButton.reach,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // On a phone the lock takes taps past the line's edges.
+                      _Overhang(
+                        min: Size(0, isDesktop ? 0 : _LevelButton.reach),
                         child: Row(
                           children: [
-                            if (!waits)
-                              const Padding(
-                                padding: EdgeInsets.only(right: 6),
-                                child: Spinner(size: 10),
-                              ),
                             Flexible(
-                              child: Waited(
-                                label: status,
-                                since: since,
-                                builder: (text) => Text(
-                                  "$text$figure",
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Fonts.fontUI.copyWith(
-                                    color: waits ? p.warning : p.fgSecondary,
-                                    fontSize: Fonts.size100,
-                                  ),
+                              child: Text(
+                                chat?.title ?? "New chat",
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Fonts.fontUI.copyWith(
+                                  color: p.foreground,
+                                  fontSize: Fonts.size300,
+                                  fontVariations: [Fonts.weightSemiBold],
                                 ),
                               ),
                             ),
+                            if (chat?.level case final level?) ...[
+                              _LevelButton(
+                                level: level,
+                                onPressed: () => showWhoCanRead(
+                                  context,
+                                  store,
+                                  chat!,
+                                  level,
+                                ),
+                              ),
+                              // The pencil, which takes taps first, starts
+                              // past the lock's.
+                              if (!isDesktop)
+                                const SizedBox(width: _LevelButton.overhang),
+                            ],
+                            if (chat != null)
+                              _RenameButton(
+                                onPressed: () => renameChat(
+                                  context,
+                                  store.dispatch,
+                                  chat.id,
+                                  chat.title,
+                                ),
+                              ),
                           ],
                         ),
                       ),
-                  ],
+                      if (status != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Row(
+                            children: [
+                              if (!waits)
+                                const Padding(
+                                  padding: EdgeInsets.only(right: 6),
+                                  child: Spinner(size: 10),
+                                ),
+                              Flexible(
+                                child: Waited(
+                                  label: status,
+                                  since: since,
+                                  builder: (text) => Text(
+                                    "$text$figure",
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Fonts.fontUI.copyWith(
+                                      color: waits ? p.warning : p.fgSecondary,
+                                      fontSize: Fonts.size100,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
               if (chat != null && chat.browser)
@@ -1418,9 +1431,11 @@ class _HomeChooser extends StatelessWidget {
               color: p.fgSecondary,
             ),
             const SizedBox(width: Space.s200),
-            Text(
-              "Runs on ${this.home.name}",
-              style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+            Flexible(
+              child: Text(
+                "Runs on ${this.home.name}",
+                style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+              ),
             ),
             HomeDot(state: this.home.state),
             const SizedBox(width: Space.s100),

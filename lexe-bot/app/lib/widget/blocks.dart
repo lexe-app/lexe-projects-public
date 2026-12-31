@@ -103,6 +103,7 @@ import 'package:lexe_bot/widget/cards.dart'
     show OrderCard, PlaceCards, ProductsCard;
 import 'package:lexe_bot/widget/components.dart'
     show
+        Description,
         ErrorLine,
         FadedEdges,
         LineWrap,
@@ -123,6 +124,9 @@ import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
 import 'package:lexe_bot/widget/payment.dart' show Callout;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
+import 'package:lexe_bot/widget/shared_link.dart' show CopyLink;
+
+const String _shareDocument = "share_document";
 
 /// What a message waiting to be sent shows under it: what it waits for, and
 /// whether something runs to send it.
@@ -146,6 +150,7 @@ class BlockActions {
     required this.models,
     required this.homes,
     required this.settings,
+    this.shares,
     required this.modelName,
     required this.chat,
     this.chatModel,
@@ -202,6 +207,9 @@ class BlockActions {
   /// The account's settings, which say what an offer of mail allows; none
   /// until they come.
   final ValueListenable<rs.SettingsView?> settings;
+
+  /// Shared copies, once this device has read the account log.
+  final List<rs.ShareView>? shares;
 
   /// A model's name for the user, or the default's for none.
   final String Function(String? model) modelName;
@@ -808,6 +816,8 @@ CostView? _costOf(Block message) => switch (message.content) {
 bool _isStep(List<BlockContent> contents, BlockRow row) =>
     row.end - row.start > 1 ||
     switch (contents[row.start]) {
+      // Keep Copy link in sight.
+      ToolCallBlockContent(name: _shareDocument) => false,
       // A call that did something for good stays out, as an effect does.
       ToolCallBlockContent(:final status, :final effects) =>
         status != ToolStatus.waiting && effects.isEmpty,
@@ -2326,6 +2336,7 @@ class _Disclosure extends StatefulWidget {
     required this.child,
     this.boxed = false,
     this.label,
+    this.minHeight = 0,
     this.open = false,
   });
 
@@ -2336,6 +2347,7 @@ class _Disclosure extends StatefulWidget {
 
   final Widget header;
   final Widget child;
+  final double minHeight;
 
   /// Whether it is open at first, until the user chooses.
   final bool open;
@@ -2370,7 +2382,8 @@ class _DisclosureState extends State<_Disclosure> with _KeptOpen {
     Widget header = InkWell(
       borderRadius: BorderRadius.circular(LxRadius.r200),
       onTap: this.press,
-      child: Padding(
+      child: Container(
+        constraints: BoxConstraints(minHeight: this.widget.minHeight),
         padding: _Disclosure.headerPadding,
         child: Row(
           children: [
@@ -2601,6 +2614,7 @@ class ToolCallCard extends StatelessWidget {
   static const Map<String, IconData> _icons = {
     "shell": LxIcons.terminal,
     "read": LxIcons.file,
+    _shareDocument: LxIcons.link,
     "write": LxIcons.file,
     "edit": LxIcons.file,
     "list": LxIcons.folder,
@@ -2690,8 +2704,11 @@ class ToolCallCard extends StatelessWidget {
 
     final branches = call.branches;
     final approval = this.actions.blocks.approvalOf(call.node);
+    final sharing = call.name == _shareDocument;
+    final shares = sharing ? this.actions.shares : null;
     final card = _CallBox(
       child: _Disclosure(
+        minHeight: sharing ? 44 : 0,
         header: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2702,6 +2719,7 @@ class ToolCallCard extends StatelessWidget {
                 Expanded(
                   child: _ToolTitleLine(
                     title: call.title,
+                    wrap: sharing,
                     waits: call.status == ToolStatus.waiting,
                   ),
                 ),
@@ -2774,6 +2792,7 @@ class ToolCallCard extends StatelessWidget {
         call.status == ToolStatus.writing || call.status == ToolStatus.running;
     final watch = call.watch && working;
     if (versions == null &&
+        shares == null &&
         !memory &&
         !about &&
         written == null &&
@@ -2785,6 +2804,26 @@ class ToolCallCard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         card,
+        if (shares != null && approval != null)
+          ValueListenableBuilder(
+            valueListenable: approval,
+            builder: (context, block, _) {
+              if (approvalAnswer(block)?.allow != true) {
+                return const SizedBox.shrink();
+              }
+              final share = shares
+                  .where(
+                    (s) =>
+                        s.source?.chat == this.actions.chat &&
+                        s.source?.call == call.node,
+                  )
+                  .firstOrNull;
+              if (share != null) return CopyLink(share);
+              return call.status == ToolStatus.done
+                  ? const Description("Link unavailable.")
+                  : const SizedBox.shrink();
+            },
+          ),
         for (final file in files)
           Padding(
             padding: const EdgeInsets.only(top: Space.s200),
@@ -2905,7 +2944,13 @@ class _CardLink extends StatelessWidget {
 /// outweigh the reply. A call that waits is the row to see, so its action
 /// stays strong.
 class _ToolTitleLine extends StatelessWidget {
-  const _ToolTitleLine({required this.title, required this.waits});
+  const _ToolTitleLine({
+    required this.title,
+    required this.waits,
+    this.wrap = false,
+  });
+
+  final bool wrap;
 
   final ToolTitle title;
 
@@ -2935,8 +2980,8 @@ class _ToolTitleLine extends StatelessWidget {
             TextSpan(text: "  $detail", style: detailStyle(p)),
         ],
       ),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
+      maxLines: this.wrap ? null : 1,
+      overflow: this.wrap ? null : TextOverflow.ellipsis,
     );
   }
 }
@@ -3300,8 +3345,13 @@ class ApprovalCard extends StatelessWidget {
     final detail = this.approval.preview == null
         ? this.approval.title.detail
         : null;
-    // The preview's first line, unless it is a connector's call's title.
-    final named = !this.approval.callsConnector;
+    // The preview asks permission. “Sharing” would suggest it had begun.
+    final sharing = this.approval.name == _shareDocument;
+    final action = switch (this.approval.preview) {
+      final preview? when sharing => preview.name,
+      _ => this.approval.title.action,
+    };
+    final named = !this.approval.callsConnector && !sharing;
     final preview = switch (this.approval.preview) {
       final preview?
           when named || preview.rows.isNotEmpty || preview.notes.isNotEmpty =>
@@ -3322,7 +3372,7 @@ class ApprovalCard extends StatelessWidget {
             style: smallButton,
             child: const Text("Deny"),
           ),
-          if (this.approval.always)
+          if (this.approval.always && !sharing)
             OutlinedButton(
               onPressed: this.alwaysAllow,
               style: smallButton,
@@ -3369,7 +3419,7 @@ class ApprovalCard extends StatelessWidget {
               Expanded(
                 child: Text.rich(
                   TextSpan(
-                    text: "Allow: ${this.approval.title.action}",
+                    text: "Allow: $action",
                     children: [
                       if (detail != null)
                         TextSpan(
@@ -3382,8 +3432,8 @@ class ApprovalCard extends StatelessWidget {
                         ),
                     ],
                   ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: sharing ? null : 2,
+                  overflow: sharing ? null : TextOverflow.ellipsis,
                   style: Fonts.fontUI.copyWith(
                     fontSize: Fonts.size250,
                     fontVariations: [Fonts.weightSemiBold],
@@ -3392,7 +3442,11 @@ class ApprovalCard extends StatelessWidget {
               ),
             ],
           ),
-          if (this.approval.why case final why?)
+          for (final why in [
+            if (sharing && this.approval.preview == null)
+              "Anyone with the link can read this copy.",
+            ?this.approval.why,
+          ])
             Padding(
               padding: const EdgeInsets.only(top: Space.s100, left: 26),
               child: Text(
@@ -3430,8 +3484,11 @@ class ApprovalCard extends StatelessWidget {
             ),
           const SizedBox(height: Space.s200),
           _Disclosure(
-            open:
-                !named && (!this.approval.always || !this.approval.showsInput),
+            minHeight: sharing ? 44 : 0,
+            open: sharing
+                ? this.approval.preview == null
+                : !named &&
+                      (!this.approval.always || !this.approval.showsInput),
             header: Padding(
               // In line with the event's card, or with the question.
               padding: EdgeInsets.only(left: event ? 0 : 26),
