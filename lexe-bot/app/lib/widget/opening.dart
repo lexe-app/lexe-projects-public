@@ -156,6 +156,7 @@ class _ConnectLineState extends State<ConnectLine> {
     final home = shown.home;
     final flow = home.connect.flow;
     bool current() =>
+        shown.store.sendHold(null) == null &&
         drawnOpening(shown.store.selectedHome) == shown.opening &&
         openingOf(shown.store.selectedHome)?.connect == shown.line;
 

@@ -363,8 +363,7 @@ class ClientStore {
   final ValueNotifier<BotsView?> bots = ValueNotifier(null);
   final ValueNotifier<SearchView> search = ValueNotifier(const OffSearchView());
 
-  /// Only an explicit pick goes with the first message. A plan lapse
-  /// leaves that pick in place until the user changes it.
+  /// A plan lapse leaves an explicit pick in place until the user changes it.
   final ValueNotifier<String?> newChatModel = ValueNotifier(null);
 
   /// The reasoning effort picked for a new chat, whose `level` is null for
@@ -520,7 +519,10 @@ class ClientStore {
     }
   }
 
-  /// What a new chat's first message carries: the model picked, and the
+  /// The home knows the ordinary default only.
+  String? get firstModel => this.newChatModel.value ?? this.unlockedDefault;
+
+  /// What a new chat's first message carries: the model and the
   /// effort that the effort's menu shows, which is none for "Default" and
   /// while it names none; and whether the menu names its effort, for none
   /// to be the model's default then.
@@ -529,7 +531,7 @@ class ClientStore {
     final effort = this.effortOf(null);
     final efforts = this.effortsOf(this.modelOf(null), this.selectedHome);
     return (
-      model: this.newChatModel.value,
+      model: this.firstModel,
       effort: named && efforts.contains(effort) ? effort : null,
       namesEffort: named,
     );
@@ -1268,10 +1270,29 @@ class ClientStore {
     return options.models.where((m) => m.default_).firstOrNull?.id;
   }
 
+  HomeView? destination(String? chat) {
+    if (chat == null) return this.selectedHome;
+    final open = this.chat.value;
+    return open != null && open.id == chat ? this.home(open.home) : null;
+  }
+
+  privacy.SendHold? sendHold(String? chat) {
+    final settings = this.settings.value;
+    final choice = chat == null
+        ? this.firstModel
+        : this.chat.value?.recordedModel;
+    return privacy.sendHold(
+      this.destination(chat),
+      settings?.privacy,
+      this.models.value,
+      choice ?? settings?.model,
+    );
+  }
+
   /// The model open chat `chat` runs on, or with none, a new chat's: the one
   /// picked for it, else the default.
   String? modelOf(String? chat) => chat == null
-      ? this.newChatModel.value ?? this.defaultModel
+      ? this.firstModel ?? this.defaultModel
       : this.chat.value?.model ?? this.defaultModel;
 
   /// The reasoning effort of open chat `chat`, or the one it asked its home

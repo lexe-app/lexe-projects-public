@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:lexe_bot/level.dart' show turnLevel;
 import 'package:lexe_bot/models.dart'
     show ModelOptions, hasPrices, modelChoices, modelsCaption, relativePrice;
+import 'package:lexe_bot/privacy.dart' show privacyModels;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show openPage;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
@@ -30,6 +31,8 @@ class ModelPicker extends StatelessWidget {
     required this.home,
     this.chatLevel,
     this.switching = false,
+    this.teeOnly = false,
+    this.chooseTee = false,
     required this.onSelected,
   });
 
@@ -49,12 +52,16 @@ class ModelPicker extends StatelessWidget {
   /// is no more private.
   final PrivacyLevelView? chatLevel;
   final bool switching;
+  final bool teeOnly;
+  final bool chooseTee;
   final ValueChanged<String> onSelected;
 
   @override
   Widget build(BuildContext context) {
     final options = this.options;
-    final models = options.models;
+    final models = this.teeOnly
+        ? privacyModels(options.models, locked: true)
+        : options.models;
     final available = options.available;
     final listed = modelChoices(models, this.model, available: available?.id);
     final choices = [
@@ -72,8 +79,8 @@ class ModelPicker extends StatelessWidget {
     );
     return PickMenu(
       label: "Model",
-      picked: this.name,
-      caption: closed ? modelsCaption : null,
+      picked: this.chooseTee ? "Choose a TEE model" : this.name,
+      caption: closed && !this.chooseTee ? modelsCaption : null,
       enabled: models.isNotEmpty,
       waits: this.switching ? PickWaits.named : null,
       children: [

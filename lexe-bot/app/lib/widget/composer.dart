@@ -10,6 +10,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:file_selector/file_selector.dart' show XFile, openFiles;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lexe_bot/privacy.dart' show SendHold, teeRequired;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart'
     show
         AttachedFile,
@@ -34,13 +36,14 @@ import 'package:mime/mime.dart' show lookupMimeType;
 typedef PickFiles = Future<List<XFile>> Function();
 
 /// Tasks and typed messages use the opening drawn beside the composer.
-void sendMessage(
+bool sendMessage(
   ClientStore store, {
   required String? chat,
   required rs.DrawnOpening? opening,
   required String text,
   List<rs.AttachmentView> attachments = const [],
 }) {
+  if (store.sendHold(chat) != null) return false;
   final picks = chat == null ? store.takeNewChatPicks() : null;
   store.dispatch(
     chat == null && opening != null
@@ -61,6 +64,7 @@ void sendMessage(
             attachments: attachments,
           ),
   );
+  return true;
 }
 
 /// The composer for `chat`, or for a new chat. It grows with its text. On a
@@ -88,6 +92,7 @@ class Composer extends StatefulWidget {
     required this.run,
     this.opening,
     this.autofocus = false,
+    this.onChat,
     this.onSend,
     this.pickFiles = openFiles,
   });
@@ -101,6 +106,8 @@ class Composer extends StatefulWidget {
   /// The turn's run, while the composer's button can stop it.
   final rs.RunView? run;
   final bool autofocus;
+
+  final ValueChanged<String?>? onChat;
 
   /// Called after each message it sends.
   final VoidCallback? onSend;
@@ -240,8 +247,10 @@ class ComposerState extends State<Composer> {
     this.setState(() {});
   }
 
-  /// Send waits for model switches and uploads, including failed files.
-  bool get canSend {
+  SendHold? get hold => this.widget.store.sendHold(this.widget.chat);
+
+  /// A draft waits for model switches and uploads, including failed files.
+  bool get draftReady {
     if (this.pendingModel != null) return false;
     final files = this.files;
     if (files.any((file) => file.state is! AttachedFile)) return false;
@@ -249,19 +258,20 @@ class ComposerState extends State<Composer> {
   }
 
   void send() {
-    if (!this.canSend) return;
+    if (!this.draftReady) return;
     final chat = this.widget.chat;
     final attachments = [
       for (final file in this.files)
         if (file.state case AttachedFile(:final attachment)) attachment,
     ];
-    sendMessage(
+    final sent = sendMessage(
       this.widget.store,
       chat: chat,
       opening: this.widget.opening,
       text: this.controller.text.trim(),
       attachments: attachments,
     );
+    if (!sent) return;
     this.widget.store.clearFiles(this.draftKey);
     this.setState(() {
       this.modelRequest = null;
@@ -351,6 +361,7 @@ class ComposerState extends State<Composer> {
     String model,
     String? chat, {
     required bool free,
+    required rs.PrivacyView? privacy,
     String? seen,
   }) {
     if (!this.mounted ||
@@ -364,8 +375,12 @@ class ComposerState extends State<Composer> {
       return;
     }
 
+    final target = options.models.firstWhere((m) => m.id == model);
+    if (target.level != rs.PrivacyLevelView.tee &&
+        teeRequired(store.destination(chat), store.settings.value?.privacy)) {
+      return;
+    }
     if (chat != null) {
-      final target = options.models.firstWhere((m) => m.id == model);
       if (seen != null && target.level == rs.PrivacyLevelView.tee) {
         final before = this.openChat?.modelSelection;
         this.setState(() => this.modelRequest = (model: model, before: before));
@@ -377,16 +392,31 @@ class ComposerState extends State<Composer> {
         store.dispatch(rs.SetModelIntent(chat: chat, model: model));
       }
     } else {
+      if (privacy != store.privacyControls) return;
       store.newChatModel.value = model;
-      final settings = store.settings.value;
-      if (!options.free &&
-          settings != null &&
-          !settings.modelFixed &&
-          settings.model != model) {
-        store.setSettings(model: model);
-      }
+      if (!free) this.rememberModel(model, privacy);
     }
     if (isDesktop) this.focusNode.requestFocus();
+  }
+
+  void rememberModel(String model, rs.PrivacyView? privacy) {
+    final store = this.widget.store;
+    if (privacy != null && !privacy.teeOnly) {
+      final saved = privacy.unlockedModel;
+      final choice = rs.LastUsedModelChoiceView(model: model);
+      if (saved is! rs.FixedModelChoiceView && saved != choice) {
+        store.setPrivacy(
+          privacy,
+          rs.UnlockedModelPrivacyChangeView(value: choice),
+        );
+      }
+      return;
+    }
+
+    final settings = store.settings.value;
+    if (settings != null && !settings.modelFixed && settings.model != model) {
+      store.setSettings(model: model);
+    }
   }
 
   /// Sets `chat`'s reasoning effort, null for the model's default. With none
@@ -426,6 +456,21 @@ class ComposerState extends State<Composer> {
 
   @override
   Widget build(BuildContext context) {
+    final store = this.widget.store;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        store.credits,
+        store.homes,
+        store.models,
+        store.newChatModel,
+        store.newChatEffort,
+        store.settings,
+      ]),
+      builder: (context, _) => this.composer(context),
+    );
+  }
+
+  Widget composer(BuildContext context) {
     final p = LxPalette.of(context);
     final files = this.files;
     final empty = this.controller.text.trim().isEmpty && files.isEmpty;
@@ -479,7 +524,12 @@ class ComposerState extends State<Composer> {
                     ErrorLine(why),
                   ],
                   this.field(context, hint: hint),
-                  if (this.modelNotice(context) case final notice?)
+                  for (final notice in [
+                    ?this.modelNotice(context),
+                    if (this.hold case final hold?
+                        when this.pendingModel == null)
+                      this.privacyNotice(context, hold),
+                  ])
                     Padding(
                       padding: const EdgeInsets.only(bottom: Space.s100),
                       child: Semantics(
@@ -495,6 +545,43 @@ class ComposerState extends State<Composer> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget privacyNotice(BuildContext context, SendHold hold) {
+    final store = this.widget.store;
+    final home = store.destination(this.widget.chat)!.name;
+    final message = switch (hold) {
+      SendHold.waiting =>
+        "Waiting for $home to report how it connects to models.",
+      SendHold.route =>
+        "$home sends messages outside a TEE. Start a new chat on a home "
+            "that uses a TEE.",
+      SendHold.unknown => "We can’t tell if this model runs in a TEE.",
+      SendHold.model => "This model runs outside a TEE. TEE models only is on.",
+    };
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: Space.s100,
+      children: [
+        Text(
+          message,
+          style: Fonts.fontUI.copyWith(
+            color: LxPalette.of(context).fgSecondary,
+            fontSize: Fonts.size100,
+          ),
+        ),
+        if (hold != SendHold.waiting && store.privacyControls != null)
+          TextButton(
+            onPressed: () => openSettings(
+              context,
+              store,
+              onChat: this.widget.onChat ?? store.openChat,
+              privacy: true,
+            ),
+            child: const Text("Turn off TEE models only"),
+          ),
+      ],
     );
   }
 
@@ -557,39 +644,21 @@ class ComposerState extends State<Composer> {
     );
   }
 
-  Listenable get modelSources {
-    final store = this.widget.store;
-    return Listenable.merge([
-      store.credits,
-      store.models,
-      store.newChatModel,
-      store.settings,
-    ]);
-  }
-
-  /// Under an image, if the chosen model can't see images, says so. It
-  /// follows the model as the user changes it.
   Widget imageLine(BuildContext context) {
     final store = this.widget.store;
-    final p = LxPalette.of(context);
-    return ListenableBuilder(
-      listenable: this.modelSources,
-      builder: (context, _) {
-        if (store.seesImages(store.modelOf(this.widget.chat))) {
-          return const SizedBox.shrink();
-        }
-        return Padding(
-          padding: const EdgeInsets.only(top: Space.s200),
-          child: Text(
-            "This model can't see images, so it gets the file but not "
-            "the picture.",
-            style: Fonts.fontUI.copyWith(
-              color: p.fgSecondary,
-              fontSize: Fonts.size100,
-            ),
-          ),
-        );
-      },
+    if (store.seesImages(store.modelOf(this.widget.chat))) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s200),
+      child: Text(
+        "This model can't see images, so it gets the file but not "
+        "the picture.",
+        style: Fonts.fontUI.copyWith(
+          color: LxPalette.of(context).fgSecondary,
+          fontSize: Fonts.size100,
+        ),
+      ),
     );
   }
 
@@ -634,6 +703,15 @@ class ComposerState extends State<Composer> {
   Widget bar(BuildContext context, {required bool stops}) {
     final p = LxPalette.of(context);
     final store = this.widget.store;
+    final id = this.widget.chat;
+    final model = store.modelOf(id);
+    final chat = this.openChat;
+    final pending = this.pendingModel;
+    final home = store.destination(id);
+    final options = store.modelOptions;
+    final privacy = store.privacyControls;
+    final hold = this.hold;
+    final choose = hold == SendHold.unknown || hold == SendHold.model;
     return Row(
       children: [
         IconButton(
@@ -645,58 +723,40 @@ class ComposerState extends State<Composer> {
         Expanded(
           child: Align(
             alignment: Alignment.centerLeft,
-            child: ListenableBuilder(
-              listenable: Listenable.merge([
-                this.modelSources,
-                store.homes,
-                store.newChatEffort,
-              ]),
-              builder: (context, _) {
-                final id = this.widget.chat;
-                final model = store.modelOf(id);
-                final chat = this.openChat;
-                final pending = this.pendingModel;
-                final home = id == null
-                    ? store.selectedHome
-                    : chat != null
-                    ? store.home(chat.home)
-                    : null;
-                final options = store.modelOptions;
-                return LayoutBuilder(
-                  builder: (context, room) => Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: ModelPicker(
-                          model: pending ?? model,
-                          name: store.modelName(pending ?? model),
-                          switching: pending != null,
-                          options: options,
-                          home: home,
-                          chatLevel: chat?.level,
-                          onSelected: (pick) => this.pickModel(
-                            pick,
-                            id,
-                            free: options.free,
-                            seen: chat?.modelSelectionSeen,
-                          ),
-                        ),
+            child: LayoutBuilder(
+              builder: (context, room) => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: ModelPicker(
+                      model: pending ?? model,
+                      name: store.modelName(pending ?? model),
+                      teeOnly: teeRequired(home, store.settings.value?.privacy),
+                      chooseTee: choose && pending == null,
+                      switching: pending != null,
+                      options: options,
+                      home: home,
+                      chatLevel: chat?.level,
+                      onSelected: (pick) => this.pickModel(
+                        pick,
+                        id,
+                        free: options.free,
+                        privacy: privacy,
+                        seen: chat?.modelSelectionSeen,
                       ),
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: room.maxWidth / 2,
-                        ),
-                        child: EffortPicker(
-                          efforts: store.effortsOf(model, home),
-                          effort: store.effortOf(id),
-                          waits: store.effortWaits(id),
-                          onSelected: (pick) => this.pickEffort(pick, id),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                );
-              },
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: room.maxWidth / 2),
+                    child: EffortPicker(
+                      efforts: store.effortsOf(model, home),
+                      effort: store.effortOf(id),
+                      waits: store.effortWaits(id),
+                      onSelected: (pick) => this.pickEffort(pick, id),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -704,7 +764,7 @@ class ComposerState extends State<Composer> {
         _ComposerButton(
           stops: stops,
           muted: this.widget.run == rs.RunView.waitingApproval,
-          enabled: stops || this.canSend,
+          enabled: stops || (this.draftReady && hold == null),
           onPressed: stops ? this.stop : this.send,
         ),
       ],

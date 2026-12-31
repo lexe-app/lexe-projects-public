@@ -209,6 +209,8 @@ class _ChatPaneState extends State<ChatPane> {
                   : ListenableBuilder(
                       listenable: Listenable.merge([
                         store.homes,
+                        store.models,
+                        store.settings,
                         store.credits,
                         store.session,
                       ]),
@@ -221,6 +223,9 @@ class _ChatPaneState extends State<ChatPane> {
                         actions: BlockActions(
                           dispatch: store.dispatch,
                           connections: store,
+                          sendHeld: () =>
+                              store.chat.value?.id != chat.id ||
+                              store.sendHold(chat.id) != null,
                           send: (text) {
                             store.dispatch(
                               rs.SendIntent(chat: chat.id, text: text),
@@ -426,6 +431,7 @@ class _ChatPaneState extends State<ChatPane> {
                                 run: chat != null && canStop(chat, home)
                                     ? chat.run
                                     : null,
+                                onChat: this.widget.onChat,
                                 onSend: () =>
                                     this.list.currentState?.toBottom(),
                                 // Focus makes a new computer for a home whose
@@ -1134,6 +1140,8 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
         store.chats,
         store.credits,
         store.settings,
+        store.models,
+        store.newChatModel,
       ]),
       builder: (context, _) {
         final homes = store.homes.value;
@@ -1183,6 +1191,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           };
           final connect = opening?.connect;
           final drawn = drawnOpening(home);
+          final held = store.sendHold(null) != null;
           body = Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: opening == null
@@ -1239,12 +1248,14 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                 for (final (i, text) in starts.indexed) ...[
                   if (i > 0) const SizedBox(height: Space.s200),
                   OutlinedButton(
-                    onPressed: () => sendMessage(
-                      store,
-                      chat: null,
-                      opening: drawn,
-                      text: text,
-                    ),
+                    onPressed: held
+                        ? null
+                        : () => sendMessage(
+                            store,
+                            chat: null,
+                            opening: drawn,
+                            text: text,
+                          ),
                     style: opening == null
                         ? null
                         : OutlinedButton.styleFrom(
@@ -1253,7 +1264,10 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                     child: Text(text, textAlign: align),
                   ),
                 ],
-                if (home != null && connect != null && drawn != null) ...[
+                if (!held &&
+                    home != null &&
+                    connect != null &&
+                    drawn != null) ...[
                   const SizedBox(height: Space.s300),
                   ConnectLine(
                     key: ValueKey((drawn, store.connectionKey(home.id))),

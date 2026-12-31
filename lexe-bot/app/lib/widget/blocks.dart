@@ -138,6 +138,7 @@ class BlockActions {
     this.connections,
     required this.send,
     required this.goOn,
+    this.sendHeld,
     required this.picture,
     required this.attached,
     required this.report,
@@ -166,6 +167,11 @@ class BlockActions {
 
   Key offerKey(String home, String call) =>
       ValueKey((this.chat, call, home, this.connections?.connectionKey(home)));
+
+  /// Read again after a menu or confirmation closes.
+  final ValueGetter<bool>? sendHeld;
+
+  bool get held => this.sendHeld?.call() ?? false;
 
   /// Sends a message in the open chat, as its composer does.
   final ValueChanged<String> send;
@@ -250,7 +256,9 @@ class BlockActions {
     String key, {
     required String verb,
     required VoidCallback act,
+    bool sends = true,
   }) async {
+    if (sends && this.held) return;
     final effects = this.blocks.effectsAfter(key);
     if (effects.isEmpty) return act();
     final p = LxPalette.of(context);
@@ -297,7 +305,7 @@ class BlockActions {
         ],
       ),
     );
-    if (confirmed ?? false) act();
+    if (confirmed == true && (!sends || !this.held)) act();
   }
 }
 
@@ -491,11 +499,13 @@ class BlockView extends StatelessWidget {
           outcome: outcome,
           request: this.request,
           onCredits: this.actions.onCredits,
-          onContinue: !this.last
+          onContinue: !this.last || this.actions.held
               ? null
-              : outcome is CutTurnOutcome
-              ? this.actions.goOn
-              : () => this.actions.send("Continue"),
+              : () {
+                  if (this.actions.held) return;
+                  if (outcome is CutTurnOutcome) return this.actions.goOn();
+                  this.actions.send("Continue");
+                },
           awaitsNext: outcome is CutTurnOutcome && this.awaitsNext(block.key),
           onTryAgain: this.last ? this.tryAgain(block.key) : null,
         ),
@@ -509,6 +519,7 @@ class BlockView extends StatelessWidget {
   /// Runs the turn that ended at block `key` again from its message, as a
   /// new branch; null if its message isn't shown.
   ValueChanged<BuildContext>? tryAgain(String key) {
+    if (this.actions.held) return null;
     final blocks = this.actions.blocks;
     final turn = blocks.turnOf(key);
     if (turn == null) return null;
@@ -1074,27 +1085,29 @@ class UserMessage extends StatelessWidget {
         icon: LxIcons.copy,
         onPressed: () => copyText(context, this.user.text, what: "Message"),
       ),
-    MessageAction(
-      label: "Edit message",
-      icon: LxIcons.edit,
-      onPressed: () => this.actions.onEdit(this.blockKey),
-    ),
+    if (!this.actions.held)
+      MessageAction(
+        label: "Edit message",
+        icon: LxIcons.edit,
+        onPressed: () => this.actions.onEdit(this.blockKey),
+      ),
   ];
 
   /// Go back.
   List<MessageAction> rareActions(BuildContext context) => [
-    MessageAction(
-      label: "Go back to before this message",
-      icon: LxIcons.rewind,
-      onPressed: () => this.actions.pastEffects(
-        context,
-        this.blockKey,
-        verb: "Go back",
-        act: () => this.actions.dispatch(
-          rs.RewindIntent(chat: this.actions.chat, node: this.user.node),
+    if (!this.actions.held)
+      MessageAction(
+        label: "Go back to before this message",
+        icon: LxIcons.rewind,
+        onPressed: () => this.actions.pastEffects(
+          context,
+          this.blockKey,
+          verb: "Go back",
+          act: () => this.actions.dispatch(
+            rs.RewindIntent(chat: this.actions.chat, node: this.user.node),
+          ),
         ),
       ),
-    ),
   ];
 
   @override
@@ -1102,6 +1115,7 @@ class UserMessage extends StatelessWidget {
     if (this.editing) {
       return EditMessage(
         initial: this.user.text,
+        held: this.actions.held,
         onCancel: () => this.actions.onEdit(null),
         onSend: (text) => this.actions.pastEffects(
           context,
@@ -1141,10 +1155,12 @@ class UserMessage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           GestureDetector(
-            onLongPress: () {
-              HapticFeedback.mediumImpact();
-              showMessageActions(context, messageActions);
-            },
+            onLongPress: messageActions.isEmpty
+                ? null
+                : () {
+                    HapticFeedback.mediumImpact();
+                    showMessageActions(context, messageActions);
+                  },
             child: message(),
           ),
           if (hasBranches)
@@ -1499,11 +1515,13 @@ class EditMessage extends StatefulWidget {
   const EditMessage({
     super.key,
     required this.initial,
+    this.held = false,
     required this.onCancel,
     required this.onSend,
   });
 
   final String initial;
+  final bool held;
   final VoidCallback onCancel;
   final ValueChanged<String> onSend;
 
@@ -1523,7 +1541,10 @@ class _EditMessageState extends State<EditMessage> {
   /// Past [maxMessage], which the core would refuse.
   bool get tooLong => this.controller.text.length > maxMessage;
 
-  bool get canSend => this.controller.text.trim().isNotEmpty && !this.tooLong;
+  bool get canSend =>
+      !this.widget.held &&
+      this.controller.text.trim().isNotEmpty &&
+      !this.tooLong;
 
   @override
   void dispose() {
@@ -1645,19 +1666,20 @@ class AssistantMessage extends StatelessWidget {
       onPressed: () =>
           copyText(context, markdownText(this.reply.markdown), what: "Reply"),
     ),
-    MessageAction(
-      label: "Regenerate reply",
-      icon: LxIcons.regenerate,
-      // It runs the whole turn again.
-      onPressed: () => this.actions.pastEffects(
-        context,
-        this.actions.blocks.turnOf(this.blockKey) ?? this.blockKey,
-        verb: "Regenerate",
-        act: () => this.actions.dispatch(
-          rs.RegenerateIntent(chat: this.actions.chat, node: this.reply.node),
+    if (!this.actions.held)
+      MessageAction(
+        label: "Regenerate reply",
+        icon: LxIcons.regenerate,
+        // It runs the whole turn again.
+        onPressed: () => this.actions.pastEffects(
+          context,
+          this.actions.blocks.turnOf(this.blockKey) ?? this.blockKey,
+          verb: "Regenerate",
+          act: () => this.actions.dispatch(
+            rs.RegenerateIntent(chat: this.actions.chat, node: this.reply.node),
+          ),
         ),
       ),
-    ),
   ];
 
   /// Fork and Report.
@@ -1669,6 +1691,7 @@ class AssistantMessage extends StatelessWidget {
         context,
         this.blockKey,
         verb: "Start a new chat",
+        sends: false,
         act: () => this.actions.dispatch(
           rs.ForkIntent(chat: this.actions.chat, node: this.reply.node),
         ),
@@ -4289,7 +4312,7 @@ class _AskCardState extends State<_AskCard> {
   bool sent = false;
 
   void pick(String option) {
-    if (this.sent) return;
+    if (this.sent || this.widget.actions.held) return;
     this.setState(() => this.sent = true);
     this.widget.actions.send(option);
   }
@@ -4303,7 +4326,8 @@ class _AskCardState extends State<_AskCard> {
       WaitingQuestionState() => null,
     };
     final answered = ask.state is AnsweredQuestionState;
-    final live = !answered && !ask.actions.running && !this.sent;
+    final live =
+        !answered && !ask.actions.running && !ask.actions.held && !this.sent;
     // An option of up to 80 characters wraps rather than overflows.
     final style = smallButton.copyWith(
       alignment: AlignmentDirectional.centerStart,
