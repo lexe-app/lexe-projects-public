@@ -503,7 +503,9 @@ const PAGES = {
     scenario: "wallet_connected",
     path: "/credits",
     show: async (ctx) => {
-      await ctx.page.getByRole("button", { name: "Add credits" }).click();
+      await ctx.page
+        .getByRole("button", { name: "Buy credits", exact: true })
+        .click();
       await waitShot(ctx, "Pay a Lightning invoice", "form");
     },
   },
@@ -857,6 +859,7 @@ async function debug({ page, shot }) {
 
 /** Reads the credit history's next page, from the end of its first. */
 async function loadMore({ page, shot }) {
+  await openCreditDetails(page, "Activity");
   const more = page.getByRole("button", { name: "Load more" });
   await more.scrollIntoViewIfNeeded();
   await shot("end");
@@ -874,6 +877,7 @@ async function loadMore({ page, shot }) {
  * the rows kept; "Try again" reads each.
  */
 async function failTwice({ page, shot }) {
+  await openCreditDetails(page, "Activity");
   const retry = page.getByRole("button", { name: "Try again" });
   await retry.waitFor();
   await shot("failed");
@@ -1004,15 +1008,32 @@ async function computer(ctx, line) {
   await shot("sent");
 }
 
-/** The credit page's wallet card, scrolled to its top. */
+/** Opens a Credits disclosure if the page didn't open it itself. */
+async function openCreditDetails(page, name) {
+  const row = page.locator("details > summary").filter({ hasText: name });
+  await row.waitFor();
+  if (await row.evaluate((summary) => !summary.parentElement.open)) {
+    await row.click();
+  }
+}
+
+/** The payment methods and connected wallets, scrolled to their row. */
 async function walletCard({ page, shot }) {
-  const title = page.getByRole("heading", { name: "Bitcoin wallet" });
-  await title.evaluate((e) => e.parentElement.scrollIntoView());
+  await openCreditDetails(page, "Payment methods");
+  await page.locator("section.methods").evaluate((e) => e.scrollIntoView());
   await shot("wallet");
+}
+
+/** Opens the wallet picker inside Payment methods. */
+async function openWallets(page) {
+  await openCreditDetails(page, "Payment methods");
+  await page.getByRole("button", { name: "Add a payment method" }).click();
+  await page.getByRole("radio", { name: /^Connect a wallet/ }).check();
 }
 
 /** The ways to connect a wallet, then Zeus's paste, empty. */
 async function walletOptions(ctx) {
+  await openWallets(ctx.page);
   await walletCard(ctx);
   await ctx.page.getByRole("button", { name: "Zeus", exact: true }).click();
   await ctx.page
@@ -1023,6 +1044,7 @@ async function walletOptions(ctx) {
 
 /** Connects `wallet`, until the flow's panel says `line`. */
 async function connectWallet({ page, shot }, wallet, line) {
+  await openWallets(page);
   await page.getByRole("button", { name: wallet, exact: true }).click();
   const said = page.getByText(line);
   await said.waitFor({ timeout: 15_000 });
@@ -1045,6 +1067,7 @@ async function pageReturn({ page, shot }, { closes }) {
     const body = `<script>if (!opener) location.replace("${back}")</script>`;
     return route.fulfill({ contentType: "text/html", body });
   });
+  await openWallets(page);
   const popup = page.waitForEvent("popup");
   await page.getByRole("button", { name: "Coinos", exact: true }).click();
   const tab = await popup;
@@ -1071,21 +1094,28 @@ async function waitShot({ page, shot }, text, step) {
 
 /** Starts the plan from the wallet, until `text` shows. */
 async function planFromWallet(ctx, text, step) {
-  const name = "Start the plan from wallet";
-  await ctx.page.getByRole("button", { name }).click();
+  await ctx.page
+    .getByRole("button", { name: "Start plan", exact: true })
+    .click();
+  await ctx.page
+    .getByRole("button", { name: /^Pay .+ with / })
+    .first()
+    .click();
   await waitShot(ctx, text, step);
 }
 
 /** Tops up the suggested amount by the button named `name`. */
 async function topUp({ page }, name) {
-  await page.getByRole("button", { name: "Add credits" }).click();
+  await page.getByRole("button", { name: "Buy credits", exact: true }).click();
   await page.getByRole("button", { name }).click();
 }
 
 /** Connects Lexe's wallet, then shows the plan's `button` for it. */
 async function planAfterConnect(ctx, button) {
   const { page, shot } = ctx;
+  await openWallets(page);
   await page.getByRole("button", { name: "Lexe", exact: true }).click();
+  await openCreditDetails(page, "Manage plan");
   const offered = page.getByRole("button", { name: button, exact: true });
   await offered.waitFor({ timeout: 15_000 });
   await page.evaluate(() => scrollTo(0, 0));
@@ -1157,6 +1187,7 @@ async function deleteInOtherTab(ctx) {
 
 /** Opens Stripe's portal for the card and the renewal. */
 async function portal({ page, shot }) {
+  await openCreditDetails(page, "Payment methods");
   await page.getByRole("button", { name: "Manage on Stripe" }).click();
   await page.getByRole("link", { name: "Manage on Stripe" }).waitFor();
   await shot("portal");
@@ -1184,8 +1215,11 @@ async function search({ page, size, shot }) {
 
 /** Starts the plan's checkout, until what `ends` it shows, as `step`. */
 async function startPlan({ page, shot }, ends, step) {
-  await page.getByRole("button", { name: "Start the plan" }).click();
-  await page.getByRole("link", { name: "Pay on Stripe" }).waitFor();
+  await page.getByRole("button", { name: "Start plan", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Continue to Stripe", exact: true })
+    .click();
+  await page.getByRole("link", { name: "Continue on Stripe" }).waitFor();
   await shot("ready");
   await ends().waitFor({ timeout: 15_000 });
   await shot(step);
@@ -1197,10 +1231,10 @@ async function payThenTopUp(ctx) {
   const paid = page.getByText(/^Paid\./);
   await startPlan(ctx, () => paid, "paid");
   await page.getByRole("button", { name: "Done" }).click();
-  await page.getByRole("button", { name: "Add credits" }).click();
+  await page.getByRole("button", { name: "Buy credits", exact: true }).click();
   await page.getByText("25,000 credits", { exact: true }).waitFor();
   await shot("top-up");
-  await page.getByRole("button", { name: "Pay $25" }).click();
+  await page.getByRole("button", { name: "Continue to Stripe" }).click();
   await paid.waitFor({ timeout: 15_000 });
   await shot("top-up-paid");
 }
@@ -1349,8 +1383,8 @@ async function steps({ page, shot }) {
 
 /**
  * What a request cost, each in a new chat: a finished turn's on its steps,
- * closed and opened; a reply's with no steps, opened under it; a quick
- * reply's, under a credit, none; then a running turn's so far on its row.
+ * closed and opened; a reply without steps; a reply under a credit; then a
+ * turn still running.
  */
 async function cost({ page, shot }) {
   const messages = page.getByRole("region", { name: "Messages" });
@@ -1878,8 +1912,211 @@ function describePage() {
   return `focus ${focus}${sideways ? ", SCROLLS SIDEWAYS" : ""}`;
 }
 
+/** Capture the shape and words of the credit summary with the fake client. */
+async function creditsSimple(out) {
+  const layouts = [
+    { width: 390, height: 844 },
+    { width: 1190, height: 796 },
+    { width: 1440, height: 900 },
+    { width: 1735, height: 1000 },
+  ];
+  const scenes = [
+    { name: "chat", fake: "free_day_left", text: "62 credits left" },
+    { name: "low", fake: "free_day_low", text: "Only 8 credits left" },
+    {
+      name: "out",
+      fake: "free_day_spent",
+      text: "Out of credits. More at 4:00 PM.",
+    },
+    { name: "paid-chat", fake: "signed_in", text: "15,345 credits left" },
+    {
+      name: "credits",
+      fake: "free_day_left",
+      text: "62 credits left",
+      credits: true,
+    },
+    {
+      name: "paid",
+      fake: "signed_in",
+      text: "15,345 credits left",
+      credits: true,
+    },
+    {
+      name: "failed",
+      fake: "plan_due_card",
+      text: "Your $25 payment failed.",
+      credits: true,
+      phone: true,
+    },
+    {
+      name: "ending",
+      fake: "plan_renewal_off",
+      text: "Ends on Jan 20, 2027.",
+      credits: true,
+      phone: true,
+    },
+    {
+      name: "reply",
+      fake: "signed_in",
+      text: "About 167 credits, including 2 web searches.",
+      phone: true,
+    },
+  ];
+  await mkdir(out, { recursive: true });
+  const server = await createServer({
+    logLevel: "warn",
+    server: { host: "127.0.0.1", port: 5367, strictPort: true },
+  });
+  let browser;
+  const report = [];
+  try {
+    if (!server.config.env.DEV || process.env.VITE_LEXE_BOT_CLIENT !== "fake") {
+      throw new Error("Credits captures need fake Vite dev");
+    }
+    await server.listen();
+    const url = server.resolvedUrls.local[0];
+    const origin = new URL(url).origin;
+    browser = await chromium.launch();
+    for (const viewport of [...layouts, { width: 320, height: 844 }]) {
+      const probe = viewport.width === 320;
+      const phone = viewport.width <= 390;
+      for (const colorScheme of viewport.width === 390 ? THEMES : ["light"]) {
+        for (const scene of scenes) {
+          if (scene.phone && (!phone || colorScheme !== "light")) continue;
+          const context = await browser.newContext({
+            viewport,
+            colorScheme,
+            locale: "en-US",
+            timezoneId: "America/Los_Angeles",
+            reducedMotion: "reduce",
+            isMobile: phone,
+            hasTouch: phone,
+          });
+          try {
+            await context.route("**/*", (route) =>
+              new URL(route.request().url()).origin === origin
+                ? route.continue()
+                : route.abort(),
+            );
+            const page = await context.newPage();
+            page.setDefaultTimeout(15_000);
+            const errors = [];
+            page.on("pageerror", (e) => errors.push(e.message));
+            await page.clock.setFixedTime(new Date("2026-12-31T20:00:00Z"));
+            await page.goto(
+              `${url}${scene.credits ? "credits" : ""}?fake=${scene.fake}`,
+            );
+            const main = page.getByRole("main");
+            if (scene.credits) {
+              await main
+                .getByRole("heading", { name: "Credits", exact: true })
+                .waitFor();
+            } else if (scene.name === "reply") {
+              await send(page, "Research Lisbon in March");
+              await main
+                .getByText("Lisbon is mild in March", { exact: false })
+                .waitFor();
+              await main
+                .getByRole("button", { name: "2 steps", exact: true })
+                .click();
+            } else {
+              if (phone)
+                await page
+                  .getByRole("button", { name: "Chats and homes" })
+                  .click();
+              await page
+                .getByRole("link", { name: "Three days in Lisbon" })
+                .click();
+              if (phone)
+                await page
+                  .getByRole("link", { name: "Three days in Lisbon" })
+                  .waitFor({ state: "hidden" });
+              await main.locator(".reply").last().waitFor();
+            }
+
+            const text = main.getByText(scene.text, { exact: true });
+            await text.waitFor();
+            await page.evaluate(() => document.fonts.ready);
+            const overflow = await main.evaluate((e) =>
+              [e, ...e.querySelectorAll(".credits, .foot, .credit-limit")].some(
+                (part) => part.scrollWidth > part.clientWidth + 1,
+              ),
+            );
+            const detail = await page.evaluate(describePage);
+            const file = `built-${scene.name}-${viewport.width}-${colorScheme}.png`;
+            if (
+              overflow ||
+              errors.length ||
+              detail.includes("SCROLLS SIDEWAYS")
+            ) {
+              throw new Error(
+                `${file}: ${detail}; ${overflow ? "main content overflows; " : ""}${errors.join(", ")}`,
+              );
+            }
+            if (!probe) {
+              await page.screenshot({
+                path: `${out}/${file}`,
+                animations: "disabled",
+              });
+              // biome-ignore lint/performance/useDomNodeTextContent: Record only what the screenshot shows.
+              report.push(`${file}\n${await main.innerText()}`);
+              console.log(file);
+            }
+
+            if (viewport.width === 390 && colorScheme === "light") {
+              if (scene.name === "credits") {
+                const button = main.getByRole("button", {
+                  name: "Start plan",
+                  exact: true,
+                });
+                await button.focus();
+                await page.keyboard.press("Tab");
+                await main
+                  .locator("summary:focus-visible")
+                  .filter({ hasText: "Plan details" })
+                  .waitFor();
+                await page.keyboard.press("Enter");
+                await main.locator("details[open] .plan").waitFor();
+                await button.click();
+                await main
+                  .getByText("How do you want to pay?", { exact: true })
+                  .waitFor();
+              }
+              if (scene.name === "paid") {
+                await main
+                  .getByRole("button", { name: "Buy credits", exact: true })
+                  .click();
+                await main.locator(".extra input:focus").waitFor();
+              }
+              if (scene.name === "out") {
+                await main
+                  .getByRole("link", { name: "See plan", exact: true })
+                  .click();
+                await main
+                  .getByRole("button", { name: "Start plan", exact: true })
+                  .waitFor();
+              }
+            }
+          } finally {
+            await context.close();
+          }
+        }
+      }
+    }
+    await writeFile(`${out}/built-words.txt`, `${report.join("\n\n")}\n`);
+    console.log("Checked all nine screens at 320 pixels");
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+}
+
 const [out, ...names] = process.argv.slice(2);
 if (!out) throw new Error("Usage: node scripts/shots.mjs <out> [name...]");
+if (names.length === 1 && names[0] === "credits-simple") {
+  await creditsSimple(out);
+  process.exit(0);
+}
 await rm(out, { recursive: true, force: true });
 
 /** First capture the scenarios, then the additional pages. */
