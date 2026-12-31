@@ -25,6 +25,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+#[cfg(test)]
+use std::{os::unix::fs::PermissionsExt, process::Command as StdCommand};
 
 use async_trait::async_trait;
 use lexe_bot_agent::provider::{
@@ -100,6 +102,13 @@ struct Client {
     key: String,
     /// The client of the proxy's address, as of its last start.
     inner: Mutex<Option<(SocketAddr, Arc<OpenAi>)>>,
+}
+
+/// What stderr said about the proxy's start.
+#[derive(Default)]
+struct StartupLog {
+    first_error: Option<String>,
+    acknowledged_go: bool,
 }
 
 impl Proxy {
@@ -214,7 +223,8 @@ impl Proxy {
 
     /// Runs the program once: until it has said its version and checked the
     /// enclave, as it tells `state`, then until it exits, returning how.
-    /// Fails with why it didn't get that far.
+    /// Reports a nonzero exit before the proxy acknowledges `go` as a
+    /// failed start.
     ///
     /// Once the proxy has checked the enclave, it prints a ready line and
     /// waits up to 60 s for `go` on stdin before it serves. `lexebot`
@@ -238,31 +248,23 @@ impl Proxy {
         tokio::spawn(helpers::read_events(stdout, ready));
         let mut lines = BufReader::new(stderr).lines();
 
-        // Until it says it listens and reads `go`, keeping its first error.
-        let mut error = None;
+        let mut log = StartupLog::default();
         let ready = async {
             tokio::select! {
                 Ok(address) = listening => {
                     if helpers::go(stdin).await.is_ok() {
                         return Ok(address);
                     }
-                    // It exited before reading `go`.
-                    helpers::read_errors(&mut lines, &mut error).await;
+                    log.read(&mut lines).await;
                 }
-                () = helpers::read_errors(&mut lines, &mut error) => (),
+                () = log.read(&mut lines) => (),
             }
             Err(child.wait().await)
         };
         let ready = tokio::time::timeout_at(deadline, ready).await;
         let address = match ready {
             Ok(Ok(address)) => address,
-            Ok(Err(status)) => {
-                let status =
-                    status.map_or_else(|e| e.to_string(), |s| s.to_string());
-                let error = error.map(|error| format!(": {error}"));
-                let error = error.unwrap_or_default();
-                return Err(format!("tinfoil-proxy failed ({status}){error}"));
-            }
+            Ok(Err(status)) => return Err(log.failure(status)),
             Err(_) => {
                 helpers::kill(&mut child).await;
                 return Err(Self::not_ready(self.ready_within));
@@ -276,10 +278,14 @@ impl Proxy {
         );
         state.send_replace(State::Ready { address, version });
 
-        while let Ok(Some(line)) = lines.next_line().await {
-            tracing::debug!("tinfoil-proxy: {line}");
+        log.read(&mut lines).await;
+        let status = child.wait().await.map_err(|e| e.to_string())?;
+        // A concurrent fork can hold the stdin reader until exec, so a
+        // successful write doesn't mean the proxy read `go`.
+        if !status.success() && !log.acknowledged_go {
+            return Err(log.failure(Ok(status)));
         }
-        child.wait().await.map_err(|e| e.to_string())
+        Ok(status)
     }
 
     /// The version `program` says it is, which must be [`Self::VERSION`],
@@ -471,6 +477,58 @@ impl Client {
         let client = Arc::new(OpenAi::new(&url, Some(key)));
         *self.inner.lock().unwrap() = Some((address, client.clone()));
         client
+    }
+}
+
+impl StartupLog {
+    /// The pinned proxy logs this after reading `go`. A renamed or
+    /// suppressed message can classify a later crash as a failed start.
+    /// Readiness depends on the `go` write. Recheck the message on each
+    /// proxy version bump.
+    const SERVING: &str = "starting HTTP proxy server";
+
+    /// Reads stderr to EOF, keeping the first error and the acknowledgement.
+    async fn read(&mut self, lines: &mut Lines<BufReader<ChildStderr>>) {
+        while let Ok(Some(line)) = lines.next_line().await {
+            tracing::debug!("tinfoil-proxy: {line}");
+            self.record(&line);
+        }
+    }
+
+    fn record(&mut self, line: &str) {
+        #[derive(Deserialize)]
+        struct Line {
+            #[serde(default)]
+            level: String,
+            #[serde(default)]
+            msg: String,
+            error: Option<String>,
+        }
+
+        let Ok(line) = serde_json::from_str::<Line>(line) else {
+            // What it prints as it exits, such as its usage.
+            let line = line.trim();
+            if !line.is_empty() {
+                self.first_error.get_or_insert_with(|| line.to_owned());
+            }
+            return;
+        };
+        self.acknowledged_go |= line.msg == Self::SERVING;
+        if matches!(line.level.as_str(), "error" | "fatal" | "panic") {
+            let msg = line.msg;
+            self.first_error.get_or_insert_with(|| match line.error {
+                Some(error) => format!("{msg}: {error}"),
+                None => msg,
+            });
+        }
+    }
+
+    fn failure(self, status: io::Result<ExitStatus>) -> String {
+        let status = status.map_or_else(|e| e.to_string(), |s| s.to_string());
+        match self.first_error {
+            Some(error) => format!("tinfoil-proxy failed ({status}): {error}"),
+            None => format!("tinfoil-proxy failed ({status})"),
+        }
     }
 }
 
@@ -666,50 +724,9 @@ mod helpers {
         }
     }
 
-    /// Tells the proxy to serve, then closes its stdin. Fails if the
-    /// proxy already closed it.
+    /// Writes `go` to the proxy's stdin and closes the writer.
     pub(super) async fn go(mut stdin: ChildStdin) -> io::Result<()> {
         stdin.write_all(b"go\n").await
-    }
-
-    /// Reads the proxy's stderr to its end, keeping its first error.
-    pub(super) async fn read_errors(
-        lines: &mut Lines<BufReader<ChildStderr>>,
-        error: &mut Option<String>,
-    ) {
-        while let Ok(Some(line)) = lines.next_line().await {
-            tracing::debug!("tinfoil-proxy: {line}");
-            keep_error(&line, error);
-        }
-    }
-
-    /// Keeps the first error a `line` of the proxy's log says in `error`.
-    pub(super) fn keep_error(line: &str, error: &mut Option<String>) {
-        /// A line of the JSON log, in the fields read.
-        #[derive(Deserialize)]
-        struct Line {
-            #[serde(default)]
-            level: String,
-            #[serde(default)]
-            msg: String,
-            error: Option<String>,
-        }
-
-        let Ok(line) = serde_json::from_str::<Line>(line) else {
-            // What it prints as it exits, such as its usage.
-            let line = line.trim();
-            if !line.is_empty() {
-                error.get_or_insert_with(|| line.to_owned());
-            }
-            return;
-        };
-        if matches!(line.level.as_str(), "error" | "fatal" | "panic") {
-            let msg = line.msg;
-            error.get_or_insert(match line.error {
-                Some(error) => format!("{msg}: {error}"),
-                None => msg,
-            });
-        }
     }
 
     /// Kills `child` and waits for it.
@@ -721,9 +738,25 @@ mod helpers {
 }
 
 #[cfg(test)]
-mod test {
-    use std::os::unix::fs::PermissionsExt;
+pub(crate) fn write_fake_proxy(program: &Path, script: &str) {
+    // Keep the writable descriptor out of the test runner. A concurrent
+    // fork could inherit it and make exec fail with ETXTBSY.
+    let written = StdCommand::new("/bin/sh")
+        .env_clear()
+        .args(["-c", "umask 077; printf '%s' \"$2\" > \"$1\"", "write-fake"])
+        .arg(program)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(
+        written.success(),
+        "Writing the fake proxy failed: {written}"
+    );
+    fs::set_permissions(program, fs::Permissions::from_mode(0o700)).unwrap();
+}
 
+#[cfg(test)]
+mod test {
     use super::*;
 
     /// The version is lexe.cloud's pin.
@@ -886,23 +919,22 @@ mod test {
     /// first line that isn't JSON.
     #[test]
     fn the_log_says_what_failed() {
-        let mut error = None;
+        let mut log = StartupLog::default();
         let starting = r#"{"level":"info","msg":"initializing secure client"}"#;
-        helpers::keep_error(starting, &mut error);
-        assert_eq!(error, None);
+        log.record(starting);
+        assert_eq!(log.first_error, None);
 
-        let failed = r#"{"error":"attestation failed","level":"error","msg":"failed to create HTTP client"}"#;
-        helpers::keep_error(failed, &mut error);
-        helpers::keep_error("Error: attestation failed", &mut error);
+        log.record(FAILURE_LOG);
+        log.record("Error: attestation failed");
         let said = "failed to create HTTP client: attestation failed";
-        assert_eq!(error.as_deref(), Some(said));
+        assert_eq!(log.first_error.as_deref(), Some(said));
 
-        let mut error = None;
-        helpers::keep_error("", &mut error);
-        helpers::keep_error("Error: unknown flag: --port", &mut error);
-        helpers::keep_error("Usage:", &mut error);
+        let mut log = StartupLog::default();
+        log.record("");
+        log.record("Error: unknown flag: --port");
+        log.record("Usage:");
         let said = "Error: unknown flag: --port";
-        assert_eq!(error.as_deref(), Some(said));
+        assert_eq!(log.first_error.as_deref(), Some(said));
     }
 
     /// `--version` says the version in one line; nothing else does.
@@ -996,22 +1028,83 @@ mod test {
     /// says why: its first error, and how it exited.
     #[tokio::test]
     async fn a_proxy_that_exits_says_why() {
-        let error = r#"{"error":"attestation failed","level":"error","msg":"failed to create HTTP client"}"#;
         let bodies = [
-            format!("echo '{error}' >&2\nexit 1"),
-            // Its stdin closed before the ready line, so `go` can't be
-            // written.
-            format!("exec 0<&-\necho '{error}' >&2\necho '{READY}'\nexit 1"),
+            format!("echo '{FAILURE_LOG}' >&2\nexit 1"),
+            format!(
+                "exec 0<&-\necho '{FAILURE_LOG}' >&2\necho '{READY}'\nexit 1"
+            ),
         ];
         for body in bodies {
             let fake = Fake::new(Proxy::VERSION, &body);
             let (state, _) = watch::channel(State::Starting);
             let error = fake.proxy().once(&state).await.unwrap_err();
-            let said = "tinfoil-proxy failed (exit status: 1): failed to \
-                        create HTTP client: attestation failed";
-            assert_eq!(error, said, "{body}");
+            assert_eq!(error, START_FAILURE, "{body}");
         }
     }
+
+    #[tokio::test]
+    async fn a_proxy_that_exits_with_stdin_held_still_fails_to_start() {
+        // The duplicate stands in for a concurrent fork that holds the
+        // pipe open. Reading from it makes the fake wait for the write.
+        let fake = Fake::new(
+            Proxy::VERSION,
+            &format!(
+                "exec 3<&0\n\
+                 exec 0<&-\n\
+                 echo '{READY}'\n\
+                 read go <&3 && [ \"$go\" = go ] || exit 2\n\
+                 echo '{FAILURE_LOG}' >&2\n\
+                 echo 'Error: later error' >&2\n\
+                 exit 1"
+            ),
+        );
+        let deadline = Duration::from_secs(10);
+        let proxy = fake.proxy();
+        let (state, observed) = watch::channel(State::Starting);
+        let result = tokio::time::timeout(deadline, proxy.once(&state)).await;
+        assert_eq!(result.unwrap().unwrap_err(), START_FAILURE);
+        assert!(matches!(*observed.borrow(), State::Ready { .. }));
+
+        let (mut proxied, run) = proxy.run();
+        let failed = async {
+            loop {
+                if let State::Failed(why) = proxied.state() {
+                    return why;
+                }
+                proxied.changed().await;
+            }
+        };
+        let why = tokio::select! {
+            result = tokio::time::timeout(deadline, failed) => result.unwrap(),
+            never = run => match never {},
+        };
+        assert_eq!(why, START_FAILURE);
+        assert_eq!(proxied.url().await.unwrap_err(), START_FAILURE);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_acknowledges_go_can_exit_with_an_error() {
+        let fake = Fake::new(
+            Proxy::VERSION,
+            &format!(
+                "echo '{READY}'\n\
+                 read go && [ \"$go\" = go ] || exit 2\n\
+                 echo '{{\"level\":\"info\",\"msg\":\"starting HTTP proxy server\"}}' >&2\n\
+                 echo '{FAILURE_LOG}' >&2\n\
+                 exit 1"
+            ),
+        );
+        let (state, observed) = watch::channel(State::Starting);
+        let proxy = fake.proxy();
+        let exited =
+            tokio::time::timeout(Duration::from_secs(10), proxy.once(&state));
+        assert_eq!(exited.await.unwrap().unwrap().code(), Some(1));
+        assert!(matches!(*observed.borrow(), State::Ready { .. }));
+    }
+
+    const FAILURE_LOG: &str = r#"{"error":"attestation failed","level":"error","msg":"failed to create HTTP client"}"#;
+    const START_FAILURE: &str = "tinfoil-proxy failed (exit status: 1): failed to create HTTP client: \
+         attestation failed";
 
     /// A ready line of the proxy's.
     const READY: &str =
@@ -1044,9 +1137,7 @@ mod test {
                  : > \"$dir/started\"\n\
                  {body}\n"
             );
-            fs::write(&program, script).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
-                .unwrap();
+            write_fake_proxy(&program, &script);
             Self {
                 _temp: temp,
                 dir,

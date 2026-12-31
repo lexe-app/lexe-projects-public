@@ -21,7 +21,7 @@ use tokio::{
 
 use super::{models, *};
 use crate::{
-    proxy::{Proxy, Serves, State},
+    proxy::{Proxy, Serves, State, write_fake_proxy},
     start::Search,
     test_utils::search::FakeSearch,
     web::search::WebSearch,
@@ -66,6 +66,8 @@ impl FakeProxy {
                 "echo '{{\"event\":\"ready\",\"listen\":\"{address}\"}}'\n\
                  read go\n\
                  [ \"$go\" = go ] || exit 1\n\
+                 echo '{{\"level\":\"info\",\"msg\":\"starting HTTP proxy server\"}}' >&2\n\
+                 : > \"$dir/serving-$$\"\n\
                  exec '{sleep}' 3600"
             )
         };
@@ -87,6 +89,7 @@ impl FakeProxy {
         };
         let script = format!(
             "#!/bin/sh\n\
+             dir='{shown}'\n\
              if [ \"$1\" = --version ]; then\n\
              echo 'tinfoil-proxy version {version}'\n\
              exit 0\n\
@@ -97,9 +100,7 @@ impl FakeProxy {
              {acts}\n"
         );
         let fake = Self { dir };
-        fs::write(fake.program(), script).unwrap();
-        fs::set_permissions(fake.program(), fs::Permissions::from_mode(0o700))
-            .unwrap();
+        write_fake_proxy(&fake.program(), &script);
         fake
     }
 
@@ -139,6 +140,19 @@ impl FakeProxy {
                 deadline = tokio::time::Instant::now() + PATIENCE;
             }
             assert!(tokio::time::Instant::now() < deadline, "Not started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Waits until process `pid` has written its acknowledgement.
+    async fn acknowledged_go(&self, pid: i32) {
+        let mark = self.dir.path().join(format!("serving-{pid}"));
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        while !mark.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "Proxy {pid} hasn't acknowledged go"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -559,6 +573,7 @@ async fn a_proxy_that_dies_is_started_again() {
     let [first] = fake.started(1).await[..] else {
         panic!("Started more than once");
     };
+    fake.acknowledged_go(first).await;
     // SAFETY: Only signals a process of the test's.
     assert_eq!(unsafe { libc::kill(first, libc::SIGKILL) }, 0);
     let pids = fake.started(2).await;
@@ -593,6 +608,7 @@ async fn a_proxy_that_was_ready_starts_the_backoff_over() {
     let pids = fake.started(6).await;
     let ready = listener.ready();
     state_where(&running, |state| *state == ready).await;
+    fake.acknowledged_go(pids[5]).await;
 
     let killed = tokio::time::Instant::now();
     // SAFETY: Only signals a process of the test's.
