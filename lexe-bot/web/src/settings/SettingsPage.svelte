@@ -30,6 +30,13 @@ import {
 } from "../main/homes";
 import PairForm from "../main/PairForm.svelte";
 import UpdateNotice from "../main/UpdateNotice.svelte";
+import {
+  type AccountChange,
+  accountControls,
+  type Request,
+  unlockedDefault,
+} from "../privacy/controls";
+import PrivacySettings from "../privacy/PrivacySettings.svelte";
 import KeepUnlocked from "../session/KeepUnlocked.svelte";
 import AccountNumber from "../ui/AccountNumber.svelte";
 import { signInName } from "../ui/accountNumber";
@@ -189,10 +196,26 @@ function pickSend(settings: SettingsView, send: "ask" | "auto") {
   return false;
 }
 
+const privacy = $derived(accountControls(views));
+
+const changePrivacy: Request<AccountChange> = (snapshot, change) => {
+  const settings = views.settings;
+  if (!settings || snapshot !== privacy) return;
+  if (change.kind === "locked_model") {
+    return setSettings(settings, {
+      model: change.model ?? settings.model,
+      model_fixed: change.model !== null,
+    });
+  }
+  dispatch({ kind: "set_privacy", seen: snapshot.preferences.seen, change });
+};
+
 /** The efforts that the model new chats start on takes. */
+const newChatModel = $derived(
+  unlockedDefault(privacy) ?? views.settings?.new_chat_model,
+);
 const newChatEfforts = $derived(
-  views.models.find((m) => m.id === views.settings?.new_chat_model)?.efforts ??
-    [],
+  views.models.find((m) => m.id === newChatModel)?.efforts ?? [],
 );
 
 /**
@@ -587,22 +610,29 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
         >
           <h2 id={sectionTitle("agent")} tabindex="-1">Agent</h2>
           <div class="cards">
-            <section class="card" aria-labelledby="model-title">
-              <h3 id="model-title">Model for new chats</h3>
-              <ModelPicker
-                field
-                models={views.models}
-                credits={views.credits}
-                value={settings.new_chat_model}
-                label="Model for new chats"
-                lastUsed={{
-                  chosen: !settings.model_fixed,
-                  onpick: () => setSettings(settings, { model_fixed: false }),
-                }}
-                onpick={(model) =>
-                  setSettings(settings, { model, model_fixed: true })}
-              />
-            </section>
+            {#if privacy}
+              <section class="card" aria-labelledby="privacy-title">
+                <h3 id="privacy-title">Privacy</h3>
+                <PrivacySettings view={privacy} onrequest={changePrivacy} />
+              </section>
+            {:else}
+              <section class="card" aria-labelledby="model-title">
+                <h3 id="model-title">Model for new chats</h3>
+                <ModelPicker
+                  field
+                  models={views.models}
+                  credits={views.credits}
+                  value={settings.new_chat_model}
+                  label="Model for new chats"
+                  lastUsed={{
+                    chosen: !settings.model_fixed,
+                    onpick: () => setSettings(settings, { model_fixed: false }),
+                  }}
+                  onpick={(model) =>
+                    setSettings(settings, { model, model_fixed: true })}
+                />
+              </section>
+            {/if}
 
             <!-- Absent where the model that new chats start on takes none. -->
             {#if newChatEfforts.length}

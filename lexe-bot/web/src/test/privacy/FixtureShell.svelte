@@ -4,7 +4,7 @@ import { draftOf } from "../../chat/drafts.svelte";
 import { parseRoute, router } from "../../lib/router.svelte";
 import { views } from "../../lib/views.svelte";
 import Main from "../../main/Main.svelte";
-import type { PrivacyView, Request } from "../../privacy/controls";
+import type { Controls, Request } from "../../privacy/controls";
 import { setAdapter } from "./adapter";
 import {
   account,
@@ -28,7 +28,7 @@ views.models = initial.models;
 
 let preferences = $state.raw(initial.preferences);
 const selected = $state<Record<string, string>>({ a1: bay.id, b2: birch.id });
-let blocked = $state.raw<PrivacyView | null>(null);
+let blocked = $state.raw<Controls | null>(null);
 
 const path = $derived(parseRoute(router.path));
 const summary = $derived(
@@ -40,7 +40,7 @@ const route = $derived(
     : ({ page: "settings", section: "agent" } as const),
 );
 const chat = $derived(summary && conversation(summary, selected[summary.id]));
-const view = $derived<PrivacyView>({
+const view = $derived<Controls>({
   ...initial,
   preferences,
   chat: chat ?? null,
@@ -56,15 +56,22 @@ $effect.pre(() => {
 const request: Request = (snapshot, change) => {
   if (snapshot !== view) return;
   switch (change.kind) {
-    case "default":
-      preferences = { ...preferences, [change.mode]: change.model };
+    case "locked_model":
+      preferences = {
+        ...preferences,
+        locked_model: change.model ?? preferences.locked_model,
+        locked_model_fixed: change.model !== null,
+      };
       break;
-    case "teeOnly":
-    case "nonTeeMemory":
+    case "tee_only":
+    case "non_tee_memory":
       preferences = { ...preferences, [change.kind]: change.value };
       break;
-    case "restore":
-      preferences = { ...preferences, warnOnSwitch: true };
+    case "warn_on_switch":
+      preferences = { ...preferences, warn_on_switch: change.value };
+      break;
+    case "unlocked_model":
+      preferences = { ...preferences, unlocked_model: change.value };
       break;
     case "tee":
     case "confirmed":
@@ -72,7 +79,7 @@ const request: Request = (snapshot, change) => {
       if (change.chat !== chat?.id) return;
       selected[change.chat] = change.model;
       if (change.kind === "confirmed" && change.skip) {
-        preferences = { ...preferences, warnOnSwitch: false };
+        preferences = { ...preferences, warn_on_switch: false };
       }
       break;
   }
@@ -97,7 +104,7 @@ function stop(event: Event) {
     chat &&
     draftOf(chat.id).sendable &&
     chat.model === bay.id &&
-    preferences.teeOnly
+    preferences.tee_only
   ) {
     blocked = view;
   }

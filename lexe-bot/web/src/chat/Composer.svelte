@@ -5,6 +5,7 @@ import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { demoBuild } from "../lib/demo";
 import { onFree } from "../lib/models";
 import { dispatch, setSettings, showDemoReply, views } from "../lib/views.svelte";
+import { accountControls, unlockedDefault } from "../privacy/controls";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { drawn, measured } from "./attached";
@@ -69,8 +70,11 @@ const bot = $derived.by(() => {
   return newBot.bot?.name ?? null;
 });
 
+const privacy = $derived(accountControls(views));
+
 /** A new chat's model, once picked. */
 let picked = $state<string | null>(null);
+const newChatModel = $derived(picked ?? unlockedDefault(privacy));
 /** A new chat's reasoning effort, once picked: null for the default. */
 let pickedEffort = $state<string | null>();
 
@@ -82,7 +86,7 @@ let pickedEffort = $state<string | null>();
  */
 export function picks() {
   return {
-    model: picked,
+    model: chat ? null : newChatModel,
     effort: shownEffort ?? undefined,
     names_effort: effortWaits !== "unnamed",
   };
@@ -93,7 +97,7 @@ export function picks() {
  * the client has new chats run on.
  */
 const model = $derived(
-  chat ? chat.model : (picked ?? views.settings?.new_chat_model ?? null),
+  chat ? chat.model : (newChatModel ?? views.settings?.new_chat_model ?? null),
 );
 
 // The log keeps the last choice across visits. Only show problems with
@@ -179,6 +183,21 @@ function pick(next: string) {
   }
   picked = next;
   if (onFree(views.models, views.credits)) return;
+  const prefs = privacy?.preferences;
+  if (prefs && !prefs.tee_only) {
+    const saved = prefs.unlocked_model;
+    if (saved.kind === "fixed" || (saved.kind === "last_used" && saved.model === next)) {
+      return;
+    }
+    return dispatch({
+      kind: "set_privacy",
+      seen: prefs.seen,
+      change: {
+        kind: "unlocked_model",
+        value: { kind: "last_used", model: next },
+      },
+    });
+  }
   const settings = views.settings;
   if (!settings || settings.model_fixed || settings.model === next) return;
   setSettings(settings, { model: next });

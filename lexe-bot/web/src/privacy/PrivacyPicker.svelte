@@ -5,7 +5,7 @@ import { turnLevel } from "../chat/level";
 import PickMenu from "../chat/PickMenu.svelte";
 import PickRow from "../chat/PickRow.svelte";
 import { relativePrice } from "../lib/format";
-import { type Mode, options, type PrivacyView } from "./controls";
+import { type Controls, type Mode, options } from "./controls";
 
 let {
   view,
@@ -14,11 +14,11 @@ let {
   onpick,
   onlast,
 }: {
-  view: PrivacyView;
+  view: Controls;
   mode: Mode | "chat";
   label: string;
-  onpick: (snapshot: PrivacyView, model: ModelView) => void;
-  onlast?: (snapshot: PrivacyView) => void;
+  onpick: (snapshot: Controls, model: ModelView) => void;
+  onlast?: (snapshot: Controls) => void;
 } = $props();
 
 const rows = $derived(options(view, mode));
@@ -41,7 +41,7 @@ const groups = [
     {field}
     disabled={field ? rows.defaultsDisabled : !rows.listed.length}
   >
-    {#if !field && view.preferences.teeOnly && rows.selected?.level === "zdr"}
+    {#if !field && view.preferences.tee_only && rows.selected?.level === "zdr"}
       <p class="caption">
         {rows.selected.name}
         is a non-TEE model. TEE models only is on.

@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FakeScenario, Intent } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  FakeScenario,
+  Intent,
+  PrivacyChangeView,
+} from "../../wasm/lexe_bot_wasm.js";
 import type { Route } from "../lib/router.svelte";
 import { startFake } from "../test/fake";
 
@@ -97,7 +101,7 @@ async function start(scenario: FakeScenario) {
    */
   const choose = async (name: string, label = "Model") => {
     const trigger = () =>
-      page().querySelector<HTMLElement>(`.composer [aria-label^="${label}: "]`);
+      target.querySelector<HTMLElement>(`[aria-label^="${label}: "]`);
     await until(() => expect(trigger()?.getAttribute("aria-busy")).toBeNull());
     trigger()!.click();
     flushSync();
@@ -929,5 +933,129 @@ describe("connecting a wallet in the plan's chooser, on the fake", () => {
     await until(() => expect(views.credits?.connect).toBeNull());
     // The chooser stays, its wallets to pick again.
     await until(() => expect(control("Coinos")).toBeDefined());
+  });
+});
+
+describe("account privacy, on the fake", () => {
+  const settings = { page: "settings", section: "agent" } as const;
+  const lock = () =>
+    document.querySelector<HTMLInputElement>("#tee-models-only");
+  const memory = () =>
+    document.querySelectorAll<HTMLInputElement>(".privacy [role=switch]")[1];
+  const draft = () => {
+    const box = document.querySelector<HTMLTextAreaElement>("#composer-text")!;
+    box.value = "My draft";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    return box;
+  };
+  const enter = (box: HTMLTextAreaElement) =>
+    box.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+
+  it("keeps the ordinary picker and implicit new-chat model without enforcement", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, sent, show, picker, dispatch } = await start("signed_in");
+    // Even a saved unlocked choice from another device must stay dormant.
+    for (const change of [
+      { kind: "tee_only", value: false },
+      { kind: "unlocked_model", value: { kind: "fixed", model: "glm-5.3" } },
+    ] as const) {
+      const seen = views.settings!.privacy!.seen;
+      dispatch({ kind: "set_privacy", seen, change });
+      await until(() => expect(views.settings!.privacy!.seen).not.toBe(seen));
+    }
+    show(settings);
+    expect(lock()).toBeNull();
+    expect(picker("Model for new chats")).toBe(
+      "Model for new chats: Last used",
+    );
+    show({ page: "chat", chat: null });
+    enter(draft());
+    expect(sent("send")).toMatchObject([{ chat: null, model: null }]);
+    expect(sent("set_privacy")).toHaveLength(2);
+    expect(sent("set_settings")).toEqual([]);
+  });
+
+  it("writes each privacy edit against the displayed revision and keeps defaults separate", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, show, sent, choose, control, dispatch } =
+      await start("privacy_lock");
+    show(settings);
+    const prefs = () => views.settings!.privacy!;
+    await until(() => expect(lock()?.checked).toBe(true));
+    expect(memory().disabled).toBe(true);
+    const edit = async (change: PrivacyChangeView, act: () => unknown) => {
+      const seen = prefs().seen;
+      const count = sent("set_privacy").length;
+      await act();
+      expect(sent("set_privacy").slice(count)).toEqual([
+        { kind: "set_privacy", seen, change },
+      ]);
+      await until(() => {
+        expect(prefs().seen).not.toBe(seen);
+        expect(prefs().last_edit?.outcome.kind).toBe("done");
+      });
+    };
+    await choose("GLM 5.3", "When TEE models only is on");
+    expect(sent("set_settings")).toMatchObject([
+      { model: "glm-5.3", model_fixed: true },
+    ]);
+    await until(() => expect(prefs().locked_model).toBe("glm-5.3"));
+    await edit({ kind: "tee_only", value: false }, () => lock()!.click());
+    await until(() => expect(memory().disabled).toBe(false));
+    await edit({ kind: "non_tee_memory", value: true }, () => memory().click());
+    await edit(
+      { kind: "unlocked_model", value: { kind: "fixed", model: "bay" } },
+      () => choose("Bay Pro", "When TEE models only is off"),
+    );
+    // The opt-out itself still belongs to the chat warning.
+    await edit({ kind: "warn_on_switch", value: false }, () =>
+      dispatch({
+        kind: "set_privacy",
+        seen: prefs().seen,
+        change: { kind: "warn_on_switch", value: false },
+      }),
+    );
+    await until(() =>
+      expect(control("Restore switch confirmations")).toBeDefined(),
+    );
+    await edit({ kind: "warn_on_switch", value: true }, () =>
+      control("Restore switch confirmations")!.click(),
+    );
+    expect(prefs().locked_model).toBe("glm-5.3");
+    show({ page: "chat", chat: null });
+    enter(draft());
+    expect(sent("send")).toMatchObject([{ model: "bay" }]);
+    expect(sent("set_settings")).toHaveLength(1);
+  });
+
+  it("shows a pending unlock, the client's refusal and a competing edit", {
+    timeout: 30_000,
+  }, async () => {
+    const { show, said, views } = await start("privacy_race");
+    show(settings);
+    await until(() => expect(lock()?.checked).toBe(true));
+    lock()!.click();
+    await until(() => {
+      expect(lock()?.checked).toBe(false);
+      expect(words(document.querySelector(".privacy [role=status]"))).toBe(
+        "Saving…",
+      );
+    });
+    expect(views.settings?.privacy?.tee_only).toBe(true);
+    memory().click();
+    await until(() =>
+      expect(said()).toContain("Wait for the last privacy change to finish."),
+    );
+    await until(() => {
+      expect(lock()?.checked).toBe(true);
+      expect(words(document.querySelector(".privacy [role=status]"))).toBe(
+        "Another device changed this setting first.",
+      );
+    });
+    expect(memory().checked).toBe(false);
   });
 });

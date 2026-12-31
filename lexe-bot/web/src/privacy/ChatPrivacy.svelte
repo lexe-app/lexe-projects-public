@@ -1,6 +1,6 @@
 <script lang="ts">
 import type { ModelView } from "../../wasm/lexe_bot_wasm.js";
-import { options, type PrivacyView, type Request } from "./controls";
+import { type Controls, options, type Request } from "./controls";
 import PrivacyDialog from "./PrivacyDialog.svelte";
 import PrivacyPicker from "./PrivacyPicker.svelte";
 
@@ -10,28 +10,28 @@ let {
   blocked,
   ondismiss,
 }: {
-  view: PrivacyView;
+  view: Controls;
   onrequest: Request;
   /** The owner reports a send blocked by TEE models only on this snapshot. */
-  blocked: PrivacyView | null;
+  blocked: Controls | null;
   ondismiss: () => void;
 } = $props();
 
-type Warning = { snapshot: PrivacyView; target: ModelView; skip: boolean };
+type Warning = { snapshot: Controls; target: ModelView; skip: boolean };
 let warning = $state.raw<Warning | null>(null);
-let choosing = $state.raw<PrivacyView | null>(null);
+let choosing = $state.raw<Controls | null>(null);
 
 const choices = $derived(options(view, "chat"));
 const current = $derived(choices.selected);
 
-function pick(snapshot: PrivacyView, target: ModelView, confirmed?: Warning) {
+function pick(snapshot: Controls, target: ModelView, confirmed?: Warning) {
   if (view !== snapshot || !view.chat) return;
   if (!choices.available.includes(target)) return;
 
   const choice = { chat: view.chat.id, model: target.id };
   if (target.level === "tee") {
     onrequest(view, { kind: "tee", ...choice });
-  } else if (view.preferences.warnOnSwitch === false) {
+  } else if (view.preferences.warn_on_switch === false) {
     onrequest(view, { kind: "warningOff", ...choice });
   } else if (confirmed) {
     onrequest(view, { kind: "confirmed", ...choice, skip: confirmed.skip });
@@ -54,7 +54,7 @@ function dismiss() {
 
 <PrivacyPicker {view} label="Model" mode="chat" onpick={pick} />
 
-{#if blocked === view && view.chat && view.preferences.teeOnly}
+{#if blocked === view && view.chat && view.preferences.tee_only}
   <PrivacyDialog
     title={choosing === view ? "Choose a TEE model" : "Message not sent"}
     cancel="Dismiss"
@@ -94,7 +94,7 @@ function dismiss() {
           class="secondary"
           onclick={() => {
             if (blocked !== view) return;
-            onrequest(view, { kind: "teeOnly", value: false });
+            onrequest(view, { kind: "tee_only", value: false });
             dismiss();
           }}
         >

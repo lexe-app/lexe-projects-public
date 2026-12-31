@@ -8,7 +8,7 @@ import type {
   ModelView,
   SettingsView,
 } from "../../../wasm/lexe_bot_wasm.js";
-import { initialPreferences, type PrivacyView } from "../../privacy/controls";
+import type { Controls } from "../../privacy/controls";
 import { creditsView } from "../credits";
 import { verificationView } from "../verification";
 
@@ -179,8 +179,18 @@ export function messages(id: string): Block[] {
   ];
 }
 
-export const initial: PrivacyView = {
-  preferences: { ...initialPreferences, locked: birch.id, unlocked: bay.id },
+export const initial: Controls = {
+  preferences: {
+    tee_only: true,
+    non_tee_memory: false,
+    warn_on_switch: true,
+    locked_model_fixed: true,
+    locked_model: birch.id,
+    unlocked_model: { kind: "fixed", model: bay.id },
+    non_tee_memory_allowed: false,
+    seen: "fixture",
+    last_edit: null,
+  },
   models,
   home,
   eligible: models.map((m) => m.id),

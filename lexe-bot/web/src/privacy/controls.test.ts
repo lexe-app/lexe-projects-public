@@ -11,7 +11,7 @@ import { render } from "../test/mount.svelte";
 import { bay, birch, initial, pine } from "../test/privacy/data";
 import FixtureShell from "../test/privacy/FixtureShell.svelte";
 import ChatPrivacy from "./ChatPrivacy.svelte";
-import type { PrivacyView, Request } from "./controls";
+import { allHomesEnforce, type Controls, type Request } from "./controls";
 import PrivacySettings from "./PrivacySettings.svelte";
 
 vi.mock(
@@ -26,9 +26,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const unlocked: PrivacyView = {
+it("requires a report from every visible home", () => {
+  const home = initial.home!;
+  const enforcing = { ...home, enforces_tee_only: true };
+  expect(allHomesEnforce([])).toBe(false);
+  expect(allHomesEnforce([enforcing, home])).toBe(false);
+  expect(
+    allHomesEnforce([enforcing, { ...home, enforces_tee_only: false }]),
+  ).toBe(false);
+  expect(allHomesEnforce([enforcing])).toBe(true);
+});
+
+const unlocked: Controls = {
   ...initial,
-  preferences: { ...initial.preferences, teeOnly: false },
+  preferences: { ...initial.preferences, tee_only: false },
   chat: { id: "b2", model: birch.id, level: "tee" },
 };
 
@@ -149,7 +160,7 @@ describe("Switching this chat", () => {
   });
 
   it("does not offer to unlock an unchecked model", () => {
-    const view: PrivacyView = {
+    const view: Controls = {
       ...initial,
       models: [birch, { ...bay, level: "unchecked" }],
     };
@@ -252,7 +263,7 @@ describe("Offline Settings and chat", () => {
     expect(memory.disabled).toBe(true);
     click(only);
     expect(onrequest.mock.calls[0][1]).toEqual({
-      kind: "teeOnly",
+      kind: "tee_only",
       value: true,
     });
     expect(only.checked).toBe(false);

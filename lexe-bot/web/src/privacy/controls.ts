@@ -2,33 +2,62 @@ import type {
   ChatView,
   CreditsView,
   HomeView,
+  ModelChoiceView,
   ModelView,
+  PrivacyChangeView,
+  PrivacyView,
+  SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { choices, onFree } from "../lib/models";
 
-export interface Preferences {
-  teeOnly: boolean;
-  nonTeeMemory: boolean;
-  warnOnSwitch: boolean;
-  /** A null choice follows the last model used in that mode. */
-  locked: string | null;
-  unlocked: string | null;
+export const LOCK_SWITCH = "tee-models-only";
+
+export function allHomesEnforce(homes: HomeView[]): boolean {
+  return homes.length > 0 && homes.every((h) => h.enforces_tee_only);
 }
 
-export const initialPreferences: Readonly<Preferences> = {
-  teeOnly: true,
-  nonTeeMemory: false,
-  warnOnSwitch: true,
-  locked: null,
-  unlocked: null,
-};
+/** Only an unlocked, visible preference can override the ordinary default. */
+export function unlockedDefault(controls: Controls | null) {
+  if (
+    !controls ||
+    controls.preferences.tee_only ||
+    onFree(controls.models, controls.credits)
+  ) {
+    return null;
+  }
+  const choice = controls.preferences.unlocked_model;
+  return choice.kind === "unset" ? null : choice.model;
+}
+
+export function accountControls({
+  settings,
+  homes,
+  credits,
+  models,
+}: {
+  settings: SettingsView | null;
+  homes: HomeView[];
+  credits: CreditsView | null;
+  models: ModelView[];
+}): Controls | null {
+  if (!settings?.privacy || !allHomesEnforce(homes)) return null;
+  return {
+    preferences: settings.privacy,
+    memory: settings.memory,
+    credits,
+    models,
+    eligible: models.map((m) => m.id),
+    home: homes.find((h) => h.selected) ?? null,
+    chat: null,
+  };
+}
 
 /**
  * Replace this snapshot on each chat, history, route or preference revision.
  * The owner supplies eligible IDs and must recheck the snapshot on a request.
  */
-export type PrivacyView = Readonly<{
-  preferences: Readonly<Preferences>;
+export type Controls = Readonly<{
+  preferences: PrivacyView;
   memory: boolean;
   credits: CreditsView | null;
   home: HomeView | null;
@@ -39,21 +68,51 @@ export type PrivacyView = Readonly<{
 }>;
 
 export type Mode = "locked" | "unlocked";
-export type Change =
-  | { kind: "teeOnly" | "nonTeeMemory"; value: boolean }
-  | { kind: "restore" }
-  | { kind: "default"; mode: Mode; model: string | null }
+export type AccountChange =
+  | PrivacyChangeView
+  | { kind: "locked_model"; model: string | null };
+
+type Change =
+  | AccountChange
   | { kind: "tee" | "warningOff"; chat: string; model: string }
   | { kind: "confirmed"; chat: string; model: string; skip: boolean };
 
-export type Request = (view: PrivacyView, change: Change) => void;
+export type Request<T extends Change = Change> = (
+  view: Controls,
+  change: T,
+) => void;
+
+export function unlockedChoice(
+  previous: ModelChoiceView,
+  model: string | null,
+): ModelChoiceView {
+  if (model !== null) return { kind: "fixed", model };
+  return previous.kind === "unset"
+    ? previous
+    : { kind: "last_used", model: previous.model };
+}
+
+export function pendingEdit(prefs: PrivacyView) {
+  const edit = prefs.last_edit;
+  return edit?.outcome.kind === "pending" ? edit.change : null;
+}
+
+function fixedModel(prefs: PrivacyView, mode: Mode) {
+  if (mode === "locked") {
+    return prefs.locked_model_fixed ? prefs.locked_model : null;
+  }
+  const pending = pendingEdit(prefs);
+  const choice =
+    pending?.kind === "unlocked_model" ? pending.value : prefs.unlocked_model;
+  return choice.kind === "fixed" ? choice.model : null;
+}
 
 /** Apply the picker's display rules to the owner's list of choices. */
-export function options(view: PrivacyView, mode: Mode | "chat") {
+export function options(view: Controls, mode: Mode | "chat") {
   const { models, preferences, credits, chat, eligible } = view;
-  const value = mode === "chat" ? chat?.model : preferences[mode];
+  const value = mode === "chat" ? chat?.model : fixedModel(preferences, mode);
   const locked =
-    mode === "chat" ? preferences.teeOnly !== false : mode === "locked";
+    mode === "chat" ? preferences.tee_only !== false : mode === "locked";
   const free = onFree(models, credits);
   const allowed = models.filter((m) => m.with_plan === null);
   const single =
