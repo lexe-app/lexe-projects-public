@@ -114,6 +114,7 @@ import 'package:lexe_bot/widget/components.dart'
         WrappableLines,
         copyText,
         isDesktop,
+        phoneIconTarget,
         smallButton,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart'
@@ -1749,6 +1750,7 @@ class AssistantMessage extends StatelessWidget {
     return HoverActions(
       alignment: CrossAxisAlignment.start,
       actions: endsTurn ? frequent : none,
+      actionStyle: isDesktop ? null : phoneIconTarget,
       more: (tooltip: "More for this reply", actions: endsTurn ? rare : none),
       alwaysVisible:
           streaming ||
@@ -2077,6 +2079,7 @@ class HoverActions extends StatefulWidget {
     super.key,
     required this.alignment,
     required this.actions,
+    this.actionStyle,
     this.more,
     required this.alwaysVisible,
     this.leading = const [],
@@ -2086,6 +2089,9 @@ class HoverActions extends StatefulWidget {
 
   final CrossAxisAlignment alignment;
   final List<MessageAction> actions;
+
+  /// Overrides the compact targets for the actions and their more button.
+  final ButtonStyle? actionStyle;
 
   /// The tooltip and actions of a menu after [actions], if it has any.
   final ({String tooltip, List<MessageAction> actions})? more;
@@ -2141,7 +2147,9 @@ class _HoverActionsState extends State<HoverActions> {
           IconButton(
             tooltip: action.label,
             onPressed: action.onPressed,
-            visualDensity: VisualDensity.compact,
+            style:
+                this.widget.actionStyle ??
+                const ButtonStyle(visualDensity: VisualDensity.compact),
             iconSize: iconSize,
             color: p.fgSecondary,
             icon: Icon(action.icon),
@@ -2159,6 +2167,7 @@ class _HoverActionsState extends State<HoverActions> {
             color: p.fgSecondary,
             iconSize: iconSize,
             visualDensity: VisualDensity.compact,
+            style: this.widget.actionStyle,
             onOpened: () => this.setMenuOpen(true),
             onClosed: () => this.setMenuOpen(false),
           ),
@@ -2181,7 +2190,9 @@ class _HoverActionsState extends State<HoverActions> {
             onPointerCancel: (_) => this.touched = null,
             child: this.widget.child,
           ),
-          const SizedBox(height: Space.s100),
+          // The taller reply actions use the space beneath the message.
+          if (this.widget.actionStyle == null)
+            const SizedBox(height: Space.s100),
           // Hidden actions keep their space, so showing them moves nothing.
           Focus(
             canRequestFocus: false,

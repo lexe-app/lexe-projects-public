@@ -28,6 +28,13 @@ bool get isDesktop => switch (defaultTargetPlatform) {
   _ => false,
 };
 
+/// Gives a phone action a 44-point target without enlarging its icon.
+const phoneIconTarget = ButtonStyle(
+  minimumSize: WidgetStatePropertyAll(Size.square(44)),
+  visualDensity: VisualDensity.standard,
+  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+);
+
 /// Apple's platforms, whose shortcuts use Command where others use Control.
 bool get isApple => switch (defaultTargetPlatform) {
   TargetPlatform.macOS || TargetPlatform.iOS => true,

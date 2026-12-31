@@ -29,6 +29,7 @@ class MoreMenu extends StatelessWidget {
     this.color,
     this.iconSize,
     this.visualDensity,
+    this.style,
     this.onOpened,
     this.onClosed,
   });
@@ -38,6 +39,9 @@ class MoreMenu extends StatelessWidget {
   final Color? color;
   final double? iconSize;
   final VisualDensity? visualDensity;
+
+  /// The trigger's style, which takes precedence over `visualDensity`.
+  final ButtonStyle? style;
   final VoidCallback? onOpened;
   final VoidCallback? onClosed;
 
@@ -48,7 +52,8 @@ class MoreMenu extends StatelessWidget {
       tooltip: this.tooltip,
       icon: Icon(LxIcons.more, color: this.color),
       iconSize: this.iconSize,
-      style: IconButton.styleFrom(visualDensity: this.visualDensity),
+      style:
+          this.style ?? IconButton.styleFrom(visualDensity: this.visualDensity),
       position: PopupMenuPosition.under,
       onOpened: this.onOpened,
       onCanceled: this.onClosed,

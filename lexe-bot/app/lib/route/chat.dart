@@ -55,7 +55,14 @@ import 'package:lexe_bot/widget/blocks.dart'
 import 'package:lexe_bot/widget/chats.dart'
     show chooseExport, deleteChat, renameChat;
 import 'package:lexe_bot/widget/components.dart'
-    show LxLogo, ReadableWidth, Spinner, Waited, announce, isDesktop;
+    show
+        LxLogo,
+        ReadableWidth,
+        Spinner,
+        Waited,
+        announce,
+        isDesktop,
+        phoneIconTarget;
 import 'package:lexe_bot/widget/composer.dart'
     show Composer, ComposerState, sendMessage;
 import 'package:lexe_bot/widget/connections.dart' show ConnectFlowStatus;
@@ -959,14 +966,16 @@ class _RenameButton extends StatelessWidget {
   Widget build(BuildContext context) => IconButton(
     tooltip: "Rename chat",
     onPressed: this.onPressed,
-    visualDensity: VisualDensity.compact,
-    padding: EdgeInsets.zero,
-    constraints: const BoxConstraints.tightFor(width: 32, height: 28),
-    // Not padded to Material's tap target, so that a status still fits
-    // under the title.
-    style: IconButton.styleFrom(
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    ),
+    style: isDesktop
+        ? IconButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(32, 28),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          )
+        : phoneIconTarget.copyWith(
+            padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+          ),
     iconSize: 16,
     color: LxPalette.of(context).fgSecondary,
     icon: const Icon(LxIcons.edit),

@@ -33,7 +33,13 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/widget/attached.dart' show AttachedImage, pictureTypes;
 import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, Spinner, hideTextSelectionOverlay, isApple, isDesktop;
+    show
+        ErrorLine,
+        Spinner,
+        hideTextSelectionOverlay,
+        isApple,
+        isDesktop,
+        phoneIconTarget;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste;
 import 'package:lexe_bot/widget/model_switch.dart'
@@ -1084,11 +1090,7 @@ class _FileChip extends StatelessWidget {
     final p = LxPalette.of(context);
     final actionStyle = isDesktop
         ? const ButtonStyle(visualDensity: VisualDensity.compact)
-        : const ButtonStyle(
-            minimumSize: WidgetStatePropertyAll(Size.square(44)),
-            visualDensity: VisualDensity.standard,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          );
+        : phoneIconTarget;
     final small = Fonts.fontUI.copyWith(
       color: p.fgTertiary,
       fontSize: Fonts.size100,

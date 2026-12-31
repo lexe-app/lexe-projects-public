@@ -60,7 +60,7 @@ import 'drops.dart' show dragFiles, dropFiles, dropFolder;
 import 'fake.dart'
     show drawUntil, startFake, until, untilShown, waitForSettings;
 import 'fixtures.dart';
-import 'phone_width_test.dart' show phone;
+import 'phone_width_test.dart' as width_test show phone;
 
 Future<TestStore> pumpComposer(
   WidgetTester tester, {
@@ -1122,6 +1122,52 @@ void main() {
     });
   });
 
+  testWidgets(
+    "shows the chat title and a full rename target at large text",
+    (tester) async {
+      await width_test.phone(tester);
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final t = TestStore()..signIn();
+      const chat = ChatView(
+        id: "a",
+        home: "cloud",
+        title: "A garden plan",
+        run: RunView.idle,
+        modelQuiet: false,
+        pending: false,
+        held: false,
+        browser: false,
+        level: PrivacyLevelView.tee,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topCenter,
+              child: ChatHeader(
+                store: t.store,
+                chat: chat,
+                leading: const BackButton(),
+              ),
+            ),
+          ),
+        ),
+      );
+      final title = tester.renderObject<RenderParagraph>(find.text(chat.title));
+      expect(title.didExceedMaxLines, isFalse);
+      final size = tester.getSize(find.byTooltip("Rename chat"));
+      expect(size.width, greaterThanOrEqualTo(44));
+      expect(size.height, greaterThanOrEqualTo(44));
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
   group("its model picker", () {
     for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
       for (final (width, scale, name, stacked) in [
@@ -1132,7 +1178,7 @@ void main() {
         testWidgets(
           "fits both pickers on $platform at $width and $scale",
           (tester) async {
-            await phone(tester, size: Size(width, 874));
+            await width_test.phone(tester, size: Size(width, 874));
             tester.platformDispatcher.textScaleFactorTestValue = scale;
             addTearDown(
               tester.platformDispatcher.clearTextScaleFactorTestValue,

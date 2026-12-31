@@ -142,21 +142,14 @@ void main() {
   });
 
   testWidgets("on a phone, the lock takes taps 44 wide and tall at its drawn "
-      "size, the pencil only its own, and the sheet's Close too", (
-    tester,
-  ) async {
+      "size, as do the pencil and the sheet's Close", (tester) async {
     final semantics = tester.ensureSemantics();
     await pumpHeader(tester, PrivacyLevelView.tee);
     expect(tester.getSize(lock), const Size(44, 44));
     expect(tester.getSize(find.byIcon(LxIcons.lock)), const Size.square(16));
-    expect(tester.getSize(pencil), const Size(24, 20));
+    expect(tester.getSize(pencil), const Size.square(44));
     expect(tester.getSize(find.byType(ChatHeader)).height, 56);
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
-
-    // Above the pencil, past the title's line, a tap renames nothing.
-    await tester.tapAt(tester.getCenter(pencil) - const Offset(0, 16));
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.byType(Dialog), findsNothing);
 
     // A tap 21 px left or right of the lock's centre opens the sheet, as on
     // a target 44 px across, and so does one above or below the line.
@@ -177,7 +170,7 @@ void main() {
     }
 
     // The pencil keeps its taps, up to its edge beside the lock.
-    await tester.tapAt(tester.getTopLeft(pencil) + const Offset(1, 10));
+    await tester.tapAt(tester.getTopLeft(pencil) + const Offset(1, 1));
     await tester.pump(const Duration(seconds: 1));
     expect(find.text(sheetTitle), findsNothing);
     expect(find.byType(Dialog), findsOne);

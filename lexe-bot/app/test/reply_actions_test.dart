@@ -110,6 +110,32 @@ const searched = CostView(
 );
 
 void main() {
+  testWidgets(
+    "gives reply actions a 44-point target on phones",
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pump(tester);
+      for (final label in [
+        "Copy reply",
+        "Regenerate reply",
+        "More for this reply",
+      ]) {
+        final button = find.descendant(
+          of: reply("That's all"),
+          matching: find.byTooltip(label),
+        );
+        final size = tester.getSize(button);
+        expect(size.width, greaterThanOrEqualTo(44), reason: label);
+        expect(size.height, greaterThanOrEqualTo(44), reason: label);
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
   testWidgets("show under the chat's last reply, and under another on a tap "
       "of it", (tester) async {
     await pump(tester);
