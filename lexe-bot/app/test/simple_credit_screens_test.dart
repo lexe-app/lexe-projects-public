@@ -94,6 +94,41 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
+    testWidgets(
+      "credit warnings are readable in ${theme.brightness}",
+      (tester) async {
+        await phone(tester, size: const Size(390, 844));
+        final t = TestStore()..signIn();
+        t.store.credits.value = creditsView(
+          null,
+          summary: creditSummary(
+            left: 8,
+            standing: const rs.LowCreditsStanding(),
+            plan: rs.PaymentDueCreditsPlan(
+              since: refillAt,
+              graceUntil: refillAt,
+              paused: false,
+              failedPrice: r"$25",
+            ),
+          ),
+        );
+        await show(tester, t, theme: theme);
+        final low = find.textContaining("Only 8 credits left");
+        final copy = tester.widget<Text>(low).textSpan! as TextSpan;
+        final amount = copy.children!.first as TextSpan;
+        final palette = LxPalette.of(tester.element(low));
+        _expectTextContrast(amount.style!.color!, palette.background);
+
+        await tester.tap(low);
+        await tester.pumpAndSettle();
+        for (final line in [r"Your $25 payment failed.", "Chat works until"]) {
+          final warning = tester.widget<Text>(find.textContaining(line));
+          _expectTextContrast(warning.style!.color!, palette.background);
+          _expectTextContrast(warning.style!.color!, palette.surface);
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
   }
   for (final (why, reason, action, label) in const [
     (

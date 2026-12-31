@@ -536,7 +536,7 @@ class _PlanPanelState extends State<PlanPanel> {
                       style: Fonts.fontUI.copyWith(color: p.fgSecondary),
                     ),
                   if (why != null)
-                    Text(why, style: hint.copyWith(color: p.warning)),
+                    Text(why, style: hint.copyWith(color: p.fgWarning)),
                 ],
               ],
             ),

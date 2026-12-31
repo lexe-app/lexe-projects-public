@@ -58,7 +58,7 @@ class CreditStatus extends StatelessWidget {
                   TextSpan(
                     text: amount,
                     style: TextStyle(
-                      color: low ? p.warning : p.foreground,
+                      color: low ? p.fgWarning : p.foreground,
                       fontVariations: [Fonts.weightSemiBold],
                     ),
                   ),

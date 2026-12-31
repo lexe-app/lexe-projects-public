@@ -493,7 +493,7 @@ class _PlanCard extends StatelessWidget {
         this.summary;
     final free = plan is rs.FreeCreditsPlan;
     final soft = Fonts.fontUI.copyWith(color: p.fgSecondary);
-    final warning = soft.copyWith(color: p.warning);
+    final warning = soft.copyWith(color: p.fgWarning);
     String date(int at) => formatDay(at * 1000);
     final files = switch (plan) {
       rs.EndsCreditsPlan(:final filesAt) ||

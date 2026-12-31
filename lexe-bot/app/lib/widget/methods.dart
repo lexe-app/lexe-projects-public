@@ -301,7 +301,7 @@ class _MethodsPanelState extends State<MethodsPanel> {
             child: Text(
               line,
               style: warns && !(ends && i == 0)
-                  ? small.copyWith(color: p.warning)
+                  ? small.copyWith(color: p.fgWarning)
                   : small,
             ),
           ),

@@ -85,6 +85,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     required this.error,
     required this.success,
     required this.warning,
+    required this.fgWarning,
     required this.notice,
   });
 
@@ -122,6 +123,9 @@ final class LxPalette extends ThemeExtension<LxPalette> {
   final Color success;
   final Color warning;
 
+  /// Warning text on the page or a surface, matching the web's `--warn-text`.
+  final Color fgWarning;
+
   /// A note to read before answering, as an approval's: lavender, apart
   /// from the warning's amber and an error's red, as the web's `--notice`.
   final Color notice;
@@ -146,6 +150,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     error: LxColors.errorText,
     success: LxColors.moneyGoUp,
     warning: Color(0xffd9771e),
+    fgWarning: Color(0xff8a4b00),
     notice: LxColors.linkText,
   );
 
@@ -169,6 +174,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     error: LxColors.warningText,
     success: LxColors.moneyGoUp,
     warning: Color(0xfff0a35e),
+    fgWarning: Color(0xfff5c26b),
     notice: Color(0xffa98bfc),
   );
 
@@ -201,6 +207,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
       error: c(this.error, other.error),
       success: c(this.success, other.success),
       warning: c(this.warning, other.warning),
+      fgWarning: c(this.fgWarning, other.fgWarning),
       notice: c(this.notice, other.notice),
     );
   }
