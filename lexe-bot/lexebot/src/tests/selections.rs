@@ -20,6 +20,8 @@ use crate::{
     start::{Limits, MachineFiles},
 };
 
+mod non_tee;
+
 fn open(world: &World) -> Arc<HomeLog> {
     let account = &world.account;
     let agent = account.agent_secret().derive_agent_key_pair();
@@ -687,12 +689,12 @@ async fn a_tee_request_needs_a_checked_current_log() {
     let re = world.device.write(&world.backend, body);
     let log = open(&world);
     log.catch_up().await.unwrap();
-    let read = || log.idle_tee_request(chat, re);
+    let read = || log.idle_choice_request(chat, re);
     assert_eq!(read().await.unwrap(), None);
     let seq = world.model().seq();
     log.vouch(Some(test_utils::seen(&world.backend, &world.account, seq)));
     assert_eq!(read().await.unwrap(), Some((seq, target)));
-    assert_eq!(log.idle_tee_request(chat_id(), re).await.unwrap(), None);
+    assert_eq!(log.idle_choice_request(chat_id(), re).await.unwrap(), None);
 
     let failing = StatusCode::SERVICE_UNAVAILABLE;
     world.backend.refuse_reads(0, failing, BotErrorKind::Server);
@@ -706,7 +708,7 @@ async fn a_tee_request_needs_a_checked_current_log() {
     let mut ahead = test_utils::seen(&world.backend, &world.account, seq);
     ahead.seq += 1;
     behind.vouch(Some(ahead));
-    assert_eq!(behind.idle_tee_request(chat, re).await.unwrap(), None);
+    assert_eq!(behind.idle_choice_request(chat, re).await.unwrap(), None);
     assert!(behind.halted().is_some());
 
     // The second device's send changes none of the three references.
@@ -731,7 +733,7 @@ async fn an_unconfirmed_stop_keeps_a_chat_busy() {
     let seq = world.model().seq();
     log.vouch(Some(test_utils::seen(&world.backend, &world.account, seq)));
     assert_eq!(
-        log.idle_tee_request(chat, choice).await.unwrap(),
+        log.idle_choice_request(chat, choice).await.unwrap(),
         Some((seq, id))
     );
 
@@ -749,11 +751,11 @@ async fn an_unconfirmed_stop_keeps_a_chat_busy() {
     assert!(log.note_stop(chat, Some(re)));
     assert!(log.stop_pending(chat));
     tokio::time::resume();
-    assert_eq!(log.idle_tee_request(chat, choice).await.unwrap(), None);
+    assert_eq!(log.idle_choice_request(chat, choice).await.unwrap(), None);
 
     let send = world.send(chat, "next");
     assert_eq!(send, re);
-    assert_eq!(log.idle_tee_request(chat, choice).await.unwrap(), None);
+    assert_eq!(log.idle_choice_request(chat, choice).await.unwrap(), None);
     world.write_as_home(vec![Body::Ack {
         re,
         outcome: Outcome::Stopped,
@@ -801,7 +803,7 @@ async fn a_withheld_send_blocks_only_its_own_chat_even_on_replay() {
                 let candidate = model.selection_candidate(&re).unwrap();
                 assert_eq!(candidate.target, target);
             });
-            let found = log.idle_tee_request(chat, re).await.unwrap();
+            let found = log.idle_choice_request(chat, re).await.unwrap();
             assert_eq!(
                 found, expected,
                 "same_chat={same_chat} replay={replay}"
@@ -819,7 +821,7 @@ async fn closing_during_catch_up_blocks_an_eligible_selection() {
     let body = selection(&world, chat, ModelTarget::Tee(id.clone()));
     let re = world.device.write(&world.backend, body);
     let log = open(&world);
-    let read = || log.idle_tee_request(chat, re);
+    let read = || log.idle_choice_request(chat, re);
     assert_eq!(read().await.unwrap(), Some((world.model().seq(), id)));
 
     // Only this read can reach the hold. A machine has no device marks.
@@ -850,18 +852,18 @@ async fn a_machine_checks_pairing_again_on_replay() {
     let seq = world.model().seq();
     let log = open(&world);
     assert_eq!(
-        log.idle_tee_request(chat, re).await.unwrap(),
+        log.idle_choice_request(chat, re).await.unwrap(),
         Some((seq, target))
     );
     log.close();
-    assert_eq!(log.idle_tee_request(chat, re).await.unwrap(), None);
+    assert_eq!(log.idle_choice_request(chat, re).await.unwrap(), None);
     drop(log);
 
     fs::remove_file(world.dir.path().join(MachineFiles::PAIRED)).unwrap();
     let log = open(&world);
     assert_eq!(log.read(Model::seq), seq);
     assert_eq!(log.withheld(), [(re, Pairing::UNPAIRED)]);
-    assert_eq!(log.idle_tee_request(chat, re).await.unwrap(), None);
+    assert_eq!(log.idle_choice_request(chat, re).await.unwrap(), None);
     drop(log);
 
     let (running, harness) = world.start(Vec::new()).await;
@@ -884,7 +886,7 @@ async fn ending_a_turn_cannot_reenable_a_busy_selection() {
     assert_eq!(world.model().open_turn(&chat).count(), 2);
     let log = open(&world);
     log.vouch(None);
-    let read = || log.idle_tee_request(chat, re);
+    let read = || log.idle_choice_request(chat, re);
     assert_eq!(read().await.unwrap(), None);
     world.write_as_home(
         [turn, steer]
@@ -902,7 +904,7 @@ async fn ending_a_turn_cannot_reenable_a_busy_selection() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_an_idle_original_tee_request_for_this_home_qualifies() {
+async fn only_an_idle_original_request_for_this_home_qualifies() {
     let mut world = World::new(HomeKind::Cloud).await;
     let log = open(&world);
     log.vouch(None);
@@ -910,9 +912,8 @@ async fn only_an_idle_original_tee_request_for_this_home_qualifies() {
     let tee = ModelTarget::Tee(id.clone());
     let other = chat_id();
     models::write_their_chat(&mut world, other);
-    let [call, approval, confirmed, suppressed, blank] =
-        std::array::from_fn(|_| chat_id());
-    for chat in [call, approval, confirmed, suppressed, blank] {
+    let [call, approval, blank] = std::array::from_fn(|_| chat_id());
+    for chat in [call, approval, blank] {
         world.write_as_home(vec![models::old_chat(&world, chat, "a", None)]);
     }
     world.write_node(call, plans::call(Some(Gate::Approval)));
@@ -932,14 +933,12 @@ async fn only_an_idle_original_tee_request_for_this_home_qualifies() {
         (other, tee.clone()),
         (call, tee.clone()),
         (approval, tee),
-        (confirmed, ModelTarget::ZdrConfirmed(id.clone())),
-        (suppressed, ModelTarget::ZdrWarningOff(id)),
         (blank, ModelTarget::Tee(ModelId::from(""))),
     ] {
         let body = selection(&world, chat, target);
         let re = world.device.write(&world.backend, body);
         assert!(world.model().selection_candidate(&re).is_some());
-        assert_eq!(log.idle_tee_request(chat, re).await.unwrap(), None);
+        assert_eq!(log.idle_choice_request(chat, re).await.unwrap(), None);
         assert_eq!(log.read(Model::seq), world.model().seq());
     }
 }
@@ -975,7 +974,7 @@ async fn a_stale_or_routine_selection_has_no_original_candidate() {
         *attempt = trial;
         let re = world.device.write(&world.backend, body);
         assert!(world.model().selection_candidate(&re).is_none());
-        assert_eq!(log.idle_tee_request(chat, re).await.unwrap(), None);
+        assert_eq!(log.idle_choice_request(chat, re).await.unwrap(), None);
         assert_eq!(log.read(Model::seq), world.model().seq());
     }
 }
@@ -1034,7 +1033,7 @@ mod recovery {
         ]
     }
 
-    async fn restart(world: &World) -> Arc<HomeLog> {
+    pub(super) async fn restart(world: &World) -> Arc<HomeLog> {
         let log = open(world);
         within(log.catch_up()).await.unwrap();
         tokio::spawn(log.clone().write_after_restart());
@@ -1108,7 +1107,7 @@ mod recovery {
         re: RecordRef,
     ) -> impl Future<Output = Result<Option<RecordRef>, AppendError>> + 'a {
         let depth = log.waiting() + 1;
-        let mut choice = Box::pin(log.tee_choice(tap, chat, re));
+        let mut choice = Box::pin(log.model_choice(tap, chat, re));
         tokio::select! {
             result = &mut choice => panic!("Early result {result:?}"),
             () = world.until("queued choice", |_| {
@@ -1634,7 +1633,7 @@ mod recovery {
             let (tap, sent) = Tap::with_cap(&offered(), 3, refill.clone());
             let b = ModelId::from("b");
             tokio::select! {
-                result = log.tee_choice(&tap, chat, re) =>
+                result = log.model_choice(&tap, chat, re) =>
                     panic!("Early result {result:?}"),
                 () = world.until("queued choice", |_| {
                     (log.waiting() == 1).then_some(())
@@ -1737,7 +1736,7 @@ mod recovery {
                 }
             }
             tokio::select! {
-                result = log.tee_choice(&tap, chat, re) =>
+                result = log.model_choice(&tap, chat, re) =>
                     panic!("Early result {result:?}"),
                 () = within(fake.wait_held()) => (),
             }
@@ -1812,7 +1811,7 @@ mod recovery {
         world.backend.lose_responses(1);
         let revision = name(&world, 1);
         assert_eq!(
-            within(log.tee_choice(&tap, chat, re)).await.unwrap(),
+            within(log.model_choice(&tap, chat, re)).await.unwrap(),
             Some(revision)
         );
         calls(&world, &[2], 0);
@@ -1839,7 +1838,7 @@ mod recovery {
         let again = choose_b(&mut world, chat);
         let second = name(&world, 3);
         assert_eq!(
-            within(log.tee_choice(&tap, chat, again)).await.unwrap(),
+            within(log.model_choice(&tap, chat, again)).await.unwrap(),
             Some(second)
         );
         let applied = world.model();
@@ -1855,7 +1854,7 @@ mod recovery {
         assert_eq!(tap.authorize(&ModelId::from("b")), Ok(PrivacyLevel::Tee));
         let refused = choose_b(&mut world, chat);
         assert_eq!(
-            within(log.tee_choice(&tap, chat, refused)).await.unwrap(),
+            within(log.model_choice(&tap, chat, refused)).await.unwrap(),
             None
         );
         within(log.append(vec![refusal(refused)])).await.unwrap();
@@ -1933,7 +1932,7 @@ mod recovery {
             let re = choose_b(&mut world, chat);
             let log = restart(&world).await;
             let (tap, sent) = Tap::for_choice(&offered());
-            let revision = within(log.tee_choice(&tap, chat, re))
+            let revision = within(log.model_choice(&tap, chat, re))
                 .await
                 .unwrap()
                 .unwrap();
@@ -1982,9 +1981,9 @@ mod recovery {
             let re = choose_b(&mut world, chat);
             let log = restart(&world).await;
             let (tap, sent) = Tap::for_choice(&offered());
-            assert!(log.idle_tee_request(chat, re).await.unwrap().is_some());
+            assert!(log.idle_choice_request(chat, re).await.unwrap().is_some());
             assert_eq!(
-                within(log.tee_choice(&tap, chat, re)).await.unwrap(),
+                within(log.model_choice(&tap, chat, re)).await.unwrap(),
                 None
             );
             assert_eq!(ack(&world, re), None);
@@ -2021,7 +2020,7 @@ mod recovery {
             world.backend.release();
         };
         let (result, ()) =
-            tokio::join!(within(log.tee_choice(&tap, chat, re)), release);
+            tokio::join!(within(log.model_choice(&tap, chat, re)), release);
         assert!(result.is_err());
         let fresh = restart(&world).await;
         assert_eq!(
@@ -2029,7 +2028,7 @@ mod recovery {
             "Late"
         );
         assert_eq!(
-            within(fresh.tee_choice(&tap, chat, re)).await.unwrap(),
+            within(fresh.model_choice(&tap, chat, re)).await.unwrap(),
             None
         );
         assert_eq!(ack(&world, re), None);
@@ -2058,7 +2057,7 @@ mod recovery {
                 fake.release();
             };
             let (result, ()) =
-                tokio::join!(within(log.tee_choice(&tap, chat, re)), refresh);
+                tokio::join!(within(log.model_choice(&tap, chat, re)), refresh);
             if withdraw {
                 assert!(result.is_err());
                 assert!(log.halted().is_some());
@@ -2090,7 +2089,7 @@ mod recovery {
         fake.hold_append_refresh();
         // Drop the waiter during token refresh after the second POST.
         tokio::select! {
-            result = log.tee_choice(&tap, chat, re) => panic!("Early result {result:?}"),
+            result = log.model_choice(&tap, chat, re) => panic!("Early result {result:?}"),
             () = within(fake.wait_held()) => (),
         }
         calls(&world, &[2, 2], 0);
@@ -2204,12 +2203,14 @@ mod recovery {
                 }
                 fake.release();
             };
-            let (result, ()) =
-                tokio::join!(within(log.tee_choice(&tap, chat, re)), interrupt);
+            let (result, ()) = tokio::join!(
+                within(log.model_choice(&tap, chat, re)),
+                interrupt
+            );
             assert!(result.is_err());
             let fresh = restart(&world).await;
             assert_eq!(
-                within(fresh.tee_choice(&tap, chat, re)).await.unwrap(),
+                within(fresh.model_choice(&tap, chat, re)).await.unwrap(),
                 None
             );
             assert!(fresh.read(|m| m.privacy().tee_only));

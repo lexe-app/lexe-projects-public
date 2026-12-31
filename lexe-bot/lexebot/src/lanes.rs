@@ -374,21 +374,22 @@ impl ChatLane {
     /// Owns the choice through checked replay before planning more work.
     async fn choose_model(&self, re: RecordRef) -> Result<(), AppendError> {
         let home = &self.home;
-        match home.log.tee_choice(&home.tap, self.chat, re).await {
+        let why = match home.log.model_choice(&home.tap, self.chat, re).await {
             Ok(Some(_)) => {
                 home.hub.answered(re, &Outcome::Done);
                 return Ok(());
             }
+            Err(AppendError::ChoiceRefused(why)) => why,
             Ok(None)
             | Err(AppendError::Stale(_) | AppendError::Displaced)
-            | Err(AppendError::Backend(BackendError::NotSent)) => (),
+            | Err(AppendError::Backend(BackendError::NotSent)) =>
+                "This model choice is unavailable. Choose a model again.",
             Err(error) => return Err(error),
-        }
+        };
         if home
             .log
             .read(|model| model.pending(&home.id()).any(|p| p.re == re))
         {
-            let why = "This model choice is unavailable. Choose a model again.";
             home.answer(Answers::refused([re], why)).await?;
         }
         Ok(())

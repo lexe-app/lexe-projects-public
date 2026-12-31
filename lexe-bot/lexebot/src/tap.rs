@@ -25,7 +25,7 @@ use lexe_bot_core::{
     enclave::PrivacyLevel,
     ids::{ChatId, Effort, HomeId, ModelId, NodeId},
     keys::CacheSecret,
-    log::{Usage, model::Model},
+    log::{ModelTarget, Usage, model::Model},
 };
 use lexe_byte_array::ByteArray;
 use lexe_hex::hex;
@@ -129,11 +129,11 @@ impl Route {
             };
             listings
                 .entry(model.clone())
-                .and_modify(|entry| entry.selectable_tee = false)
+                .and_modify(|entry| entry.selection_level = None)
                 .or_insert(Listing {
                     level: self.level().max(level),
-                    selectable_tee: self == Self::Checked
-                        && listed == Some(PrivacyLevel::Tee),
+                    selection_level: listed
+                        .filter(|_| !provider.models.is_empty()),
                 });
         }
         listings
@@ -142,9 +142,9 @@ impl Route {
 
 struct Listing {
     level: PrivacyLevel,
-    /// Every listing named this ID once as TEE on a checked route,
-    /// with the same image and effort capabilities.
-    selectable_tee: bool,
+    /// The explicit level agreed by the start and refill listings.
+    /// Duplicate IDs or changed capabilities invalidate this evidence.
+    selection_level: Option<PrivacyLevel>,
 }
 
 /// Permission for a turn never extends to automatic titles or prefills.
@@ -367,11 +367,51 @@ impl Tap {
             return false;
         }
         let client = self.client.lock().unwrap();
-        client
+        client.listings.get(model).is_some_and(|listing| {
+            listing.selection_level == Some(PrivacyLevel::Tee)
+        }) && client.authorize_turn(self.route, model) == Ok(PrivacyLevel::Tee)
+    }
+
+    /// Checks one target against the current route, listing and account.
+    pub(crate) fn selection_level(
+        &self,
+        model: &Model,
+        target: &ModelTarget,
+    ) -> Result<Option<PrivacyLevel>, &'static str> {
+        if let ModelTarget::Tee(id) = target {
+            return Ok(self.can_select_tee(id).then_some(PrivacyLevel::Tee));
+        }
+
+        let id = target.model();
+        let client = self.client.lock().unwrap();
+        let listing = client
             .listings
-            .get(model)
-            .is_some_and(|listing| listing.selectable_tee)
-            && client.authorize_turn(self.route, model) == Ok(PrivacyLevel::Tee)
+            .get(id)
+            .filter(|_| self.models.contains(id))
+            .ok_or("That model isn't available on this home.")?;
+        match listing.selection_level {
+            Some(PrivacyLevel::Zdr) => (),
+            Some(PrivacyLevel::Tee) =>
+                return Err("That model runs in a TEE. Choose it again."),
+            _ =>
+                return Err(
+                    "This home can't tell how that model handles your data. \
+                     Choose another model.",
+                ),
+        }
+        let level = client.authorize_turn(self.route, id)?;
+        if !self.enforces_tee_only() {
+            return Err("This home can't switch to a model outside a TEE.");
+        }
+        self.check_lock(model, level)?;
+        if matches!(target, ModelTarget::ZdrWarningOff(_))
+            && model.privacy().warn_on_switch
+        {
+            return Err(
+                "Confirm this switch before choosing a model outside a TEE.",
+            );
+        }
+        Ok(Some(level))
     }
 
     pub fn can_prefill(&self, level: PrivacyLevel) -> bool {
@@ -550,10 +590,13 @@ impl Tap {
 
             // Ordinary turns use the capabilities from startup. A change
             // makes that view unsafe for an explicit selection.
-            old.selectable_tee &= new.selectable_tee
-                && self.sees_images.contains(model)
-                    == provider.sees_images.contains(model)
-                && self.efforts.get(model) == provider.efforts.get(model);
+            if old.selection_level != new.selection_level
+                || self.sees_images.contains(model)
+                    != provider.sees_images.contains(model)
+                || self.efforts.get(model) != provider.efforts.get(model)
+            {
+                old.selection_level = None;
+            }
             old.level == new.level
         });
         if client.key == provider.key {

@@ -87,9 +87,9 @@ use lexe_bot_core::{
     keys::HomeKey,
     log::{
         Body, EntryOp, Gate as ToolGate, GateReason, HomeKind, Lossless,
-        MAX_MEMORY_LEN, Memory, ModelSelection, ModelTarget, Outcome, Part,
-        Payload, REPLICA_VERSION, Record, RecordRef, Request, Schedule,
-        SignedRecord, ToolAllow, erase,
+        MAX_MEMORY_LEN, Memory, ModelSelection, Outcome, Part, Payload,
+        REPLICA_VERSION, Record, RecordRef, Request, Schedule, SignedRecord,
+        ToolAllow, erase,
         model::{
             Chat, Model, NotApplied, Rejection,
             memory::{HomeMemory, MemoryEntry},
@@ -234,7 +234,7 @@ struct SelectionAck {
 }
 
 impl SelectionAck {
-    /// Only [`HomeLog::tee_choice`] can propose success. A plain Ack
+    /// Only [`HomeLog::model_choice`] can propose success. A plain Ack
     /// must refuse the selection, even if it has no usable intent.
     fn capture(
         model: &Model,
@@ -290,7 +290,7 @@ impl SelectionAck {
 /// `after`. The writer keeps the check even if the caller drops its wait.
 struct AppendAt {
     after: u64,
-    choice: Option<Arc<TeeChoice>>,
+    choice: Option<Arc<ModelChoice>>,
     /// Whether the writer refuses the batch and goes on after a send of it
     /// that it can't resolve, where it otherwise ends. For a batch that its
     /// appender makes again from the log. The first batch after a restart
@@ -309,7 +309,7 @@ impl AppendAt {
 }
 
 /// Evidence for one attempt on this tap.
-struct TeeChoice {
+struct ModelChoice {
     tap: Arc<Tap>,
     epoch: u32,
     chat: ChatId,
@@ -317,21 +317,20 @@ struct TeeChoice {
     intent: ModelSelection,
 }
 
-impl TeeChoice {
-    fn eligible(&self) -> bool {
-        let ModelTarget::Tee(id) = &self.intent.target else {
-            return false;
-        };
-        self.tap.can_select_tee(id)
+impl ModelChoice {
+    fn eligible(&self, model: &Model) -> bool {
+        self.tap
+            .selection_level(model, &self.intent.target)
+            .is_ok_and(|level| level.is_some())
     }
 
     /// Checks the original intent, including current lane eligibility.
     fn current_at(&self, log: &HomeLog, model: &Model, after: u64) -> bool {
         model.seq() == after
             && model.epoch() == Some(self.epoch)
-            && log.idle_tee_candidate(model, self.chat, self.re)
+            && log.idle_choice_candidate(model, self.chat, self.re)
                 == Some(&self.intent)
-            && self.eligible()
+            && self.eligible(model)
     }
 
     /// Checks the same evidence at dispatch, after backend authentication.
@@ -758,6 +757,9 @@ pub enum AppendError {
     /// Nothing was sent. Replan all siblings against the current log.
     #[error("Stale selection answer")]
     Stale(StaleBatch),
+    /// The choice failed its policy or route check before queueing.
+    #[error("{0}")]
+    ChoiceRefused(&'static str),
     /// Another batch took the checked position. Replan from its suffix.
     #[error("The log moved before the batch could land")]
     Displaced,
@@ -1309,10 +1311,10 @@ impl HomeLog {
         self.seen.read().unwrap().is_behind()
     }
 
-    /// The position and requested model of a lone, current TEE request.
+    /// The position and requested model of a lone, current choice.
     /// This grants no permission. Check the route, listing and history
     /// separately and require the same log position at append.
-    pub(crate) async fn idle_tee_request(
+    pub(crate) async fn idle_choice_request(
         &self,
         chat: ChatId,
         re: RecordRef,
@@ -1329,15 +1331,12 @@ impl HomeLog {
             return Ok(None);
         };
         let model = &seen.model;
-        let target = self.idle_tee_candidate(model, chat, re);
-        Ok(target.and_then(|intent| match &intent.target {
-            ModelTarget::Tee(id) => Some((model.seq(), id.clone())),
-            _ => None,
-        }))
+        let intent = self.idle_choice_candidate(model, chat, re);
+        Ok(intent.map(|intent| (model.seq(), intent.target.model().clone())))
     }
 
-    /// The original TEE intent while it is the idle lane's only request.
-    fn idle_tee_candidate<'a>(
+    /// The original intent while it is the idle lane's only request.
+    fn idle_choice_candidate<'a>(
         &self,
         model: &'a Model,
         chat: ChatId,
@@ -1347,9 +1346,7 @@ impl HomeLog {
             return None;
         }
         let intent = model.selection_candidate(&re)?;
-        let ModelTarget::Tee(id) = &intent.target else {
-            return None;
-        };
+        let id = intent.target.model();
         if id.0.is_empty() || id.0.contains(char::is_whitespace) {
             return None;
         }
@@ -1396,28 +1393,36 @@ impl HomeLog {
     /// identifies this applied pair only and grants no permission to send.
     /// The writer owns the request through replay even if the waiter
     /// leaves. Only [`Self::write_choices`] excludes competing answers.
-    pub(crate) async fn tee_choice(
+    pub(crate) async fn model_choice(
         &self,
         tap: &Arc<Tap>,
         chat: ChatId,
         re: RecordRef,
     ) -> Result<Option<RecordRef>, AppendError> {
-        let Some((after, id)) = self.idle_tee_request(chat, re).await? else {
+        let Some((after, id)) = self.idle_choice_request(chat, re).await?
+        else {
             return Ok(None);
         };
         let (choice, change) = {
             let seen = self.checked_view()?;
             let model = &seen.model;
-            if model.seq() != after || !tap.can_select_tee(&id) {
+            if model.seq() != after {
                 return Ok(None);
             }
-            let Some(intent) = self.idle_tee_candidate(model, chat, re) else {
+            let Some(intent) = self.idle_choice_candidate(model, chat, re)
+            else {
                 return Ok(None);
             };
-            let Some(change) = self.choice_chat(model, chat, id) else {
+            let Some(level) = tap
+                .selection_level(model, &intent.target)
+                .map_err(AppendError::ChoiceRefused)?
+            else {
                 return Ok(None);
             };
-            let choice = TeeChoice {
+            let Some(change) = self.choice_chat(model, chat, id, level) else {
+                return Ok(None);
+            };
+            let choice = ModelChoice {
                 tap: tap.clone(),
                 epoch: model.epoch().expect("Checked log"),
                 chat,
@@ -1441,15 +1446,20 @@ impl HomeLog {
         Ok(Some(*revision))
     }
 
-    /// Writes the exact model and keeps the rest of this chat's metadata.
+    /// Writes the exact model and preserves the rest of the chat's metadata.
+    /// Raises the recorded level to the non-TEE route's if it is less private.
     fn choice_chat(
         &self,
         model: &Model,
         chat: ChatId,
         id: ModelId,
+        route: PrivacyLevel,
     ) -> Option<Body> {
         let chat = model.chat(&chat)?;
-        let level = self.choice_level(model, chat)?;
+        let mut level = self.choice_level(model, chat)?;
+        if route != PrivacyLevel::Tee {
+            level = level.max(Some(route));
+        }
         Some(Body::Chat {
             chat: chat.id,
             home: chat.home,
@@ -1613,7 +1623,7 @@ impl HomeLog {
         &self,
         after: u64,
         bodies: Vec<Body>,
-        choice: Option<Arc<TeeChoice>>,
+        choice: Option<Arc<ModelChoice>>,
     ) -> Result<Vec<RecordRef>, AppendError> {
         let at = AppendAt {
             choice,
@@ -2409,7 +2419,7 @@ impl HomeLog {
     async fn send_at(
         &self,
         request: &AppendIfRequest,
-        choice: Option<&TeeChoice>,
+        choice: Option<&ModelChoice>,
     ) -> Result<(), AppendError> {
         let after = request.after;
         let eligible =
@@ -2461,7 +2471,9 @@ impl HomeLog {
             if retry {
                 drop(stuck.take());
                 if self.check_position(after).is_ok() {
-                    if choice.is_some_and(|choice| !choice.eligible()) {
+                    if choice.is_some_and(|choice| {
+                        !self.read(|model| choice.eligible(model))
+                    }) {
                         // The first POST can still land.
                         return Err(AppendError::Stopped);
                     }
