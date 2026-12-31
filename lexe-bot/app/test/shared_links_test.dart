@@ -415,25 +415,31 @@ void main() {
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await showSettings(tester, store);
+    const notice =
+        "This link stays live until the computer that shared it is back "
+        "and stops sharing.";
+    const stopping = "Stopping… $notice";
+    expect(find.textContaining(notice), findsNothing);
     await press(tester, find.text("Stop sharing").last);
     await tester.pumpAndSettle();
     expect(find.text("Stop sharing terms.txt?"), findsOne);
+    expect(
+      find.text("$notice Anyone who already saved a copy keeps it."),
+      findsOne,
+    );
     await tester.tap(find.widgetWithText(FilledButton, "Stop sharing"));
-    const notice =
-        "Stopping… This link stays live until the computer that "
-        "shared it is back and stops sharing.";
     await drawUntil(
       tester,
-      () => find.text(notice).evaluate().isNotEmpty,
+      () => find.text(stopping).evaluate().isNotEmpty,
       what: "the offline notice",
     );
     await tester.pumpAndSettle();
     expect(sent.whereType<rs.StopShareIntent>().length, 1);
     expect(find.text("Copy link"), findsOne);
     expect(find.text("Stop sharing"), findsOne);
-    await tester.ensureVisible(find.text(notice));
+    await tester.ensureVisible(find.text(stopping));
     await tester.pump();
-    expect(tester.widget<Text>(find.text(notice)).maxLines, isNull);
+    expect(tester.widget<Text>(find.text(stopping)).maxLines, isNull);
     expect(tester.takeException(), isNull);
   });
 }

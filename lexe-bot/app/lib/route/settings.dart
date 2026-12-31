@@ -789,13 +789,12 @@ class _SharedLinks extends StatelessWidget {
   final List<rs.ShareView> shares;
 
   Future<void> stop(BuildContext context, rs.ShareView share) async {
+    final effect = share.stopNotice ?? "The link will stop working.";
     final confirmed = await confirmForGood(
       context,
       scrollable: true,
       title: "Stop sharing ${share.fileName}?",
-      body:
-          "The link will stop working. Anyone who already saved a copy "
-          "keeps it.",
+      body: "$effect Anyone who already saved a copy keeps it.",
       action: "Stop sharing",
     );
     if (!confirmed || !context.mounted) return;
