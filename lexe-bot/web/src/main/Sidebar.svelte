@@ -12,8 +12,6 @@ import { exportChat } from "../chat/export";
 import { FEEDBACK, shareFeedback } from "../chat/feedback";
 import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
-import { creditLine } from "../credits/out";
-import { freeTimeEnding } from "../credits/plan";
 import { openDesktopView } from "../desktop/open";
 import { deleteChat, signOut } from "../lib/actions";
 import { demoBuild, demoStoryPath } from "../lib/demo";
@@ -692,30 +690,14 @@ function wake(home: HomeView, button: HTMLElement) {
       </div>
     {/if}
     {#if views.credits}
-      {@const credits = views.credits}
-      {@const ending = freeTimeEnding(credits)}
-      {#if ending}
-        <a
-          class="ending"
-          href="/credits"
-          onclick={(e) => follow(e, "/credits")}
-        >
-          {ending}
-        </a>
-      {/if}
       <a
-        class={[
-          "nav",
-          "credits",
-          // Never on the free tier, whose line says what is left today.
-          credits.out_of_credit && !credits.free && "negative",
-        ]}
+        class="nav credits"
         href="/credits"
         aria-current={page === "credits" ? "page" : undefined}
         onclick={(e) => follow(e, "/credits")}
       >
         <Icon name="coins" size={16} />
-        {creditLine(credits)}
+        Credits
       </a>
     {/if}
     {#if account.sends_feedback}
@@ -1298,19 +1280,8 @@ function wake(home: HomeView, button: HTMLElement) {
     background: var(--accent);
   }
 
-  .ending {
-    padding: 0 var(--space-3);
-    font-size: var(--fs-xs);
-  }
-
   .credits {
     margin: 0;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .credits.negative,
-  .credits.negative:hover {
-    color: var(--bad);
   }
 
   .feedback {

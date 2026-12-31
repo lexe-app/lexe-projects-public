@@ -69,18 +69,17 @@ async function openChat(scenario: FakeScenario) {
 }
 
 describe("the free tier on the fake", () => {
-  it("reads each day in the sidebar, never red", async () => {
-    const cases: [FakeScenario, string][] = [
-      ["free_day_left", "62 free credits left today"],
-      ["free_day_spent", "0 free credits left today"],
-      ["free_door", "Free"],
-      ["free_trial", "2,400 credits"],
-      ["free_computer_spent", "62 free credits left today"],
-    ];
-    for (const [scenario, words] of cases) {
+  it("links to Credits without a balance in Chats", async () => {
+    for (const scenario of [
+      "free_day_left",
+      "free_day_spent",
+      "free_door",
+      "free_trial",
+      "free_computer_spent",
+    ] as const) {
       const { line, unload } = await start(scenario);
-      await until(() => expect(line()?.textContent?.trim()).toBe(words));
-      expect(line()?.classList.contains("negative")).toBe(false);
+      await until(() => expect(line()?.textContent?.trim()).toBe("Credits"));
+      expect(line()?.getAttribute("href")).toBe("/credits");
       unload();
     }
   });
@@ -277,9 +276,7 @@ describe("the free tier on the fake", () => {
 describe("a plan account on the fake", () => {
   it("reads as before Free", { timeout: 30_000 }, async () => {
     const app = await start("signed_in");
-    await until(() =>
-      expect(app.line()?.textContent?.trim()).toBe("15,345 credits"),
-    );
+    await until(() => expect(app.line()?.textContent?.trim()).toBe("Credits"));
     expect(app.line()?.classList.contains("negative")).toBe(false);
     await app.shows("What should we do?");
     await until(() => expect(app.composer()).not.toBeNull());

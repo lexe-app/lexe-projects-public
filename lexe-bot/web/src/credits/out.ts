@@ -111,12 +111,3 @@ export function outWords({ out_of_credit, why_out }: CreditsView) {
 export function outLabel(credits: CreditsView | null): string {
   return (credits && outWords(credits)) ?? "Out of credit";
 }
-
-/**
- * The credit line always on screen: on the free tier, its own; else why
- * while out, else what the account may spend, the week's credits left and
- * the extra ones.
- */
-export function creditLine(credits: CreditsView) {
-  return credits.free?.line ?? outWords(credits) ?? credits.spendable;
-}
