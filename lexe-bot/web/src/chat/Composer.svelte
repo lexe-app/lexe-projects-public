@@ -5,6 +5,7 @@ import {
   insertNewline,
   standardKeymap,
 } from "@codemirror/commands";
+import { commonmarkLanguage } from "@codemirror/lang-markdown";
 import {
   Compartment,
   EditorSelection,
@@ -51,6 +52,7 @@ import {
 } from "./drafts.svelte";
 import EffortPicker from "./EffortPicker.svelte";
 import FileChip from "./FileChip.svelte";
+import { liveStyling } from "./liveStyling";
 import ModelPicker from "./ModelPicker.svelte";
 import { canStop } from "./run";
 import StopButton from "./StopButton.svelte";
@@ -61,7 +63,8 @@ import StopButton from "./StopButton.svelte";
  * takes Send's place. It tells the core of focus, each keystroke and each
  * click in the box, for the core to wake the chat's home and warm its model.
  * The box is a CodeMirror editor that behaves as a text area: see
- * `editorState`.
+ * `editorState`. Its text is Markdown, whose bold and italics show as typed:
+ * see `./liveStyling`.
  *
  * Files come in by its button, by a paste of files or of text that would take
  * the message past the core's cap, and by a drop on the chat (`attach`). Each
@@ -374,9 +377,10 @@ function showsWhileEmpty(words: string): Extension {
 
 /**
  * The editor's state for `text`, the cursor at its end. It behaves as the
- * text area it replaced: plain text, wrapped, with the user's own edits to
- * undo and none from before, the cursor scrolled just into view, and a copy
- * or cut of nothing copying nothing, where an editor's would take the line.
+ * text area it replaced: wrapped, with the user's own edits to undo and none
+ * from before, the cursor scrolled just into view, and a copy or cut of
+ * nothing copying nothing, where an editor's would take the line. Its text
+ * is CommonMark, of which it draws only bold and italics.
  */
 function editorState(text: string): EditorState {
   return EditorState.create({
@@ -389,6 +393,8 @@ function editorState(text: string): EditorState {
         ...standardKeymap.filter((binding) => binding.key !== "Enter"),
       ]),
       history(),
+      commonmarkLanguage,
+      liveStyling,
       emptyWordsSlot.of(showsWhileEmpty(untrack(() => emptyWords))),
       // A text area's: wrapped, with its tab stops, the cursor scrolled just
       // into view where the editor would keep it a few pixels from the edge,
@@ -696,6 +702,11 @@ $effect(() => {
 
   .box :global(.cm-placeholder [data-words]::before) {
     content: attr(data-words);
+  }
+
+  /* A styled span's marks, where they show. */
+  .box :global(.cm-md-mark) {
+    color: var(--text-muted);
   }
 
   .files {

@@ -88,6 +88,24 @@ describe("the composer's box", () => {
     expect(boxText(box)).toBe("");
   });
 
+  it("draws bold and italics as typed, and sends the text as typed", () => {
+    const { box, press } = show();
+    const typed = "Make it **bold**, _then_ ***both***";
+    fillBox(box, typed);
+    const styled = [...box.querySelectorAll("strong, em")].map(
+      (span) => `${span.tagName}:${span.textContent}`,
+    );
+    expect(styled).toEqual([
+      "STRONG:bold",
+      "EM:then",
+      "EM:both",
+      "STRONG:both",
+    ]);
+
+    press("Enter");
+    expect(sends()).toMatchObject([{ text: typed }]);
+  });
+
   it("leaves the Enter that ends a composition to the input method", () => {
     const { box, press } = show();
     fillBox(box, "日本");
