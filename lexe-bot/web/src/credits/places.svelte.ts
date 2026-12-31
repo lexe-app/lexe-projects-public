@@ -28,7 +28,7 @@ import { walletTab } from "./walletTab";
 
 /**
  * A place on the page that pays or connects: the plan's chooser, its "Retry
- * now", extra credits' chooser, the payment methods' "Add", or a wallet's
+ * now", saved credits' chooser, the payment methods' "Add", or a wallet's
  * "Connect again", by its id.
  */
 export type Place = "plan" | "retry" | "extra" | "add" | `wallet:${number}`;
@@ -44,7 +44,7 @@ class Places {
   flow = $state.raw<Place | null>(null);
   /** "Retry now" failed just now, which the plan's card says. */
   tried = $state(false);
-  /** The amount typed for extra credits, while their chooser is open. */
+  /** The amount typed for saved credits, while their chooser is open. */
   dollars = $state<string | null>(null);
 }
 

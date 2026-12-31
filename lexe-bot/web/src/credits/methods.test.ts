@@ -72,12 +72,12 @@ describe("the methods", () => {
   it("says what each pays for", () => {
     const [alby, coinos, card] = methodsOf(credits());
     expect(uses(credits(), alby)).toEqual(["Plan"]);
-    expect(uses(credits(), coinos)).toEqual(["Extra credits"]);
+    expect(uses(credits(), coinos)).toEqual(["Credit purchases"]);
     expect(uses(credits(), card)).toEqual([]);
     const both = methods({ plan: { kind: "card" }, top_up: { kind: "card" } });
     expect(uses(credits(null, { methods: both }), card)).toEqual([
       "Plan",
-      "Extra credits",
+      "Credit purchases",
     ]);
   });
 

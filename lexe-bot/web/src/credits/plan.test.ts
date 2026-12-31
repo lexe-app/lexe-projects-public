@@ -94,7 +94,7 @@ describe("the plan on offer", () => {
   const includes = [
     "Your own cloud computer, storage included",
     "5,000 credits each week. We use these credits before your " +
-      "extra credits. Unused weekly credits don't roll over.",
+      "saved credits. Unused weekly credits don't roll over.",
   ];
 
   it("costs a month", () => {

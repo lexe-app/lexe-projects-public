@@ -1,6 +1,6 @@
 /**
  * The account's payment methods: its card and wallets, which of them pays
- * for the plan and which for extra credits, and the chooser that picks one,
+ * for the plan and which for saved credits, and the chooser that picks one,
  * as the Payment methods panel and each chooser say them.
  */
 
@@ -84,11 +84,11 @@ export function planPayer(credits: CreditsView): Method | null {
   return method?.pays ? method : null;
 }
 
-/** What `method` pays for: `Plan`, `Extra credits`, both or neither. */
+/** What `method` pays for: `Plan`, `Credit purchases`, both or neither. */
 export function uses({ methods }: CreditsView, method: Method): string[] {
   const picks: [PayWith | null, string][] = [
     [methods.plan, "Plan"],
-    [methods.top_up, "Extra credits"],
+    [methods.top_up, "Credit purchases"],
   ];
   return picks
     .filter(([by]) => by && keyOf(by) === method.key)
@@ -265,7 +265,7 @@ export function useLabel(choice: Choice): string {
 }
 
 /**
- * Extra credits' button for `choice`, of `price` once the amount is
+ * Saved credits' button for `choice`, of `price` once the amount is
  * allowed: an invoice shows, the card goes through Stripe's page, and a
  * wallet pays at once.
  */

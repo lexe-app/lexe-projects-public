@@ -135,7 +135,7 @@ describe("the plan's panel", () => {
     expect(offer?.textContent?.replace(/\s+/g, " ").trim()).toBe(
       "$25 a month Cancel any time. Your own cloud computer, storage " +
         "included 5,000 credits each week. We use these credits before your " +
-        "extra credits. Unused weekly credits don't roll over.",
+        "saved credits. Unused weekly credits don't roll over.",
     );
     click("Start the plan");
     expect(radios(target)).toEqual([

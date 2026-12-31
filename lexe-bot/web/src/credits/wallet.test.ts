@@ -124,8 +124,7 @@ describe("the wallets to connect", () => {
 
 describe("a flow that connects a wallet", () => {
   const NWC_CHARGES = [
-    "lexe.bot can charge this wallet for your plan and any extra credits " +
-      "you buy",
+    "lexe.bot can charge this wallet for your plan and any credits you buy",
     "You won't have to approve each payment",
     "Nothing is charged yet",
   ];
@@ -152,8 +151,7 @@ describe("a flow that connects a wallet", () => {
       link,
       ask: "Scan with the Lexe app",
       grants: [
-        "lexe.bot can charge your Lexe wallet for your plan and any extra " +
-          "credits you buy",
+        "lexe.bot can charge your Lexe wallet for your plan and any credits you buy",
         "You won't have to approve each payment",
         "lexe.bot can't charge more than the monthly budget you approve, " +
           "fees included",

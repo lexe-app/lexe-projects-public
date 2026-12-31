@@ -1,6 +1,6 @@
 /**
  * The account's Lightning wallets, which lexe.bot charges for the plan and
- * extra credits, and connecting one: by Lexe, by Nostr Wallet Connect (NWC),
+ * saved credits, and connecting one: by Lexe, by Nostr Wallet Connect (NWC),
  * or by a pasted connection string. A wallet's words, in the Payment
  * methods panel and the choosers.
  */
@@ -176,8 +176,7 @@ function openFlow(
  * wallet's own features, such as a budget, as those aren't ours to promise.
  */
 const NWC_GRANTS = [
-  "lexe.bot can charge this wallet for your plan and any extra credits you " +
-    "buy",
+  "lexe.bot can charge this wallet for your plan and any credits you buy",
   "You won't have to approve each payment",
   "Nothing is charged yet",
 ];
@@ -194,8 +193,7 @@ function lexeGrants(readOnly: boolean): string[] {
     ];
   }
   return [
-    "lexe.bot can charge your Lexe wallet for your plan and any extra " +
-      "credits you buy",
+    "lexe.bot can charge your Lexe wallet for your plan and any credits you buy",
     "You won't have to approve each payment",
     "lexe.bot can't charge more than the monthly budget you approve, fees " +
       "included",

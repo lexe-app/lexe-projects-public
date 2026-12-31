@@ -84,7 +84,7 @@ export function planOffer(offer: OfferView): PlanOffer {
     includes: [
       "Your own cloud computer, storage included",
       `${offer.allowance} each week. We use these credits before your ` +
-        "extra credits. Unused weekly credits don't roll over.",
+        "saved credits. Unused weekly credits don't roll over.",
     ],
   };
 }

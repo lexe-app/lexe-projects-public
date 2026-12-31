@@ -106,7 +106,7 @@ describe("the payment methods", () => {
     expect(rows).toEqual([
       "Alby Hub Plan Nostr Wallet Connect · Connected Nov 2 Disconnect",
       "Coinos Nostr Wallet Connect · Connected Nov 2 Disconnect",
-      "Visa ending in 4242 Extra credits Card, through Stripe Manage on Stripe",
+      "Visa ending in 4242 Credit purchases Card, through Stripe Manage on Stripe",
     ]);
     // Another wallet may still connect.
     expect(text()).toContain("Add a payment method");
@@ -314,8 +314,7 @@ describe("the payment methods", () => {
     );
     const grants = [...target.querySelectorAll(".grants li")];
     expect(grants.map((grant) => grant.textContent?.trim())).toEqual([
-      "lexe.bot can charge your Lexe wallet for your plan and any extra " +
-        "credits you buy",
+      "lexe.bot can charge your Lexe wallet for your plan and any credits you buy",
       "You won't have to approve each payment",
       "lexe.bot can't charge more than the monthly budget you approve, fees " +
         "included",
