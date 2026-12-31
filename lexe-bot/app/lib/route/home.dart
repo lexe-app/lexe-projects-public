@@ -378,16 +378,16 @@ class _NarrowHome extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 SyncOfflineLine(session: store.session),
-                Row(
+                OverflowBar(
+                  alignment: MainAxisAlignment.spaceBetween,
+                  spacing: Space.s300,
+                  overflowSpacing: Space.s100,
                   children: [
-                    Expanded(
-                      child: CreditsLabel(
-                        credits: store.credits,
-                        onTap: commands.credits,
-                      ),
+                    CreditsLabel(
+                      credits: store.credits,
+                      onTap: commands.credits,
                     ),
                     SyncNote(session: store.session),
-                    const SizedBox(width: Space.s300),
                     FilledButton.icon(
                       onPressed: commands.newChat,
                       style: FilledButton.styleFrom(

@@ -327,6 +327,7 @@ class _ChatPaneState extends State<ChatPane> {
                       : store.home(chat.home);
                   final sync = syncOf(store.session.value)?.state;
                   final blocked = blockedCredits(credits, home);
+                  final summary = credits?.summary;
                   final wait = chat == null || blocked != null
                       ? null
                       : creditWait(chat, home, credits);
@@ -349,147 +350,159 @@ class _ChatPaneState extends State<ChatPane> {
                       (chat == null || blocked == null)) {
                     return const SizedBox.shrink();
                   }
-                  final controls = SafeArea(
+                  final composer = Composer(
+                    key: this.composer,
+                    store: store,
+                    chat: chat?.id,
+                    opening: chat == null && !inFirstSync(store.session.value)
+                        ? drawnOpening(home)
+                        : null,
+                    run: stops ? chat.run : null,
+                    onChat: this.widget.onChat,
+                    onSend: () => this.list.currentState?.toBottom(),
+                    // Focus makes a new computer for a home whose
+                    // computer was deleted, so the composer there
+                    // waits for the user to focus it.
+                    autofocus: isDesktop && home?.state is! NoComputerHomeState,
+                  );
+                  return SafeArea(
                     top: false,
-                    child: ReadableWidth(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          Space.s300,
-                          Space.s200,
-                          Space.s300,
-                          Space.s300,
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (wait != null)
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  bottom: Space.s200,
-                                ),
-                                child: CreditCallout(
-                                  message: wait,
-                                  onCredits: () => openCredits(context, store),
-                                ),
-                              ),
-                            if (unreachable != null)
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  bottom: Space.s200,
-                                ),
-                                child: SizedBox(
-                                  width: double.infinity,
-                                  child: ErrorCallout(
-                                    child: UnreachableNotice(
-                                      name: home!.name,
-                                      words: unreachable,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        Space.s300,
+                        Space.s200,
+                        Space.s300,
+                        Space.s300,
+                      ),
+                      child: LayoutBuilder(
+                        builder: (context, room) => SingleChildScrollView(
+                          primary: false,
+                          reverse: true,
+                          child: ReadableWidth(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (wait != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      bottom: Space.s200,
+                                    ),
+                                    child: CreditCallout(
+                                      message: wait,
+                                      onCredits: () =>
+                                          openCredits(context, store),
                                     ),
                                   ),
-                                ),
-                              ),
-                            if (failed != null)
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  bottom: Space.s200,
-                                ),
-                                child: SizedBox(
-                                  width: double.infinity,
-                                  child: ErrorCallout(
-                                    child: FailedWakeNotice(
-                                      name: home!.name,
-                                      why: failed.message,
-                                      onWake: offeredWake(home, credits) == null
-                                          ? null
-                                          : () => store.dispatch(
-                                              rs.WakeIntent(home: home.id),
-                                            ),
+                                if (unreachable != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      bottom: Space.s200,
+                                    ),
+                                    child: SizedBox(
+                                      width: double.infinity,
+                                      child: ErrorCallout(
+                                        child: UnreachableNotice(
+                                          name: home!.name,
+                                          words: unreachable,
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ),
-                            if (note != null)
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  bottom: Space.s200,
-                                ),
-                                child: SizedBox(
-                                  width: double.infinity,
-                                  child: Text(
-                                    note,
-                                    style: Fonts.fontUI.copyWith(
-                                      color: LxPalette.of(context).fgSecondary,
-                                      fontSize: Fonts.size100,
+                                if (failed != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      bottom: Space.s200,
+                                    ),
+                                    child: SizedBox(
+                                      width: double.infinity,
+                                      child: ErrorCallout(
+                                        child: FailedWakeNotice(
+                                          name: home!.name,
+                                          why: failed.message,
+                                          onWake:
+                                              offeredWake(home, credits) == null
+                                              ? null
+                                              : () => store.dispatch(
+                                                  rs.WakeIntent(home: home.id),
+                                                ),
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ),
-                            if (home case HomeView(
-                              :final id,
-                              state: HaltedHomeState(:final halt),
-                            ))
-                              SizedBox(
-                                width: double.infinity,
-                                child: ErrorCallout(
-                                  child: HaltNotice(
-                                    home: id,
-                                    halt: halt,
-                                    dispatch: store.dispatch,
+                                if (note != null)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      bottom: Space.s200,
+                                    ),
+                                    child: SizedBox(
+                                      width: double.infinity,
+                                      child: Text(
+                                        note,
+                                        style: Fonts.fontUI.copyWith(
+                                          color: LxPalette.of(
+                                            context,
+                                          ).fgSecondary,
+                                          fontSize: Fonts.size100,
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              )
-                            else if (chat != null && blocked != null)
-                              CreditLimit(
-                                summary: blocked,
-                                store: store,
-                                onStop: stops
-                                    ? () => store.dispatch(
-                                        rs.StopIntent(chat: chat.id),
-                                      )
-                                    : null,
-                              )
-                            else if (composes) ...[
-                              if (credits.summary case final summary?) ...[
-                                if (chat != null &&
-                                    cloudComputerSpent(home, summary))
-                                  CloudComputerNotice(
+                                if (home case HomeView(
+                                  :final id,
+                                  state: HaltedHomeState(:final halt),
+                                ))
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: ErrorCallout(
+                                      child: HaltNotice(
+                                        home: id,
+                                        halt: halt,
+                                        dispatch: store.dispatch,
+                                      ),
+                                    ),
+                                  )
+                                else if (chat != null && blocked != null)
+                                  CreditLimit(
+                                    summary: blocked,
                                     store: store,
-                                    showPlan:
-                                        summary.action ==
-                                        rs.CreditsAction.seePlan,
-                                  ),
-                                if (summary.standing is! rs.OutCreditsStanding)
-                                  CreditStatus(summary: summary, store: store),
+                                    onStop: stops
+                                        ? () => store.dispatch(
+                                            rs.StopIntent(chat: chat.id),
+                                          )
+                                        : null,
+                                  )
+                                else if (composes) ...[
+                                  if (chat != null &&
+                                      summary != null &&
+                                      cloudComputerSpent(home, summary))
+                                    CloudComputerNotice(
+                                      store: store,
+                                      showPlan:
+                                          summary.action ==
+                                          rs.CreditsAction.seePlan,
+                                    ),
+                                  if (summary != null &&
+                                      summary.standing
+                                          is! rs.OutCreditsStanding)
+                                    ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxHeight: room.maxHeight,
+                                      ),
+                                      child: CreditStatus(
+                                        summary: summary,
+                                        store: store,
+                                        composer: composer,
+                                      ),
+                                    )
+                                  else
+                                    composer,
+                                ],
                               ],
-                              Composer(
-                                key: this.composer,
-                                store: store,
-                                chat: chat?.id,
-                                opening:
-                                    chat == null &&
-                                        !inFirstSync(store.session.value)
-                                    ? drawnOpening(home)
-                                    : null,
-                                run: stops ? chat.run : null,
-                                onChat: this.widget.onChat,
-                                onSend: () =>
-                                    this.list.currentState?.toBottom(),
-                                // Focus makes a new computer for a home whose
-                                // computer was deleted, so the composer there
-                                // waits for the user to focus it.
-                                autofocus:
-                                    isDesktop &&
-                                    home?.state is! NoComputerHomeState,
-                              ),
-                            ],
-                          ],
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  );
-                  return SingleChildScrollView(
-                    primary: false,
-                    reverse: true,
-                    child: controls,
                   );
                 },
               ),

@@ -2,7 +2,9 @@ import 'dart:math' show max, min;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/credits_simple.dart' show refillLine;
 import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
@@ -16,6 +18,7 @@ import 'package:lexe_bot/widget/payment.dart' show CreditButton;
 import 'package:lexe_bot/widget/plan.dart' show PlanPanel;
 
 import 'apple_test.dart' show appleOffer, openApple, planProduct;
+import 'composer_test.dart' show models;
 import 'credit_views.dart' show activePlan, creditsView;
 import 'credits_simple_test.dart' show creditSummary;
 import 'fixtures.dart' show TestStore, cloudIn, userBlock;
@@ -508,6 +511,93 @@ void main() {
   }
 
   testWidgets(
+    "keeps the amount above a long draft at the largest text size",
+    (tester) async {
+      await phone(tester, size: const Size(402, 874));
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final t = TestStore()..signIn();
+      t.apply(const rs.ModelsUpdate(models: models));
+      t.openChat([userBlock("u", "A garden plan")]);
+      t.store.credits.value = creditsView(
+        null,
+        summary: creditSummary(
+          left: 15345,
+          refill: rs.WeeklyCreditsRefill(at: refillAt),
+        ),
+      );
+      await show(tester, t);
+      final field = find.byType(TextField);
+      await tester.enterText(
+        field,
+        "Could we add a path through the garden and look for plants " * 4,
+      );
+      await tester.pumpAndSettle();
+      const amount = "15,345 credits left";
+      final balance = find.textContaining(amount, findRichText: true);
+      final composerScroll = find
+          .descendant(
+            of: find.byType(CreditStatus),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first;
+      for (final inset in [0.0, 318.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pumpAndSettle();
+        final paragraph = tester.renderObject<RenderParagraph>(balance);
+        final shown = paragraph.text.toPlainText(includeSemanticsLabels: false);
+        final boxes = paragraph.getBoxesForSelection(
+          const TextSelection(baseOffset: 0, extentOffset: amount.length),
+        );
+        expect(boxes, isNotEmpty);
+        for (final box in boxes) {
+          final at = paragraph.localToGlobal(box.toRect().center);
+          expect(at.dy, greaterThan(tester.getTopLeft(balance).dy));
+          expect(at.dy, lessThan(tester.getTopLeft(composerScroll).dy));
+        }
+        expect(balance.hitTestable(), findsOne);
+        expect(shown, startsWith(amount));
+        if (inset > 0) expect(shown, amount);
+        expect(tester.takeException(), isNull);
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets(
+    "keeps Credits whole in the Chats footer at the largest text size",
+    (tester) async {
+      await phone(tester, size: const Size(402, 874));
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final t = TestStore()..signIn();
+      t.store.credits.value = creditsView(null, summary: creditSummary());
+      await tester.pumpWidget(LexeBotApp(store: t.store));
+      await tester.pumpAndSettle();
+      final link = find.widgetWithText(TextButton, "Credits");
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.text("Credits"),
+      );
+      final lines = paragraph.getBoxesForSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 7),
+      );
+      expect(lines, hasLength(1));
+      expect(link.hitTestable(), findsOne);
+      await tester.tap(link);
+      await tester.pumpAndSettle();
+      expect(find.byType(CreditsPage), findsOne);
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets(
     "uses the localized App Store plan price in the overview",
     (tester) async {
       await openApple(
@@ -595,8 +685,8 @@ void main() {
         t.store.credits.value = creditsView(null, summary: summary);
         await show(tester, t);
         final refill = refillLine(summary)!;
-        final status = find.text(
-          "Only 8 credits left · $refill",
+        final status = find.textContaining(
+          "Only 8 credits left",
           findRichText: true,
         );
         final button = find.ancestor(

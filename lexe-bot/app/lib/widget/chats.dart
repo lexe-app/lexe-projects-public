@@ -983,6 +983,7 @@ class CreditsLabel extends StatelessWidget {
       return Align(
         alignment: Alignment.centerLeft,
         heightFactor: 1,
+        widthFactor: 1,
         child: TextButton.icon(
           onPressed: this.onTap,
           style: target.merge(

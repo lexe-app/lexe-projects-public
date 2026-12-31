@@ -1,5 +1,14 @@
+import 'dart:math' show max;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestResult,
+        ContainerBoxParentData,
+        ContainerRenderObjectMixin,
+        PaintingContext,
+        RenderBoxContainerDefaultsMixin;
 import 'package:lexe_bot/credits_simple.dart'
     show balanceLine, cloudComputerNotice, composerLimit, refillLine;
 import 'package:lexe_bot/route/credits.dart' show openCreditEmail, openCredits;
@@ -27,57 +36,209 @@ bool cloudComputerSpent(rs.HomeView? home, rs.CreditsSummary? summary) =>
     home?.state is! rs.NoComputerHomeState &&
     summary?.computerSpent == true;
 
-/// The composer's balance and refill link, read as one sentence.
+/// The composer and its balance link. The balance keeps room above the draft.
 class CreditStatus extends StatelessWidget {
-  const CreditStatus({super.key, required this.summary, required this.store});
+  const CreditStatus({
+    super.key,
+    required this.summary,
+    required this.store,
+    required this.composer,
+  });
 
   final rs.CreditsSummary summary;
   final ClientStore store;
 
+  /// The composer below the balance, which can scroll when space is tight.
+  final Widget composer;
+
+  static const _padding = EdgeInsets.symmetric(horizontal: Space.s200);
+  static const _target = 44.0;
+
   @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    final amount = balanceLine(this.summary);
-    final low = this.summary.standing is rs.LowCreditsStanding;
-    return Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: TextButton(
-        style: TextButton.styleFrom(
-          alignment: AlignmentDirectional.centerStart,
-          minimumSize: const Size(44, 44),
-          padding: const EdgeInsets.symmetric(horizontal: Space.s200),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final p = LxPalette.of(context);
+      final amount = balanceLine(this.summary);
+      final low = this.summary.standing is rs.LowCreditsStanding;
+      final amountSpan = TextSpan(
+        text: amount,
+        style: TextStyle(
+          color: low ? p.fgWarning : p.foreground,
+          fontVariations: [Fonts.weightSemiBold],
         ),
-        onPressed: () => openCredits(context, this.store),
-        child: ListenableBuilder(
-          listenable: seconds,
-          builder: (context, _) {
-            final refill = refillLine(this.summary);
-            return Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: amount,
-                    style: TextStyle(
-                      color: low ? p.fgWarning : p.foreground,
-                      fontVariations: [Fonts.weightSemiBold],
-                    ),
-                  ),
-                  if (refill != null) TextSpan(text: " · $refill"),
-                ],
+      );
+      final style = Fonts.fontUI.copyWith(
+        inherit: false,
+        color: p.fgSecondary,
+        fontSize: Fonts.size200,
+      );
+      final width = max(0.0, constraints.maxWidth - _padding.horizontal);
+      TextPainter paint(TextSpan span, {int? maxLines}) => TextPainter(
+        text: TextSpan(style: style, children: [span]),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        locale: Localizations.maybeLocaleOf(context),
+        maxLines: maxLines,
+        ellipsis: maxLines == null ? null : "…",
+      )..layout(maxWidth: width);
+      TextSpan span(String? refill) => TextSpan(
+        children: [
+          amountSpan,
+          if (refill != null) TextSpan(text: " · $refill"),
+        ],
+      );
+
+      final painter = paint(span(null));
+      final amountHeight = max(_target, painter.height.ceilToDouble());
+      final shortenedLines = painter.computeLineMetrics().length + 1;
+      painter.dispose();
+      return _CreditComposer(
+        amountHeight: amountHeight,
+        children: [
+          LayoutBuilder(
+            builder: (context, room) => Align(
+              alignment: AlignmentDirectional.centerStart,
+              heightFactor: 1,
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  alignment: AlignmentDirectional.centerStart,
+                  minimumSize: const Size.square(_target),
+                  padding: _padding,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.standard,
+                ),
+                onPressed: () => openCredits(context, this.store),
+                child: ListenableBuilder(
+                  listenable: seconds,
+                  builder: (context, _) {
+                    final refill = refillLine(this.summary);
+                    var shown = span(refill);
+                    int? maxLines;
+                    if (refill != null) {
+                      final full = paint(shown);
+                      if (full.height > room.maxHeight) {
+                        final shorter = paint(shown, maxLines: shortenedLines);
+                        if (shorter.height <= room.maxHeight) {
+                          maxLines = shortenedLines;
+                        } else {
+                          shown = span(null);
+                        }
+                        shorter.dispose();
+                      }
+                      full.dispose();
+                    }
+                    return Text.rich(
+                      shown,
+                      style: style,
+                      maxLines: maxLines,
+                      overflow: maxLines == null ? null : TextOverflow.ellipsis,
+                      semanticsLabel: refill == null
+                          ? "$amount."
+                          : "$amount, ${refill[0].toLowerCase()}${refill.substring(1)}.",
+                    );
+                  },
+                ),
               ),
-              semanticsLabel: refill == null
-                  ? "$amount."
-                  : "$amount, ${refill[0].toLowerCase()}${refill.substring(1)}.",
-              style: Fonts.fontUI.copyWith(
-                color: p.fgSecondary,
-                fontSize: Fonts.size200,
-              ),
-            );
-          },
-        ),
+            ),
+          ),
+          SingleChildScrollView(
+            primary: false,
+            reverse: true,
+            physics: const _ComposerScrollPhysics(),
+            child: this.composer,
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Keeps the controls by the keyboard as the draft field follows its caret.
+/// A user can still scroll a tall composer.
+class _ComposerScrollPhysics extends ScrollPhysics {
+  const _ComposerScrollPhysics({super.parent});
+
+  @override
+  bool get allowImplicitScrolling => false;
+
+  @override
+  _ComposerScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ComposerScrollPhysics(parent: this.buildParent(ancestor));
+}
+
+class _CreditComposer extends MultiChildRenderObjectWidget {
+  const _CreditComposer({required this.amountHeight, required super.children});
+
+  final double amountHeight;
+
+  @override
+  _RenderCreditComposer createRenderObject(BuildContext context) =>
+      _RenderCreditComposer(this.amountHeight);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderCreditComposer renderObject,
+  ) => renderObject.amountHeight = this.amountHeight;
+}
+
+class _CreditComposerData extends ContainerBoxParentData<RenderBox> {}
+
+/// Gives the composer the space after the amount. The refill uses any room
+/// left after the composer has laid out.
+class _RenderCreditComposer extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _CreditComposerData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _CreditComposerData> {
+  _RenderCreditComposer(this._amountHeight);
+
+  double _amountHeight;
+
+  set amountHeight(double value) {
+    if (this._amountHeight == value) return;
+    this._amountHeight = value;
+    this.markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _CreditComposerData) {
+      child.parentData = _CreditComposerData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final constraints = this.constraints;
+    final width = BoxConstraints.tightFor(width: constraints.maxWidth);
+    final status = this.firstChild!;
+    final composer = this.lastChild!;
+    composer.layout(
+      width.copyWith(
+        maxHeight: max(0.0, constraints.maxHeight - this._amountHeight),
       ),
+      parentUsesSize: true,
+    );
+    status.layout(
+      width.copyWith(maxHeight: constraints.maxHeight - composer.size.height),
+      parentUsesSize: true,
+    );
+    (composer.parentData! as _CreditComposerData).offset = Offset(
+      0,
+      status.size.height,
+    );
+    this.size = constraints.constrain(
+      Size(constraints.maxWidth, status.size.height + composer.size.height),
     );
   }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      this.defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      this.defaultHitTestChildren(result, position: position);
 }
 
 /// Announces why the composer is blocked and offers the next credit action.
