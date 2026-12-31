@@ -438,6 +438,76 @@ void main() {
       }),
     );
 
+    testWidgets(
+      "hides selection controls over the sheet and keeps the draft selected",
+      (tester) async {
+        final pixelRatio = tester.view.devicePixelRatio;
+        tester.view.physicalSize = const Size(320, 640) * pixelRatio;
+        tester.view.viewInsets = FakeViewPadding(bottom: 236 * pixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetViewInsets);
+        final store = TestStore().store;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: LxTheme.light(),
+            home: Scaffold(
+              body: Column(
+                children: [
+                  const Spacer(),
+                  Composer(store: store, chat: "a", run: null),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.enterText(find.byType(TextField), "Garden notes");
+        await tester.pump();
+        final text = tester.state<EditableTextState>(find.byType(EditableText));
+        final render = text.renderEditable;
+        final point = render.getLocalRectForCaret(
+          const TextPosition(offset: 3),
+        );
+        await tester.tapAt(render.localToGlobal(point.center));
+        const selection = TextSelection(baseOffset: 0, extentOffset: 6);
+        text.userUpdateTextEditingValue(
+          text.textEditingValue.copyWith(selection: selection),
+          SelectionChangedCause.longPress,
+        );
+        await tester.pump();
+        expect(text.showToolbar(), isTrue);
+        await tester.pumpAndSettle();
+        expect(text.selectionOverlay?.handlesAreVisible, isTrue);
+        expect(text.selectionOverlay?.toolbarIsVisible, isTrue);
+
+        await tapPaperclip(tester);
+        await tester.pumpAndSettle();
+        expect(find.byType(BottomSheet), findsOne);
+        expect(text.selectionOverlay?.handlesAreVisible ?? false, isFalse);
+        expect(text.selectionOverlay?.toolbarIsVisible ?? false, isFalse);
+        expect(text.widget.focusNode.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(text.textEditingValue.selection, selection);
+
+        Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+        await tester.pumpAndSettle();
+        expect(text.widget.focusNode.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(text.textEditingValue.selection, selection);
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: "More notes",
+            selection: TextSelection.collapsed(offset: 4),
+          ),
+        );
+        await tester.pump();
+        expect(text.textEditingValue.text, "More notes");
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+    );
+
     testWidgets("uploads the result from each picker", (tester) async {
       final calls = <String>[];
       final t = await pumpComposer(

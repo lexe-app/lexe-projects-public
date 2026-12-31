@@ -33,7 +33,7 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/widget/attached.dart' show AttachedImage, pictureTypes;
 import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, Spinner, isApple, isDesktop;
+    show ErrorLine, Spinner, hideTextSelectionOverlay, isApple, isDesktop;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste;
 import 'package:lexe_bot/widget/model_switch.dart'
@@ -409,36 +409,38 @@ class ComposerState extends State<Composer> {
     }
   }
 
-  Future<_AttachmentSource?> _attachmentMenu({required bool photosFit}) =>
-      showModalBottomSheet<_AttachmentSource>(
-        context: this.context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        requestFocus: false,
-        builder: (context) => Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom,
-          ),
-          child: SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final source in _AttachmentSource.values)
-                    ListTile(
-                      enabled: source != _AttachmentSource.photos || photosFit,
-                      leading: Icon(source.icon),
-                      title: Text(source.label),
-                      minTileHeight: kMinInteractiveDimension,
-                      onTap: () => Navigator.pop(context, source),
-                    ),
-                ],
-              ),
+  Future<_AttachmentSource?> _attachmentMenu({required bool photosFit}) {
+    hideTextSelectionOverlay(this.focusNode);
+    return showModalBottomSheet<_AttachmentSource>(
+      context: this.context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      requestFocus: false,
+      builder: (context) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final source in _AttachmentSource.values)
+                  ListTile(
+                    enabled: source != _AttachmentSource.photos || photosFit,
+                    leading: Icon(source.icon),
+                    title: Text(source.label),
+                    minTileHeight: kMinInteractiveDimension,
+                    onTap: () => Navigator.pop(context, source),
+                  ),
+              ],
             ),
           ),
         ),
-      );
+      ),
+    );
+  }
 
   /// Attaches `text`, pasted, as a text file: "Pasted text.txt", numbered
   /// from the second.

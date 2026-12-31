@@ -1228,6 +1228,13 @@ class _ErrorMessageSectionState extends State<ErrorMessageSection> {
   }
 }
 
+/// Dismisses the focused field's handles and toolbar without changing its
+/// focus or selection.
+void hideTextSelectionOverlay(FocusNode? focus) {
+  focus?.context?.findAncestorStateOfType<EditableTextState>()?.hideToolbar();
+  ContextMenuController.removeAny();
+}
+
 /// A password field, whose text the user can reveal.
 class PasswordField extends StatefulWidget {
   const PasswordField({

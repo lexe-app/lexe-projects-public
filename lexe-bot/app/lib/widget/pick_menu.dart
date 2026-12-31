@@ -6,7 +6,8 @@ import 'dart:math' show max, min;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
-import 'package:lexe_bot/widget/components.dart' show Spinner;
+import 'package:lexe_bot/widget/components.dart'
+    show Spinner, hideTextSelectionOverlay;
 
 /// What a [PickMenu] waits on while it can't be opened: a pick on its way,
 /// which it names already, or what it can't name yet.
@@ -91,9 +92,7 @@ class _PickMenuState extends State<PickMenu> {
       return;
     }
     if (this.widget.waits != null) return;
-    // A selection's context menu stays open past a click outside it, so it
-    // closes here rather than show under this menu.
-    ContextMenuController.removeAny();
+    hideTextSelectionOverlay(FocusManager.instance.primaryFocus);
     final overlay = Overlay.of(pill).context.findRenderObject()! as RenderBox;
     final box = pill.findRenderObject()! as RenderBox;
     final Offset(dx: left, dy: top) = box.localToGlobal(

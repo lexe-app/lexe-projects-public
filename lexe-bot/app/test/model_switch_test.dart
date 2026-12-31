@@ -579,10 +579,24 @@ void main() {
           tester.platformDispatcher.textScaleFactorTestValue = scale;
           addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
           addTearDown(tester.view.resetViewInsets);
+          if (picker == newChatPicker) await tester.enterText(field, draft);
           await tester.showKeyboard(field);
+          final text = tester.state<EditableTextState>(
+            find.byType(EditableText),
+          );
+          final render = text.renderEditable;
+          final point = render.getLocalRectForCaret(
+            const TextPosition(offset: 1),
+          );
+          await tester.longPressAt(render.localToGlobal(point.center));
           await tester.pumpAndSettle();
+          expect(text.selectionOverlay?.handlesAreVisible, isTrue);
+          final selection = text.textEditingValue.selection;
           await tester.tap(picker);
           await tester.pump();
+          expect(text.selectionOverlay?.handlesAreVisible ?? false, isFalse);
+          expect(text.selectionOverlay?.toolbarIsVisible ?? false, isFalse);
+          expect(text.textEditingValue.selection, selection);
 
           final last = find.byType(MenuItemButton).last;
           final scroll = find.ancestor(
@@ -641,6 +655,8 @@ void main() {
             await tester.tap(last);
             await tester.pumpAndSettle();
             expect(find.text(warningTitle), findsOne);
+            expect(text.selectionOverlay?.handlesAreVisible ?? false, isFalse);
+            expect(text.selectionOverlay?.toolbarIsVisible ?? false, isFalse);
           }
           expect(tester.takeException(), isNull);
         },
