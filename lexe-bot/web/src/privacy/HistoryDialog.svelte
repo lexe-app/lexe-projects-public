@@ -20,7 +20,7 @@ let {
 >
   <p>
     {switched
-      ? "This chat was switched to a model outside a TEE, so its history may have been read there."
+      ? "This chat was switched to a model outside a TEE. Messages sent since then carry its history there."
       : "This chat is recorded as outside a TEE, so its history may have been read there."}
     That includes attachments, summaries, tool results and any memories quoted
     in them.

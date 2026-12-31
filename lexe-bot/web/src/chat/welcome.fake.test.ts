@@ -883,7 +883,7 @@ describe("an open chat's model choice, on the fake", () => {
       expect(words(page().querySelector("dialog"))).toContain(
         skip
           ? "This chat is recorded as outside a TEE, so its history may have been read there."
-          : "This chat was switched to a model outside a TEE, so its history may have been read there.",
+          : "This chat was switched to a model outside a TEE. Messages sent since then carry its history there.",
       );
       expect(words(page())).not.toMatch(/\bZDR\b|zero data retention/i);
       control("Close")!.click();
