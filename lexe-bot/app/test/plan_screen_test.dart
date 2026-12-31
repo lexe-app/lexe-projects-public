@@ -14,6 +14,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ConnectView,
         ConnectWalletIntent,
         ConnectedConnectState,
+        CreditsAction,
         CreditsUpdate,
         CreditsView,
         DismissConnectIntent,
@@ -31,8 +32,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         NextComputer,
         NoComputerHomeState,
         NoCreditTurnOutcome,
+        NoPlanCreditsPlan,
         OfflineSyncState,
         OpenConnectState,
+        OutCreditsStanding,
         PayMethod,
         PayPlanIntent,
         PaymentPurpose,
@@ -60,7 +63,6 @@ import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme, Space;
 import 'package:lexe_bot/widget/blocks.dart' show CreditCallout;
-import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile, computerDeleted;
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
@@ -71,6 +73,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 import 'credit_page_test.dart' show day;
 import 'credit_views.dart'
     show activePlan, creditsView, duePlan, planView, visa, walletView;
+import 'credits_simple_test.dart' show creditSummary;
 import 'fake.dart';
 import 'fixtures.dart'
     show RecordingLauncher, TestStore, cloudIn, replyBlock, userBlock;
@@ -131,6 +134,19 @@ CreditsView out(
   );
 }
 
+CreditsView limited(
+  WhyOut why, {
+  CreditsAction action = CreditsAction.seePlan,
+}) => creditsView(
+  why,
+  summary: creditSummary(
+    left: 0,
+    standing: OutCreditsStanding(why: why),
+    plan: const NoPlanCreditsPlan(),
+    action: action,
+  ),
+);
+
 /// The app on a phone, signed in with `credits`, or none read yet.
 Future<TestStore> pumpApp(
   WidgetTester tester, {
@@ -153,6 +169,28 @@ Future<TestStore> pumpPane(WidgetTester tester, [CreditsView? credits]) async {
   final t = TestStore()..signIn();
   t.store.credits.value = credits;
   await pumpStore(tester, t.store);
+  return t;
+}
+
+/// The plan offered above Chats when there's no active plan.
+Future<TestStore> pumpPlan(WidgetTester tester, CreditsView credits) async {
+  tester.view.physicalSize = wide * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
+  final t = TestStore()..signIn();
+  t.store.credits.value = credits;
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: Scaffold(
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: ListView(children: [PlanWelcome(store: t.store)]),
+          ),
+        ),
+      ),
+    ),
+  );
   return t;
 }
 
@@ -226,16 +264,10 @@ void main() {
   });
 
   group("out of credit", () {
-    testWidgets("an asleep cloud home says why as the credit line does, and "
-        "leads to the credit", (tester) async {
+    testWidgets("an asleep cloud home says why and "
+        "leads to Credits", (tester) async {
       final t = await pumpApp(tester, credits: out(WhyOut.noPlan));
       final line = homeLine("Cloud");
-      final pill = find.descendant(
-        of: find.byType(CreditsLabel).first,
-        matching: find.byType(Text),
-      );
-      Color? colorOf(Finder text) => tester.widget<Text>(text).style?.color;
-
       final cases = {
         WhyOut.noPlan: "No plan",
         WhyOut.broken: "No plan",
@@ -252,7 +284,6 @@ void main() {
         await showHomeLine(tester, "Cloud");
         final status = find.descendant(of: line, matching: find.text(words));
         expect(status, findsOne, reason: "$why");
-        expect(colorOf(status), colorOf(pill), reason: "$why");
       }
 
       await openHome(tester, "Cloud");
@@ -280,29 +311,17 @@ void main() {
 
   group("without a plan", () {
     testWidgets(
-      "a new chat is the plan, which takes no message",
+      "a blocked new chat links to the existing plan checkout",
       (tester) async {
-        final t = await pumpPane(tester, out(WhyOut.noPlan));
-        expect(find.text("Start your plan"), findsOneWidget);
-        expect(
-          tester.getSemantics(find.text("Start your plan")),
-          matchesSemantics(label: "Start your plan", isHeader: true),
-        );
-        expect(find.text("lexe.bot runs on a plan."), findsNothing);
-        expect(find.text(r"$25 a month", findRichText: true), findsOneWidget);
-        expect(find.text("Cancel any time."), findsOneWidget);
-        expect(find.text(welcome), findsNothing);
+        final t = await pumpPane(tester, limited(WhyOut.noPlan));
+        expect(find.text("You need a plan to start a chat."), findsOneWidget);
         expect(find.byType(Composer), findsNothing);
-
-        // Arriving focuses nothing, so it sends no wake.
         expect(t.dispatched.whereType<FocusIntent>(), isEmpty);
 
-        await tester.tap(find.widgetWithText(FilledButton, "Start the plan"));
-        await tester.pump();
-        expect(find.text("How do you want to pay?"), findsOneWidget);
-        await tester.tap(
-          find.widgetWithText(FilledButton, "Continue to Stripe"),
-        );
+        await tap(tester, "See plan");
+        await tester.pumpAndSettle();
+        await tap(tester, "Start plan");
+        await tap(tester, "Continue to Stripe");
         expect(t.dispatched.last, const PayPlanIntent(by: CardPayWith()));
       },
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),
@@ -349,7 +368,7 @@ void main() {
 
     testWidgets("picks how to pay in place, by keyboard, and closes back to "
         "its button", (tester) async {
-      final t = await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
+      final t = await pumpPlan(tester, out(WhyOut.noPlan, wallets: true));
       FocusNode focusOf(String label) =>
           Focus.of(tester.element(find.text(label)));
       FocusNode radio(String key) => tester
@@ -399,7 +418,7 @@ void main() {
 
     testWidgets("ends a connection's flow left under way, and then takes the "
         "card", (tester) async {
-      final t = await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
+      final t = await pumpPlan(tester, out(WhyOut.noPlan, wallets: true));
       await tap(tester, "Start the plan");
       await tap(tester, "Connect a wallet");
       await tap(tester, "Lexe");
@@ -431,7 +450,7 @@ void main() {
     });
 
     testWidgets("pays from a wallet once it is connected", (tester) async {
-      final t = await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
+      final t = await pumpPlan(tester, out(WhyOut.noPlan, wallets: true));
       await tap(tester, "Start the plan");
       await tap(tester, "Connect a wallet");
       await tap(tester, "Lexe");
@@ -466,7 +485,7 @@ void main() {
 
     testWidgets("opens Stripe's page once it comes, and takes no other pick "
         "until it is cancelled", (tester) async {
-      final t = await pumpPane(tester, out(WhyOut.noPlan, wallets: true));
+      final t = await pumpPlan(tester, out(WhyOut.noPlan, wallets: true));
       await tap(tester, "Start the plan");
       await tap(tester, "Continue to Stripe");
       for (final PaymentState state in [const StartingPaymentState(), page]) {
@@ -491,7 +510,7 @@ void main() {
     });
 
     testWidgets("offers no Bitcoin where wallets are off", (tester) async {
-      await pumpPane(tester, out(WhyOut.noPlan));
+      await pumpPlan(tester, out(WhyOut.noPlan));
       await tap(tester, "Start the plan");
       expect(find.text("Add a card"), findsOneWidget);
       expect(find.text("Connect a wallet"), findsNothing);
@@ -503,7 +522,7 @@ void main() {
     ]) {
       testWidgets("a plan that lapsed asks to come back, by card or Bitcoin: "
           "${why.name}", (tester) async {
-        final t = await pumpPane(tester, out(why, wallets: true));
+        final t = await pumpPlan(tester, out(why, wallets: true));
         expect(find.text("Your plan has lapsed"), findsOneWidget);
         expect(find.text("Start the plan"), findsNothing);
         expect(find.text("Cancel any time."), findsNothing);
@@ -527,7 +546,7 @@ void main() {
 
     testWidgets("says under its heading that its home's computer was "
         "deleted, and when", (tester) async {
-      final t = await pumpPane(tester, out(WhyOut.broken));
+      final t = await pumpPlan(tester, out(WhyOut.broken));
       t.apply(
         HomesUpdate(
           homes: cloudIn(
@@ -547,67 +566,64 @@ void main() {
       );
     });
 
-    testWidgets("a phone shows the plan in the chats' place, and on a new "
+    testWidgets("a phone shows the plan in Chats and the limit in a new "
         "chat", (tester) async {
-      await pumpApp(tester, credits: out(WhyOut.noPlan), chats: false);
+      await pumpApp(tester, credits: limited(WhyOut.noPlan), chats: false);
       expect(find.text("Start your plan"), findsOneWidget);
       expect(find.text("Your chats will show here."), findsNothing);
 
       await tester.tap(find.text("New chat"));
       await tester.pumpAndSettle();
-      expect(find.text("Start your plan"), findsOneWidget);
+      expect(find.text("You need a plan to start a chat."), findsOneWidget);
       expect(find.byType(Composer), findsNothing);
     });
 
-    testWidgets("an open chat keeps its composer, and says why it waits", (
-      tester,
-    ) async {
-      final credits = out(WhyOut.lapsed);
-      final t = await pumpPane(tester, credits);
-      t.apply(
-        const ChatUpdate(
-          chat: ChatView(
-            id: "a",
-            home: "cloud",
-            title: "Look at my notes",
-            run: RunView.idle,
-            modelQuiet: false,
-            pending: true,
-            held: false,
-            browser: false,
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.byType(Composer), findsOneWidget);
-      expect(
-        find.widgetWithText(CreditCallout, credits.whyOutMessage!),
-        findsOneWidget,
-      );
-      expect(find.textContaining("Waiting for"), findsNothing);
-
-      // A wake refused for want of credit gives the core's words.
-      t.apply(
-        HomesUpdate(
-          homes: cloudIn(
-            const FailedHomeState(
-              error: ErrorView(kind: ErrorKind.noCredit, message: "Core's"),
+    testWidgets(
+      "a wake refusal still uses the core's words while awaiting a summary",
+      (tester) async {
+        final credits = out(WhyOut.lapsed);
+        final t = await pumpPane(tester, credits);
+        t.apply(
+          const ChatUpdate(
+            chat: ChatView(
+              id: "a",
+              home: "cloud",
+              title: "Look at my notes",
+              run: RunView.idle,
+              modelQuiet: false,
+              pending: true,
+              held: false,
+              browser: false,
             ),
           ),
-        ),
-      );
-      await tester.pump();
-      expect(find.widgetWithText(CreditCallout, "Core's"), findsOneWidget);
-      await tester.tap(find.widgetWithText(OutlinedButton, "See your credit"));
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: find.byType(CreditsPage),
-          matching: find.text(credits.whyOutMessage!),
-        ),
-        findsOneWidget,
-      );
-    });
+        );
+        await tester.pump();
+        expect(find.byType(Composer), findsOneWidget);
+        expect(
+          find.widgetWithText(CreditCallout, credits.whyOutMessage!),
+          findsOneWidget,
+        );
+        expect(find.textContaining("Waiting for"), findsNothing);
+
+        // A wake refused for want of credit gives the core's words.
+        t.apply(
+          HomesUpdate(
+            homes: cloudIn(
+              const FailedHomeState(
+                error: ErrorView(kind: ErrorKind.noCredit, message: "Core's"),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.widgetWithText(CreditCallout, "Core's"), findsOneWidget);
+        await tester.tap(
+          find.widgetWithText(OutlinedButton, "See your credit"),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(CreditsPage), findsOneWidget);
+      },
+    );
 
     testWidgets("becomes the welcome once the plan is paid, and says so", (
       tester,
@@ -635,7 +651,7 @@ void main() {
         tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
       );
 
-      final t = await pumpPane(tester, out(WhyOut.noPlan));
+      final t = await pumpPane(tester, limited(WhyOut.noPlan));
       final paid = TestStore()..signIn();
       t.apply(CreditsUpdate(credits: paid.store.credits.value));
       await tester.pump();
@@ -654,40 +670,36 @@ void main() {
         return store;
       }))!;
       await pumpStore(tester, store);
-      expect(find.text("Start your plan"), findsOneWidget);
-      expect(
-        find.text(r"$25 for your first two months", findRichText: true),
-        findsOneWidget,
-      );
-
-      await tap(tester, "Start the plan");
+      await tap(tester, "See plan");
+      await tester.pumpAndSettle();
+      await tap(tester, "Start plan");
       await tap(tester, "Continue to Stripe");
       await tester.runAsync(() => until(() => launcher.opened.isNotEmpty));
       expect(launcher.opened.single, startsWith("https://checkout.invalid/"));
       await tester.runAsync(
         () => until(() => !store.credits.value!.outOfCredit),
       );
-      await tester.pump();
+      await tester.tap(find.byTooltip("Close").last);
+      await tester.pumpAndSettle();
       expect(find.text(welcome), findsOneWidget);
       expect(find.byType(Composer), findsOneWidget);
     });
   });
 
   group("used up", () {
-    testWidgets("keeps the welcome and its composer, with the core's words", (
+    testWidgets("shows the limit where a new chat would compose", (
       tester,
     ) async {
-      final credits = out(WhyOut.usedUp);
-      await pumpPane(tester, credits);
-      expect(find.text(welcome), findsOneWidget);
-      expect(find.text(lead), findsNothing);
-      expect(find.text(credits.whyOutMessage!), findsOneWidget);
+      await pumpPane(
+        tester,
+        limited(WhyOut.usedUp, action: CreditsAction.none),
+      );
       expect(
-        find.widgetWithText(OutlinedButton, "See your credit"),
+        find.text("Out of credits. This week's credits are used up."),
         findsOneWidget,
       );
-      expect(find.byType(Composer), findsOneWidget);
-      expect(find.text("Start your plan"), findsNothing);
+      expect(find.text(welcome), findsNothing);
+      expect(find.byType(Composer), findsNothing);
     });
 
     testWidgets("a turn ended for it gives the core's words", (tester) async {
@@ -780,17 +792,17 @@ void main() {
       expect(find.byType(Composer), findsOneWidget);
     });
 
-    testWidgets("a new chat is quiet, then the plan, and never composes", (
+    testWidgets("a new chat is quiet, then the limit, and never composes", (
       tester,
     ) async {
       final t = await pumpPane(tester);
       expect(unread(), findsOneWidget);
-      expect(find.text("Start your plan"), findsNothing);
+      expect(find.text("You need a plan to start a chat."), findsNothing);
       expect(find.byType(Composer), findsNothing);
 
-      t.apply(CreditsUpdate(credits: out(WhyOut.noPlan)));
+      t.apply(CreditsUpdate(credits: limited(WhyOut.noPlan)));
       await tester.pump();
-      expect(find.text("Start your plan"), findsOneWidget);
+      expect(find.text("You need a plan to start a chat."), findsOneWidget);
       expect(find.text(welcome), findsNothing);
       expect(find.byType(Composer), findsNothing);
     });
@@ -939,13 +951,10 @@ void main() {
                       ? LxTheme.dark()
                       : LxTheme.light(),
                   home: Scaffold(
-                    // Wide, as a new chat shows it; on a phone, as the chats.
-                    body: size == wide
-                        ? ChatPane(store: t.store)
-                        : ListView(
-                            padding: const EdgeInsets.all(Space.s400),
-                            children: [PlanWelcome(store: t.store)],
-                          ),
+                    body: ListView(
+                      padding: const EdgeInsets.all(Space.s400),
+                      children: [PlanWelcome(store: t.store)],
+                    ),
                   ),
                 ),
               );

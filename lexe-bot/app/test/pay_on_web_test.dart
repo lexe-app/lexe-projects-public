@@ -68,7 +68,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 import 'credit_page_test.dart' show day, dayOf, paying;
 import 'credit_views.dart';
 import 'fixtures.dart' show RecordingLauncher, TestStore;
-import 'plan_screen_test.dart' show out, pumpApp, pumpPane;
+import 'plan_screen_test.dart' show limited, pumpApp, pumpPane, pumpPlan;
 import 'storefront_test.dart' show inStore, storeKit;
 
 final ios = TargetPlatformVariant.only(TargetPlatform.iOS);
@@ -173,21 +173,6 @@ final ended = EndedPlanStanding(
 );
 
 /// `credits`, as the core says with `message` why it is out.
-CreditsView saying(CreditsView credits, String message) => CreditsView(
-  balanceMicro: credits.balanceMicro,
-  balance: credits.balance,
-  spendable: credits.spendable,
-  spendableFrom: credits.spendableFrom,
-  worth: credits.worth,
-  outOfCredit: credits.outOfCredit,
-  whyOut: credits.whyOut,
-  whyOutMessage: message,
-  plan: credits.plan,
-  methods: credits.methods,
-  can: credits.can,
-  offer: credits.offer,
-);
-
 /// The credit page over `credits`, tall enough to build all of it, with
 /// the storefront's answer drawn.
 Future<TestStore> openPage(
@@ -507,21 +492,12 @@ void main() {
       expect(asked(), 2);
     }, variant: ios);
 
-    testWidgets("says why the account is out of credit as the core words "
-        "it for an app that takes no payment", (tester) async {
+    testWidgets("an out summary gives the same reason in the store build", (
+      tester,
+    ) async {
       inStore(tester, "USA");
-      final cases = [
-        (noPlan(), "lexe.bot needs a plan to run."),
-        (due(paused: true), "Your plan has lapsed."),
-        (
-          out(WhyOut.usedUp),
-          "This week's credits are used up until they reset.",
-        ),
-      ];
-      for (final (credits, message) in cases) {
-        await openPage(tester, saying(credits, message));
-        says([message]);
-      }
+      await openPage(tester, limited(WhyOut.noPlan));
+      says(["Out of credits", "You need a plan to start a chat."]);
     }, variant: ios);
 
     testWidgets("keeps an active plan's facts and its methods, and sells "
@@ -720,12 +696,12 @@ void main() {
     expect(buttons(tester), [onWeb]);
   }, variant: ios);
 
-  group("on iOS, the plan where an account can't run without one", () {
+  group("on iOS, the plan above Chats", () {
     testWidgets("says what is wrong, and sells the plan on the web", (
       tester,
     ) async {
       inStore(tester, "USA");
-      final t = await pumpPane(tester, noPlan());
+      final t = await pumpPlan(tester, noPlan());
       await tester.pump();
       // The heading, as the credit line says there is no plan.
       says(["Plan", planOnWeb]);
@@ -744,7 +720,7 @@ void main() {
         due(paused: true),
         creditsView(WhyOut.ended, plan: planView(ended), connectWallet: true),
       ]) {
-        await pumpPane(tester, credits);
+        await pumpPlan(tester, credits);
         await tester.pump();
         says(["Your plan has lapsed", planOnWeb]);
         expect(buttons(tester, within: find.byType(PlanWelcome)), [onWeb]);
@@ -766,11 +742,11 @@ void main() {
     testWidgets("leads to the credit page once out of credits, which says "
         "where they are bought", (tester) async {
       inStore(tester, "FRA");
-      await pumpPane(tester, out(WhyOut.usedUp));
-      await tester.tap(find.text("See your credit"));
+      await pumpPane(tester, limited(WhyOut.usedUp));
+      await tester.tap(find.text("See plan"));
       await tester.pumpAndSettle();
       expect(find.byType(CreditsPage), findsOneWidget);
-      says([creditsElsewhere]);
+      await tap(tester, "Plan details");
       expect(find.text("Buy extra credits"), findsNothing);
     }, variant: ios);
   });
@@ -856,7 +832,7 @@ void main() {
     testWidgets("the plan where an account can't run without one says it "
         "can't be bought here", (tester) async {
       final asked = inStore(tester, "USA");
-      await pumpPane(tester, noPlan());
+      await pumpPlan(tester, noPlan());
       await tester.pump();
       says(["Plan", planElsewhere]);
       expect(find.text("Start your plan"), findsNothing);
@@ -949,9 +925,9 @@ void main() {
       expect(t.dispatched, [const SetRenewalIntent(renews: true)]);
     }, variant: others);
 
-    testWidgets("the plan in the chat's place is paid there", (tester) async {
+    testWidgets("the plan above Chats can be paid there", (tester) async {
       final asked = inStore(tester, "USA");
-      await pumpPane(tester, noPlan());
+      await pumpPlan(tester, noPlan());
       says(["Start your plan"]);
       final welcome = find.byType(PlanWelcome);
       expect(buttons(tester, within: welcome), ["Start the plan"]);

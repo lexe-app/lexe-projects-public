@@ -78,7 +78,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SignedOutSessionView,
         StartingConnectState,
         StartingPaymentState,
-        TimedWords,
         UnconfirmedPaymentState,
         UnknownPlanStanding,
         WalletKind,
@@ -113,7 +112,7 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/places.dart' show Place, Places, placesOf;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
-import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
+import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/methods.dart' show MethodsPanel;
 import 'package:lexe_bot/widget/plan.dart' show ExtraCredits, PlanPanel;

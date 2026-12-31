@@ -966,12 +966,13 @@ void main() {
     /// A phone, its keyboard closed, showing [pumpChat]'s chat.
     Future<TestStore> pumpPhone(
       WidgetTester tester, {
+      Size size = const Size(390, 844),
       RunView run = RunView.idle,
       List<Block>? blocks,
     }) async {
       final view = tester.view;
       addTearDown(view.reset);
-      view.physicalSize = const Size(390, 844) * view.devicePixelRatio;
+      view.physicalSize = size * view.devicePixelRatio;
       view.viewPadding = FakeViewPadding(
         bottom: safeArea * view.devicePixelRatio,
       );
@@ -1006,6 +1007,56 @@ void main() {
       await settle(tester);
       expect(position(tester).pixels, offset);
     }
+
+    testWidgets(
+      "resizes the pane without rebuilding its chat rows",
+      (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await pumpPhone(
+          tester,
+          size: const Size(320, 640),
+          blocks: [userBlock("u1", "Hi"), replyBlock("r1", "Hello")],
+        );
+        await settle(tester);
+        final chatList = find.byType(BlockListView);
+        final actions = tester.widget<BlockListView>(chatList).actions;
+        final controls = find.ancestor(
+          of: find.byType(Composer),
+          matching: find.byType(SingleChildScrollView),
+        );
+        final redrawn = <String>[];
+        debugOnRebuildDirtyWidget = (element, _) {
+          if (element.widget case ValueListenableBuilder<Block>(
+            :final valueListenable,
+          )) {
+            redrawn.add(valueListenable.value.key);
+          }
+        };
+        double height() {
+          expect(tester.widget<BlockListView>(chatList).actions, same(actions));
+          final pane = tester.getSize(find.byType(ChatPane)).height;
+          expect(
+            tester.getSize(controls).height,
+            lessThanOrEqualTo(pane * 0.75),
+          );
+          final listHeight = tester.getSize(chatList).height;
+          expect(listHeight, greaterThan(0));
+          return listHeight;
+        }
+
+        try {
+          final closed = height();
+          expect((await slide(tester, opening, height)).last, lessThan(closed));
+          expect((await slide(tester, closing, height)).last, closed);
+          expect(redrawn, isEmpty);
+          expect(tester.takeException(), isNull);
+        } finally {
+          debugOnRebuildDirtyWidget = null;
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
 
     testWidgets("moves the chat with the input box at the bottom", (
       tester,

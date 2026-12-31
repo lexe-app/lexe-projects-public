@@ -28,7 +28,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/widget/blocks.dart'
     show
         BlockRow,
-        CostSplit,
         ListRow,
         StepsRow,
         StepsView,

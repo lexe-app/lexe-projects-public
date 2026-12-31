@@ -1,7 +1,7 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/models.dart' show hasPrices;
 import 'package:lexe_bot/level.dart' show modelExposure;
+import 'package:lexe_bot/models.dart' show hasPrices;
 import 'package:lexe_bot/privacy.dart' show modelChoiceUnavailable;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/models.dart'

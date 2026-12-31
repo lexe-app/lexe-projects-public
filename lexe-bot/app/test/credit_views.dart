@@ -9,6 +9,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CardView,
         ConnectView,
         CreditsChange,
+        CreditsSummary,
         CreditsView,
         DuePlanStanding,
         DueView,
@@ -75,6 +76,7 @@ CreditsView creditsView(
   PaymentView? payment,
   PortalView? portal,
   CreditsChange? changing,
+  CreditsSummary? summary,
 }) => CreditsView(
   balanceMicro: balanceMicro,
   balance: "12,345 credits",
@@ -102,6 +104,7 @@ CreditsView creditsView(
   payment: payment,
   portal: portal,
   changing: changing,
+  summary: summary,
 );
 
 /// The free tier's day, whose credit line is `line`, but as the rest says.

@@ -1,7 +1,7 @@
 // The open chat, or a new one: its header, its blocks and the composer.
 
 import 'dart:async' show unawaited;
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -35,8 +35,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show BoxHitTestResult, BoxParentData, RenderShiftedBox;
 import 'package:lexe_bot/connections.dart' show startsAgain;
-import 'package:lexe_bot/credits.dart'
-    show freeTimeLine, needsPlan, standing, timed;
+import 'package:lexe_bot/credits.dart' show freeTimeLine;
 import 'package:lexe_bot/level.dart' show readers;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/desktop_view.dart' show openDesktopView;
@@ -66,6 +65,8 @@ import 'package:lexe_bot/widget/components.dart'
 import 'package:lexe_bot/widget/composer.dart'
     show Composer, ComposerState, sendMessage;
 import 'package:lexe_bot/widget/connections.dart' show ConnectFlowStatus;
+import 'package:lexe_bot/widget/credit_status.dart'
+    show CloudComputerNotice, CreditLimit, CreditStatus, blockedCredits;
 import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart'
@@ -85,7 +86,6 @@ import 'package:lexe_bot/widget/homes.dart'
 import 'package:lexe_bot/widget/level.dart' show levelIcon, showWhoCanRead;
 import 'package:lexe_bot/widget/opening.dart'
     show ConnectLine, OpeningMessage, drawnOpening, openingOf;
-import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/shared_link.dart' show sharedLinks;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
@@ -107,6 +107,7 @@ class ChatPane extends StatefulWidget {
   State<ChatPane> createState() => _ChatPaneState();
 }
 
+/// Keeps the pane's editing, scrolling and visibility state.
 class _ChatPaneState extends State<ChatPane> {
   /// The user message being edited.
   String? editing;
@@ -203,14 +204,26 @@ class _ChatPaneState extends State<ChatPane> {
               const _DropNote(),
           ],
         ),
-        child: Column(
+        child: CustomMultiChildLayout(
+          delegate: _ChatPaneLayout(),
           children: [
-            ChatHeader(store: store, chat: chat, leading: this.widget.leading),
-            SyncRefusedBanner(
-              session: store.session,
-              onSignOut: () => confirmSignOut(context, store),
+            LayoutId(
+              id: _ChatPart.header,
+              child: ChatHeader(
+                store: store,
+                chat: chat,
+                leading: this.widget.leading,
+              ),
             ),
-            Expanded(
+            LayoutId(
+              id: _ChatPart.banner,
+              child: SyncRefusedBanner(
+                session: store.session,
+                onSignOut: () => confirmSignOut(context, store),
+              ),
+            ),
+            LayoutId(
+              id: _ChatPart.body,
               child: chat == null
                   ? NewChatWelcome(store: store)
                   // A message waiting to be sent says what it waits for.
@@ -294,125 +307,117 @@ class _ChatPaneState extends State<ChatPane> {
                       ),
                     ),
             ),
-            ListenableBuilder(
-              listenable: Listenable.merge([
-                store.homes,
-                store.credits,
-                store.session,
-              ]),
-              builder: (context, _) {
-                final credits = store.readCredit;
-                final home = chat == null
-                    ? store.selectedHome
-                    : store.home(chat.home);
-                final sync = syncOf(store.session.value)?.state;
-                final wait = chat == null
-                    ? null
-                    : creditWait(chat, home, credits);
-                final unreachable = chat == null
-                    ? null
-                    : unreachableWait(chat, home);
-                final failed = chat == null
-                    ? null
-                    : wakeFailure(chat, home, sync);
-                final low = credits?.free?.low;
-                final note = chat == null ? null : waitNote(chat, home, sync);
-                // The composer waits for the credit's read. A new chat can't
-                // be answered without a plan, so the plan then stands in its
-                // place, and nothing is taken.
-                final composes =
-                    credits != null &&
-                    (chat != null || !needsPlan(standing(credits)));
-                if (wait == null &&
-                    unreachable == null &&
-                    failed == null &&
-                    note == null &&
-                    !composes) {
-                  return const SizedBox.shrink();
-                }
-                return SafeArea(
-                  top: false,
-                  child: ReadableWidth(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        Space.s300,
-                        Space.s200,
-                        Space.s300,
-                        Space.s300,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (wait != null)
-                            Padding(
-                              padding: const EdgeInsets.only(
-                                bottom: Space.s200,
+            LayoutId(
+              id: _ChatPart.controls,
+              child: ListenableBuilder(
+                listenable: Listenable.merge([
+                  store.homes,
+                  store.credits,
+                  store.session,
+                ]),
+                builder: (context, _) {
+                  final credits = store.readCredit;
+                  final home = chat == null
+                      ? store.selectedHome
+                      : store.home(chat.home);
+                  final sync = syncOf(store.session.value)?.state;
+                  final blocked = blockedCredits(credits, home);
+                  final wait = chat == null || blocked != null
+                      ? null
+                      : creditWait(chat, home, credits);
+                  final unreachable = chat == null
+                      ? null
+                      : unreachableWait(chat, home);
+                  final failed = chat == null
+                      ? null
+                      : wakeFailure(chat, home, sync);
+                  final note = chat == null ? null : waitNote(chat, home, sync);
+                  final composes = credits != null && blocked == null;
+                  final halted = haltOf(home);
+                  final stops = chat != null && canStop(chat, home);
+                  if (wait == null &&
+                      unreachable == null &&
+                      failed == null &&
+                      note == null &&
+                      !composes &&
+                      halted == null &&
+                      (chat == null || blocked == null)) {
+                    return const SizedBox.shrink();
+                  }
+                  final controls = SafeArea(
+                    top: false,
+                    child: ReadableWidth(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          Space.s300,
+                          Space.s200,
+                          Space.s300,
+                          Space.s300,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (wait != null)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: Space.s200,
+                                ),
+                                child: CreditCallout(
+                                  message: wait,
+                                  onCredits: () => openCredits(context, store),
+                                ),
                               ),
-                              child: CreditCallout(
-                                message: wait,
-                                onCredits: () => openCredits(context, store),
-                              ),
-                            ),
-                          if (unreachable != null)
-                            Padding(
-                              padding: const EdgeInsets.only(
-                                bottom: Space.s200,
-                              ),
-                              child: SizedBox(
-                                width: double.infinity,
-                                child: ErrorCallout(
-                                  child: UnreachableNotice(
-                                    name: home!.name,
-                                    words: unreachable,
+                            if (unreachable != null)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: Space.s200,
+                                ),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: ErrorCallout(
+                                    child: UnreachableNotice(
+                                      name: home!.name,
+                                      words: unreachable,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          if (failed != null)
-                            Padding(
-                              padding: const EdgeInsets.only(
-                                bottom: Space.s200,
-                              ),
-                              child: SizedBox(
-                                width: double.infinity,
-                                child: ErrorCallout(
-                                  child: FailedWakeNotice(
-                                    name: home!.name,
-                                    why: failed.message,
-                                    onWake: offeredWake(home, credits) == null
-                                        ? null
-                                        : () => store.dispatch(
-                                            rs.WakeIntent(home: home.id),
-                                          ),
+                            if (failed != null)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: Space.s200,
+                                ),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: ErrorCallout(
+                                    child: FailedWakeNotice(
+                                      name: home!.name,
+                                      why: failed.message,
+                                      onWake: offeredWake(home, credits) == null
+                                          ? null
+                                          : () => store.dispatch(
+                                              rs.WakeIntent(home: home.id),
+                                            ),
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          for (final line in [
-                            ?note,
-                            if (composes &&
-                                low != null &&
-                                home?.state is! HaltedHomeState)
-                              timed(low),
-                          ])
-                            Padding(
-                              padding: const EdgeInsets.only(
-                                bottom: Space.s200,
-                              ),
-                              child: SizedBox(
-                                width: double.infinity,
-                                child: Text(
-                                  line,
-                                  style: Fonts.fontUI.copyWith(
-                                    color: LxPalette.of(context).fgSecondary,
-                                    fontSize: Fonts.size100,
+                            if (note != null)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: Space.s200,
+                                ),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: Text(
+                                    note,
+                                    style: Fonts.fontUI.copyWith(
+                                      color: LxPalette.of(context).fgSecondary,
+                                      fontSize: Fonts.size100,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          if (composes)
-                            // A halted home refuses every send, so its
-                            // notice stands in the composer's place.
                             if (home case HomeView(
                               :final id,
                               state: HaltedHomeState(:final halt),
@@ -427,7 +432,31 @@ class _ChatPaneState extends State<ChatPane> {
                                   ),
                                 ),
                               )
-                            else
+                            else if (chat != null && blocked != null)
+                              CreditLimit(
+                                summary: blocked,
+                                store: store,
+                                onStop: stops
+                                    ? () => store.dispatch(
+                                        rs.StopIntent(chat: chat.id),
+                                      )
+                                    : null,
+                              )
+                            else if (composes) ...[
+                              if (credits.summary case final summary?) ...[
+                                if (chat != null &&
+                                    home?.kind == HomeKind.cloud &&
+                                    home?.state is! NoComputerHomeState &&
+                                    summary.computerSpent)
+                                  CloudComputerNotice(
+                                    store: store,
+                                    showPlan:
+                                        summary.action ==
+                                        rs.CreditsAction.seePlan,
+                                  ),
+                                if (summary.standing is! rs.OutCreditsStanding)
+                                  CreditStatus(summary: summary, store: store),
+                              ],
                               Composer(
                                 key: this.composer,
                                 store: store,
@@ -437,9 +466,7 @@ class _ChatPaneState extends State<ChatPane> {
                                         !inFirstSync(store.session.value)
                                     ? drawnOpening(home)
                                     : null,
-                                run: chat != null && canStop(chat, home)
-                                    ? chat.run
-                                    : null,
+                                run: stops ? chat.run : null,
                                 onChat: this.widget.onChat,
                                 onSend: () =>
                                     this.list.currentState?.toBottom(),
@@ -450,18 +477,67 @@ class _ChatPaneState extends State<ChatPane> {
                                     isDesktop &&
                                     home?.state is! NoComputerHomeState,
                               ),
-                        ],
+                            ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                  return SingleChildScrollView(
+                    primary: false,
+                    reverse: true,
+                    child: controls,
+                  );
+                },
+              ),
             ),
           ],
         ),
       ),
     );
   }
+}
+
+/// The children laid out by [_ChatPaneLayout].
+enum _ChatPart { header, banner, body, controls }
+
+/// Caps the controls during keyboard motion without rebuilding the chat.
+class _ChatPaneLayout extends MultiChildLayoutDelegate {
+  @override
+  void performLayout(Size size) {
+    final width = BoxConstraints.tightFor(width: size.width);
+    final header = this.layoutChild(
+      _ChatPart.header,
+      width.copyWith(maxHeight: size.height),
+    );
+    final belowHeader = size.height - header.height;
+    final banner = this.layoutChild(
+      _ChatPart.banner,
+      width.copyWith(maxHeight: belowHeader),
+    );
+    final belowBanner = belowHeader - banner.height;
+    final controls = this.layoutChild(
+      _ChatPart.controls,
+      width.copyWith(maxHeight: min(size.height * 0.75, belowBanner)),
+    );
+    this.layoutChild(
+      _ChatPart.body,
+      width.tighten(height: belowBanner - controls.height),
+    );
+    this.positionChild(_ChatPart.header, Offset.zero);
+    this.positionChild(_ChatPart.banner, Offset(0, header.height));
+    this.positionChild(
+      _ChatPart.body,
+      Offset(0, header.height + banner.height),
+    );
+    this.positionChild(
+      _ChatPart.controls,
+      Offset(0, size.height - controls.height),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_ChatPaneLayout oldDelegate) => false;
 }
 
 /// The line that says Cloud's server failed a check, at the head of a chat on
@@ -1101,10 +1177,7 @@ class _ChatMenu extends StatelessWidget {
   );
 }
 
-/// A new chat: what it is for, what to ask, and which home it runs on, or
-/// on an account's first chat, the agent's opening and what to press. For
-/// an account that can't run for want of a plan, the plan in its place,
-/// until it is paid. Until the credit is read, neither.
+/// A new chat's welcome or credit limit, with a choice of home.
 class NewChatWelcome extends StatefulWidget {
   const NewChatWelcome({super.key, required this.store});
 
@@ -1114,21 +1187,27 @@ class NewChatWelcome extends StatefulWidget {
   State<NewChatWelcome> createState() => _NewChatWelcomeState();
 }
 
+/// Announces the welcome when credit no longer bars a new chat.
 class _NewChatWelcomeState extends State<NewChatWelcome> {
   static const heading = "What should we do?";
 
-  /// The plan shows in the welcome's place.
-  late bool plan;
+  /// Whether the last credit update left the welcome behind a limit.
+  late bool blocked;
 
-  /// The plan was paid here, so a screen reader reads out the welcome that
-  /// took its place.
-  bool paid = false;
+  /// Announce the welcome when the account can chat again.
+  bool unblocked = false;
+
+  /// A halted home's notice takes precedence over a credit limit.
+  static rs.CreditsSummary? welcomeLimit(
+    CreditsView? credits,
+    HomeView? home,
+  ) => home?.state is HaltedHomeState ? null : blockedCredits(credits, home);
 
   @override
   void initState() {
     super.initState();
     final store = this.widget.store;
-    this.plan = needsPlan(standing(store.readCredit));
+    this.blocked = welcomeLimit(store.readCredit, store.selectedHome) != null;
     store.credits.addListener(this.onCredits);
   }
 
@@ -1140,13 +1219,13 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
 
   void onCredits() {
     final store = this.widget.store;
-    final plan = needsPlan(standing(store.readCredit));
-    if (this.plan && !plan) {
-      this.setState(() => this.paid = true);
+    final blocked = welcomeLimit(store.readCredit, store.selectedHome) != null;
+    if (this.blocked && !blocked) {
+      this.setState(() => this.unblocked = true);
       final opening = openingOf(store.selectedHome);
       announce(this.context, opening?.greeting ?? heading);
     }
-    this.plan = plan;
+    this.blocked = blocked;
   }
 
   @override
@@ -1167,13 +1246,13 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
         final homes = store.homes.value;
         final credits = store.readCredit;
         final home = store.selectedHome;
-        final plan = credits != null && needsPlan(standing(credits));
+        final blocked = welcomeLimit(credits, home);
         // Quiet until the credit is read, and while the sync can't yet say
-        // whether the account has had a chat; the plan comes first.
+        // whether the account has had a chat; a credit limit comes first.
         final waits =
             inFirstSync(store.session.value) ||
             home?.newChat is WaitingNewChatView;
-        if (credits == null || (!plan && waits)) {
+        if (credits == null || (blocked == null && waits)) {
           return _Unread(
             offline: switch (syncOf(store.session.value)?.state) {
               OfflineSyncState(:final error) => error.message,
@@ -1181,22 +1260,40 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
             },
           );
         }
-        final opening = plan ? null : openingOf(home);
+        final opening = blocked != null ? null : openingOf(home);
         // Where the platform takes no announcements, the heading that comes
-        // once the plan is paid reads itself out.
-        final announced = this.paid && !MediaQuery.supportsAnnounceOf(context);
+        // once credits return reads itself out.
+        final announced =
+            this.unblocked && !MediaQuery.supportsAnnounceOf(context);
         final Widget body;
-        if (plan) {
+        if (blocked != null) {
+          final deleted = home == null || blocked.plan is rs.BrokenCreditsPlan
+              ? null
+              : computerDeleted(home);
           body = ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 440),
-            child: PlanWelcome(store: store, centered: true),
+            child: Column(
+              spacing: Space.s200,
+              children: [
+                if (deleted != null) Text(deleted, textAlign: TextAlign.center),
+                if (home != null && hostFailed(store.settings.value, home))
+                  HostFailedLine(onTap: () => openVerification(context, store)),
+                CreditLimit(summary: blocked, store: store),
+                if (home != null)
+                  _HomeChooser(
+                    home: home,
+                    homes: homes,
+                    credits: credits,
+                    onSelect: (home) =>
+                        store.dispatch(rs.SelectHomeIntent(home: home)),
+                  ),
+              ],
+            ),
           );
         } else {
-          final out = credits.whyOutMessage;
-          // Out of credit, why takes the lead's place, as the opening does.
           final lead =
               (home == null ? null : computerDeleted(home)) ??
-              (out == null && opening == null ? newChatLead(home) : null);
+              (opening == null ? newChatLead(home) : null);
           // The opening reads as the agent's message, from the left.
           final align = opening == null ? TextAlign.center : TextAlign.start;
           final secondary = Fonts.fontUI.copyWith(
@@ -1245,20 +1342,6 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                   style: Fonts.fontUI.copyWith(
                     color: p.foreground,
                     height: 1.4,
-                  ),
-                ),
-              ],
-              if (out != null) ...[
-                const SizedBox(height: Space.s200),
-                Text(out, textAlign: align, style: secondary),
-                const SizedBox(height: Space.s300),
-                Align(
-                  alignment: opening == null
-                      ? Alignment.center
-                      : Alignment.centerLeft,
-                  child: OutlinedButton(
-                    onPressed: () => openCredits(context, store),
-                    child: const Text("See your credit"),
                   ),
                 ),
               ],
