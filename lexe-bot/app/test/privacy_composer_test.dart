@@ -4,11 +4,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
 import 'composer_test.dart' show desktop;
@@ -84,6 +86,74 @@ Future<Account> weekend(WidgetTester tester, Size size) async {
 }
 
 void main() {
+  testWidgets("keeps a second pick local while remembering the first", (
+    tester,
+  ) async {
+    final (:store, :sent) = await account(tester, "privacy_stacked");
+    final errors = <String>[];
+    final notices = store.errors.listen((error) => errors.add(error.message));
+    addTearDown(notices.cancel);
+    await tester.pumpWidget(LexeBotApp(store: store));
+    await drawUntil(tester, () => picker.evaluate().isNotEmpty);
+    expect(store.privacyControls!.inForce.teeOnly, isFalse);
+
+    Future<void> pick(String name) async {
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(MenuItemButton, name));
+      await tester.pump();
+    }
+
+    const first = rs.LastUsedModelChoiceView(model: "glm-5.3");
+    final seen = store.privacyControls!.seen;
+    await pick("GLM 5.3");
+    await drawUntil(
+      tester,
+      () =>
+          store.privacyControls?.asked.unlockedModel == first &&
+          store.privacyControls?.lastEdit?.outcome ==
+              rs.PrivacyEditOutcome.pending,
+      within: lateReply,
+      what: "the queued first pick",
+    );
+    await pick("Kimi K3.1 Pro");
+    await drawUntil(
+      tester,
+      () => tester.widget<ModelPicker>(picker).model == "kimi-k3.1-pro",
+      what: "the second pick in the composer",
+    );
+    expect(
+      store.privacyControls!.lastEdit?.outcome,
+      rs.PrivacyEditOutcome.pending,
+    );
+
+    await drawUntil(
+      tester,
+      () => store.privacyControls?.unlockedModel == first,
+      within: lateReply,
+      what: "the first pick confirmed as the default",
+    );
+    expect(
+      errors,
+      isNot(contains("Wait for the last privacy change to finish.")),
+    );
+    expect(sent.whereType<rs.SetPrivacyIntent>(), [
+      rs.SetPrivacyIntent(
+        seen: seen,
+        change: const rs.UnlockedModelPrivacyChangeView(value: first),
+      ),
+    ]);
+
+    final composer = find.byType(Composer);
+    await tester.enterText(
+      find.descendant(of: composer, matching: field),
+      draft,
+    );
+    await tester.pump();
+    await tester.tap(find.descendant(of: composer, matching: send));
+    expect(sent.whereType<rs.SendIntent>().single.model, "kimi-k3.1-pro");
+  }, variant: desktop);
+
   testWidgets("keeps a queued re-lock in force under a later restriction", (
     tester,
   ) async {
