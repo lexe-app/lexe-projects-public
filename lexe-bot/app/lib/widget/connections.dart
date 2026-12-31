@@ -15,11 +15,14 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ConnectConnectorIntent,
         ConnectFlowView,
         ConnectIntent,
+        ConnectServiceSettingsItem,
         ConnectTarget,
         ConnectableProvider,
         ConnectedConnectionState,
         ConnectionProvider,
+        ConnectionSettingsItem,
         ConnectionView,
+        ConnectorSettingsItem,
         ConnectorView,
         DisconnectIntent,
         DisconnectedConnectionState,
@@ -35,6 +38,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RemoveConnectorIntent,
         RemovedConnectorStateView,
         SendMode,
+        SettingsItem,
         SettingsView,
         SignInConnectorStateView,
         StartingConnectState,
@@ -1095,6 +1099,7 @@ class HomeConnections extends StatefulWidget {
     required this.home,
     required this.settings,
     required this.store,
+    this.selection,
   });
 
   final HomeView home;
@@ -1102,6 +1107,10 @@ class HomeConnections extends StatefulWidget {
   /// As [ConnectSteps.settings].
   final SettingsView? settings;
   final ClientStore store;
+
+  /// Shows one connection, one connector or the offers when opened from
+  /// its overview row. Without a selection, shows all of them.
+  final SettingsItem? selection;
 
   @override
   State<HomeConnections> createState() => _HomeConnectionsState();
@@ -1139,6 +1148,26 @@ class _HomeConnectionsState extends State<HomeConnections> {
     );
   }
 
+  VoidCallback? change(
+    ConnectionView connection,
+    List<ConnectableProvider>? providers,
+  ) {
+    final offer = providers
+        ?.where((offer) => offer.provider == connection.provider)
+        .firstOrNull;
+    if (offer == null) return null;
+    return () {
+      this.ticked[connection.provider] = connection.grants;
+      this.show(
+        ProviderStep(
+          provider: connection.provider,
+          grants: offer.grants,
+          again: connection.address,
+        ),
+      );
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -1150,8 +1179,22 @@ class _HomeConnectionsState extends State<HomeConnections> {
       height: 1.35,
     );
     final (providers, why) = providersOf(home);
-    bool connectsAt(ConnectionProvider provider) =>
-        providers?.any((p) => p.provider == provider) ?? false;
+    final selection = this.widget.selection;
+    final offers = selection == null || selection is ConnectServiceSettingsItem;
+    final connections = switch (selection) {
+      ConnectionSettingsItem(:final connection) => home.connections.where(
+        (entry) => entry.id == connection,
+      ),
+      null => home.connections,
+      _ => const <ConnectionView>[],
+    };
+    final connectors = switch (selection) {
+      ConnectorSettingsItem(:final connector) => home.connectors.where(
+        (entry) => entry.id == connector,
+      ),
+      null => home.connectors,
+      _ => const <ConnectorView>[],
+    };
     final listed = services(home);
     final starts = startsAgain(flow);
     final nothing =
@@ -1169,14 +1212,22 @@ class _HomeConnectionsState extends State<HomeConnections> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const PartTitle("Connections"),
-          for (final connection in home.connections)
+          if (selection == null) const PartTitle("Connections"),
+          for (final connection in connections)
             Padding(
               padding: const EdgeInsets.only(top: Space.s300),
               child: _Connection(
                 home: home.id,
                 connection: connection,
-                connectAgain: starts && connectsAt(connection.provider)
+                change: selection is ConnectionSettingsItem && starts
+                    ? this.change(connection, providers)
+                    : null,
+                connectAgain:
+                    starts &&
+                        (providers?.any(
+                              (offer) => offer.provider == connection.provider,
+                            ) ??
+                            false)
                     ? () => this.show(
                         ProviderStep(
                           provider: connection.provider,
@@ -1188,7 +1239,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
                 dispatch: this.widget.store.dispatch,
               ),
             ),
-          for (final connector in home.connectors)
+          for (final connector in connectors)
             Padding(
               padding: const EdgeInsets.only(top: Space.s300),
               child: _Connector(
@@ -1215,7 +1266,10 @@ class _HomeConnectionsState extends State<HomeConnections> {
               padding: const EdgeInsets.only(top: Space.s200),
               child: Text(why, style: secondary),
             ),
-          if (starts && ((providers?.isNotEmpty ?? false) || listed != null))
+          if (starts &&
+              (this.step != null ||
+                  (offers &&
+                      ((providers?.isNotEmpty ?? false) || listed != null))))
             Padding(
               padding: const EdgeInsets.only(top: Space.s300),
               child: ConnectSteps(
@@ -1231,7 +1285,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
                 store: this.widget.store,
               ),
             ),
-          if (nothing)
+          if (offers && nothing)
             Padding(
               padding: const EdgeInsets.only(top: Space.s200),
               child: Text(nothingToConnect(home.name), style: secondary),
@@ -1254,6 +1308,7 @@ class _Connection extends StatelessWidget {
     required this.home,
     required this.connection,
     required this.connectAgain,
+    required this.change,
     required this.dispatch,
   });
 
@@ -1264,6 +1319,7 @@ class _Connection extends StatelessWidget {
   /// connection's "Connect again", while the home can start a flow at its
   /// provider.
   final VoidCallback? connectAgain;
+  final VoidCallback? change;
   final ValueChanged<Intent> dispatch;
 
   @override
@@ -1284,7 +1340,18 @@ class _Connection extends StatelessWidget {
       child: const Text("Disconnect"),
     );
     final (Widget? said, List<Widget> buttons) = switch (connection.state) {
-      ConnectedConnectionState() => (null, [disconnect]),
+      ConnectedConnectionState() => (
+        null,
+        [
+          if (this.change case final change?)
+            OutlinedButton(
+              onPressed: change,
+              style: smallButtonOf(context),
+              child: const Text("Change"),
+            ),
+          disconnect,
+        ],
+      ),
       BrokenConnectionState(:final why) => (
         ErrorLine(sentence(why)),
         [

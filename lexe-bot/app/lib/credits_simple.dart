@@ -10,12 +10,12 @@ const cloudComputerNotice =
 
 /// Formats a count and its unit, for example "1,000 weekly credits".
 String countedCredits(int count, {String unit = "credit"}) =>
-    "${_creditNumber(count)} "
+    "${creditNumber(count)} "
     "$unit${count == 1 ? "" : "s"}";
 
-/// Formats a count without its unit, for example "1,000".
-String _creditNumber(int count) =>
-    NumberFormat.decimalPattern("en").format(count);
+/// Formats a whole credit amount without its unit, defaulting to English.
+String creditNumber(int count, {String locale = "en"}) =>
+    NumberFormat.decimalPattern(locale).format(count);
 
 /// Gives the refill's local time, for example "tomorrow at 4:00 PM".
 String refillWhen(int at, {DateTime? now}) {
@@ -57,7 +57,7 @@ String? refillLine(rs.CreditsSummary summary, {DateTime? now}) {
       if (standing case rs.OutCreditsStanding(why: rs.WhyOut.daySpent)) {
         return "More $when";
       }
-      final amount = _creditNumber(credits);
+      final amount = creditNumber(credits);
       final lead = saved > 0 ? "Daily credits go back to" : "Back to";
       return "$lead $amount $when";
   }
@@ -83,7 +83,7 @@ String outReason(rs.CreditsSummary summary, {DateTime? now}) {
     rs.WhyOut.noPlan => "You need a plan to start a chat.",
     rs.WhyOut.door =>
       dailyCredits != null && dailyCredits > 0
-          ? "Add an email address to get ${_creditNumber(dailyCredits)} free credits each day."
+          ? "Add an email address to get ${creditNumber(dailyCredits)} free credits each day."
           : "Add an email address to use free credits.",
     rs.WhyOut.signIn => "Your free credits were paused while you were away.",
     rs.WhyOut.computerSpent => "Your cloud computer is out of credits.",

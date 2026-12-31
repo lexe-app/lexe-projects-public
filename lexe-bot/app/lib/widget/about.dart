@@ -45,6 +45,18 @@ final List<CountryView> _countries = countries();
 /// headings, if any.
 typedef PickerGroups = List<({String? heading, List<String> names})>;
 
+/// The fields shown by an about-you editor.
+enum AboutFields {
+  /// Name and time zone.
+  both,
+
+  /// Name only.
+  name,
+
+  /// Time zone only.
+  timeZone,
+}
+
 /// What the user set about themselves, under its title: a name, saved as the
 /// user leaves its field or presses Done, and a time zone, picked by country,
 /// then, where its clocks differ, by place, and saved as it is picked.
@@ -56,6 +68,7 @@ class AboutYou extends StatefulWidget {
     required this.dispatch,
     required this.deviceZone,
     this.reveal = false,
+    this.fields = AboutFields.both,
   });
 
   final AboutView about;
@@ -64,6 +77,9 @@ class AboutYou extends StatefulWidget {
 
   /// Scrolls into view once built, as Settings opened at it.
   final bool reveal;
+
+  /// Which fields appear when a Settings row opens the editor.
+  final AboutFields fields;
 
   @override
   State<AboutYou> createState() => _AboutYouState();
@@ -222,9 +238,11 @@ class _AboutYouState extends State<AboutYou> {
     final tz = about.tz;
     final chosen = tz != null || this.picked != null;
     final count = nameCount(this.field.text, about.maxNameChars);
+    final name = this.widget.fields != AboutFields.timeZone;
+    final timeZone = this.widget.fields != AboutFields.name;
     final changed = [
-      ?agentChanged("name", about.nameChanged),
-      ?agentChanged("time zone", about.tzChanged),
+      if (name) ?agentChanged("name", about.nameChanged),
+      if (timeZone) ?agentChanged("time zone", about.tzChanged),
     ];
     final quiet = Fonts.fontUI.copyWith(
       color: p.fgTertiary,
@@ -241,7 +259,7 @@ class _AboutYouState extends State<AboutYou> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // A card has the title over this.
-        if (!inCard) const PartHeading("About you"),
+        if (!inCard && name && timeZone) const PartHeading("About you"),
         Padding(
           padding: inset.copyWith(top: inCard ? 0 : Space.s100),
           child: const Description(
@@ -251,80 +269,86 @@ class _AboutYouState extends State<AboutYou> {
           ),
         ),
         SizedBox(height: inCard ? Space.s400 : Space.s300),
-        Padding(
-          padding: inset,
-          child: TextField(
-            controller: this.field,
-            focusNode: this.focus,
-            onChanged: this.edit,
-            onSubmitted: (_) => this.saveName(),
-            textInputAction: TextInputAction.done,
-            textCapitalization: TextCapitalization.words,
-            autofillHints: const [AutofillHints.name],
-            autocorrect: false,
-            decoration: InputDecoration(
-              labelText: "Name",
-              hintText: "What should your agent call you?",
-              floatingLabelBehavior: FloatingLabelBehavior.always,
-              errorText: (count?.over ?? false) ? count?.line : null,
-              helperText: (count?.over ?? false) ? null : count?.line,
-            ),
-          ),
-        ),
-        if (this.saved == _Saved.name &&
-            about.nameChanged?.by == ChangeAuthor.user)
+        if (name) ...[
           Padding(
-            padding: inset.copyWith(top: Space.s200),
-            child: const DoneNote("Name saved"),
-          ),
-        // As much room as the page's other parts end in.
-        SizedBox(height: inCard ? Space.s500 : Space.s300),
-        const PartHeading("Time zone"),
-        OptionList(
-          options: [
-            (
-              false,
-              device == null
-                  ? "Same as my device"
-                  : "Same as my device (${city(device)} now)",
+            padding: inset,
+            child: TextField(
+              controller: this.field,
+              focusNode: this.focus,
+              onChanged: this.edit,
+              onSubmitted: (_) => this.saveName(),
+              textInputAction: TextInputAction.done,
+              textCapitalization: TextCapitalization.words,
+              autofillHints: const [AutofillHints.name],
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: "Name",
+                hintText: "What should your agent call you?",
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+                errorText: (count?.over ?? false) ? count?.line : null,
+                helperText: (count?.over ?? false) ? null : count?.line,
+              ),
             ),
-            (true, "A time zone I choose"),
+          ),
+          if (this.saved == _Saved.name &&
+              about.nameChanged?.by == ChangeAuthor.user)
+            Padding(
+              padding: inset.copyWith(top: Space.s200),
+              child: const DoneNote("Name saved"),
+            ),
+        ],
+        if (timeZone) ...[
+          if (name) ...[
+            SizedBox(height: inCard ? Space.s500 : Space.s300),
+            const PartHeading("Time zone"),
           ],
-          value: chosen,
-          onPick: (fixed) {
-            if (!fixed) {
-              this.setTz(null);
-            } else if (device != null) {
-              this.setTz(device);
-            } else {
-              unawaited(this.openCountries(null));
-            }
-          },
-        ),
-        if (chosen)
-          Padding(
-            padding: inCard
-                ? const EdgeInsets.only(top: Space.s400)
-                : const EdgeInsets.fromLTRB(
-                    Space.s400,
-                    Space.s100,
-                    Space.s400,
-                    Space.s300,
-                  ),
-            child: this.zone(tz, quiet),
+          OptionList(
+            options: [
+              (
+                false,
+                device == null
+                    ? "Same as my device"
+                    : "Same as my device (${city(device)} now)",
+              ),
+              (true, "A time zone I choose"),
+            ],
+            value: chosen,
+            onPick: (fixed) {
+              if (!fixed) {
+                this.setTz(null);
+              } else if (device != null) {
+                this.setTz(device);
+              } else {
+                unawaited(this.openCountries(null));
+              }
+            },
           ),
-        if (this.saved == _Saved.tz && about.tzChanged?.by == ChangeAuthor.user)
-          Padding(
-            padding: inCard
-                ? const EdgeInsets.only(top: Space.s200)
-                : const EdgeInsets.fromLTRB(
-                    Space.s400,
-                    0,
-                    Space.s400,
-                    Space.s200,
-                  ),
-            child: const DoneNote("Time zone saved"),
-          ),
+          if (chosen)
+            Padding(
+              padding: inCard
+                  ? const EdgeInsets.only(top: Space.s400)
+                  : const EdgeInsets.fromLTRB(
+                      Space.s400,
+                      Space.s100,
+                      Space.s400,
+                      Space.s300,
+                    ),
+              child: this.zone(tz, quiet),
+            ),
+          if (this.saved == _Saved.tz &&
+              about.tzChanged?.by == ChangeAuthor.user)
+            Padding(
+              padding: inCard
+                  ? const EdgeInsets.only(top: Space.s200)
+                  : const EdgeInsets.fromLTRB(
+                      Space.s400,
+                      0,
+                      Space.s400,
+                      Space.s200,
+                    ),
+              child: const DoneNote("Time zone saved"),
+            ),
+        ],
         for (final line in changed)
           Padding(
             padding: inCard

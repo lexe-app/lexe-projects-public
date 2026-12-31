@@ -38,6 +38,8 @@ class HomeMemory extends StatefulWidget {
     required this.dispatch,
     required this.erases,
     this.reveal = false,
+    this.readOnly = false,
+    this.onPair,
   });
 
   final HomeView home;
@@ -50,6 +52,12 @@ class HomeMemory extends StatefulWidget {
 
   /// Scrolls into view once built, as Settings opened at it.
   final bool reveal;
+
+  /// Keeps saved notes visible when this device cannot write to the home.
+  final bool readOnly;
+
+  /// Opens pairing when the home needs a code from this device.
+  final VoidCallback? onPair;
 
   @override
   State<HomeMemory> createState() => _HomeMemoryState();
@@ -68,6 +76,12 @@ class _HomeMemoryState extends State<HomeMemory> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (this.mounted) Scrollable.ensureVisible(this.context, alignment: 0.5);
     });
+  }
+
+  @override
+  void didUpdateWidget(HomeMemory oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (this.widget.readOnly) this.adding = false;
   }
 
   @override
@@ -94,9 +108,19 @@ class _HomeMemoryState extends State<HomeMemory> {
           : "New chats on ${this.widget.home.name} start without the memory.",
       action: "Clear",
     );
-    if (!sure || !this.mounted) return;
+    if (!sure || !this.mounted || this.widget.readOnly) return;
     this.widget.dispatch(ClearMemoryIntent(home: this.widget.home.id));
   }
+
+  /// Shows the saved text and dates without edit controls.
+  Widget _readOnly(MemoryEntryView entry, TextStyle quiet) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    spacing: Space.s100,
+    children: [
+      Text(entry.text),
+      for (final day in daysOf(entry)) Text(day, style: quiet),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -144,17 +168,29 @@ class _HomeMemoryState extends State<HomeMemory> {
             style: hintStyle(context),
           ),
           const SizedBox(height: Space.s300),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton(
-              focusNode: this.addFocus,
-              onPressed: this.adding
-                  ? null
-                  : () => this.setState(() => this.adding = true),
-              style: smallButtonOf(context),
-              child: const Text("Add a memory"),
+          if (this.widget.readOnly)
+            if (this.widget.onPair case final pair?)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton(
+                  onPressed: pair,
+                  child: Text("Pair with ${home.name}"),
+                ),
+              )
+            else
+              const Text("This device can read these memories."),
+          if (!this.widget.readOnly)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton(
+                focusNode: this.addFocus,
+                onPressed: this.adding
+                    ? null
+                    : () => this.setState(() => this.adding = true),
+                style: smallButtonOf(context),
+                child: const Text("Add a memory"),
+              ),
             ),
-          ),
           // As far over the cards as the line before it is over it.
           const SizedBox(height: Space.s100),
           if (this.adding)
@@ -167,17 +203,21 @@ class _HomeMemoryState extends State<HomeMemory> {
             Padding(
               padding: const EdgeInsets.only(top: Space.s200),
               child: Text(
-                "Nothing yet. Your agent adds memories as it learns what "
-                "matters, and you can add one yourself.",
+                this.widget.readOnly
+                    ? "Nothing yet."
+                    : "Nothing yet. Your agent adds memories as it learns what "
+                          "matters, and you can add one yourself.",
                 style: _secondary(p),
               ),
             ),
           // By its id, a card that moves in the list keeps its state.
           for (final entry in memory.entries)
             Padding(
-              key: ValueKey(entry.id),
+              key: ValueKey((entry.id, this.widget.readOnly)),
               padding: const EdgeInsets.only(top: Space.s200),
-              child: card(entry),
+              child: this.widget.readOnly
+                  ? _readOnly(entry, quiet)
+                  : card(entry),
             ),
           if (changed != null || taken != null)
             Padding(
@@ -201,7 +241,7 @@ class _HomeMemoryState extends State<HomeMemory> {
                 ],
               ),
             ),
-          if (memory.entries.isNotEmpty)
+          if (!this.widget.readOnly && memory.entries.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: Space.s300),
               child: Align(

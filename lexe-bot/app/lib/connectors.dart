@@ -112,13 +112,16 @@ String serviceDoes(ServiceAbout? about) {
       "asks before a tool that changes anything.";
 }
 
+/// The number of tools offered by a service.
+String toolCount(int count) => count == 1 ? "1 tool" : "$count tools";
+
 /// A connector's line under its name: "mcp.hey.com · 12 tools".
-String connectorSummary(ConnectorView connector) =>
-    switch (connector.tools.length) {
-      0 => connector.host,
-      1 => "${connector.host} · 1 tool",
-      final count => "${connector.host} · $count tools",
-    };
+String connectorSummary(ConnectorView connector) {
+  final count = connector.tools.length;
+  return count == 0
+      ? connector.host
+      : "${connector.host} · ${toolCount(count)}";
+}
 
 /// The line of `connector`'s state, none while it works.
 String? connectorLine(ConnectorView connector) => switch (connector.state) {
