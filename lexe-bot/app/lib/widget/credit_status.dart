@@ -21,6 +21,12 @@ rs.CreditsSummary? blockedCredits(rs.CreditsView? credits, rs.HomeView? home) {
   };
 }
 
+/// Whether chat can show the spent notice for a Cloud computer still present.
+bool cloudComputerSpent(rs.HomeView? home, rs.CreditsSummary? summary) =>
+    home?.kind == rs.HomeKind.cloud &&
+    home?.state is! rs.NoComputerHomeState &&
+    summary?.computerSpent == true;
+
 /// The composer's balance and refill link, read as one sentence.
 class CreditStatus extends StatelessWidget {
   const CreditStatus({super.key, required this.summary, required this.store});
@@ -155,6 +161,7 @@ class CloudComputerNotice extends StatelessWidget {
     super.key,
     required this.store,
     required this.showPlan,
+    this.welcomeAlign,
   });
 
   final ClientStore store;
@@ -162,37 +169,56 @@ class CloudComputerNotice extends StatelessWidget {
   /// Whether this account can see a plan offer.
   final bool showPlan;
 
+  /// Stacks the action below the lead when aligned to a new chat's welcome.
+  final TextAlign? welcomeAlign;
+
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: double.infinity,
-    child: OverflowBar(
-      alignment: MainAxisAlignment.spaceBetween,
-      overflowAlignment: OverflowBarAlignment.start,
-      spacing: Space.s200,
-      overflowSpacing: Space.s200,
-      children: [
-        Semantics(
-          container: true,
-          liveRegion: true,
-          child: Text(
-            cloudComputerNotice,
-            style: Fonts.fontUI.copyWith(
-              color: LxPalette.of(context).fgSecondary,
-              fontSize: Fonts.size200,
-            ),
+  Widget build(BuildContext context) {
+    final align = this.welcomeAlign;
+    final children = [
+      Semantics(
+        container: true,
+        liveRegion: true,
+        child: Text(
+          cloudComputerNotice,
+          textAlign: align,
+          style: Fonts.fontUI.copyWith(
+            color: LxPalette.of(context).fgSecondary,
+            fontSize: align == null ? Fonts.size200 : Fonts.size300,
+            height: align == null ? null : 1.4,
           ),
         ),
-        if (this.showPlan)
-          CreditButton(
-            label: "See plan",
-            small: isDesktop,
-            onPressed: () => openCredits(
-              context,
-              this.store,
-              action: rs.CreditsAction.seePlan,
-            ),
+      ),
+      if (this.showPlan)
+        CreditButton(
+          label: "See plan",
+          small: isDesktop,
+          onPressed: () => openCredits(
+            context,
+            this.store,
+            action: rs.CreditsAction.seePlan,
           ),
-      ],
-    ),
-  );
+        ),
+    ];
+    if (align != null) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: align == TextAlign.center
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
+        spacing: Space.s200,
+        children: children,
+      );
+    }
+    return SizedBox(
+      width: double.infinity,
+      child: OverflowBar(
+        alignment: MainAxisAlignment.spaceBetween,
+        overflowAlignment: OverflowBarAlignment.start,
+        spacing: Space.s200,
+        overflowSpacing: Space.s200,
+        children: children,
+      ),
+    );
+  }
 }

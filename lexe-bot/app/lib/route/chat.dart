@@ -66,7 +66,12 @@ import 'package:lexe_bot/widget/composer.dart'
     show Composer, ComposerState, sendMessage;
 import 'package:lexe_bot/widget/connections.dart' show ConnectFlowStatus;
 import 'package:lexe_bot/widget/credit_status.dart'
-    show CloudComputerNotice, CreditLimit, CreditStatus, blockedCredits;
+    show
+        CloudComputerNotice,
+        CreditLimit,
+        CreditStatus,
+        blockedCredits,
+        cloudComputerSpent;
 import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart'
@@ -445,9 +450,7 @@ class _ChatPaneState extends State<ChatPane> {
                             else if (composes) ...[
                               if (credits.summary case final summary?) ...[
                                 if (chat != null &&
-                                    home?.kind == HomeKind.cloud &&
-                                    home?.state is! NoComputerHomeState &&
-                                    summary.computerSpent)
+                                    cloudComputerSpent(home, summary))
                                   CloudComputerNotice(
                                     store: store,
                                     showPlan:
@@ -1291,9 +1294,11 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
             ),
           );
         } else {
+          final summary = credits.summary;
+          final spent = cloudComputerSpent(home, summary);
           final lead =
               (home == null ? null : computerDeleted(home)) ??
-              (opening == null ? newChatLead(home) : null);
+              (opening == null && !spent ? newChatLead(home) : null);
           // The opening reads as the agent's message, from the left.
           final align = opening == null ? TextAlign.center : TextAlign.start;
           final secondary = Fonts.fontUI.copyWith(
@@ -1330,10 +1335,15 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                     ),
                   ),
                 ),
-              if (lead != null) ...[
-                const SizedBox(height: Space.s200),
-                Text(lead, textAlign: align, style: secondary),
-              ],
+              if (lead != null || spent) const SizedBox(height: Space.s200),
+              if (lead != null)
+                Text(lead, textAlign: align, style: secondary)
+              else if (spent)
+                CloudComputerNotice(
+                  store: store,
+                  showPlan: summary?.action == rs.CreditsAction.seePlan,
+                  welcomeAlign: align,
+                ),
               if (free != null) ...[
                 const SizedBox(height: Space.s200),
                 Text(

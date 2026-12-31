@@ -3,12 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/credits_simple.dart' show refillLine;
 import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
-import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/credit_status.dart'
     show CreditLimit, CreditStatus;
+import 'package:lexe_bot/widget/opening.dart' show OpeningMessage;
 import 'package:lexe_bot/widget/payment.dart' show CreditButton;
 import 'package:lexe_bot/widget/plan.dart' show PlanPanel;
 
@@ -17,10 +18,20 @@ import 'credit_views.dart' show activePlan, creditsView;
 import 'credits_simple_test.dart' show creditSummary;
 import 'fixtures.dart' show TestStore, cloudIn, userBlock;
 import 'phone_width_test.dart' show phone;
+import 'welcome_test.dart' show openingIn;
 
 final now = DateTime.now();
 final tomorrow = DateTime(now.year, now.month, now.day + 1, 16);
 final refillAt = tomorrow.millisecondsSinceEpoch ~/ 1000;
+
+const spentNotice =
+    "Your cloud computer is out of credits. Chat can continue without it.";
+
+/// A summary that allows chat while Cloud's computer is out of credits.
+rs.CreditsView spentComputer(rs.CreditsAction action) => creditsView(
+  null,
+  summary: creditSummary(computerSpent: true, action: action),
+);
 
 Future<void> show(WidgetTester tester, TestStore t, {bool credits = false}) =>
     tester.pumpWidget(
@@ -165,27 +176,18 @@ void main() {
     tester,
   ) async {
     await phone(tester, size: const Size(390, 844));
-    const notice =
-        "Your cloud computer is out of credits. Chat can continue without it.";
     final t = TestStore()
       ..signIn()
       ..openChat([userBlock("u1", "Hi")]);
-    void setAction(rs.CreditsAction action) {
-      t.store.credits.value = creditsView(
-        null,
-        summary: creditSummary(computerSpent: true, action: action),
-      );
-    }
-
-    setAction(see);
+    t.store.credits.value = spentComputer(see);
     await show(tester, t);
-    final line = find.text(notice);
+    final line = find.text(spentNotice);
     final plan = find.widgetWithText(OutlinedButton, "See plan");
     final semantics = tester.ensureSemantics();
     expect(
-      tester.getSemantics(find.bySemanticsLabel(notice)),
+      tester.getSemantics(find.bySemanticsLabel(spentNotice)),
       matchesSemantics(
-        label: notice,
+        label: spentNotice,
         isLiveRegion: true,
         textDirection: TextDirection.ltr,
       ),
@@ -203,7 +205,7 @@ void main() {
     Navigator.of(tester.element(credits)).pop();
     await tester.pumpAndSettle();
 
-    setAction(none);
+    t.store.credits.value = spentComputer(none);
     await tester.pump();
     expect(line, findsOne);
     expect(plan, findsNothing);
@@ -221,6 +223,111 @@ void main() {
     expect(line, findsNothing);
     expect(find.byType(Composer), findsOne);
   });
+
+  testWidgets(
+    "a new Cloud chat puts its spent notice and action in the lead",
+    (tester) async {
+      await phone(tester, size: const Size(320, 640));
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final t = TestStore()..signIn();
+      t.store.credits.value = spentComputer(see);
+      await show(tester, t);
+
+      final welcome = find.byType(NewChatWelcome);
+      final line = find.text(spentNotice);
+      final plan = find.widgetWithText(OutlinedButton, "See plan");
+      final usualLead = find.text(
+        "Ask about anything. Only you can read your chats and files.",
+      );
+      expect(line, findsOne);
+      expect(find.descendant(of: welcome, matching: line), findsOne);
+      expect(usualLead, findsNothing);
+      expect(find.byType(Composer), findsOne);
+      expect(tester.widget<Text>(line).textAlign, TextAlign.center);
+      expect(
+        tester.getTopLeft(plan).dy,
+        greaterThan(tester.getBottomLeft(line).dy),
+      );
+      expect(tester.getCenter(plan).dx, closeTo(160, 0.1));
+      await tester.ensureVisible(plan);
+      await tester.tap(plan);
+      await tester.pumpAndSettle();
+      final credits = find.byType(CreditsPage);
+      expect(tester.widget<CreditsPage>(credits).action, see);
+      Navigator.of(tester.element(credits)).pop();
+      await tester.pumpAndSettle();
+
+      for (final action in rs.CreditsAction.values.where((a) => a != see)) {
+        t.store.credits.value = spentComputer(action);
+        await tester.pump();
+        expect(line, findsOne);
+        expect(plan, findsNothing);
+      }
+
+      t.store.credits.value = spentComputer(see);
+      t.apply(
+        rs.HomesUpdate(
+          homes: cloudIn(
+            rs.NoComputerHomeState(
+              deletedAt: refillAt,
+              next: rs.NextComputer.whenUsed,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final deleted = find.textContaining("Cloud's computer was deleted on");
+      expect(deleted, findsOne);
+      expect(line, findsNothing);
+      expect(plan, findsNothing);
+
+      t.apply(
+        rs.HomesUpdate(
+          homes: cloudIn(const rs.AsleepHomeState(), selected: "laptop"),
+        ),
+      );
+      await tester.pump();
+      expect(deleted, findsNothing);
+      expect(line, findsNothing);
+      expect(plan, findsNothing);
+      expect(
+        find.textContaining("the folders that Work laptop shares"),
+        findsOne,
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    "a new Cloud chat with an opening aligns the spent notice to the left",
+    (tester) async {
+      await phone(tester, size: const Size(320, 640));
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final t = TestStore()..signIn();
+      t.store.credits.value = spentComputer(see);
+      t.apply(rs.HomesUpdate(homes: openingIn()));
+      await show(tester, t);
+
+      final opening = find.byType(OpeningMessage);
+      final line = find.text(spentNotice);
+      final plan = find.widgetWithText(OutlinedButton, "See plan");
+      expect(line, findsOne);
+      expect(tester.widget<Text>(line).textAlign, TextAlign.start);
+      final lead = tester.getTopLeft(line);
+      expect(lead.dy, greaterThan(tester.getBottomLeft(opening).dy));
+      expect(lead.dx, tester.getTopLeft(opening).dx);
+      expect(tester.getTopLeft(plan).dx, lead.dx);
+      expect(
+        tester.getTopLeft(plan).dy,
+        greaterThan(tester.getBottomLeft(line).dy),
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets("a blocked composer can still stop the current reply", (
     tester,
