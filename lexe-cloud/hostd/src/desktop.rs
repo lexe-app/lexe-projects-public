@@ -355,7 +355,10 @@ pub(crate) mod test {
         session::{self, SessionRequest, SessionResponse},
     };
     use lexe_tokio::task::LxTask;
-    use tokio::{net::TcpListener, time::Instant};
+    use tokio::{
+        net::{TcpListener, TcpSocket},
+        time::Instant,
+    };
     use tokio_tungstenite::{
         MaybeTlsStream, WebSocketStream,
         tungstenite::{self, protocol::frame::coding::CloseCode},
@@ -392,6 +395,16 @@ pub(crate) mod test {
         vnc_closed: Arc<Notify>,
         /// Notified as each connection to its encoder ends.
         pub audio_closed: Arc<Notify>,
+    }
+
+    /// Binds a port and doesn't listen on it, so connections to it are
+    /// refused while the socket lives. A port only found free could go to
+    /// another test's listener meanwhile.
+    pub(crate) fn unanswered_port() -> (TcpSocket, SocketAddr) {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        (socket, addr)
     }
 
     /// A fake VNC server or browser service that echoes what it reads, and
@@ -623,25 +636,20 @@ pub(crate) mod test {
     /// connections.
     #[tokio::test]
     async fn waits_for_the_desktop_to_listen() {
-        // A free port, which nothing listens on until the test binds it.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let (socket, addr) = unanswered_port();
         let vnc = Servers::Fake(addr);
         let waiting = LxTask::spawn("wait", wait_for_desktop(vnc, "slot1"));
         tokio::time::sleep(START_POLL * 3).await;
         assert!(!waiting.is_finished());
 
-        let _listener = TcpListener::bind(addr).await.unwrap();
+        let _listener = socket.listen(1).unwrap();
         waiting.await.unwrap().unwrap();
     }
 
     /// A desktop that never listens fails to start.
     #[tokio::test(start_paused = true)]
     async fn a_desktop_that_never_listens_fails() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let (_socket, addr) = unanswered_port();
         let started = Instant::now();
         let err = wait_for_desktop(Servers::Fake(addr), "slot1")
             .await

@@ -53,14 +53,13 @@ mod test {
         hostd_api::HostdErrorKind,
         session::{Direction, Opener, Sealer},
     };
-    use tokio::net::TcpListener;
 
     use super::*;
     use crate::desktop::{
         Servers,
         test::{
             agree, agree_for, echo, fake_host, fake_host_with, provision,
-            refused, stream_url,
+            refused, stream_url, unanswered_port,
         },
     };
 
@@ -90,10 +89,7 @@ mod test {
     /// socket opens, as one whose sound doesn't.
     #[tokio::test]
     async fn a_service_that_does_not_answer_is_refused() {
-        // A free port, which nothing listens on.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let (_socket, addr) = unanswered_port();
         let browser = Servers::Fake(addr);
         let host = fake_host_with(|state| state.browser = browser).await;
         provision(&host).await;

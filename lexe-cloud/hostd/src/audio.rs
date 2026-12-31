@@ -58,7 +58,6 @@ mod test {
         hostd_api::HostdErrorKind,
         session::{Direction, Opener, Sealer, SessionId},
     };
-    use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::{
         self, protocol::frame::coding::CloseCode,
     };
@@ -69,7 +68,7 @@ mod test {
             Servers,
             test::{
                 Client, FakeHost, SOUND, agree, fake_host, fake_host_with,
-                provision, refused, stream_url,
+                provision, refused, stream_url, unanswered_port,
             },
         },
         session::test::container,
@@ -170,10 +169,7 @@ mod test {
     /// opens, as one whose desktop doesn't.
     #[tokio::test]
     async fn an_encoder_that_does_not_answer_is_refused() {
-        // A free port, which nothing listens on.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let (_socket, addr) = unanswered_port();
         let host =
             fake_host_with(|state| state.audio = Servers::Fake(addr)).await;
         provision(&host).await;
