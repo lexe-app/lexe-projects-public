@@ -161,7 +161,7 @@ void main() {
 
     // A home that works has no dot.
     expect(await shown(ComputerView.ready), ("Online", null));
-    expect(await shown(ComputerView.starting), ("Starting", p.fgTertiary));
+    expect(await shown(ComputerView.starting), ("Starting", p.fgSecondary));
     expect((await shown(ComputerView.failed)).$2, p.error);
   });
 

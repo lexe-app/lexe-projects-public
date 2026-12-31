@@ -1463,7 +1463,7 @@ class _Connector extends StatelessWidget {
       fontSize: Fonts.size200,
       height: 1.35,
     );
-    final approvalStyle = secondary.copyWith(color: p.fgTertiary);
+    final approvalStyle = secondary.copyWith(fontSize: Fonts.size100);
     final sendMode = connector.listed == null
         ? SendMode.ask
         : this.settings?.send.mode;

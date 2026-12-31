@@ -541,8 +541,8 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
             note,
             textAlign: TextAlign.center,
             style: Fonts.fontUI.copyWith(
-              fontSize: Fonts.size200,
-              color: p.fgTertiary,
+              fontSize: Fonts.size100,
+              color: p.fgSecondary,
             ),
           ),
         ],

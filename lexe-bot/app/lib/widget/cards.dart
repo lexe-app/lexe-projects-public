@@ -605,7 +605,7 @@ class _Steps extends StatelessWidget {
                     style: switch (index) {
                       _ when index == reached => this.strong,
                       _ when index < reached => this.small,
-                      _ => this.small.copyWith(color: p.fgTertiary),
+                      _ => this.small.copyWith(color: p.fgSecondary),
                     },
                   ),
                 ],

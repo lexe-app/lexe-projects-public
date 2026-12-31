@@ -230,7 +230,7 @@ class HomeDot extends StatelessWidget {
       HaltedHomeState() => p.error,
       OnlineHomeState(computer: ComputerView.ready) ||
       AsleepHomeState() => null,
-      _ => p.fgTertiary,
+      _ => p.fgSecondary,
     };
     if (color == null) return const SizedBox.shrink();
     return Padding(

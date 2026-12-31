@@ -795,7 +795,7 @@ class _List extends StatelessWidget {
       final bool checked => Icon(
         checked ? Icons.check_box_rounded : Icons.check_box_outline_blank,
         size: 18,
-        color: checked ? p.foreground : p.fgTertiary,
+        color: checked ? p.foreground : p.fgSecondary,
       ),
       null when start != null => Text(
         "${start + i}.",

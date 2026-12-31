@@ -1,5 +1,3 @@
-import 'dart:math' show max, min;
-
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -9,7 +7,7 @@ import 'package:lexe_bot/credits_simple.dart' show refillLine;
 import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
-import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
+import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/credit_status.dart'
     show CreditLimit, CreditStatus;
@@ -23,6 +21,7 @@ import 'credit_views.dart' show activePlan, creditsView;
 import 'credits_simple_test.dart' show creditSummary;
 import 'fixtures.dart' show TestStore, cloudIn, userBlock;
 import 'phone_width_test.dart' show phone;
+import 'readable_text.dart' show expectReadableText;
 import 'welcome_test.dart' show openingIn;
 
 final now = DateTime.now();
@@ -52,15 +51,6 @@ Future<void> show(
   ),
 );
 
-void _expectTextContrast(Color foreground, Color background) {
-  final fg = foreground.computeLuminance();
-  final bg = background.computeLuminance();
-  expect(
-    (max(fg, bg) + 0.05) / (min(fg, bg) + 0.05),
-    greaterThanOrEqualTo(4.5),
-  );
-}
-
 void main() {
   const see = rs.CreditsAction.seePlan;
   const buy = rs.CreditsAction.buyCredits;
@@ -82,18 +72,14 @@ void main() {
         );
         await show(tester, t, credits: true, theme: theme);
         await tester.tap(find.text("Credit breakdown"));
-        await tester.pump();
+        await tester.pumpAndSettle();
         for (final line in [
           "3,000 weekly credits left",
           "12,345 credits saved",
         ]) {
-          final note = find.textContaining(line);
-          final palette = LxPalette.of(tester.element(note));
-          _expectTextContrast(
-            tester.widget<Text>(note).style!.color!,
-            palette.background,
-          );
+          expect(find.textContaining(line), findsOne);
         }
+        expectReadableText(tester);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
@@ -117,18 +103,15 @@ void main() {
         );
         await show(tester, t, theme: theme);
         final low = find.textContaining("Only 8 credits left");
-        final copy = tester.widget<Text>(low).textSpan! as TextSpan;
-        final amount = copy.children!.first as TextSpan;
-        final palette = LxPalette.of(tester.element(low));
-        _expectTextContrast(amount.style!.color!, palette.background);
+        expect(low, findsOne);
+        expectReadableText(tester);
 
         await tester.tap(low);
         await tester.pumpAndSettle();
         for (final line in [r"Your $25 payment failed.", "Chat works until"]) {
-          final warning = tester.widget<Text>(find.textContaining(line));
-          _expectTextContrast(warning.style!.color!, palette.background);
-          _expectTextContrast(warning.style!.color!, palette.surface);
+          expect(find.textContaining(line), findsOne);
         }
+        expectReadableText(tester);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );

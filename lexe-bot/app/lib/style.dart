@@ -103,7 +103,13 @@ final class LxPalette extends ThemeExtension<LxPalette> {
 
   final Color userBubble;
   final Color foreground;
+
+  /// Secondary text, including captions and placeholders, and icons that
+  /// carry an action or state on their own.
   final Color fgSecondary;
+
+  /// Decorative marks and disabled controls. Use [fgSecondary] or
+  /// [foreground] for text a person reads.
   final Color fgTertiary;
 
   /// A setting's options, the web's `--option-*`: the chosen one's fill,
@@ -645,7 +651,7 @@ final class LxTheme {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: p.surface,
-        hintStyle: TextStyle(color: p.fgTertiary),
+        hintStyle: TextStyle(color: p.fgSecondary),
         labelStyle: TextStyle(color: p.fgSecondary),
         floatingLabelStyle: TextStyle(color: p.fgSecondary),
         contentPadding: const EdgeInsets.symmetric(

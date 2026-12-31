@@ -59,7 +59,7 @@ class SyncNote extends StatelessWidget {
           Text(
             "Connecting",
             style: Fonts.fontUI.copyWith(
-              color: LxPalette.of(context).fgTertiary,
+              color: LxPalette.of(context).fgSecondary,
               fontSize: Fonts.size100,
             ),
           ),

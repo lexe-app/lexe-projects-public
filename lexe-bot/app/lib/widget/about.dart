@@ -245,7 +245,7 @@ class _AboutYouState extends State<AboutYou> {
       if (timeZone) ?agentChanged("time zone", about.tzChanged),
     ];
     final quiet = Fonts.fontUI.copyWith(
-      color: p.fgTertiary,
+      color: p.fgSecondary,
       fontSize: Fonts.size100,
       height: 1.35,
     );

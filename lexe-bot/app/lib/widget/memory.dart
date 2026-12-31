@@ -799,4 +799,4 @@ TextStyle _secondary(LxPalette p) => Fonts.fontUI.copyWith(
 );
 
 TextStyle _quiet(LxPalette p) =>
-    _secondary(p).copyWith(color: p.fgTertiary, fontSize: Fonts.size100);
+    _secondary(p).copyWith(fontSize: Fonts.size100);

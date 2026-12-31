@@ -910,7 +910,7 @@ class StackView extends StatelessWidget {
                 ],
               ),
             ),
-            if (failed != null) _CallStatus(text: failed, color: p.fgTertiary),
+            if (failed != null) _CallStatus(text: failed, color: p.fgSecondary),
           ],
         ),
         child: _OpenedRows(
@@ -1523,7 +1523,7 @@ class _SendWaitLine extends StatelessWidget {
         Text(
           this.wait.label,
           style: Fonts.fontUI.copyWith(
-            color: p.fgTertiary,
+            color: p.fgSecondary,
             fontSize: Fonts.size100,
           ),
         ),
@@ -1794,7 +1794,7 @@ class AssistantMessage extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Fonts.fontUI.copyWith(
-                    color: p.fgTertiary,
+                    color: p.fgSecondary,
                     fontSize: Fonts.size100,
                   ),
                 ),
@@ -2408,7 +2408,7 @@ class _DisclosureState extends State<_Disclosure> with _KeptOpen {
             AnimatedRotation(
               turns: this.open ? 0.5 : 0.0,
               duration: const Duration(milliseconds: 150),
-              child: Icon(LxIcons.chevronDown, size: 18, color: p.fgTertiary),
+              child: Icon(LxIcons.chevronDown, size: 18, color: p.fgSecondary),
             ),
           ],
         ),
@@ -2443,8 +2443,9 @@ class _IconLabel extends StatelessWidget {
   const _IconLabel({
     required this.icon,
     required this.label,
-    this.color,
     this.busy = false,
+    this.color,
+    this.iconColor,
     this.wraps = false,
   });
 
@@ -2456,8 +2457,9 @@ class _IconLabel extends StatelessWidget {
 
   final IconData icon;
   final String label;
-  final Color? color;
   final bool busy;
+  final Color? color;
+  final Color? iconColor;
 
   /// Whether a label too long for one line goes on to more, not cut short.
   final bool wraps;
@@ -2466,6 +2468,7 @@ class _IconLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final color = this.color ?? p.fgSecondary;
+    final iconColor = this.iconColor ?? color;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -2473,8 +2476,8 @@ class _IconLabel extends StatelessWidget {
           dimension: _iconSize,
           child: Center(
             child: this.busy
-                ? Spinner(size: 13, color: color)
-                : Icon(this.icon, size: _iconSize, color: color),
+                ? Spinner(size: 13, color: iconColor)
+                : Icon(this.icon, size: _iconSize, color: iconColor),
           ),
         ),
         const SizedBox(width: _gap),
@@ -2693,11 +2696,11 @@ class ToolCallCard extends StatelessWidget {
       ),
       ToolStatus.denied => (
         mark(LxIcons.deny, p.fgTertiary),
-        p.fgTertiary,
+        p.fgSecondary,
         "Denied",
       ),
-      ToolStatus.done => (kind, p.fgTertiary, null),
-      ToolStatus.failed => (kind, p.fgTertiary, _failedLabel([call])),
+      ToolStatus.done => (kind, p.fgSecondary, null),
+      ToolStatus.failed => (kind, p.fgSecondary, _failedLabel([call])),
     };
 
     final text = call.output
@@ -2764,7 +2767,7 @@ class ToolCallCard extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Fonts.fontUI.copyWith(
-                    color: p.fgTertiary,
+                    color: p.fgSecondary,
                     fontSize: Fonts.size100,
                   ),
                 ),
@@ -3035,7 +3038,7 @@ class _ApprovalMark extends StatelessWidget {
             child: _IconLabel(
               icon: LxIcons.deny,
               label: "Denied",
-              color: p.fgTertiary,
+              iconColor: p.fgTertiary,
             ),
           ),
         );
@@ -3093,7 +3096,7 @@ class _ApprovalNote extends StatelessWidget {
         child: Text(
           answer.describe(),
           style: Fonts.fontUI.copyWith(
-            color: LxPalette.of(context).fgTertiary,
+            color: LxPalette.of(context).fgSecondary,
             fontSize: Fonts.size100,
           ),
         ),
@@ -3119,7 +3122,8 @@ class _WebResult extends StatelessWidget {
       fontSize: Fonts.size200,
       fontVariations: [Fonts.weightSemiBold],
     );
-    final muted = small.copyWith(color: p.fgTertiary);
+    final muted = small.copyWith(color: p.fgSecondary);
+    final excerpt = muted.copyWith(fontVariations: [Fonts.weightMedium]);
     // What copy copies, and what shows.
     final (text, children) = switch (this.result) {
       FoundPages(:final pages) => (
@@ -3142,7 +3146,7 @@ class _WebResult extends StatelessWidget {
                 text,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: small.copyWith(color: p.fgSecondary),
+                style: excerpt,
               ),
           ],
           if (pages.isEmpty) Text("No results", style: muted),
@@ -3254,17 +3258,17 @@ class _MonoPanel extends StatelessWidget {
                 child: Text(
                   this.label,
                   style: Fonts.fontUI.copyWith(
-                    color: p.fgTertiary,
+                    color: p.fgSecondary,
                     fontSize: Fonts.size100,
                   ),
                 ),
               ),
-              if (wrap != null) WrapButton(wrap: wrap, color: p.fgTertiary),
+              if (wrap != null) WrapButton(wrap: wrap, color: p.fgSecondary),
               IconButton(
                 tooltip: "Copy",
                 visualDensity: VisualDensity.compact,
                 iconSize: 14,
-                color: p.fgTertiary,
+                color: p.fgSecondary,
                 onPressed: () => copyText(context, this.text, what: this.label),
                 icon: const Icon(LxIcons.copy),
               ),
@@ -3305,7 +3309,7 @@ class FileChip extends StatelessWidget {
         Text(
           formatBytes(this.file.size),
           style: Fonts.fontUI.copyWith(
-            color: p.fgTertiary,
+            color: p.fgSecondary,
             fontSize: Fonts.size100,
           ),
         ),
@@ -3514,7 +3518,7 @@ class ApprovalCard extends StatelessWidget {
               child: Text(
                 "Details",
                 style: Fonts.fontUI.copyWith(
-                  color: p.fgTertiary,
+                  color: p.fgSecondary,
                   fontSize: Fonts.size100,
                 ),
               ),
@@ -4028,8 +4032,11 @@ class _OfferFrameState extends State<_OfferFrame> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    Widget quiet(String label) =>
-        _IconLabel(icon: this.widget.icon, label: label, color: p.fgTertiary);
+    Widget quiet(String label) => _IconLabel(
+      icon: this.widget.icon,
+      label: label,
+      iconColor: p.fgTertiary,
+    );
     return switch (this.widget.state) {
       WaitingOfferState() => this.waiting(context),
       ConnectedOfferState(:final address) => quiet("Connected $address"),
@@ -4180,7 +4187,7 @@ class FolderRequestCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     Widget quiet(String label) =>
-        _IconLabel(icon: LxIcons.folder, label: label, color: p.fgTertiary);
+        _IconLabel(icon: LxIcons.folder, label: label, iconColor: p.fgTertiary);
     return switch (this.request.state) {
       AskedFolderRequestState() ||
       AnsweringFolderRequestState() => this.asked(context),
@@ -4291,7 +4298,7 @@ class FolderRequestCard extends StatelessWidget {
                     tooltip: "Copy",
                     visualDensity: VisualDensity.compact,
                     iconSize: 14,
-                    color: p.fgTertiary,
+                    color: p.fgSecondary,
                     onPressed: () =>
                         copyText(context, request.command, what: "Command"),
                     icon: const Icon(LxIcons.copy),
@@ -4551,7 +4558,7 @@ class _EffectLine extends StatelessWidget {
                 TextSpan(
                   text: "  Going back won't undo this action",
                   style: Fonts.fontUI.copyWith(
-                    color: p.fgTertiary,
+                    color: p.fgSecondary,
                     fontSize: Fonts.size100,
                     fontVariations: const [],
                   ),
@@ -4589,7 +4596,7 @@ class _Summary extends StatelessWidget {
           _IconLabel(
             icon: LxIcons.summary,
             label: "Earlier messages, summarized",
-            color: p.fgTertiary,
+            iconColor: p.fgTertiary,
           ),
           const SizedBox(width: Space.s300),
           Expanded(child: Divider(color: p.border)),
@@ -4660,7 +4667,7 @@ class _TurnEnd extends StatelessWidget {
         child: _IconLabel(
           icon: LxIcons.stop,
           label: "Stopped",
-          color: p.fgTertiary,
+          iconColor: p.fgTertiary,
         ),
       ),
       StepsTurnOutcome(:final steps) => Center(
@@ -4673,7 +4680,7 @@ class _TurnEnd extends StatelessWidget {
             _IconLabel(
               icon: LxIcons.stop,
               label: "Stopped after $steps steps.",
-              color: p.fgTertiary,
+              iconColor: p.fgTertiary,
             ),
             if (this.onContinue case final onContinue?)
               _ContinueButton(onPressed: onContinue),
@@ -4692,7 +4699,7 @@ class _TurnEnd extends StatelessWidget {
               _IconLabel(
                 icon: LxIcons.stop,
                 label: cutOff,
-                color: p.fgTertiary,
+                iconColor: p.fgTertiary,
                 wraps: true,
               ),
               // Under the note's words, not its icon.

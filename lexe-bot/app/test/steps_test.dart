@@ -26,6 +26,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         TurnOutcome;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart'
     show
         BlockRow,
@@ -40,6 +41,7 @@ import 'package:lexe_bot/widget/blocks.dart'
 import 'block_list_test.dart' show atTop, landAt, markOf, pumpList;
 import 'fixtures.dart';
 import 'phone_width_test.dart' show phone;
+import 'readable_text.dart' show expectReadableText;
 import 'stack_test.dart' show call, thought;
 
 /// A call that read `page`, done or failed, which folds with no other.
@@ -500,13 +502,21 @@ void main() {
       semantics.dispose();
     });
 
-    testWidgets("open to each call as it shows outside", (tester) async {
-      await pumpList(tester, blocks: turn);
-      await tester.tap(find.text("3 steps, 1 failed"));
-      await tester.pumpAndSettle();
-      expect(find.byType(ToolCallCard), findsNWidgets(3));
-      expect(find.text("Failed"), findsOne);
-    });
+    for (final theme in [LxTheme.light(), LxTheme.dark()]) {
+      testWidgets(
+        "open to each call as it shows outside in ${theme.brightness.name}",
+        (tester) async {
+          await pumpList(tester, blocks: turn, theme: theme);
+          expect(find.text("Day one…"), findsOne);
+          expectReadableText(tester);
+          await tester.tap(find.text("3 steps, 1 failed"));
+          await tester.pumpAndSettle();
+          expect(find.byType(ToolCallCard), findsNWidgets(3));
+          expect(find.text("Failed"), findsOne);
+          expectReadableText(tester);
+        },
+      );
+    }
 
     testWidgets("say what the request cost, and open to its split first", (
       tester,

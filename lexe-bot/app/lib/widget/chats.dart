@@ -209,7 +209,7 @@ class _Note extends StatelessWidget {
     child: Text(
       this.text,
       style: Fonts.fontUI.copyWith(
-        color: LxPalette.of(context).fgTertiary,
+        color: LxPalette.of(context).fgSecondary,
         fontSize: Fonts.size200,
         height: 1.4,
       ),
@@ -638,7 +638,7 @@ class ChatTile extends StatelessWidget {
               marker: switch (marker) {
                 ChatMarker.pending => Tooltip(
                   message: "Waiting for the chat's home",
-                  child: Icon(LxIcons.pending, size: 16, color: p.fgTertiary),
+                  child: Icon(LxIcons.pending, size: 16, color: p.fgSecondary),
                 ),
                 ChatMarker.you => Tooltip(
                   message: status ?? ChatMarker.you.status,

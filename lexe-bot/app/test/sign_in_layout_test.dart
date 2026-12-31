@@ -29,6 +29,7 @@ import 'package:lexe_bot/store.dart' show RemoteServer;
 import 'package:lexe_bot/style.dart' show LxTheme;
 
 import 'fixtures.dart';
+import 'readable_text.dart' show expectReadableText;
 
 const staging = RemoteServer("https://staging.lexe.bot", staging: true);
 const longEmail = "someone.with.a.long.name+lexe@example-company.co.uk";
@@ -167,6 +168,9 @@ void main() {
               LexeBotApp(store: t.store, appearance: Appearance(mode)),
             );
             await tester.pump();
+            final checkContrast =
+                name == "sign-up" && sizeName == "desktop" && scale == 1;
+            if (checkContrast) expectReadableText(tester);
             for (final tap in taps) {
               await tester.scrollUntilVisible(
                 find.text(tap),
@@ -189,6 +193,7 @@ void main() {
               );
               await tester.pump();
             }
+            if (checkContrast) expectReadableText(tester);
             expect(tester.takeException(), isNull);
             await expectLater(
               tester,

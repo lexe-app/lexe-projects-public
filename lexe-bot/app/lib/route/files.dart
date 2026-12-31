@@ -2148,6 +2148,9 @@ class _Entries extends StatelessWidget {
           final entry = this.entries[i];
           final unkept =
               this.wake != null && !entry.kept && entry.kind != FileKind.other;
+          final nameColor = unkept || entry.kind == FileKind.other
+              ? p.fgSecondary
+              : p.foreground;
           return _RowBox(
             first: i == 0,
             last: i == this.entries.length - 1,
@@ -2169,13 +2172,7 @@ class _Entries extends StatelessWidget {
                     : null,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: switch (entry.kind) {
-                    _ when unkept => p.fgTertiary,
-                    FileKind.other => p.fgSecondary,
-                    _ => p.foreground,
-                  },
-                ),
+                style: TextStyle(color: nameColor),
               ),
               subtitle: entry.kind == FileKind.other
                   ? Text("Can't be opened here", style: detail)
@@ -2184,12 +2181,7 @@ class _Entries extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (entry.size case final size?)
-                    Text(
-                      formatBytes(size),
-                      style: unkept
-                          ? detail.copyWith(color: p.fgTertiary)
-                          : detail,
-                    ),
+                    Text(formatBytes(size), style: detail),
                   if (this.changeable ||
                       (entry.kind == FileKind.file &&
                           (this.callable || this.share != null)))

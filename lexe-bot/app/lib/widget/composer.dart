@@ -1126,10 +1126,7 @@ class _FileChip extends StatelessWidget {
     final actionStyle = isDesktop
         ? const ButtonStyle(visualDensity: VisualDensity.compact)
         : phoneIconTarget;
-    final small = Fonts.fontUI.copyWith(
-      color: p.fgTertiary,
-      fontSize: Fonts.size100,
-    );
+    final small = Fonts.fontUI.copyWith(fontSize: Fonts.size100);
     final (
       Widget leading,
       String detail,
@@ -1138,7 +1135,7 @@ class _FileChip extends StatelessWidget {
       UploadingFile() => (
         const Spinner(),
         formatBytes(this.file.size),
-        p.fgTertiary,
+        p.fgSecondary,
       ),
       AttachedFile() => (
         Icon(
@@ -1147,7 +1144,7 @@ class _FileChip extends StatelessWidget {
           color: p.fgSecondary,
         ),
         formatBytes(this.file.size),
-        p.fgTertiary,
+        p.fgSecondary,
       ),
       FailedFile(:final why) => (
         Icon(LxIcons.error, size: 18, color: p.error, fill: 1),

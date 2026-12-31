@@ -227,15 +227,13 @@ class _PickMenuState extends State<PickMenu> {
               if (waits == null)
                 const Icon(LxIcons.chevronDown, size: 16)
               else
-                // In the chevron's box. Paler and smaller than the name, so
-                // that it doesn't read as one of its letters. A screen reader
-                // hears that it waits.
+                // Smaller than the name, so it reads as a separate mark.
                 SizedBox.square(
                   dimension: 16,
                   child: Center(
                     child: Spinner(
                       size: 9,
-                      color: p.fgTertiary,
+                      color: p.fgSecondary,
                       label: "Loading",
                     ),
                   ),

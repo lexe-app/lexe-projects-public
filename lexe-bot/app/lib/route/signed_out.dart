@@ -1342,7 +1342,7 @@ class _Step extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final color = this.state > 0 ? p.fgTertiary : p.foreground;
+    final color = this.state > 0 ? p.fgSecondary : p.foreground;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: Space.s200),
       child: Row(

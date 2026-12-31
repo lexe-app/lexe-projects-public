@@ -47,6 +47,7 @@ Future<TestStore> pumpList(
   bool still = false,
   RunView run = RunView.idle,
   TestStore? store,
+  ThemeData? theme,
 }) async {
   final t = (store ?? TestStore())..signIn();
   t.openChat(
@@ -58,7 +59,7 @@ Future<TestStore> pumpList(
   );
   await tester.pumpWidget(
     MaterialApp(
-      theme: LxTheme.light(),
+      theme: theme ?? LxTheme.light(),
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(disableAnimations: still),
         child: child!,

@@ -11,12 +11,13 @@ import 'package:lexe_bot/route/add_computer.dart' show AddComputerPage;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/settings.dart'
     show SettingsButton, openSettings, openVerification;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show ChatsList;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
 import 'fixtures.dart' show TestStore, homes;
+import 'readable_text.dart' show expectReadableText;
 import 'routines_test.dart' show routine;
 import 'settings_fixture.dart' show overviewSettings;
 
@@ -425,38 +426,79 @@ void main() {
     },
   );
 
-  testWidgets("desktop cards and keyboard order follow the projection", (
-    tester,
-  ) async {
-    final t = TestStore()
-      ..signIn()
-      ..apply(overviewSettings(cards: pictured));
-    await show(tester, t);
-    await press(tester, settingsEntry);
-    expect(orderedRows(), desktopOrder);
-    expect(find.text("Plan · 15,345 left"), findsOne);
-    expect(find.text("2 links"), findsOne);
-    expect(
-      tester.getTopLeft(find.text("Account")).dx,
-      greaterThan(tester.getTopLeft(find.text("Agent")).dx),
-    );
-    expect(
-      tester.getTopLeft(find.text("Account")).dy,
-      tester.getTopLeft(find.text("Agent")).dy,
-    );
+  for (final (mode, p) in [
+    (ThemeMode.light, LxPalette.light),
+    (ThemeMode.dark, LxPalette.dark),
+  ]) {
+    testWidgets(
+      "desktop cards and keyboard order follow the projection in ${mode.name}",
+      (tester) async {
+        final t = TestStore()
+          ..signIn()
+          ..apply(
+            overviewSettings(
+              cards: pictured,
+              about: const rs.AboutView(
+                maxNameChars: 60,
+                tz: "America/Los_Angeles",
+              ),
+            ),
+          );
+        await show(tester, t, dark: mode == ThemeMode.dark);
+        await press(tester, settingsEntry);
+        expect(orderedRows(), desktopOrder);
+        expectReadableText(tester);
+        expect(find.text("Plan · 15,345 left"), findsOne);
+        expect(find.text("2 links"), findsOne);
+        expect(
+          tester.getTopLeft(find.text("Account")).dx,
+          greaterThan(tester.getTopLeft(find.text("Agent")).dx),
+        );
+        expect(
+          tester.getTopLeft(find.text("Account")).dy,
+          tester.getTopLeft(find.text("Agent")).dy,
+        );
 
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.pump();
-    for (final label in desktopOrder) {
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<InkWell>(row(label)).focusNode!.hasFocus,
-        isTrue,
-        reason: label,
-      );
-    }
-  });
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        for (final label in desktopOrder) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<InkWell>(row(label)).focusNode!.hasFocus,
+            isTrue,
+            reason: label,
+          );
+        }
+
+        await press(tester, row("Name"));
+        final field = find.byType(TextField);
+        final placeholder = find.text(
+          "What should your agent call you?",
+          findRichText: true,
+        );
+        expect(
+          tester.widget<RichText>(placeholder).text.style!.color,
+          p.fgSecondary,
+        );
+        expectReadableText(tester);
+        await tester.enterText(field, "Robert");
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<EditableText>(find.byType(EditableText)).style.color,
+          p.foreground,
+        );
+        await press(tester, back);
+
+        await press(tester, row("Time zone"));
+        expect(
+          find.textContaining(RegExp(r"^It's .* in Pacific Time\.$")),
+          findsOne,
+        );
+        expectReadableText(tester);
+      },
+    );
+  }
 
   testWidgets("both Back actions restore scroll and the opening row's focus", (
     tester,

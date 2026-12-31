@@ -11,19 +11,26 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/appearance.dart' show Appearance;
 import 'package:lexe_bot/widget/chats.dart'
     show ChatSearchField, ChatTile, SearchHitTile;
 
 import 'fake.dart';
 import 'fixtures.dart';
+import 'readable_text.dart' show expectReadableText;
 
 /// The app, signed in on a wide window.
-Future<TestStore> pumpApp(WidgetTester tester) async {
+Future<TestStore> pumpApp(
+  WidgetTester tester, {
+  ThemeMode mode = ThemeMode.light,
+}) async {
   tester.view.physicalSize =
       const Size(1280, 800) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();
-  await tester.pumpWidget(LexeBotApp(store: t.store));
+  await tester.pumpWidget(
+    LexeBotApp(store: t.store, appearance: Appearance(mode)),
+  );
   await tester.pump();
   return t;
 }
@@ -56,44 +63,48 @@ const SearchHit textHit = SearchHit(
 );
 
 void main() {
-  testWidgets("the field searches, and the chats found show in the list's "
-      "place, each excerpt's match marked", (tester) async {
-    final t = await pumpApp(tester);
-    expect(find.byType(ChatTile), findsOneWidget);
+  for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets("the field searches, and the chats found show in the list's "
+        "place, each excerpt's match marked in ${mode.name}", (tester) async {
+      final t = await pumpApp(tester, mode: mode);
+      expect(find.byType(ChatTile), findsOneWidget);
+      expectReadableText(tester);
 
-    await tester.enterText(box, "lisbon");
-    expect(t.dispatched.last, const SearchIntent(query: "lisbon"));
-    t.apply(found("lisbon", [titleHit, textHit]));
-    await tester.pump();
-    expect(find.byType(ChatTile), findsNothing);
-    expect(find.byType(SearchHitTile), findsNWidgets(2));
+      await tester.enterText(box, "lisbon");
+      expect(t.dispatched.last, const SearchIntent(query: "lisbon"));
+      t.apply(found("lisbon", [titleHit, textHit]));
+      await tester.pump();
+      expect(find.byType(ChatTile), findsNothing);
+      expect(find.byType(SearchHitTile), findsNWidgets(2));
+      expectReadableText(tester);
 
-    // As plain text, as the core cut it, with the match marked.
-    final excerpt = tester.widget<Text>(
-      find
-          .descendant(
-            of: find.widgetWithText(SearchHitTile, "Trip"),
-            matching: find.byType(Text),
-          )
-          .last,
-    );
-    final spans = (excerpt.textSpan! as TextSpan).children!.cast<TextSpan>();
-    expect(
-      excerpt.textSpan!.toPlainText(),
-      "…the **flight** to Lisbon in March",
-    );
-    expect(
-      [for (final span in spans) span.style?.backgroundColor != null],
-      [false, true, false],
-    );
+      // As plain text, as the core cut it, with the match marked.
+      final excerpt = tester.widget<Text>(
+        find
+            .descendant(
+              of: find.widgetWithText(SearchHitTile, "Trip"),
+              matching: find.byType(Text),
+            )
+            .last,
+      );
+      final spans = (excerpt.textSpan! as TextSpan).children!.cast<TextSpan>();
+      expect(
+        excerpt.textSpan!.toPlainText(),
+        "…the **flight** to Lisbon in March",
+      );
+      expect(
+        [for (final span in spans) span.style?.backgroundColor != null],
+        [false, true, false],
+      );
 
-    // None, in a line.
-    await tester.enterText(box, "tokyo");
-    t.apply(found("tokyo", []));
-    await tester.pump();
-    expect(find.byType(SearchHitTile), findsNothing);
-    expect(find.text("No chats match."), findsOneWidget);
-  });
+      // None, in a line.
+      await tester.enterText(box, "tokyo");
+      t.apply(found("tokyo", []));
+      await tester.pump();
+      expect(find.byType(SearchHitTile), findsNothing);
+      expect(find.text("No chats match."), findsOneWidget);
+    });
+  }
 
   testWidgets("Escape clears the field, and the list comes back", (
     tester,

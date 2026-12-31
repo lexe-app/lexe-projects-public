@@ -52,13 +52,14 @@ rs.SettingsUpdate overviewSettings({
     ),
   ],
   List<rs.SettingsAttention> attention = const [],
+  rs.AboutView about = aboutNothing,
 }) => rs.SettingsUpdate(
   settings: rs.SettingsView(
     modelFixed: false,
     mode: rs.ApprovalMode.ask,
     send: sendAsk,
     memory: true,
-    about: aboutNothing,
+    about: about,
     deposit: const rs.CheckingDepositView(),
     earlierDeposits: const [],
     verification: unverified,

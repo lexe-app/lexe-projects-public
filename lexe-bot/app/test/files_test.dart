@@ -73,6 +73,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 import 'drops.dart';
 import 'fake.dart';
 import 'fixtures.dart';
+import 'readable_text.dart' show expectReadableText;
 
 void main() {
   HomeView? cloud(ClientStore store) =>
@@ -100,13 +101,14 @@ void main() {
     ClientStore store, {
     PickFiles? pickFiles,
     double width = 390,
+    ThemeData? theme,
   }) async {
     tester.view.physicalSize = Size(width, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
-        theme: LxTheme.light(),
+        theme: theme ?? LxTheme.light(),
         home: pickFiles == null
             ? FilesPage(store: store)
             : FilesPage(store: store, pickFiles: pickFiles),
@@ -119,9 +121,10 @@ void main() {
     WidgetTester tester, {
     PickFiles? pickFiles,
     TestSaver? saver,
+    ThemeData? theme,
   }) async {
     final store = await start(tester, "connections_none", saver: saver);
-    await show(tester, store, pickFiles: pickFiles);
+    await show(tester, store, pickFiles: pickFiles, theme: theme);
     await untilShown(tester, find.text("archive.zip"));
     return store;
   }
@@ -193,28 +196,32 @@ void main() {
   }
 
   group("a home's state", () {
-    testWidgets("an awake home's folder: folders first, with sizes", (
-      tester,
-    ) async {
-      await listed(tester);
-      expect(entries(tester), [
-        "archive",
-        "companies",
-        "notes",
-        "private",
-        "archive.zip",
-        "data.csv",
-        "heatmap.svg",
-        "logo.png",
-        "recording.wav",
-        "server.log",
-      ]);
-      expect(find.text("180 B"), findsOneWidget);
-      expect(find.text("3.5 MB"), findsOneWidget);
-      expect(find.byTooltip("Upload"), findsOneWidget);
-      expect(find.byTooltip("New folder"), findsOneWidget);
-      expect(find.byTooltip("More for data.csv"), findsOneWidget);
-    });
+    for (final theme in [LxTheme.light(), LxTheme.dark()]) {
+      testWidgets(
+        "an awake home's folder: folders first, with sizes in ${theme.brightness.name}",
+        (tester) async {
+          await listed(tester, theme: theme);
+          expect(entries(tester), [
+            "archive",
+            "companies",
+            "notes",
+            "private",
+            "archive.zip",
+            "data.csv",
+            "heatmap.svg",
+            "logo.png",
+            "recording.wav",
+            "server.log",
+          ]);
+          expect(find.text("180 B"), findsOneWidget);
+          expect(find.text("3.5 MB"), findsOneWidget);
+          expect(find.byTooltip("Upload"), findsOneWidget);
+          expect(find.byTooltip("New folder"), findsOneWidget);
+          expect(find.byTooltip("More for data.csv"), findsOneWidget);
+          expectReadableText(tester);
+        },
+      );
+    }
 
     testWidgets("an empty folder, one that holds more, and a link", (
       tester,
