@@ -1168,6 +1168,23 @@ void main() {
     }),
   );
 
+  testWidgets(
+    "leaves space between Files and the keyboard",
+    (tester) async {
+      const height = 874.0;
+      const inset = 320.0;
+      await width_test.phone(tester, size: const Size(402, height));
+      await pumpComposer(tester);
+      await tester.showKeyboard(find.byType(TextField));
+      tester.view.viewInsets = const FakeViewPadding(bottom: inset);
+      await tester.tap(find.byTooltip("Attach files"));
+      await tester.pumpAndSettle();
+      final files = find.widgetWithText(ListTile, "Files");
+      expect(height - inset - tester.getBottomLeft(files).dy, Space.s200);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   group("its model picker", () {
     for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
       for (final (width, scale, name, stacked) in [

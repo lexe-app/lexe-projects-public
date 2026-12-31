@@ -429,6 +429,7 @@ class ComposerState extends State<Composer> {
         child: SafeArea(
           top: false,
           child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: Space.s200),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
