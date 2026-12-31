@@ -157,7 +157,8 @@ test("offers native PDF opening without an opener when the browser supports it",
   share,
   browserName,
 }) => {
-  share.document("application/pdf", samplePdf(), "PDF fixture", "sample.pdf");
+  const contents = samplePdf();
+  share.document("application/pdf", contents, "PDF fixture", "sample.pdf");
   await open(page, share);
   await expect(page.getByRole("link", { name: "Download" })).toBeVisible();
   const pdf = page.getByRole("link", { name: "Open PDF" });
@@ -170,15 +171,35 @@ test("offers native PDF opening without an opener when the browser supports it",
   }
 
   await expect(pdf).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(pdf).toHaveAttribute("target", "_blank");
+  const url = await pdf.evaluate((link: HTMLAnchorElement) => link.href);
+  expect(url).toMatch(/^blob:/);
+
+  // Linux WebKit can interrupt the new tab's navigation and report
+  // the download on the original page despite pdfViewerEnabled.
   const opened = page.context().waitForEvent("page");
-  await pdf.click();
+  const inline = opened.then((tab) => tab.waitForURL(url));
+  const outcome =
+    browserName === "webkit"
+      ? Promise.any([inline, page.waitForEvent("download")])
+      : inline;
+  const [download] = await Promise.all([outcome, pdf.click()]);
   const tab = await opened;
-  await tab.waitForURL(/^blob:/);
-  expect(await tab.evaluate(() => window.opener === null)).toBe(true);
-  await expect
-    .poll(() => tab.evaluate(() => document.contentType))
-    .toBe("application/pdf");
-  console.log(`${browserName} opened the PDF without an opener.`);
+
+  if (download) {
+    expect(download.url()).toBe(url);
+    expect(await readFile(await download.path(), "utf8")).toBe(contents);
+    console.log("WebKit downloaded the PDF.");
+  } else {
+    await expect
+      .poll(() => tab.evaluate(() => document.contentType))
+      .toBe("application/pdf");
+    console.log(`${browserName} opened the PDF inline.`);
+  }
+  if (!download || !tab.isClosed()) {
+    expect(await tab.evaluate(() => window.opener === null)).toBe(true);
+  }
+  expect(new URL(page.url()).pathname).toBe(share.path);
   expectPrivateVisit(share);
 });
 
