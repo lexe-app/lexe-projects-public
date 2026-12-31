@@ -110,18 +110,22 @@ sealed class ConnectStep {
 /// The step before a sign-in at `provider`, as Google asks before its
 /// consent screen: a row per grant in `grants`, which the user ticks where
 /// there is a choice. `again`, the address of the connection it connects
-/// again, asks for its grants alone.
+/// again, asks for its grants alone unless the user is changing them.
 final class ProviderStep extends ConnectStep {
   const ProviderStep({
     required this.provider,
     required this.grants,
     this.again,
+    this.changesGrants = false,
     super.refused,
   });
 
   final ConnectionProvider provider;
   final List<Grant> grants;
   final String? again;
+
+  /// Lets the user edit the grants on an already connected account.
+  final bool changesGrants;
 }
 
 /// The step before connecting `target`, as `about` says: what the agent
@@ -169,7 +173,8 @@ typedef Typed = ({String url, String name, String? token});
 const Typed untyped = (url: "", name: "", token: null);
 
 /// Whether `step` lets the user choose among its grants.
-bool chooses(ProviderStep step) => step.again == null && step.grants.length > 1;
+bool chooses(ProviderStep step) =>
+    step.changesGrants || (step.again == null && step.grants.length > 1);
 
 /// The heading of the choices that connect a new account.
 const String newAccount = "Connect a new account";

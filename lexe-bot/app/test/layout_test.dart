@@ -19,7 +19,7 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
+import 'package:lexe_bot/style.dart' show LxIcons;
 import 'package:lexe_bot/widget/blocks.dart' show AssistantMessage, UserMessage;
 import 'package:lexe_bot/widget/chats.dart'
     show ChatSearchField, ChatTile, ChatsList, NewChatTile;
@@ -27,17 +27,43 @@ import 'package:lexe_bot/widget/homes.dart' show HomeLine, HomeTile;
 
 import 'fixtures.dart';
 import 'homes_test.dart' show openHome;
+import 'settings_fixture.dart' show overviewSettings;
 
 Future<TestStore> pumpApp(WidgetTester tester, Size size) async {
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
-  final t = TestStore()..signIn();
+  final t = TestStore()
+    ..signIn()
+    ..apply(overviewSettings());
   await tester.pumpWidget(LexeBotApp(store: t.store));
   await tester.pump();
   return t;
 }
 
 void main() {
+  for (final (place, window, iconSize) in [
+    ("sidebar", const Size(1280, 800), 20.0),
+    ("app bar", const Size(390, 844), 24.0),
+  ]) {
+    testWidgets("the Settings icon matches its $place", (tester) async {
+      await pumpApp(tester, window);
+      expect(
+        tester.getSize(find.byIcon(LxIcons.settings)),
+        Size.square(iconSize),
+      );
+      expect(
+        tester.getSize(find.byIcon(LxIcons.routines)),
+        Size.square(iconSize),
+      );
+      if (place == "app bar") {
+        expect(
+          tester.getSize(find.byIcon(LxIcons.files)),
+          Size.square(iconSize),
+        );
+      }
+    });
+  }
+
   testWidgets("a phone shows the chats, and pushes a chat", (tester) async {
     final t = await pumpApp(tester, const Size(390, 844));
     expect(find.byType(ChatsList), findsOneWidget);
@@ -133,7 +159,7 @@ void main() {
     expect(find.byType(HomeTile), findsNothing);
 
     await openHome(tester, "Work laptop");
-    expect(find.byType(SettingsPage), findsOne);
+    expect(find.widgetWithText(TextButton, "Settings"), findsOne);
     final tile = tester.getRect(find.widgetWithText(HomeTile, "Work laptop"));
     expect(tile.top >= 0 && tile.bottom <= 844, isTrue);
   });

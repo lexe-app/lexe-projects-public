@@ -5,8 +5,11 @@
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AsleepHomeState,
         Block,
+        HomesUpdate,
         ListFilesIntent,
+        MemoryView,
         ReadFileIntent,
         RunView,
         ToolCallBlockContent,
@@ -18,13 +21,13 @@ import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/memory.dart' show memoryTools;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/files.dart' show FilesPage;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show BlockActions, ToolCallCard;
 import 'package:lexe_bot/widget/markdown.dart' show OpenFile;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
 import 'fixtures.dart';
+import 'settings_fixture.dart' show overviewSettings;
 
 /// A call to `name` with `input`, in `status`.
 ToolCallBlockContent call(
@@ -132,7 +135,23 @@ void main() {
     tester.view.physicalSize =
         const Size(1280, 820) * tester.view.devicePixelRatio;
     addTearDown(tester.view.resetPhysicalSize);
-    final t = TestStore()..signIn();
+    final t = TestStore()
+      ..signIn()
+      ..apply(
+        HomesUpdate(
+          homes: cloudIn(
+            const AsleepHomeState(),
+            memory: const MemoryView(
+              canEdit: true,
+              text: "",
+              entries: [],
+              len: 0,
+              maxLen: 8000,
+            ),
+          ),
+        ),
+      )
+      ..apply(overviewSettings());
     t.openChat([
       userBlock("u", "Remember I like tea"),
       Block(key: "c", at: 3, content: call("remember")),
@@ -153,10 +172,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(link));
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<SettingsPage>(find.byType(SettingsPage)).memoryOf,
-      chatView.home,
-    );
+    expect(find.widgetWithText(TextButton, "Settings"), findsOne);
     final block = find.byWidgetPredicate(
       (widget) => widget is HomeMemory && widget.home.id == chatView.home,
     );
@@ -189,7 +205,9 @@ void main() {
     tester.view.physicalSize =
         const Size(1280, 820) * tester.view.devicePixelRatio;
     addTearDown(tester.view.resetPhysicalSize);
-    final t = TestStore()..signIn();
+    final t = TestStore()
+      ..signIn()
+      ..apply(overviewSettings());
     t.openChat([
       userBlock("u", "Call me Robert"),
       Block(key: "c", at: 3, content: call("set_about_user")),
@@ -210,10 +228,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text("About you"));
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<SettingsPage>(find.byType(SettingsPage)).about,
-      isTrue,
-    );
+    expect(find.text("You").hitTestable(), findsOne);
+    expect(find.text("Name").hitTestable(), findsOne);
   });
 
   testWidgets("a write that ended links to the file it wrote, as the web's "
@@ -245,7 +261,9 @@ void main() {
     tester.view.physicalSize =
         const Size(1280, 820) * tester.view.devicePixelRatio;
     addTearDown(tester.view.resetPhysicalSize);
-    final t = TestStore()..signIn();
+    final t = TestStore()
+      ..signIn()
+      ..apply(overviewSettings());
     t.openChat([
       userBlock("u", "Sum up my notes"),
       Block(

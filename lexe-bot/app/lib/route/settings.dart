@@ -43,27 +43,33 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
 import 'package:flutter/semantics.dart' show FocusSemanticEvent;
-import 'package:flutter/services.dart' show HardwareKeyboard, KeyEvent;
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyEvent, LogicalKeyboardKey;
+import 'package:lexe_bot/about.dart' show city;
 import 'package:lexe_bot/appearance.dart' show Appearance;
 import 'package:lexe_bot/connections.dart'
     show listed, sentence, showsConnections;
+import 'package:lexe_bot/connectors.dart' show toolCount, updateLine;
+import 'package:lexe_bot/credits_simple.dart' show creditNumber;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/models.dart'
     show hasPrices, modelChoices, modelsCaption;
 import 'package:lexe_bot/privacy.dart' show privacyModels, unlockedChoice;
-import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
-import 'package:lexe_bot/route/credits.dart' show openCredits;
+import 'package:lexe_bot/route/add_computer.dart'
+    show AddComputerPage, openAddComputer;
+import 'package:lexe_bot/route/credits.dart' show CreditsPage, openCredits;
 import 'package:lexe_bot/route/debug.dart' show openDebug;
 import 'package:lexe_bot/route/delete_account.dart' show confirmDeleteAccount;
 import 'package:lexe_bot/route/recovery_code.dart' show openReplaceRecoveryCode;
-import 'package:lexe_bot/route/routines.dart' show openRoutines;
+import 'package:lexe_bot/route/routines.dart'
+    show RoutinesContent, editRoutine, openRoutines;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/route/verification.dart'
     show VerificationPage, verificationIntro, verificationParts;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
-import 'package:lexe_bot/widget/about.dart' show AboutYou;
+    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/about.dart' show AboutFields, AboutYou;
 import 'package:lexe_bot/widget/components.dart'
     show
         AccountNumber,
@@ -86,6 +92,7 @@ import 'package:lexe_bot/widget/components.dart'
         copyText,
         dialogMargin,
         insetAppBar,
+        isDesktop,
         openPage,
         smallButton,
         smallOutlined;
@@ -98,6 +105,7 @@ import 'package:lexe_bot/widget/homes.dart'
         DiskRow,
         HomeTile,
         computerDeleted,
+        homeIcon,
         newComputer,
         offeredWake,
         removing,
@@ -116,20 +124,24 @@ import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 import 'package:lexe_bot/widget/shared_link.dart' show CopyLink;
 import 'package:lexe_bot/widget/sync.dart' show erasesEntries;
 
+part 'settings_overview.dart';
+part 'settings_details.dart';
+
+const _homeUnavailable = "Home unavailable";
+const _loadingSettings = "Loading settings";
+const _outsideTeeReaders =
+    "The model’s host can read the chat when it runs outside a TEE.";
+
 /// The narrowest window that has room for Settings' two panes, with a
 /// dialog's margins around them. A narrower one has one page of all the
 /// sections.
 const double _panesWindow = panesWidth + 2 * 40;
 
-/// Whether the window around `context` has room for Settings' two panes.
+/// Whether the legacy Settings dialog has room for its two panes.
 bool _fitsPanes(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= _panesWindow;
 
-/// Opens settings: a page on a phone, a dialog on a wide screen, at the home
-/// `homeOf`, at what the home `memoryOf` remembers, with `about` at what the
-/// user set about themselves, or with `verification`, where the window has
-/// room for the two panes, at what this device checked, if given. Routines
-/// and Debug close Settings before calling `onChat`.
+/// Opens Settings, optionally at a home, editor or the You card.
 Future<void> openSettings(
   BuildContext context,
   ClientStore store, {
@@ -141,33 +153,22 @@ Future<void> openSettings(
   bool verification = false,
   bool privacy = false,
   bool email = false,
-}) => openPage(
+}) => _SettingsRoutes(store, onChat).overview(
   context,
-  (inDialog) => SettingsPage(
-    store: store,
-    onChat: onChat,
-    inDialog: inDialog,
-    homeOf: homeOf,
-    memoryOf: memoryOf,
-    sharedLinks: sharedLinks,
-    about: about,
-    verification: verification,
-    privacy: privacy,
-    email: email,
-  ),
-  width: (window) => window >= _panesWindow ? panesWidth : 620,
+  homeOf: homeOf,
+  memoryOf: memoryOf,
+  sharedLinks: sharedLinks,
+  about: about,
+  verification: verification,
+  privacy: privacy,
+  email: email,
 );
 
-/// Opens "Verification": Settings' page of it where the window has room for
-/// the two panes, else a page of its own, in a dialog on a wide screen.
+/// Opens the Verification detail in Settings.
 Future<void> openVerification(BuildContext context, ClientStore store) =>
-    _fitsPanes(context)
-    ? openSettings(context, store, onChat: store.openChat, verification: true)
-    : openPage(
-        context,
-        (inDialog) => VerificationPage(store: store, inDialog: inDialog),
-      );
+    openSettings(context, store, onChat: store.openChat, verification: true);
 
+// TODO(ai): Remove once the app shows the Settings overview.
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
@@ -363,7 +364,11 @@ class _SettingsPageState extends State<SettingsPage> {
                   subtitle: const Description(
                     "What this device checked of the hosts",
                   ),
-                  onTap: () => openVerification(context, store),
+                  onTap: () => openPage(
+                    context,
+                    (inDialog) =>
+                        VerificationPage(store: store, inDialog: inDialog),
+                  ),
                 ),
               ),
               if (store.settings.value != null)
@@ -577,16 +582,7 @@ class _SettingsPageState extends State<SettingsPage> {
       Subsection(
         id: "memory",
         title: "Memory",
-        child: SwitchListTile.adaptive(
-          title: const Text("Remember across chats"),
-          subtitle: const Description(
-            "When this setting is off, new chats start without the "
-            "memory, and your agent adds nothing to the memory. The "
-            "memory stays until you clear it.",
-          ),
-          value: settings.memory,
-          onChanged: (memory) => store.setSettings(memory: memory),
-        ),
+        child: _MemorySwitch(store: store, settings: settings),
       ),
       Subsection(
         id: "routines",
@@ -836,7 +832,7 @@ class _SharedLinks extends StatelessWidget {
   );
 
   Widget row(BuildContext context, rs.ShareView share) {
-    final home = this.store.home(share.home)?.name ?? "Home unavailable";
+    final home = this.store.home(share.home)?.name ?? _homeUnavailable;
     final when = date_format.formatDayAndTime(share.publishedAt);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1201,7 +1197,7 @@ class _Place extends StatefulWidget {
 class _PlaceState extends State<_Place> {
   /// The menu's sections, this one among them while it is built, if the menu
   /// lists it.
-  late final Set<_PlaceState> sections;
+  Set<_PlaceState>? sections;
 
   /// Out of Tab's order: Tab goes on from here once the page goes here.
   final FocusNode focus = FocusNode(skipTraversal: true);
@@ -1209,8 +1205,11 @@ class _PlaceState extends State<_Place> {
   @override
   void initState() {
     super.initState();
-    this.sections = _SettingsPageState.of(this.context).sections;
-    if (this.widget.entry != null) this.sections.add(this);
+    if (this.widget.entry != null) {
+      final sections = _SettingsPageState.of(this.context).sections;
+      sections.add(this);
+      this.sections = sections;
+    }
     if (!this.widget.reveal) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (this.mounted) unawaited(this.go());
@@ -1219,7 +1218,7 @@ class _PlaceState extends State<_Place> {
 
   @override
   void dispose() {
-    this.sections.remove(this);
+    this.sections?.remove(this);
     this.focus.dispose();
     super.dispose();
   }
@@ -1263,6 +1262,7 @@ class _PlaceState extends State<_Place> {
 }
 
 /// The app bar's menu of the page's sections, which goes to the one picked.
+// TODO(ai): Remove once the app shows the Settings overview.
 class _SectionsMenu extends StatelessWidget {
   const _SectionsMenu();
 
@@ -1388,10 +1388,8 @@ class _AppearanceSetting extends StatelessWidget {
   Widget build(BuildContext context) {
     final appearance = Appearance.of(context);
     return OptionList(
-      options: const [
-        (ThemeMode.system, "System"),
-        (ThemeMode.light, "Light"),
-        (ThemeMode.dark, "Dark"),
+      options: [
+        for (final mode in ThemeMode.values) (mode, _appearanceLabel(mode)),
       ],
       value: appearance.value,
       onPick: appearance.choose,
@@ -2079,12 +2077,21 @@ class _PrivacySettings extends StatelessWidget {
     );
   }
 
-  Widget defaultMenu({required bool locked, required String? model}) {
+  /// Draws a default model picker for one state of TEE models only.
+  ///
+  /// [titleOverride] supplies the Settings row's title for a lone picker.
+  /// [lastModel] names the model shown beside Last used, when known.
+  Widget defaultMenu({
+    required bool locked,
+    required String? model,
+    String? titleOverride,
+    String? lastModel,
+  }) {
     final store = this.store;
     final prefs = this.prefs;
-    final title = locked
-        ? "When TEE models only is on"
-        : "When TEE models only is off";
+    final title =
+        titleOverride ??
+        (locked ? "When TEE models only is on" : "When TEE models only is off");
     final catalog = store.models.value;
     final models = modelChoices(privacyModels(catalog, locked: locked), model);
     final available = models.any((m) => m.id == model);
@@ -2114,7 +2121,10 @@ class _PrivacySettings extends StatelessWidget {
 
     final direct = models.where((m) => m.level == rs.PrivacyLevelView.zdr);
     final items = <DropdownMenuItem<String>>[
-      const DropdownMenuItem(value: _lastUsedValue, child: Text("Last used")),
+      DropdownMenuItem(
+        value: _lastUsedValue,
+        child: Text(lastModel == null ? "Last used" : "Last used · $lastModel"),
+      ),
       if (model != null && !available)
         DropdownMenuItem(
           value: model,
@@ -2139,15 +2149,13 @@ class _PrivacySettings extends StatelessWidget {
       if (direct.isNotEmpty)
         const DropdownMenuItem(
           enabled: false,
-          child: PickCaption(
-            "The model’s host can read the chat when it runs outside a TEE.",
-          ),
+          child: PickCaption(_outsideTeeReaders),
         ),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        PartHeading(title, first: true),
+        if (titleOverride == null) PartHeading(title, first: true),
         _MenuField(
           menu: MergeSemantics(
             child: Semantics(
@@ -2182,10 +2190,17 @@ class _PrivacySettings extends StatelessWidget {
 
 /// The model that new chats run on: a menu, where a model's long name fits.
 class _ModelSetting extends StatelessWidget {
-  const _ModelSetting({required this.store, required this.settings});
+  const _ModelSetting({
+    required this.store,
+    required this.settings,
+    this.lastModel,
+  });
 
   final ClientStore store;
   final SettingsView settings;
+
+  /// The model name shown alongside Last used, when known.
+  final String? lastModel;
 
   @override
   Widget build(BuildContext context) {
@@ -2203,6 +2218,7 @@ class _ModelSetting extends StatelessWidget {
     final chosen = settings.modelFixed ? model : _lastUsedValue;
     // "Last used"'s row, and its name on the closed menu.
     const lastUsed = Text("Last used");
+    final lastModel = this.lastModel;
     // One node, which a screen reader calls by the title.
     final menu = MergeSemantics(
       child: Semantics(
@@ -2256,7 +2272,9 @@ class _ModelSetting extends StatelessWidget {
             DropdownMenuItem(
               value: _lastUsedValue,
               enabled: !free,
-              child: lastUsed,
+              child: lastModel == null
+                  ? lastUsed
+                  : Text("Last used · $lastModel"),
             ),
             for (final choice in choices)
               DropdownMenuItem(
@@ -2456,10 +2474,14 @@ class _ApprovalSettings extends StatelessWidget {
     required this.store,
     required this.settings,
     required this.asking,
+    this.item,
   });
 
   final ClientStore store;
   final SettingsView settings;
+
+  /// The option group to show when opened by a specific Settings row.
+  final rs.SettingsItem? item;
 
   /// As [stillAsking] says.
   final List<String> asking;
@@ -2474,43 +2496,69 @@ class _ApprovalSettings extends StatelessWidget {
       children: [
         // Before the agent changes things, it asks or goes ahead, but a
         // machine home without a sandbox still asks for some tools.
-        const PartHeading("Before the agent changes things"),
-        OptionList(
-          options: const [
-            (ApprovalMode.ask, "Ask me first"),
-            (ApprovalMode.auto, "Go ahead without asking"),
-          ],
-          value: settings.mode,
-          onPick: (mode) => store.setSettings(mode: mode),
-          hints: settings.mode == ApprovalMode.auto ? this.asking : const [],
-        ),
-        if (InCard.of(context)) const SizedBox(height: Space.s500),
-        // A mail sent can't be taken back, so going ahead asks first.
-        PartHeading(send.label),
-        OptionList(
-          options: const [
-            (SendMode.ask, "Ask me first"),
-            (SendMode.auto, "Go ahead without asking"),
-          ],
-          value: send.mode,
-          onPick: (mode) async {
-            if (mode == SendMode.auto) {
-              final confirm = send.confirm;
-              final sure = await confirmForGood(
-                context,
-                title: confirm.title,
-                body: confirm.body,
-                action: confirm.action,
-              );
-              if (!sure) return;
-            }
-            store.setSettings(send: mode);
-          },
-          hints: [send.detail],
-        ),
+        if (this.item == null || this.item is rs.ApprovalSettingsItem) ...[
+          if (this.item == null)
+            const PartHeading("Before the agent changes things"),
+          OptionList(
+            options: const [
+              (ApprovalMode.ask, "Ask me first"),
+              (ApprovalMode.auto, "Go ahead without asking"),
+            ],
+            value: settings.mode,
+            onPick: (mode) => store.setSettings(mode: mode),
+            hints: settings.mode == ApprovalMode.auto ? this.asking : const [],
+          ),
+        ],
+        if (this.item == null && InCard.of(context))
+          const SizedBox(height: Space.s500),
+        if (this.item == null || this.item is rs.SendingSettingsItem) ...[
+          // A mail sent can't be taken back, so going ahead asks first.
+          if (this.item == null) PartHeading(send.label),
+          OptionList(
+            options: const [
+              (SendMode.ask, "Ask me first"),
+              (SendMode.auto, "Go ahead without asking"),
+            ],
+            value: send.mode,
+            onPick: (mode) async {
+              if (mode == SendMode.auto) {
+                final confirm = send.confirm;
+                final sure = await confirmForGood(
+                  context,
+                  title: confirm.title,
+                  body: confirm.body,
+                  action: confirm.action,
+                );
+                if (!sure) return;
+              }
+              store.setSettings(send: mode);
+            },
+            hints: [send.detail],
+          ),
+        ],
       ],
     );
   }
+}
+
+/// Chooses whether new chats start with the home's memory.
+class _MemorySwitch extends StatelessWidget {
+  const _MemorySwitch({required this.store, required this.settings});
+
+  final ClientStore store;
+  final SettingsView settings;
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile.adaptive(
+    title: const Text("Remember across chats"),
+    subtitle: const Description(
+      "When this setting is off, new chats start without the "
+      "memory, and your agent adds nothing to the memory. The "
+      "memory stays until you clear it.",
+    ),
+    value: this.settings.memory,
+    onChanged: (memory) => this.store.setSettings(memory: memory),
+  );
 }
 
 /// "While you're away": its `lines`, and the `wake` they offer, if one.

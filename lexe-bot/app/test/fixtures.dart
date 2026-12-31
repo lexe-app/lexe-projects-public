@@ -517,13 +517,14 @@ ChatView chatAt(PrivacyLevelView? level, {String home = "cloud"}) => ChatView(
   level: level,
 );
 
-/// [homes], with the cloud home in `state` with `disk` and `deletion`, and
-/// new chats going to the home `selected`.
+/// [homes], with the cloud home's state and optional overrides, and the
+/// selected home for new chats.
 List<HomeView> cloudIn(
   HomeState state, {
   String selected = "cloud",
   DiskView? disk,
   DeletionView? deletion,
+  MemoryView? memory,
 }) => [
   for (final home in homes)
     HomeView(
@@ -536,7 +537,7 @@ List<HomeView> cloudIn(
       connect: home.connect,
       newChat: home.newChat,
       files: home.files,
-      memory: home.memory,
+      memory: home.kind == HomeKind.cloud ? memory ?? home.memory : home.memory,
       secrets: home.secrets,
       state: home.kind == HomeKind.cloud ? state : home.state,
       disk: home.kind == HomeKind.cloud ? disk : null,

@@ -79,6 +79,7 @@ import 'fixtures.dart'
     show RecordingLauncher, TestStore, cloudIn, replyBlock, userBlock;
 import 'homes_test.dart' show homeLine, openHome, showHomeLine;
 import 'pay_on_web_test.dart' show buttons;
+import 'settings_fixture.dart' show overviewSettings;
 
 const wide = Size(1280, 800);
 const phone = Size(390, 844);
@@ -155,7 +156,9 @@ Future<TestStore> pumpApp(
 }) async {
   tester.view.physicalSize = phone * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
-  final t = TestStore()..signIn();
+  final t = TestStore()
+    ..signIn()
+    ..apply(overviewSettings());
   if (!chats) t.store.chats.value = const [];
   t.store.credits.value = credits;
   await tester.pumpWidget(LexeBotApp(store: t.store));

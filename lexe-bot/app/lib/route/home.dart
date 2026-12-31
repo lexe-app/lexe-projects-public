@@ -12,7 +12,7 @@ import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/files.dart' show openFilesPage;
 import 'package:lexe_bot/route/menus.dart' show AppMenus, HomeCommands;
 import 'package:lexe_bot/route/routines.dart' show openRoutines;
-import 'package:lexe_bot/route/settings.dart' show openSettings;
+import 'package:lexe_bot/route/settings.dart' show SettingsButton, openSettings;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
@@ -235,12 +235,13 @@ class _SidebarFooter extends StatelessWidget {
                   onPressed: this.commands.routines,
                   icon: const Icon(LxIcons.routines, size: 20),
                 ),
-                IconButton(
+                SettingsButton(
+                  store: this.store,
+                  iconSize: 20,
                   tooltip: isDesktop
                       ? "Settings (${isApple ? "⌘" : "Ctrl+"},)"
                       : "Settings",
                   onPressed: this.commands.settings,
-                  icon: const Icon(LxIcons.settings, size: 20),
                 ),
               ],
             ),
@@ -339,11 +340,7 @@ class _NarrowHome extends StatelessWidget {
               onPressed: commands.files,
               icon: const Icon(LxIcons.files),
             ),
-            IconButton(
-              tooltip: "Settings",
-              onPressed: commands.settings,
-              icon: const Icon(LxIcons.settings),
-            ),
+            SettingsButton(store: store, onPressed: commands.settings),
             const SizedBox(width: Space.s100),
           ],
         ),

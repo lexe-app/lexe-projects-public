@@ -107,6 +107,7 @@ class Section {
 /// The navbar, with `sections` and the subsections of the one at `chosen`,
 /// and the page of that section. The other sections' pages stay, unseen, so
 /// that a visit to one loses nothing that the user typed in another.
+// TODO(ai): Remove once the app shows the Settings overview.
 class SectionPanes extends StatefulWidget {
   const SectionPanes({
     super.key,

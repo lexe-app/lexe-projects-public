@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show PlatformException, SystemChannels;
@@ -6,6 +8,7 @@ import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/date_format.dart' show formatDayAndTime;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/files.dart' show FilesPage;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show ApprovalCard, ToolCallCard;
@@ -142,6 +145,39 @@ Future<void> chat(WidgetTester tester, ClientStore store, String title) async {
   await tester.runAsync(() => openChat(store, title));
   await drawUntil(tester, () => store.chat.value?.title == title, what: title);
   await untilShown(tester, find.byType(ToolCallCard));
+}
+
+/// Opens the native Settings page and optionally its Shared links detail.
+Future<void> openOverview(
+  WidgetTester tester,
+  ClientStore store, {
+  bool sharedLinks = false,
+}) async {
+  await tester.pumpWidget(
+    AppearanceScope(
+      appearance: Appearance(ThemeMode.system),
+      child: MaterialApp(
+        theme: LxTheme.light(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => unawaited(
+                openSettings(
+                  context,
+                  store,
+                  onChat: store.openChat,
+                  sharedLinks: sharedLinks,
+                ),
+              ),
+              child: const Text("Open"),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await press(tester, find.text("Open"));
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -308,7 +344,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text("Shared links").hitTestable(), findsOne);
     expect(find.text("Stop sharing"), findsNWidgets(3));
-    await tester.tap(find.byTooltip("Close"));
+    await press(tester, find.widgetWithText(TextButton, "Settings"));
+    await tester.pumpAndSettle();
+    await press(tester, find.text("Back to chats"));
     await tester.pumpAndSettle();
     await press(tester, find.text("Dismiss"));
     expect(find.text("Shared summary.md"), findsNothing);
@@ -334,7 +372,7 @@ void main() {
 
   testWidgets("Settings has no shared links by default", (tester) async {
     final app = await start(tester, scenario: "signed_in");
-    await showSettings(tester, app.store);
+    await openOverview(tester, app.store);
     expect(find.text("Delete account"), findsWidgets);
     absent();
   });
@@ -364,7 +402,7 @@ void main() {
   ) async {
     final (:store, :sent) = await start(tester);
     final clipboard = copies(tester);
-    await showSettings(tester, store);
+    await openOverview(tester, store, sharedLinks: true);
     expect(find.text("Shared links"), findsOne);
     final cloud = links(store).first;
     expect(find.text("summary.md"), findsOne);

@@ -40,8 +40,7 @@ import 'package:flutter/services.dart'
     show FontLoader, LogicalKeyboardKey, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart'
-    show ChangePasswordForm, openSettings, openVerification;
+import 'package:lexe_bot/route/settings.dart' show ChangePasswordForm;
 import 'package:lexe_bot/route/verification.dart' show VerificationPage;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, LxTheme;
 import 'package:lexe_bot/widget/components.dart' show AccountNumber;
@@ -54,6 +53,7 @@ import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 
 import 'fixtures.dart'
     show TestStore, aboutNothing, cloudIn, halt, homes, unverified;
+import 'settings_fixture.dart' show openLegacySettings, openLegacyVerification;
 
 /// The account's settings, with every card that Agent may have.
 const SettingsUpdate settings = SettingsUpdate(
@@ -143,7 +143,7 @@ Future<TestStore> pump(
   final t = TestStore()
     ..signIn()
     ..apply(settings);
-  open ??= (context, t) => openSettings(context, t.store, onChat: (_) {});
+  open ??= (context, t) => openLegacySettings(context, t.store, onChat: (_) {});
   await tester.pumpWidget(
     AppearanceScope(
       appearance: Appearance(ThemeMode.system),
@@ -798,8 +798,8 @@ void main() {
       final t = await pump(tester);
       final context = tester.element(find.text("Open"));
       for (final (open, section) in [
-        (() => openSettings(context, t.store, onChat: (_) {}), "Account"),
-        (() => openVerification(context, t.store), "Verification"),
+        (() => openLegacySettings(context, t.store, onChat: (_) {}), "Account"),
+        (() => openLegacyVerification(context, t.store), "Verification"),
       ]) {
         await tester.tap(find.byTooltip("Close"));
         await tester.pumpAndSettle();
@@ -826,8 +826,12 @@ void main() {
         tester,
         // Short, so that the last home reaches the top.
         size: const Size(1280, 500),
-        open: (context, t) =>
-            openSettings(context, t.store, onChat: (_) {}, homeOf: "laptop"),
+        open: (context, t) => openLegacySettings(
+          context,
+          t.store,
+          onChat: (_) {},
+          homeOf: "laptop",
+        ),
       );
       expect(titles(tester), sections["Homes"]);
       final top = tester.getTopLeft(card("Work laptop")).dy;
@@ -839,7 +843,7 @@ void main() {
     testWidgets("what a home remembers", (tester) async {
       final t = await pump(
         tester,
-        open: (context, t) => openSettings(
+        open: (context, t) => openLegacySettings(
           context,
           t.store,
           onChat: (_) {},
@@ -862,7 +866,7 @@ void main() {
         tester,
         size: const Size(1280, 500),
         open: (context, t) =>
-            openSettings(context, t.store, onChat: (_) {}, about: true),
+            openLegacySettings(context, t.store, onChat: (_) {}, about: true),
       );
       expect(titles(tester), sections["Account"]);
       expect(marked(tester), ["About you"]);
@@ -882,7 +886,7 @@ void main() {
       tester,
     ) async {
       Future<void> open(BuildContext context, TestStore t) =>
-          openVerification(context, t.store);
+          openLegacyVerification(context, t.store);
       await pump(tester, open: open);
       expect(titles(tester), sections["Verification"]);
       expect(find.byType(VerificationPage), findsNothing);

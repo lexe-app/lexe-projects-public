@@ -26,7 +26,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/debug.dart' show DebugPage;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage, openSettings;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/style.dart' show LxTheme;
 
 import 'credit_views.dart' show creditsView;
@@ -34,7 +34,7 @@ import 'fixtures.dart'
     show TestStore, cloudIn, halt, homeAt, homes, syncing, userBlock;
 import 'memory_call_test.dart' show call, link;
 import 'routines_test.dart' show routine;
-import 'settings_sections_test.dart' show settings;
+import 'settings_fixture.dart' show overviewSettings;
 import 'welcome_test.dart' show opening, openingIn;
 
 /// Settings on a phone, read, over a page that records each chat that
@@ -44,7 +44,7 @@ Future<(TestStore, List<String?>)> pumpSettings(WidgetTester tester) async {
       const Size(390, 844) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();
-  t.apply(settings);
+  t.apply(overviewSettings());
   final opened = <String?>[];
   await tester.pumpWidget(
     AppearanceScope(
@@ -67,6 +67,11 @@ Future<(TestStore, List<String?>)> pumpSettings(WidgetTester tester) async {
 
 /// Taps Settings' version line `times` times.
 Future<void> tapVersion(WidgetTester tester, int times) async {
+  // A chat's memory link opens a detail over the page with the version.
+  if (find.widgetWithText(TextButton, "Settings").evaluate().isNotEmpty) {
+    await tester.tap(find.widgetWithText(TextButton, "Settings"));
+    await tester.pumpAndSettle();
+  }
   final line = find.text("lexe.bot 0.1.2");
   await tester.ensureVisible(line);
   await tester.pumpAndSettle();
@@ -230,7 +235,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     final t = TestStore()
       ..signIn()
-      ..apply(settings);
+      ..apply(overviewSettings());
     viewing.clear();
     t.onDispatch = (intent) {
       if (intent is ViewingIntent) viewing.add(intent.chat);
@@ -292,9 +297,12 @@ void main() {
         expect(t.dispatched.whereType<ShowOpeningIntent>(), isEmpty);
         await tester.tap(find.byTooltip("Close"));
         await tester.pumpAndSettle();
+      } else {
+        await tester.tap(find.widgetWithText(TextButton, "Settings"));
+        await tester.pumpAndSettle();
       }
-      expect(find.byType(SettingsPage), findsOne);
-      await tester.tap(find.byTooltip("Close"));
+      expect(find.text("Back to chats"), findsOne);
+      await tester.tap(find.text("Back to chats"));
       await tester.pumpAndSettle();
       expect(t.dispatched.whereType<OpenChatIntent>(), isEmpty);
       expect(find.byTooltip("Chats"), findsNothing);
@@ -312,7 +320,7 @@ void main() {
         ],
       ),
     );
-    final routines = find.text("Your routines");
+    final routines = find.text("Routines");
     await tester.ensureVisible(routines);
     await tester.pumpAndSettle();
     await tester.tap(routines);
@@ -389,7 +397,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining(opening.greeting), findsOneWidget);
       expect(find.byTooltip("Chats"), to == phone ? findsOne : findsNothing);
-      expect(find.byType(SettingsPage), findsNothing);
+      expect(find.text("Back to chats"), findsNothing);
     });
   }
 
@@ -404,7 +412,7 @@ void main() {
       expect(t.dispatched.last, ShowOpeningIntent(free: asFree));
       expect(opened, [null]);
       expect(find.byType(DebugPage), findsNothing);
-      expect(find.byType(SettingsPage), findsNothing);
+      expect(find.text("Back to chats"), findsNothing);
     });
   }
 }

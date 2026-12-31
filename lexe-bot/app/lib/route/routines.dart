@@ -87,51 +87,87 @@ class RoutinesPage extends StatelessWidget {
           const SizedBox(width: Space.s100),
         ],
       ),
-      body: ListenableBuilder(
-        listenable: Listenable.merge([
-          store.routines,
-          store.settings,
-          store.homes,
-          store.chats,
-          store.session,
-        ]),
-        builder: (context, _) {
-          final routines = store.routines.value;
-          final settings = store.settings.value;
-          return ListView(
-            padding: const EdgeInsets.only(bottom: Space.s600),
-            children: [
-              if (asksFirst(settings, routines)) const _AsksFirst(),
-              if (routines.isEmpty)
-                _NoRoutines(onNew: () => editRoutine(context, store, null))
-              else
-                for (final routine in routines)
-                  _RoutineTile(
-                    key: ValueKey(routine.id),
-                    routine: routine,
-                    home: store.home(routine.home),
-                    chatTitle: _chatTitle(store, routine.chat),
-                    onEdit: () => editRoutine(context, store, routine),
-                    onChat: (chat) async {
-                      // Every page goes, Files too, which an edit may be in.
-                      final edits = editsOf(store);
-                      if (edits.editing &&
-                          (!await edits.mayLeave() || !context.mounted)) {
-                        return;
-                      }
-                      Navigator.of(context).popUntil((route) => route.isFirst);
-                      this.onChat(chat);
-                    },
-                    onEnable: (enabled) =>
-                        store.dispatch(_save(routine, enabled: enabled)),
-                    onRun: () =>
-                        store.dispatch(RunRoutineIntent(id: routine.id)),
-                    onDelete: () => _confirmDelete(context, store, routine),
-                  ),
-            ],
-          );
-        },
-      ),
+      body: RoutinesContent(store: store, onChat: this.onChat, scrolls: true),
+    );
+  }
+}
+
+/// Routine controls used by Chats and the Settings details.
+class RoutinesContent extends StatelessWidget {
+  /// Shows the whole list, or the one routine that needs its Cloud key.
+  const RoutinesContent({
+    super.key,
+    required this.store,
+    required this.onChat,
+    this.routine,
+    this.scrolls = false,
+  });
+
+  /// Supplies routines, their homes and the account's approval choices.
+  final ClientStore store;
+
+  /// Opens a routine's chat after the pages over Chats have closed.
+  final ValueChanged<String> onChat;
+
+  /// The affected routine when opened from a Settings warning.
+  final String? routine;
+
+  /// Scrolls in the standalone page. Settings supplies its own scroll view.
+  final bool scrolls;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = this.store;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        store.routines,
+        store.settings,
+        store.homes,
+        store.chats,
+        store.session,
+      ]),
+      builder: (context, _) {
+        final routines = this.routine == null
+            ? store.routines.value
+            : store.routines.value.where((entry) => entry.id == this.routine);
+        final settings = store.settings.value;
+        final children = <Widget>[
+          if (asksFirst(settings, routines)) const _AsksFirst(),
+          if (routines.isEmpty && this.routine == null)
+            _NoRoutines(onNew: () => editRoutine(context, store, null)),
+          for (final routine in routines)
+            _RoutineTile(
+              key: ValueKey(routine.id),
+              routine: routine,
+              home: store.home(routine.home),
+              chatTitle: _chatTitle(store, routine.chat),
+              onEdit: () => editRoutine(context, store, routine),
+              onChat: (chat) async {
+                // Every page goes, Files too, which an edit may be in.
+                final edits = editsOf(store);
+                if (edits.editing &&
+                    (!await edits.mayLeave() || !context.mounted)) {
+                  return;
+                }
+                Navigator.of(context).popUntil((route) => route.isFirst);
+                this.onChat(chat);
+              },
+              onEnable: (enabled) =>
+                  store.dispatch(_save(routine, enabled: enabled)),
+              onRun: () => store.dispatch(RunRoutineIntent(id: routine.id)),
+              onDelete: () => _confirmDelete(context, store, routine),
+            ),
+        ];
+        return this.scrolls
+            ? ListView(
+                padding: const EdgeInsets.only(bottom: Space.s600),
+                children: children,
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              );
+      },
     );
   }
 }
@@ -142,7 +178,7 @@ String switchLabel(RoutineView routine) => routine.enabled ? "On" : "Off";
 /// Whether the page says that approvals stop a routine: they are "Ask me
 /// first", and an enabled routine still to run doesn't go ahead without
 /// asking. One that ran once says on its own line if its run waits.
-bool asksFirst(SettingsView? settings, List<RoutineView> routines) =>
+bool asksFirst(SettingsView? settings, Iterable<RoutineView> routines) =>
     settings?.mode == ApprovalMode.ask &&
     routines.any(
       (routine) => routine.enabled && !routine.done && !routine.auto,

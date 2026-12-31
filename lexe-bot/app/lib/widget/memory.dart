@@ -213,10 +213,10 @@ class _HomeMemoryState extends State<HomeMemory> {
           // By its id, a card that moves in the list keeps its state.
           for (final entry in memory.entries)
             Padding(
-              key: ValueKey((entry.id, this.widget.readOnly)),
+              key: ValueKey(entry.id),
               padding: const EdgeInsets.only(top: Space.s200),
               child: this.widget.readOnly
-                  ? _readOnly(entry, quiet)
+                  ? this._readOnly(entry, quiet)
                   : card(entry),
             ),
           if (changed != null || taken != null)

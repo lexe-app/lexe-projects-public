@@ -39,6 +39,7 @@ import 'package:lexe_bot/widget/homes.dart'
 import 'fake.dart';
 import 'fixtures.dart';
 import 'homes_test.dart' show homeLine, openHome;
+import 'settings_fixture.dart' show overviewSettings;
 
 const unreachable = UnreachableHomeState(
   error: ErrorView(
@@ -58,7 +59,9 @@ Future<TestStore> pumpUnreachable(
 }) async {
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
-  final t = TestStore()..signIn();
+  final t = TestStore()
+    ..signIn()
+    ..apply(overviewSettings());
   t.apply(HomesUpdate(homes: cloudIn(unreachable)));
   await tester.pumpWidget(LexeBotApp(store: t.store));
   await tester.pump();

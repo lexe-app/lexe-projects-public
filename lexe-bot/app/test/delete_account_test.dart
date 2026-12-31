@@ -51,6 +51,7 @@ import 'package:lexe_bot/widget/components.dart' show AccountNumber;
 import 'credit_views.dart';
 import 'fake.dart';
 import 'fixtures.dart';
+import 'settings_fixture.dart' show overviewSettings;
 
 /// Nov 14, 2026, at noon in the local zone.
 final now = DateTime(2026, 11, 14, 12);
@@ -150,9 +151,11 @@ Future<void> frames(WidgetTester tester) async {
 Future<void> openConfirm(WidgetTester tester) async {
   await tester.tap(find.byTooltip("Settings"));
   await frames(tester);
-  await tester.ensureVisible(find.text("Delete account"));
+  final remove = find.text("Delete account");
+  await untilShown(tester, remove);
+  await tester.ensureVisible(remove);
   await tester.pump();
-  await tester.tap(find.text("Delete account"));
+  await tester.tap(remove);
   await frames(tester);
 }
 
@@ -446,7 +449,9 @@ void main() {
     /// The app, signed in, with the confirm screen open over Settings.
     Future<TestStore> confirming(WidgetTester tester) async {
       desktop(tester);
-      final t = TestStore()..signIn();
+      final t = TestStore()
+        ..signIn()
+        ..apply(overviewSettings());
       await tester.pumpWidget(LexeBotApp(store: t.store));
       await frames(tester);
       await openConfirm(tester);
@@ -486,7 +491,7 @@ void main() {
 
         // Nothing of the account is left behind it.
         expect(find.text("Delete your account"), findsNothing);
-        expect(find.byType(SettingsPage), findsNothing);
+        expect(find.text("Back to chats"), findsNothing);
         expect(find.textContaining("Look at my notes"), findsNothing);
         expect(find.byType(AccountNumber), findsNothing);
         expect(t.dispatched.whereType<DismissAccountDeletionIntent>(), isEmpty);

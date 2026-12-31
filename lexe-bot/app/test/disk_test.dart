@@ -27,6 +27,7 @@ import 'package:lexe_bot/widget/homes.dart' show DiskRow;
 import 'fake.dart';
 import 'fixtures.dart';
 import 'homes_test.dart' show homeLine;
+import 'settings_fixture.dart' show overviewSettings;
 
 const online = OnlineHomeState(computer: ComputerView.ready);
 
@@ -89,6 +90,7 @@ Future<TestStore> pumpApp(
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();
   t.apply(HomesUpdate(homes: homes));
+  t.apply(overviewSettings());
   await tester.pumpWidget(LexeBotApp(store: t.store));
   await tester.pump();
   return t;
@@ -162,22 +164,28 @@ void main() {
 
       await tester.tap(homeLine("Cloud"));
       await tester.pumpAndSettle();
-      final settings = find.byType(SettingsPage);
-      final view = find.descendant(
-        of: settings,
+      final diskRow = find.byType(DiskRow);
+      final detail = find.ancestor(
+        of: diskRow,
+        matching: find.byType(Scaffold),
+      );
+      final view = find.ancestor(
+        of: diskRow,
         matching: find.byType(Scrollable),
       );
       final shown = tester.getRect(view.first);
-      final row = tester.getRect(find.byType(DiskRow));
+      final row = tester.getRect(diskRow);
       expect(shown.top <= row.top && row.bottom <= shown.bottom, isTrue);
       // Settings says it once, in the row.
       expect(
-        find.descendant(of: settings, matching: find.text(warning.title)),
+        find.descendant(of: detail, matching: find.text(warning.title)),
         findsOne,
       );
 
       // It goes when the disk does.
-      Navigator.of(tester.element(settings)).pop();
+      await tester.tap(find.text("Settings"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Back to chats"));
       await tester.pumpAndSettle();
       t.apply(HomesUpdate(homes: cloudIn(online, disk: third)));
       await tester.pump();

@@ -15,7 +15,6 @@ import 'package:lexe_bot/route/chat.dart' show ChatHeader;
 import 'package:lexe_bot/route/verification.dart' show verificationIntro;
 import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
-import 'package:lexe_bot/widget/panes.dart' show SectionPanes;
 
 import 'fake.dart' show startFake, untilShown;
 import 'fixtures.dart';
@@ -120,13 +119,9 @@ void main() {
       findsOne,
     );
     await tester.tap(find.text("What was checked"));
-    await untilShown(
-      tester,
-      find.descendant(
-        of: find.byType(SectionPanes),
-        matching: find.text(verificationIntro),
-      ),
-    );
+    await untilShown(tester, find.text(verificationIntro));
+    await tester.pumpAndSettle();
+    expect(find.text("Verification"), findsOne);
   });
 
   testWidgets("the header shows no lock while the chat's level is unknown", (

@@ -54,12 +54,16 @@ class AddComputerPage extends StatefulWidget {
     super.key,
     required this.store,
     this.inDialog = false,
+    this.layout,
   });
 
   final ClientStore store;
 
   /// Shown in a dialog, which closes, rather than a page, which goes back.
   final bool inDialog;
+
+  /// Places the form inside the Settings detail chrome when supplied.
+  final Widget Function(BuildContext, List<Widget>)? layout;
 
   @override
   State<AddComputerPage> createState() => _AddComputerPageState();
@@ -92,6 +96,25 @@ class _AddComputerPageState extends State<AddComputerPage> {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final inDialog = this.widget.inDialog;
+    final body = ValueListenableBuilder(
+      valueListenable: this.widget.store.session,
+      builder: (context, session, _) {
+        final content = switch (session) {
+          ReadySessionView(:final account) => this.shown(context, account),
+          // Locked or signed out, which the app's gate shows instead.
+          _ => const <Widget>[],
+        };
+        return this.widget.layout?.call(context, content) ??
+            ScrollableSinglePageBody(
+              useFullWidth: inDialog,
+              body: [
+                const SizedBox(height: Space.s400),
+                ...content,
+              ],
+            );
+      },
+    );
+    if (this.widget.layout != null) return body;
     return Scaffold(
       backgroundColor: inDialog ? p.surface : p.background,
       appBar: AppBar(
@@ -104,20 +127,7 @@ class _AddComputerPageState extends State<AddComputerPage> {
           icon: Icon(inDialog ? LxIcons.close : LxIcons.back),
         ),
       ),
-      body: ValueListenableBuilder(
-        valueListenable: this.widget.store.session,
-        builder: (context, session, _) {
-          // Locked or signed out, which the app's gate shows instead.
-          if (session is! ReadySessionView) return const SizedBox.shrink();
-          return ScrollableSinglePageBody(
-            useFullWidth: inDialog,
-            body: [
-              const SizedBox(height: Space.s400),
-              ...this.shown(context, session.account),
-            ],
-          );
-        },
-      ),
+      body: body,
     );
   }
 
@@ -143,27 +153,7 @@ class _AddComputerPageState extends State<AddComputerPage> {
           "the link here:",
         ),
         const SizedBox(height: Space.s200),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: this.link,
-                autocorrect: false,
-                enableSuggestions: false,
-                style: Fonts.fontMono,
-                onSubmitted: (_) => this.paste(),
-              ),
-            ),
-            const SizedBox(width: Space.s200),
-            ListenableBuilder(
-              listenable: this.link,
-              builder: (context, _) => FilledButton(
-                onPressed: this.link.text.trim().isEmpty ? null : this.paste,
-                child: const Text("Continue"),
-              ),
-            ),
-          ],
-        ),
+        this.linkForm(),
       ],
       OpeningAttachState() => [const _Busy("Opening the link")],
       AskingAttachState(:final name) => [
@@ -173,7 +163,10 @@ class _AddComputerPageState extends State<AddComputerPage> {
         ),
         gap,
         Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
-        Row(children: [const Text("Account "), AccountNumber(account.number)]),
+        Wrap(
+          spacing: Space.s100,
+          children: [const Text("Account"), AccountNumber(account.number)],
+        ),
         gap,
         Text(
           "A computer you add can read your chats and act as your agent. Add "
@@ -226,6 +219,42 @@ class _AddComputerPageState extends State<AddComputerPage> {
       ],
     };
   }
+
+  /// The link field and submit button, stacked when large text needs room.
+  Widget linkForm() => LayoutBuilder(
+    builder: (context, constraints) {
+      final field = TextField(
+        controller: this.link,
+        autocorrect: false,
+        enableSuggestions: false,
+        style: Fonts.fontMono,
+        onSubmitted: (_) => this.paste(),
+      );
+      final submit = ListenableBuilder(
+        listenable: this.link,
+        builder: (context, _) => FilledButton(
+          onPressed: this.link.text.trim().isEmpty ? null : this.paste,
+          child: const Text("Continue", textAlign: TextAlign.center),
+        ),
+      );
+      // Leave space for the link as well as the scaled button label.
+      final em = MediaQuery.textScalerOf(context).scale(Fonts.size300);
+      if (constraints.maxWidth < 48 + 14 * em) {
+        return Column(
+          spacing: Space.s200,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [field, submit],
+        );
+      }
+      return Row(
+        spacing: Space.s200,
+        children: [
+          Expanded(child: field),
+          submit,
+        ],
+      );
+    },
+  );
 }
 
 /// Whether `attach` ended, added or not.
@@ -326,7 +355,7 @@ class _Busy extends StatelessWidget {
     children: [
       const Spinner(),
       const SizedBox(width: Space.s200),
-      Text(this.label),
+      Flexible(child: Text(this.label)),
     ],
   );
 }

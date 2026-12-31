@@ -39,6 +39,7 @@ import 'package:lexe_bot/widget/feedback.dart'
         shareFeedback;
 
 import 'fixtures.dart';
+import 'settings_fixture.dart' show overviewSettings;
 
 const String title = "Look at my notes";
 const String include = 'Include the chat "$title"';
@@ -98,7 +99,8 @@ Future<TestStore> pumpApp(
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()
     ..signIn()
-    ..apply(SessionUpdate(session: ReadySessionView(account: account)));
+    ..apply(SessionUpdate(session: ReadySessionView(account: account)))
+    ..apply(overviewSettings());
   await tester.pumpWidget(LexeBotApp(store: t.store));
   await tester.pumpAndSettle();
   return t;
@@ -303,7 +305,7 @@ void main() {
     // Nor a phone's Settings.
     await pumpApp(tester, size: const Size(390, 844), account: keylessAccount);
     await tapAndSettle(tester, find.byTooltip("Settings"));
-    final lock = find.widgetWithText(ListTile, "Lock");
+    final lock = find.text("Lock");
     await tester.ensureVisible(lock);
     await tester.pumpAndSettle();
     expect(lock, findsOne);
@@ -313,7 +315,7 @@ void main() {
   testWidgets("a phone's Settings has it, offering no chat", (tester) async {
     final t = await pumpApp(tester, size: const Size(390, 844));
     await tapAndSettle(tester, find.byTooltip("Settings"));
-    final row = find.widgetWithText(ListTile, "Share feedback");
+    final row = find.text("Share feedback");
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
     await tapAndSettle(tester, row);
@@ -330,8 +332,8 @@ void main() {
   ) async {
     await pumpApp(tester);
     await tapAndSettle(tester, find.byTooltip("Settings"));
-    expect(find.byType(Dialog), findsOne);
-    expect(find.widgetWithText(ListTile, "Share feedback"), findsNothing);
+    expect(find.text("Back to chats"), findsOne);
+    expect(find.text("Share feedback"), findsNothing);
   });
 
   testWidgets("it says what it sends, and sends once it holds anything", (

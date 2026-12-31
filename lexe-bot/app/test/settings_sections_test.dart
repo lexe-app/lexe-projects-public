@@ -11,7 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/route/settings.dart' show SettingsPage, openSettings;
+import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
@@ -19,6 +19,8 @@ import 'package:lexe_bot/widget/components.dart'
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 
 import 'fixtures.dart' show TestStore, aboutNothing, sendAsk, unverified;
+
+import 'settings_fixture.dart' show openLegacySettings;
 
 const SettingsUpdate settings = SettingsUpdate(
   settings: SettingsView(
@@ -64,7 +66,7 @@ Future<TestStore> pumpSettings(
         home: wide
             ? Builder(
                 builder: (context) => TextButton(
-                  onPressed: () => openSettings(
+                  onPressed: () => openLegacySettings(
                     context,
                     t.store,
                     onChat: (_) {},

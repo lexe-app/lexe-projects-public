@@ -24,13 +24,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader;
-import 'package:lexe_bot/widget/chats.dart' show ChatTile;
+import 'package:lexe_bot/widget/chats.dart' show ChatTile, ChatsList;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 
 import 'fixtures.dart';
 import 'homes_test.dart' show openHome;
+import 'settings_fixture.dart' show overviewSettings;
 
 const String note =
     "Waking: starting a new host. This can take about a minute.";
@@ -77,7 +78,9 @@ Future<TestStore> pumpQueued(WidgetTester tester) async {
   tester.view.physicalSize =
       const Size(1280, 800) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
-  final t = TestStore()..signIn();
+  final t = TestStore()
+    ..signIn()
+    ..apply(overviewSettings());
   await tester.pumpWidget(LexeBotApp(store: t.store));
   await tester.pump();
   await tester.tap(find.widgetWithText(ChatTile, "Look at my notes"));
@@ -94,8 +97,11 @@ Finder tile(String name) =>
 Finder inTile(String name, String text) =>
     find.descendant(of: tile(name), matching: find.text(text));
 
-Finder inHeader(String text) =>
-    find.descendant(of: find.byType(ChatHeader), matching: find.text(text));
+Finder inHeader(String text) => find.descendant(
+  of: find.byType(ChatHeader, skipOffstage: false),
+  matching: find.text(text, skipOffstage: false),
+  skipOffstage: false,
+);
 
 /// The bars of the tile of the home named `name`.
 List<LinearProgressIndicator> bars(WidgetTester tester, String name) => tester
@@ -130,10 +136,12 @@ void main() {
     );
     expect(spinner, findsNothing);
     // Over the composer.
-    expect(find.text(usual), findsOne);
+    expect(find.text(usual, skipOffstage: false), findsOne);
     expect(
-      tester.getTopLeft(find.text(usual)).dy,
-      lessThan(tester.getTopLeft(find.byType(Composer)).dy),
+      tester.getTopLeft(find.text(usual, skipOffstage: false)).dy,
+      lessThan(
+        tester.getTopLeft(find.byType(Composer, skipOffstage: false)).dy,
+      ),
     );
 
     await wakeAt(WakeStep.booting);
@@ -142,6 +150,7 @@ void main() {
     expect(
       find.text(
         "Starting a new server for Cloud can take about a minute. $stay",
+        skipOffstage: false,
       ),
       findsOne,
     );
@@ -151,7 +160,7 @@ void main() {
     await wakeAt(WakeStep.verifying);
     expect(inTile("Cloud", "Waking: verifying the host"), findsOne);
     expect(inHeader("Waking Cloud"), findsOne);
-    expect(find.text(usual), findsOne);
+    expect(find.text(usual, skipOffstage: false), findsOne);
     await tester.pump(const Duration(seconds: 1));
     expect(bars(tester, "Cloud").single.value, 2 / 5);
 
@@ -160,12 +169,12 @@ void main() {
     t.apply(syncing(const RefusedSyncState(error: error)));
     await tester.pump();
     expect(inHeader("Not sent"), findsOne);
-    expect(find.text(usual), findsNothing);
+    expect(find.text(usual, skipOffstage: false), findsNothing);
     t.apply(
       const SessionUpdate(session: ReadySessionView(account: readyAccount)),
     );
     await tester.pump();
-    expect(find.text(usual), findsOne);
+    expect(find.text(usual, skipOffstage: false), findsOne);
 
     // Once the home is up, the note goes.
     t.apply(
@@ -174,7 +183,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text(usual), findsNothing);
+    expect(find.text(usual, skipOffstage: false), findsNothing);
   });
 
   testWidgets("the note is the waking home's alone", (tester) async {
@@ -183,6 +192,22 @@ void main() {
     t.apply(HomesUpdate(homes: homesIn(booting, laptop: online)));
     await openHome(tester, "Cloud");
     expect(inTile("Cloud", note), findsOne);
+
+    // The wake continues while the routes pop.
+    Future<void> backTo(String button, Finder destination) async {
+      await tester.tap(find.widgetWithText(TextButton, button));
+      final clock = tester.binding.clock;
+      final deadline = clock.fromNowBy(const Duration(seconds: 5));
+      do {
+        await tester.pump(const Duration(milliseconds: 16));
+      } while (destination.hitTestable().evaluate().isEmpty &&
+          clock.now().isBefore(deadline));
+      expect(destination.hitTestable(), findsOne);
+    }
+
+    await backTo("Settings", find.widgetWithText(TextButton, "Back to chats"));
+    await backTo("Back to chats", find.byType(ChatsList));
+    await openHome(tester, "Work laptop");
     expect(inTile("Work laptop", "Online"), findsOne);
     expect(bars(tester, "Work laptop"), isEmpty);
   });

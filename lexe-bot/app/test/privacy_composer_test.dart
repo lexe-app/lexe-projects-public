@@ -209,6 +209,8 @@ void main() {
     expect(restore, findsNothing);
     Navigator.of(tester.element(lock)).pop();
     await tester.pumpAndSettle();
+    await tester.tap(find.text("Back to chats"));
+    await tester.pumpAndSettle();
 
     expect(store.privacyControls!.seen, seen);
     expect(choicePicker, findsOne);
@@ -279,6 +281,8 @@ void main() {
       expect(app.sent.whereType<rs.SetPrivacyIntent>(), isEmpty);
       await edit(tester, app, unlock, () => press(tester, lock));
       Navigator.of(tester.element(lock)).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Back to chats"));
       await tester.pumpAndSettle();
       expect(settingsLink, findsNothing);
       expect(find.text(draft), findsOne);

@@ -461,6 +461,7 @@ class ConnectSteps extends StatelessWidget {
                   provider: step.provider,
                   grants: step.grants,
                   again: step.again,
+                  changesGrants: step.changesGrants,
                   refused: why,
                 ),
               );
@@ -1155,14 +1156,17 @@ class _HomeConnectionsState extends State<HomeConnections> {
     final offer = providers
         ?.where((offer) => offer.provider == connection.provider)
         .firstOrNull;
-    if (offer == null) return null;
+    if (offer == null || offer.grants.isEmpty) return null;
     return () {
-      this.ticked[connection.provider] = connection.grants;
+      this.ticked[connection.provider] = offer.grants
+          .where(connection.grants.contains)
+          .toList();
       this.show(
         ProviderStep(
           provider: connection.provider,
           grants: offer.grants,
           again: connection.address,
+          changesGrants: true,
         ),
       );
     };
@@ -1228,13 +1232,16 @@ class _HomeConnectionsState extends State<HomeConnections> {
                               (offer) => offer.provider == connection.provider,
                             ) ??
                             false)
-                    ? () => this.show(
-                        ProviderStep(
-                          provider: connection.provider,
-                          grants: connection.grants,
-                          again: connection.address,
-                        ),
-                      )
+                    ? () {
+                        this.ticked[connection.provider] = connection.grants;
+                        this.show(
+                          ProviderStep(
+                            provider: connection.provider,
+                            grants: connection.grants,
+                            again: connection.address,
+                          ),
+                        );
+                      }
                     : null,
                 dispatch: this.widget.store.dispatch,
               ),
@@ -1319,6 +1326,8 @@ class _Connection extends StatelessWidget {
   /// connection's "Connect again", while the home can start a flow at its
   /// provider.
   final VoidCallback? connectAgain;
+
+  /// Opens the provider step to change this account's grants.
   final VoidCallback? change;
   final ValueChanged<Intent> dispatch;
 
