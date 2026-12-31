@@ -93,7 +93,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingConnectState,
         StartingPaymentState,
         StartingPortalView,
-        TimedWords,
         UnconfirmedPaymentState,
         UnknownPlanStanding,
         UnknownWalletStanding,
@@ -124,10 +123,6 @@ import 'package:lexe_bot/credits.dart'
         PlanKind,
         RowIcon,
         Standing,
-        Summary,
-        SummaryFree,
-        SummaryLeft,
-        SummaryOut,
         WithheldFlow,
         againHow,
         allowanceLine,
@@ -139,7 +134,6 @@ import 'package:lexe_bot/credits.dart'
         choiceOf,
         chooserRows,
         connectHint,
-        creditLine,
         disconnectConfirm,
         dueCard,
         endedWords,
@@ -377,23 +371,6 @@ List<Object?>? said(FlowPanel? panel) => switch (panel) {
 
 void main() {
   group("out of credit", () {
-    test("the credit line says why while out of credit, else what may be "
-        "spent", () {
-      final cases = <WhyOut?, String>{
-        WhyOut.noPlan: "No plan",
-        WhyOut.broken: "No plan",
-        WhyOut.lapsed: "Plan lapsed",
-        WhyOut.ended: "Plan lapsed",
-        WhyOut.usedUp: "Out of credits",
-        WhyOut.belowZero: "Credit below zero",
-        WhyOut.unknown: "0 credits",
-        null: "17,345 credits",
-      };
-      for (final MapEntry(key: why, value: line) in cases.entries) {
-        expect(creditLine(creditsView(why)), line, reason: "$why");
-      }
-    });
-
     test("says plain out of credit while why isn't known", () {
       expect(outWords(creditsView(null)), isNull);
       expect(outWords(creditsView(WhyOut.unknown)), isNull);
@@ -425,132 +402,34 @@ void main() {
     });
   });
 
-  group("the credit page's first lines, by the account's state", () {
+  group("weekly credits in Plan details", () {
     final resets = secs(DateTime(2026, 11, 16, 9));
-    const usedUp =
-        "This week's credits are used up. Buy extra credits to go on now, or "
-        "wait for the weekly credits to reset.";
-    const noPlan = "lexe.bot needs a plan to run. Start the plan to go on.";
-
-    /// The account's credit, with the core's sentence `why` while out of it.
-    CreditsView said({
-      required String? why,
-      required String spendable,
-      required String? from,
-    }) {
-      final base = creditsView(
-        why == null ? null : WhyOut.unknown,
-        spendable: spendable,
-        spendableFrom: from,
-      );
-      return CreditsView(
-        balanceMicro: base.balanceMicro,
-        balance: base.balance,
-        spendable: base.spendable,
-        spendableFrom: base.spendableFrom,
-        worth: base.worth,
-        outOfCredit: base.outOfCredit,
-        whyOut: base.whyOut,
-        whyOutMessage: why,
-        methods: base.methods,
-        can: base.can,
-        offer: base.offer,
-      );
-    }
-
-    // The core's words for each state, as its tests have them, and what the
-    // page says first, then the subscription credits' line before their
-    // reset. The web's `summary.test.ts` has the same rows.
     final states = [
       (
         state: "a fresh week",
-        why: null,
-        spendable: "5,000 credits",
-        from:
-            "5,000 of this week's 5,000 weekly credits are left, and 0 are "
-            "extra credits.",
         allowance: (left: "5,000", usedUp: false, over: null),
-        top: [
-          "You have 5,000 credits",
-          "5,000 of this week's 5,000 weekly credits are left, and 0 are extra "
-              "credits.",
-        ],
         line: "5,000 of 5,000 credits left · resets ",
       ),
       (
         state: "a week part used",
-        why: null,
-        spendable: "3,515 credits",
-        from:
-            "3,515 of this week's 5,000 weekly credits are left, and 0 are "
-            "extra credits.",
         allowance: (left: "3,515", usedUp: false, over: null),
-        top: [
-          "You have 3,515 credits",
-          "3,515 of this week's 5,000 weekly credits are left, and 0 are extra "
-              "credits.",
-        ],
         line: "3,515 of 5,000 credits left · resets ",
       ),
       (
-        state: "under a credit left",
-        why: null,
-        spendable: "under 1 credit",
-        from: null,
-        allowance: (left: "0", usedUp: true, over: null),
-        top: ["You have under 1 credit"],
-        line: "Used up · resets ",
-      ),
-      (
         state: "the subscription credits used up",
-        why: usedUp,
-        spendable: "0 credits",
-        from: null,
         allowance: (left: "0", usedUp: true, over: null),
-        top: [usedUp],
         line: "Used up · resets ",
       ),
       (
-        state: "owing past them, with extra credits",
-        why: null,
-        spendable: "7,999 credits",
-        from:
-            "None of this week's 5,000 weekly credits are left, and 10,000 are "
-            "extra credits, less the 2,001 you owe.",
+        state: "owing past them, with saved credits",
         allowance: (left: "0", usedUp: true, over: "2,001 credits"),
-        top: [
-          "You have 7,999 credits",
-          "None of this week's 5,000 weekly credits are left, and 10,000 are "
-              "extra credits, less the 2,001 you owe.",
-        ],
         line: "Over by 2,001 credits, paid first from next week's credits · ",
-      ),
-      (
-        state: "no plan",
-        why: noPlan,
-        spendable: "0 credits",
-        from: null,
-        allowance: null,
-        top: [noPlan],
-        line: null,
       ),
     ];
 
     for (final row in states) {
       test(row.state, () {
-        final summary = Summary.of(
-          said(why: row.why, spendable: row.spendable, from: row.from),
-        );
-        expect(switch (summary) {
-          SummaryFree() => throw StateError("Not on the free tier"),
-          SummaryOut(:final why) => [why],
-          SummaryLeft(:final left, :final from) => [left, ?from],
-        }, row.top);
         final allowance = row.allowance;
-        if (allowance == null) {
-          expect(row.line, isNull);
-          return;
-        }
         final shown = AllowanceView(
           size: "5,000",
           left: allowance.left,
@@ -563,106 +442,6 @@ void main() {
           allowanceLine(shown, now: now),
           "${row.line}Nov 16, 9:00\u202fAM",
         );
-      });
-    }
-  });
-
-  group("the free tier's day, on the credit line and the credit page", () {
-    // 4:00 PM in the local zone, as the device writes it.
-    final at = DateTime(2026, 11, 15, 16).millisecondsSinceEpoch;
-    const time = "4:00\u202fPM";
-    const dayLeft =
-        "62 of 100 free credits left today. They go back to 100 at ";
-    const daySpent =
-        "You have used your free credits for now. 100 more arrive at ";
-    const signIn = "Your free credits were paused while you were away.";
-    const waits =
-        "Today's trials are all taken. Yours, 2,500 credits, arrives on a "
-        "later day. There is nothing more to do.";
-
-    // The core's words for each day, as its tests have them, and what the
-    // credit line and the page's first lines say. The web's
-    // `summary.test.ts` has the same rows.
-    final days = [
-      (
-        state: "the day's credits left",
-        why: null,
-        free: freeView(
-          "62 free credits left today",
-          lead: TimedWords(before: dayLeft, at: at, after: "."),
-        ),
-        line: "62 free credits left today",
-        top: ["$dayLeft$time."],
-      ),
-      (
-        state: "the day's credits spent",
-        why: WhyOut.daySpent,
-        free: freeView(
-          "0 free credits left today",
-          lead: TimedWords(
-            before: daySpent,
-            at: at,
-            after: ", or start the plan to go on.",
-          ),
-        ),
-        line: "0 free credits left today",
-        top: ["$daySpent$time, or start the plan to go on."],
-      ),
-      (
-        state: "paused for a sign-in",
-        why: WhyOut.signIn,
-        free: freeView(
-          "Free",
-          lead: const TimedWords(before: signIn, after: ""),
-        ),
-        line: "Free",
-        top: [signIn],
-      ),
-      (
-        state: "paused for a reason the core doesn't know",
-        why: WhyOut.unknown,
-        free: freeView("Free"),
-        line: "Free",
-        top: ["Out: unknown."],
-      ),
-      (
-        state: "a trial that waits for a later day",
-        why: null,
-        free: freeView(
-          "62 free credits left today",
-          lead: TimedWords(before: dayLeft, at: at, after: "."),
-          trial: waits,
-        ),
-        line: "62 free credits left today",
-        top: ["$dayLeft$time.", waits],
-      ),
-      (
-        state: "a balance, the day's credits spent",
-        why: null,
-        free: freeView(
-          "2,400 credits",
-          lead: TimedWords(
-            before: "0 of 100 free credits left today. They go back to 100 at ",
-            at: at,
-            after: ".",
-          ),
-          balance: "Your cloud computer runs on them.",
-        ),
-        line: "2,400 credits",
-        top: [
-          "0 of 100 free credits left today. They go back to 100 at $time.",
-        ],
-      ),
-    ];
-
-    for (final row in days) {
-      test(row.state, () {
-        final credits = creditsView(row.why, free: row.free);
-        expect(creditLine(credits), row.line);
-        expect(switch (Summary.of(credits)) {
-          SummaryFree(:final lead, :final trial) => [?lead, ?trial],
-          _ => throw StateError("Not the free tier's"),
-        }, row.top);
       });
     }
   });
@@ -684,7 +463,7 @@ void main() {
     const includes = [
       "Your own cloud computer, storage included",
       "5,000 credits each week. We use these credits before your "
-          "extra credits. Unused weekly credits don't roll over.",
+          "saved credits. Unused weekly credits don't roll over.",
     ];
 
     List<Object?> parts(OfferView offer) {
@@ -1312,14 +1091,14 @@ void main() {
     test("says what each pays for", () {
       final [alby, coinos, card] = methodsOf(credits());
       expect(uses(credits(), alby), ["Plan"]);
-      expect(uses(credits(), coinos), ["Extra credits"]);
+      expect(uses(credits(), coinos), ["Credit purchases"]);
       expect(uses(credits(), card), isEmpty);
       final both = credits(
         noPlan: true,
         planWith: const CardPayWith(),
         topUpWith: const CardPayWith(),
       );
-      expect(uses(both, card), ["Plan", "Extra credits"]);
+      expect(uses(both, card), ["Plan", "Credit purchases"]);
     });
 
     test("finds the plan's, while it can pay", () {
@@ -1697,17 +1476,17 @@ void main() {
     test("say what they are, or that they're kept", () {
       expect(
         extraAbout(view(activePlan(dec4))),
-        "Extra credits are used once this week's credits run out, and never "
+        "Saved credits are used once this week's credits run out, and never "
         "expire.",
       );
       expect(
         extraAbout(view(duePlan(dec4, paused: true))),
-        "Extra credits are kept, and work again once the plan is paid.",
+        "Saved credits are kept, and work again once the plan is paid.",
       );
       for (final plan in [endedPlan(dec4), null]) {
         expect(
           extraAbout(view(plan, 1)),
-          "Extra credits are kept, and work again with a plan.",
+          "Saved credits are kept, and work again with a plan.",
         );
       }
     });
@@ -2006,7 +1785,7 @@ void main() {
       );
       expect(
         line(PaymentPurpose.topUp, linked: true),
-        "Buy extra credits on the web.",
+        "Buy credits on the web.",
       );
       expect(
         line(PaymentPurpose.plan, linked: false),
@@ -2014,7 +1793,7 @@ void main() {
       );
       expect(
         line(PaymentPurpose.topUp, linked: false),
-        "Extra credits can't be bought in this app.",
+        "Credits can't be bought in this app.",
       );
     });
   });
@@ -2063,14 +1842,13 @@ void main() {
 
   group("a flow that connects a wallet", () {
     const nwcCharges = [
-      "lexe.bot can charge this wallet for your plan and any extra credits "
+      "lexe.bot can charge this wallet for your plan and any credits "
           "you buy",
       "You won't have to approve each payment",
       "Nothing is charged yet",
     ];
     const lexeCharges = [
-      "lexe.bot can charge your Lexe wallet for your plan and any extra "
-          "credits you buy",
+      "lexe.bot can charge your Lexe wallet for your plan and any credits you buy",
       "You won't have to approve each payment",
       "lexe.bot can't charge more than the monthly budget you approve, fees "
           "included",
@@ -2410,7 +2188,7 @@ void main() {
       };
       expect(labels, {
         CreditKind.payment: "Plan",
-        CreditKind.topUp: "Extra credits",
+        CreditKind.topUp: "Credit purchase",
         CreditKind.adjustment: "Adjustment",
         CreditKind.compute: "Cloud's computer",
         CreditKind.models: "Models",
@@ -2504,7 +2282,7 @@ void main() {
       expect(under(const AllowanceDrawnFrom()), "from weekly credits");
       expect(
         under(const BothDrawnFrom(credits: "144 credits")),
-        "from weekly credits, and 144 credits from extra credits",
+        "from weekly credits, and 144 credits from saved credits",
       );
       expect(under(const CreditsDrawnFrom()), isNull);
       expect(under(null), isNull);
@@ -2553,21 +2331,6 @@ void main() {
   /// `store`'s credit, as last read.
   CreditsView creditsOf(ClientStore store) => store.credits.value!;
 
-  group("the credit page's words on the fake", () {
-    test("says what the fake may spend, and where it comes from", () async {
-      final store = await start("signed_in");
-      final said = Summary.of(creditsOf(store)) as SummaryLeft;
-      expect(
-        (said.left, said.from),
-        (
-          "You have 15,345 credits",
-          "3,000 of this week's 5,000 weekly credits are left, and 12,345 are "
-              "extra credits.",
-        ),
-      );
-    });
-  });
-
   group("the history on the fake", () {
     /// The fake's history, once its first page is read.
     Future<ClientStore> open(String scenario) async {
@@ -2601,7 +2364,7 @@ void main() {
       final extra = entries(
         store,
       ).firstWhere((e) => e.kind == CreditKind.topUp);
-      expect(entryLabel(extra), "Extra credits");
+      expect(entryLabel(extra), "Credit purchase");
       expect(entryAmount(extra), (
         amount: "+25,000 credits",
         paid: r"$25",
@@ -2660,9 +2423,9 @@ void main() {
   });
 
   group("out of credit on the fake", () {
-    test("says why on the credit page and the credit line", () async {
+    test("keeps the core's reasons for refusals", () async {
       final cases = {
-        "signed_in": (null, "15,345 credits"),
+        "signed_in": (null, null),
         "plan_none": (r"^lexe\.bot needs a plan to run", "No plan"),
         "plan_lapsed": (r"^Your plan has lapsed", "Plan lapsed"),
         "plan_used_up": (r"^This week's credits are used up", "Out of credits"),
@@ -2680,7 +2443,7 @@ void main() {
           notice == null ? isNull : matches(RegExp(notice)),
           reason: scenario,
         );
-        expect(creditLine(credits), line, reason: scenario);
+        expect(outWords(credits), line, reason: scenario);
       }
     });
 
@@ -2894,7 +2657,7 @@ void main() {
       expect(extraActive(paused), isFalse);
       expect(
         extraAbout(paused),
-        "Extra credits are kept, and work again once the plan is paid.",
+        "Saved credits are kept, and work again once the plan is paid.",
       );
     });
   });
@@ -2910,7 +2673,7 @@ void main() {
       ]);
       expect(methods.map((m) => uses(credits, m)), [
         ["Plan"],
-        ["Extra credits"],
+        ["Credit purchases"],
         <String>[],
       ]);
       final [alby, coinos, _] = methods;
@@ -2962,7 +2725,7 @@ void main() {
       expect(planKind(credits), PlanKind.none);
       final methods = methodsOf(credits);
       expect(methods.map((m) => m.name), ["Alby Hub", "Visa ending in 4242"]);
-      expect(uses(credits, methods.first), ["Plan", "Extra credits"]);
+      expect(uses(credits, methods.first), ["Plan", "Credit purchases"]);
       final rows = chooserRows(credits);
       expect(
         firstRow(rows, credits.methods.plan),

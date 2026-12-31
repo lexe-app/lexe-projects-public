@@ -46,7 +46,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// The places on the page that pay or connect: the plan's chooser, its
-/// "Retry now", extra credits' chooser, the payment methods' "Add", or a
+/// "Retry now", the credit purchase chooser, the payment methods' "Add", or a
 /// wallet's "Connect again", by its id.
 abstract final class Place {
   static const plan = "plan";
@@ -90,7 +90,7 @@ class Places extends ChangeNotifier {
   /// "Retry now" failed just now, which the plan's card says.
   bool tried = false;
 
-  /// The amount typed for extra credits, while their chooser is open.
+  /// The amount typed to buy credits, while their chooser is open.
   String? dollars;
 
   /// What the user should hear of, for a moment: a payment paid, a method
@@ -214,7 +214,7 @@ class Places extends ChangeNotifier {
     this.notifyListeners();
   }
 
-  /// Sets the amount typed for extra credits.
+  /// Sets the amount typed to buy credits.
   void setDollars(String? dollars) {
     this.dollars = dollars;
     this.notifyListeners();

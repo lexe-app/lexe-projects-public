@@ -1,9 +1,7 @@
-// The Plan panel, with its extra credits, and the new chat's page while the
-// plan can't run, as the web's `credits/PlanPanel.svelte`,
-// `credits/ExtraCredits.svelte` and `credits/PlanWelcome.svelte` show them.
+// The Plan panel, with saved credits and the plan offer above Chats.
 // Where the app takes no payment, as in the stores' builds, the panel keeps
 // its facts, and in place of what would pay or arrange a payment says where
-// the plan and extra credits are sold. Where it sells through Apple, as on
+// the plan and saved credits are sold. Where it sells through Apple, as on
 // iOS, Apple's buttons stand there, and the web's only in the US store.
 
 import 'dart:async' show unawaited;
@@ -360,7 +358,7 @@ class _PlanPanelState extends State<PlanPanel> {
 
     // Focus that went with what closed goes to the button that acted, or,
     // once that went as the plan changed, to the panel's top; "Retry now"'s
-    // goes to its payment. An open chooser keeps it, as extra credits do
+    // goes to its payment. An open chooser keeps it, as saved credits do
     // theirs.
     return KeepFocus(
       watch: (credits, choosing),
@@ -794,7 +792,7 @@ class _Allowance extends StatelessWidget {
   }
 }
 
-/// The Plan panel shows what extra credits pay for, including on Free.
+/// The Plan panel shows what saved credits pay for, including on Free.
 /// Only an active plan offers a way to buy more.
 class ExtraCredits extends StatefulWidget {
   const ExtraCredits({
@@ -925,7 +923,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
     final buy =
         active && !open && (takesPayment || (apple != null && !this.appleOpen))
         ? CreditButton(
-            label: overview ? "Buy credits" : "Buy extra credits",
+            label: "Buy credits",
             onPressed: takesPayment
                 ? this.open
                 : () => this.setState(() => this.appleOpen = true),
@@ -961,7 +959,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
                       Semantics(
                         header: true,
                         child: Text(
-                          "Extra credits",
+                          "Saved credits",
                           style: Fonts.fontUI.copyWith(
                             color: p.foreground,
                             fontVariations: [Fonts.weightMedium],
@@ -1414,7 +1412,7 @@ class _Manage extends StatelessWidget {
   );
 }
 
-/// A new chat's page while the plan can't run: its heading, which says what
+/// The offer above Chats while the plan can't run: its heading, which says what
 /// to do where the app takes payment, then the plan as the Plan panel shows
 /// it, whose chooser pays by card or wallet alike. Nothing while the account
 /// has its plan, or its credit is unread.

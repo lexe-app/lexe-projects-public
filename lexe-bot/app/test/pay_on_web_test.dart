@@ -1,5 +1,5 @@
 // Where the app takes no payment, on iOS and in the stores' builds: the
-// plan, the extra credits and the payment methods keep their facts, with no
+// plan, the saved credits and the payment methods keep their facts, with no
 // control that starts or arranges a payment, and what stands in their
 // place, by the App Store's storefront on iOS; and that every other build
 // keeps its own.
@@ -90,8 +90,8 @@ final others = TargetPlatformVariant({
 
 const planOnWeb = r"The plan is $25 a month on the web.";
 const planElsewhere = "The plan can't be bought in this app.";
-const creditsOnWeb = "Buy extra credits on the web.";
-const creditsElsewhere = "Extra credits can't be bought in this app.";
+const creditsOnWeb = "Buy credits on the web.";
+const creditsElsewhere = "Credits can't be bought in this app.";
 
 /// The link to the web's credit page.
 const onWeb = "Open app.lexe.bot";
@@ -451,7 +451,7 @@ void main() {
       says([
         "Your own cloud computer, storage included",
         "5,000 credits each week. We use these credits before your "
-            "extra credits. Unused weekly credits don't roll over.",
+            "saved credits. Unused weekly credits don't roll over.",
       ]);
       expect(find.textContaining("months"), findsNothing);
       expect(find.textContaining("Cancel"), findsNothing);
@@ -501,7 +501,7 @@ void main() {
     }, variant: ios);
 
     testWidgets("keeps an active plan's facts and its methods, and sells "
-        "extra credits on the web", (tester) async {
+        "saved credits on the web", (tester) async {
       inStore(tester, "USA");
       final credits = active();
       await openPage(tester, credits);
@@ -527,7 +527,7 @@ void main() {
       expect(launcher.opened, ["https://app.lexe.bot/credits"]);
     }, variant: ios);
 
-    testWidgets("says elsewhere that extra credits can't be bought here", (
+    testWidgets("says elsewhere that saved credits can't be bought here", (
       tester,
     ) async {
       inStore(tester, "GBR");
@@ -617,7 +617,7 @@ void main() {
         extraAbout(credits),
       ]);
       expect(find.textContaining("Pay by"), findsNothing);
-      // Extra credits aren't sold while the plan is paused.
+      // Saved credits aren't sold while the plan is paused.
       expect(find.text(creditsElsewhere), findsNothing);
       expect(buttons(tester), ["Disconnect", "Disconnect"]);
     }, variant: ios);
@@ -747,7 +747,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(CreditsPage), findsOneWidget);
       await tap(tester, "Plan details");
-      expect(find.text("Buy extra credits"), findsNothing);
+      expect(find.text("Buy credits"), findsNothing);
     }, variant: ios);
   });
 
@@ -786,7 +786,7 @@ void main() {
     }, variant: stores);
 
     testWidgets("an active plan's page keeps its facts and turning its "
-        "renewal off, and says extra credits can't be bought here", (
+        "renewal off, and says saved credits can't be bought here", (
       tester,
     ) async {
       final asked = inStore(tester, "USA");
@@ -892,7 +892,7 @@ void main() {
       final asked = inStore(tester, "USA");
       final t = await openPage(tester, active());
       expect(buttons(tester), [
-        "Buy extra credits",
+        "Buy credits",
         "Change",
         "Disconnect",
         "Connect again",
@@ -900,7 +900,7 @@ void main() {
         "Manage on Stripe",
         "Add a payment method",
       ]);
-      await tap(tester, "Buy extra credits");
+      await tap(tester, "Buy credits");
       await tap(tester, "Continue to Stripe");
       expect(t.dispatched, [
         const BuyCreditsIntent(cents: 2500, by: CardPayWith()),

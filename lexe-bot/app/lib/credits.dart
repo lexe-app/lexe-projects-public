@@ -71,7 +71,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingConnectState,
         StartingPaymentState,
         StartingPortalView,
-        TimedWords,
         UnknownPlanStanding,
         WalletKind,
         WalletPayWith,
@@ -143,68 +142,6 @@ String? outWords(CreditsView credits) {
 String outLabel(CreditsView? credits) =>
     (credits == null ? null : outWords(credits)) ?? "Out of credit";
 
-/// The credit line always on screen: on the free tier, what is left of the
-/// day's credits; else why while out, else what the account may spend, the
-/// week's subscription credits left and the extra ones.
-String creditLine(CreditsView credits) =>
-    credits.free?.line ?? outWords(credits) ?? credits.spendable;
-
-/// `words` whole, with their time of day as the device writes it.
-String timed(TimedWords words) {
-  final at = words.at;
-  final time = at == null ? "" : date_format.formatTime(at);
-  return "${words.before}$time${words.after}";
-}
-
-// --- What may be spent --- //
-
-/// What the credit page says first: on the free tier, the day's credits;
-/// why the account can spend nothing, while it can't; or else what it may
-/// spend now, and where that comes from.
-sealed class Summary {
-  const Summary();
-
-  static Summary of(CreditsView credits) {
-    if (credits.free case final free?) {
-      final lead = free.lead;
-      return SummaryFree(
-        lead: lead == null ? credits.whyOutMessage : timed(lead),
-        trial: free.trial,
-      );
-    }
-    if (credits.whyOutMessage case final why?) return SummaryOut(why);
-    return SummaryLeft(
-      left: "You have ${credits.spendable}",
-      from: credits.spendableFrom,
-    );
-  }
-}
-
-/// On the free tier, what is left of the day's credits, or why they don't
-/// pay, then the trial's wait, each in the core's sentence.
-final class SummaryFree extends Summary {
-  const SummaryFree({required this.lead, required this.trial});
-
-  final String? lead;
-  final String? trial;
-}
-
-/// Why the account can spend nothing, in the core's sentence.
-final class SummaryOut extends Summary {
-  const SummaryOut(this.why);
-
-  final String why;
-}
-
-/// What it may spend, `3,515 credits left`, and the core's sentence on
-/// where that comes from.
-final class SummaryLeft extends Summary {
-  const SummaryLeft({required this.left, required this.from});
-
-  final String left;
-  final String? from;
-}
-
 // --- The plan --- //
 
 /// The day `at` (unix seconds) falls on, kept on one line: `Jan 5, 2027`.
@@ -262,7 +199,7 @@ PlanOffer planOffer(OfferView offer, {ApplePlan? apple}) {
     includes: [
       "Your own cloud computer, storage included",
       "${offer.allowance} each week. We use these credits before your "
-          "extra credits. Unused weekly credits don't roll over.",
+          "saved credits. Unused weekly credits don't roll over.",
     ],
   );
 }
@@ -861,11 +798,11 @@ Method? planPayer(CreditsView credits) {
   return (method?.pays ?? false) ? method : null;
 }
 
-/// What `method` pays for: `Plan`, `Extra credits`, both or neither.
+/// What `method` pays for: `Plan`, `Credit purchases`, both or neither.
 List<String> uses(CreditsView credits, Method method) => [
   for (final (by, use) in [
     (credits.methods.plan, "Plan"),
-    (credits.methods.topUp, "Extra credits"),
+    (credits.methods.topUp, "Credit purchases"),
   ])
     if (by != null && keyOf(by) == method.key) use,
 ];
@@ -1007,7 +944,7 @@ String useLabel(Choice choice) => switch (choice) {
   _ => "Continue to Stripe",
 };
 
-/// Extra credits' button for `choice`, of `price` once the amount is
+/// Saved credits' button for `choice`, of `price` once the amount is
 /// allowed: an invoice shows, the card goes through Stripe's page, and a
 /// wallet pays at once.
 String extraLabel(Choice choice, String? price) => switch (choice) {
@@ -1057,9 +994,9 @@ bool renews(CreditsView credits) {
   return on && planPayer(credits) != null;
 }
 
-// --- Extra credits --- //
+// --- Saved credits --- //
 
-/// Extra credits' amount as the user types it in dollars, `25` or `25.50`,
+/// Saved credits' amount as the user types it in dollars, `25` or `25.50`,
 /// in cents; null if it isn't one. This is the one place the app reads
 /// money, to send the core its cents.
 int? centsOf(String dollars) {
@@ -1087,7 +1024,7 @@ bool allowed(int? cents, OfferView offer) =>
     cents >= offer.topUpMinCents &&
     cents <= offer.topUpMaxCents;
 
-/// Extra credits can be bought while the plan is paid or in its grace period.
+/// Saved credits can be bought while the plan is paid or in its grace period.
 bool extraActive(CreditsView credits) => switch (credits.plan?.standing) {
   ActivePlanStanding() => true,
   DuePlanStanding(:final due) => !due.paused,
@@ -1100,16 +1037,16 @@ bool showsExtra(CreditsView credits) {
   return extraActive(credits) || credits.balanceMicro > 0;
 }
 
-/// What extra credits pay for, or when they can be spent again.
+/// What saved credits pay for, or when they can be spent again.
 String extraAbout(CreditsView credits) {
   if (extraActive(credits)) {
-    return "Extra credits are used once this week's credits run out, and never "
+    return "Saved credits are used once this week's credits run out, and never "
         "expire.";
   }
   if (credits.free?.balance case final balance?) return balance;
   return credits.plan?.standing is DuePlanStanding
-      ? "Extra credits are kept, and work again once the plan is paid."
-      : "Extra credits are kept, and work again with a plan.";
+      ? "Saved credits are kept, and work again once the plan is paid."
+      : "Saved credits are kept, and work again with a plan.";
 }
 
 /// Out of credit for want of credits, as no plan or a lapsed one isn't.
@@ -1405,8 +1342,7 @@ FlowPanel _openFlow(ConnectBy by, String link, int expiresAt, OfferView offer) {
 /// What approving lets lexe.bot do with an NWC wallet. It says nothing of the
 /// wallet's own features, such as a budget, as those aren't ours to promise.
 const List<String> _nwcGrants = [
-  "lexe.bot can charge this wallet for your plan and any extra credits you "
-      "buy",
+  "lexe.bot can charge this wallet for your plan and any credits you buy",
   "You won't have to approve each payment",
   "Nothing is charged yet",
 ];
@@ -1419,8 +1355,7 @@ List<String> _lexeGrants({required bool readOnly}) => readOnly
         "lexe.bot can't charge the wallet on staging",
       ]
     : const [
-        "lexe.bot can charge your Lexe wallet for your plan and any extra "
-            "credits you buy",
+        "lexe.bot can charge your Lexe wallet for your plan and any credits you buy",
         "You won't have to approve each payment",
         "lexe.bot can't charge more than the monthly budget you approve, fees "
             "included",
@@ -1546,10 +1481,10 @@ String? onWebLine(
     "Or buy any amount on the web.",
   (PaymentPurpose.plan || PaymentPurpose.card, true) =>
     "The plan is ${offer.planPrice} a month on the web.",
-  (PaymentPurpose.topUp, true) => "Buy extra credits on the web.",
+  (PaymentPurpose.topUp, true) => "Buy credits on the web.",
   (PaymentPurpose.plan || PaymentPurpose.card, false) =>
     "The plan can't be bought in this app.",
-  (PaymentPurpose.topUp, false) => "Extra credits can't be bought in this app.",
+  (PaymentPurpose.topUp, false) => "Credits can't be bought in this app.",
 };
 
 // --- Stripe --- //
@@ -1618,7 +1553,7 @@ String kindsNote(String? searchPrice) {
 /// What an entry was: `Plan`, `Cloud's computer`.
 String entryLabel(CreditEntryView entry) => switch (entry.kind) {
   CreditKind.payment => "Plan",
-  CreditKind.topUp => "Extra credits",
+  CreditKind.topUp => "Credit purchase",
   CreditKind.adjustment => "Adjustment",
   CreditKind.compute => "Cloud's computer",
   CreditKind.models => "Models",
@@ -1635,7 +1570,7 @@ String entryWhen(CreditEntryView entry, {DateTime? now}) {
       : date_format.formatDayAndTime(at, now: now);
 }
 
-/// What a row says where its amount stands, beside it (what extra credits
+/// What a row says where its amount stands, beside it (what saved credits
 /// bought paid) and under it.
 typedef EntryAmount = ({String amount, String? paid, String? under});
 
@@ -1675,6 +1610,6 @@ String? _owed(CreditEntryView entry) => switch (entry.owed) {
 String? _drawnFrom(DrawnFrom? from) => switch (from) {
   AllowanceDrawnFrom() => "from weekly credits",
   BothDrawnFrom(:final credits) =>
-    "from weekly credits, and $credits from extra credits",
+    "from weekly credits, and $credits from saved credits",
   CreditsDrawnFrom() || null => null,
 };

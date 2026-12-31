@@ -89,7 +89,7 @@ const pasteHints = {
 /// What approving a flow lets lexe.bot do, with a Lexe wallet it can
 /// charge.
 const lexeGrants = [
-  "lexe.bot can charge your Lexe wallet for your plan and any extra credits "
+  "lexe.bot can charge your Lexe wallet for your plan and any credits "
       "you buy",
   "You won't have to approve each payment",
   "lexe.bot can't charge more than the monthly budget you approve, fees "
