@@ -712,8 +712,7 @@ void main() {
 
   for (final (width, scale) in [(390.0, 1.0), (320.0, 1.0), (320.0, 3.0)]) {
     testWidgets(
-      "fits a phone $width wide with text at $scale: the model's name "
-      "is cut, and Send and the menu are whole",
+      "fits both pickers, Send and the menu at $width wide and $scale text",
       (tester) async {
         await phone(tester, size: Size(width, 844));
         tester.platformDispatcher.textScaleFactorTestValue = scale;
@@ -747,7 +746,12 @@ void main() {
           ])
             tester.getRect(finder),
         ];
-        expect(effortAt.left, greaterThanOrEqualTo(modelAt.right));
+        if (scale == 1) {
+          expect(effortAt.left, greaterThanOrEqualTo(modelAt.right));
+        } else {
+          expect(effortAt.top, greaterThanOrEqualTo(modelAt.bottom));
+          expect(effortAt.left, modelAt.left);
+        }
         expect(effortAt.right, lessThanOrEqualTo(sendAt.left));
         expect(sendAt.right, lessThan(width));
         if (scale == 1) {

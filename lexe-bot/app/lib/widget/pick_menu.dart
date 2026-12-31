@@ -68,9 +68,7 @@ class _PickMenuState extends State<PickMenu> {
 
   final MenuController menu = MenuController();
 
-  /// The room the menu leaves free, which bounds its size: all left of where
-  /// it starts, the screen's safe edges, the keyboard and, when it opens
-  /// upward, everything from just above the pill down.
+  /// The room the menu leaves free, before adding the window's bottom inset.
   EdgeInsets reserved = const EdgeInsets.all(Space.s200);
 
   /// How far right of the pill's left edge the menu starts; negative for a
@@ -103,9 +101,7 @@ class _PickMenuState extends State<PickMenu> {
       ancestor: overlay,
     );
     final Size(:width, :height) = overlay.size;
-    // The scaffold takes the keyboard's inset out of its body's, so the
-    // window says where the keyboard is.
-    final view = MediaQueryData.fromView(View.of(pill));
+    final view = MediaQuery.of(pill);
     final safe = view.padding + EdgeInsets.only(bottom: view.viewInsets.bottom);
     final upward =
         top - safe.top > height - safe.bottom - top - box.size.height;
@@ -120,7 +116,9 @@ class _PickMenuState extends State<PickMenu> {
         start,
         Space.s200 + safe.top,
         right,
-        upward ? height - top + Space.s100 : Space.s200 + safe.bottom,
+        upward
+            ? max(Space.s100, height - top - safe.bottom + Space.s100)
+            : Space.s200,
       );
     });
     // Placed at the screen's bottom edge, the menu doesn't fit, so it moves
@@ -129,7 +127,12 @@ class _PickMenuState extends State<PickMenu> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MediaQuery.fromView(
+    view: View.of(context),
+    child: Builder(builder: this.buildMenu),
+  );
+
+  Widget buildMenu(BuildContext context) {
     final p = LxPalette.of(context);
     final waits = this.widget.waits;
     final unnamed = waits == PickWaits.unnamed;
@@ -140,7 +143,14 @@ class _PickMenuState extends State<PickMenu> {
       controller: this.menu,
       // Otherwise the menu takes its longest name's width, past the screen.
       crossAxisUnconstrained: false,
-      reservedPadding: this.reserved,
+      // The window's inset changes even while the menu is open.
+      reservedPadding: this.reserved.add(
+        EdgeInsets.only(
+          bottom:
+              MediaQuery.paddingOf(context).bottom +
+              MediaQuery.viewInsetsOf(context).bottom,
+        ),
+      ),
       alignmentOffset: Offset(this.shift, Space.s100),
       style: const MenuStyle(
         maximumSize: WidgetStatePropertyAll(Size(352, double.infinity)),

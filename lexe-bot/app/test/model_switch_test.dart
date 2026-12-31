@@ -1,10 +1,13 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/models.dart' show relativePrice;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/composer.dart' show sendMessage;
+import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
+import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
 import 'fake.dart' show drawUntil;
 import 'fixtures.dart' show TestStore, chatView;
@@ -549,6 +552,101 @@ void main() {
         expect(tester.widget<CheckboxListTile>(suppress).value, isFalse);
       }
     });
+  }
+
+  final newChatPicker = find.byType(ModelPicker);
+  for (final (label, picker) in [
+    ("model", choicePicker),
+    ("new chat model", newChatPicker),
+    ("effort", find.byType(EffortPicker)),
+  ]) {
+    for (final scale in [1.0, 3.1]) {
+      testWidgets(
+        "keeps the $label menu above the rising keyboard at $scale text",
+        (tester) async {
+          const height = 844.0;
+          const size = Size(390, height);
+          final ClientStore store;
+          if (picker == newChatPicker) {
+            final account = TestStore()..signIn();
+            account.apply(rs.ModelsUpdate(models: models));
+            store = account.store;
+            addTearDown(tester.view.resetPhysicalSize);
+            await showChat(tester, store, size);
+          } else {
+            store = (await openGarden(tester, size: size)).store;
+          }
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          addTearDown(tester.view.resetViewInsets);
+          await tester.showKeyboard(field);
+          await tester.pumpAndSettle();
+          await tester.tap(picker);
+          await tester.pump();
+
+          final last = find.byType(MenuItemButton).last;
+          final scroll = find.ancestor(
+            of: last,
+            matching: find.byType(Scrollable),
+          );
+          final panel = find
+              .ancestor(of: scroll, matching: find.byType(Material))
+              .first;
+          for (final inset in [80.0, 200.0, 320.0]) {
+            tester.view.viewInsets = FakeViewPadding(
+              bottom: inset * tester.view.devicePixelRatio,
+            );
+            await tester.pump();
+            expect(
+              tester.getRect(panel).bottom,
+              lessThanOrEqualTo(height - inset),
+            );
+          }
+          await tester.pumpAndSettle();
+          expect(tester.getRect(panel).bottom, lessThanOrEqualTo(height - 320));
+
+          if (label == "model") {
+            for (final option in store.chat.value!.modelChoices) {
+              final name = store.modelName(option.model);
+              final text = find.descendant(
+                of: find.widgetWithText(MenuItemButton, name),
+                matching: find.text(name),
+              );
+              expect(
+                tester.renderObject<RenderParagraph>(text).didExceedMaxLines,
+                isFalse,
+              );
+            }
+          }
+          await tester.ensureVisible(last);
+          await tester.pumpAndSettle();
+          expect(last.hitTestable(), findsOne);
+
+          // Reopen with the keyboard already up and check the first frame.
+          await tester.tap(picker);
+          await tester.pumpAndSettle();
+          expect(find.byType(MenuItemButton), findsNothing);
+          await tester.tap(picker);
+          await tester.pump();
+          expect(tester.getRect(panel).bottom, lessThanOrEqualTo(height - 320));
+
+          await tester.ensureVisible(last);
+          await tester.pumpAndSettle();
+          expect(last.hitTestable(), findsOne);
+          if (label == "model") {
+            expect(
+              find.descendant(of: last, matching: find.text(bayName)),
+              findsOne,
+            );
+            await tester.tap(last);
+            await tester.pumpAndSettle();
+            expect(find.text(warningTitle), findsOne);
+          }
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
   }
 
   for (final scale in [1.0, 2.0]) {

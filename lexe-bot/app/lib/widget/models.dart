@@ -129,7 +129,7 @@ class ModelChoice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final name = Text(this.model.name, overflow: TextOverflow.ellipsis);
+    final name = Text(this.model.name);
     final level = this.level;
     final text = level == null
         ? name

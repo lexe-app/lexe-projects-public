@@ -968,6 +968,7 @@ class ComposerState extends State<Composer> {
           style: Fonts.fontBody.copyWith(color: p.foreground),
           decoration: InputDecoration(
             hintText: hint,
+            maintainHintSize: false,
             filled: false,
             border: InputBorder.none,
             enabledBorder: InputBorder.none,
@@ -983,8 +984,7 @@ class ComposerState extends State<Composer> {
   }
 
   /// Under the field: the attach button and the pickers, then Send or Stop.
-  /// Short of room, the model's name is cut first; the effort's only past
-  /// half of the pickers' room, as at a large text size.
+  /// The pickers stack when the text needs more room than one line allows.
   Widget bar(BuildContext context, {required bool stops}) {
     final p = LxPalette.of(context);
     final store = this.widget.store;
@@ -1030,6 +1030,12 @@ class ComposerState extends State<Composer> {
         ),
       ),
     };
+    final effortPicker = EffortPicker(
+      efforts: store.effortsOf(model, home),
+      effort: store.effortOf(id),
+      waits: store.effortWaits(id),
+      onSelected: (pick) => this.pickEffort(pick, id),
+    );
     return Row(
       children: [
         IconButton(
@@ -1042,21 +1048,29 @@ class ComposerState extends State<Composer> {
           child: Align(
             alignment: Alignment.centerLeft,
             child: LayoutBuilder(
-              builder: (context, room) => Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(child: modelPicker),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: room.maxWidth / 2),
-                    child: EffortPicker(
-                      efforts: store.effortsOf(model, home),
-                      effort: store.effortOf(id),
-                      waits: store.effortWaits(id),
-                      onSelected: (pick) => this.pickEffort(pick, id),
+              builder: (context, room) {
+                final textSize = MediaQuery.textScalerOf(
+                  context,
+                ).scale(Fonts.size100);
+                // Allow about seven em per pill before they share a line.
+                if (room.maxWidth < 14 * textSize) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [modelPicker, effortPicker],
+                  );
+                }
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(child: modelPicker),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: room.maxWidth / 2),
+                      child: effortPicker,
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                );
+              },
             ),
           ),
         ),
