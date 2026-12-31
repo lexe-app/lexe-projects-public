@@ -1,3 +1,5 @@
+// Twin of app/lib/credits_simple.dart. Keep the wording in sync.
+
 import type { CreditsSummary } from "../../wasm/lexe_bot_wasm.js";
 import { day, plural, time } from "../lib/format";
 
