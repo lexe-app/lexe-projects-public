@@ -18,9 +18,12 @@ import {
   followLink,
   plainClick,
 } from "../lib/router.svelte";
-import { connected, dispatch, views } from "../lib/views.svelte";
+import { connected, dispatch, sharedLinks, views } from "../lib/views.svelte";
 import { cantReach, homeIcon, homeStatus, pairShown } from "../main/homes";
 import PairForm from "../main/PairForm.svelte";
+import { openSettings } from "../settings/open";
+import { SHARED_LINKS_TITLE, settingsPath } from "../settings/sections";
+import CopyLink from "../ui/CopyLink.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
@@ -217,24 +220,33 @@ const pages = $derived(pageCount(entries.length));
 const pageNumber = $derived(
   listing ? Math.min(place.pageNumber, pages) : place.pageNumber,
 );
-/**
- * Whether the folder shown takes calls: listed, while its home's session is
- * open, from a home that takes them.
- */
-const callable = $derived(
-  !!home?.files.changes_files &&
-    !notice &&
-    filePath === null &&
-    !trashShown &&
-    !!listing,
+/** A live folder listing outside Trash. */
+const onlineFolder = $derived(
+  !notice && filePath === null && !trashShown && !!listing,
 );
+/** Whether the home accepts file changes and downloads here. */
+const callable = $derived(onlineFolder && !!home?.files.changes_files);
+/** Whether the home can share a copy of a file here. */
+const canShare = $derived(onlineFolder && home?.shares_files);
+
+async function shareFile(home: string, path: string) {
+  const ok = await confirmDialog({
+    title: `Share ${baseName(path)}?`,
+    body: "Anyone with the link can read this copy.",
+    confirmLabel: "Share",
+    danger: false,
+  });
+  if (!ok) return;
+  dispatch({ kind: "share_file", home, path });
+}
+
 /** Whether the folder shown can be changed: a computer may share it to read. */
 const changeable = $derived(callable && !listing?.read_only);
 /** Whether the folder shown is the list of the folders a computer shares. */
 const shares = $derived(home?.kind === "machine" && shownPath === "");
-/** Whether `entry` has a menu: to download a file, or to change it. */
+/** Whether the entry has at least one action in More. */
 const hasMenu = (entry: FileEntryView) =>
-  callable && (changeable || entry.kind === "file");
+  changeable || (entry.kind === "file" && (callable || canShare));
 /** The name being written in place: a new folder's, or an entry's new one. */
 let naming = $state<{ kind: "folder" } | { kind: "rename"; entry: string }>();
 /** Why the last change failed. */
@@ -783,14 +795,53 @@ it. -->
         {/if}
       {:else}
         <TransferList />
-        {#if problem}
+        {@const result = views.dismissedShares.has(home.id)
+          ? null
+          : home.file_share}
+        {#if result?.kind === "sharing"}
+          <div class="callout" role="status">
+            <Spinner size={16} />
+            <p>Sharing {baseName(result.path)}…</p>
+          </div>
+        {:else if result?.kind === "shared"}
+          {@const copy = sharedLinks()?.find((s) => s.id === result.id)}
+          {#if copy}
+            <div class="callout shared" role="status">
+              <p>
+                <span class="title">Shared {copy.file_name}</span>
+                You can stop sharing in
+                <a
+                  href={settingsPath("account")}
+                  onclick={(e) =>
+                    openSettings(e, "account", { id: SHARED_LINKS_TITLE })}
+                  >Shared links</a
+                >.
+              </p>
+              <div class="share-actions">
+                <CopyLink share={copy} />
+                <button
+                  type="button"
+                  class="ghost sm"
+                  onclick={() => views.dismissedShares.add(home.id)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          {/if}
+        {/if}
+        {@const failure = result?.kind === "failed" ? result.why : null}
+        {#if failure || problem}
           <div class="callout bad" role="alert">
             <Icon name="alert" size={16} />
-            <p>{problem}</p>
+            <p>{failure ?? problem}</p>
             <button
               type="button"
               class="ghost sm"
-              onclick={() => (problem = undefined)}
+              onclick={() => {
+                if (failure) views.dismissedShares.add(home.id);
+                else problem = undefined;
+              }}
             >
               Dismiss
             </button>
@@ -1024,7 +1075,7 @@ it. -->
                       {/if}
                       {#if hasMenu(entry) && !renaming}
                         <Menu label="More for {entry.name}">
-                          {#if entry.kind === "file"}
+                          {#if entry.kind === "file" && callable}
                             <button
                               type="button"
                               role="menuitem"
@@ -1032,6 +1083,17 @@ it. -->
                                 startDownload(home.id, at, entry.size ?? 0)}
                             >
                               <Icon name="download" size={16} /> Download
+                            </button>
+                          {/if}
+                          {#if entry.kind === "file" && canShare}
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={home.file_share?.kind === "sharing"}
+                              onclick={() => shareFile(home.id, at)}
+                            >
+                              <Icon name="link" size={16} />
+                              Share
                             </button>
                           {/if}
                           {#if changeable}
@@ -1547,6 +1609,21 @@ it. -->
 
   .callout p {
     flex: 1;
+  }
+
+  .shared {
+    flex-wrap: wrap;
+  }
+
+  .shared p {
+    flex-basis: 16rem;
+    overflow-wrap: anywhere;
+  }
+
+  .share-actions {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
   }
 
   .callout .title {

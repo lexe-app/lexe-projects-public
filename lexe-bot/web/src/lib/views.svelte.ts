@@ -4,6 +4,7 @@
  * updates, and keeps the address bar on the open chat.
  */
 
+import { SvelteSet } from "svelte/reactivity";
 import type {
   AttachmentView,
   BotsView,
@@ -42,6 +43,8 @@ class Views {
   chat = $state.raw<ChatView | null>(null);
   blocks = $state.raw<BlockList>(NO_BLOCKS);
   homes = $state.raw<HomeView[]>([]);
+  /** Homes whose current Files result the user dismissed. */
+  readonly dismissedShares = new SvelteSet<string>();
   // A session update can precede its homes. Don't reuse the previous
   // account's sign-in controls while waiting for the new snapshot.
   signInSession = $state<symbol | null>(Symbol());
@@ -228,6 +231,26 @@ function apply(update: Update): void {
       break;
     }
     case "homes":
+      // A retry can pass through "sharing" while Files is closed.
+      for (const id of views.dismissedShares) {
+        const last = views.homes.find((h) => h.id === id)?.file_share;
+        const next = update.homes.find((h) => h.id === id)?.file_share;
+        if (
+          last?.kind === "shared" &&
+          next?.kind === "shared" &&
+          last.id === next.id
+        ) {
+          continue;
+        }
+        if (
+          last?.kind === "failed" &&
+          next?.kind === "failed" &&
+          last.path === next.path
+        ) {
+          continue;
+        }
+        views.dismissedShares.delete(id);
+      }
       views.homes = update.homes;
       if (views.session?.kind === "ready") views.signInSession ??= Symbol();
       followSignIn(update.homes);
@@ -359,6 +382,7 @@ function forgetAccountGone(session: SessionView): void {
     forgetSignIns();
   }
   if (!gone) return;
+  views.dismissedShares.clear();
   if (demoBuild) views.demoReplyPath = null;
   views.composer = null;
   for (const forget of accountForgetters) forget();
@@ -400,6 +424,13 @@ export function awaitsSync(chat: string): boolean {
     views.session?.kind === "ready" ? views.session.account.sync : null;
   const reading = sync?.state.kind === "connecting" || sync?.first_sync;
   return !!reading && !views.chats.some((summary) => summary.id === chat);
+}
+
+/** Null until the log has been read. An empty list then means no live links. */
+export function sharedLinks() {
+  const session = views.session;
+  if (session?.kind !== "ready" || session.account.sync.first_sync) return null;
+  return session.account.shares ?? [];
 }
 
 /**

@@ -24,6 +24,8 @@ const ENTRIES: Entry[] = [
 /** The id of Settings' button that adds an email, which a link focuses. */
 export const ADD_EMAIL = "add-email";
 
+export const SHARED_LINKS_TITLE = "shared-links-title";
+
 /** The id of `section`'s title. */
 export function sectionTitle(section: Section): string {
   return `${section}-title`;
