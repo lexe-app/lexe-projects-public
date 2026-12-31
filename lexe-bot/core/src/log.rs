@@ -1046,7 +1046,7 @@ pub enum Request {
     RemoveConnector {
         connector: ConnectorId,
     },
-    /// A device's explicit model choice. Homes refuse it with an ack.
+    /// A device's explicit model choice. The home answers with an ack.
     // compat: Preserve older request indices in buffered records.
     #[serde(deserialize_with = "ModelSelection::read")]
     SelectModel {
@@ -1107,6 +1107,17 @@ pub enum ModelTarget {
     Tee(ModelId),
     ZdrConfirmed(ModelId),
     ZdrWarningOff(ModelId),
+}
+
+impl ModelTarget {
+    /// Returns the exact model ID named by this target.
+    pub fn model(&self) -> &ModelId {
+        match self {
+            Self::Tee(id)
+            | Self::ZdrConfirmed(id)
+            | Self::ZdrWarningOff(id) => id,
+        }
+    }
 }
 
 /// A prompt a home runs on a schedule.

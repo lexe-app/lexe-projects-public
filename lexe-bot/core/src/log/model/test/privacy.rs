@@ -1050,20 +1050,28 @@ fn only_the_selection_the_ack_answers_succeeds() {
 }
 
 #[test]
-fn a_same_model_selection_keeps_the_exact_request_and_warning_choice() {
+fn a_same_model_selection_keeps_the_exact_target_and_request() {
     let c = chat(1);
     let id = ModelId::from("a");
-    for target in [
-        ModelTarget::ZdrConfirmed(id.clone()),
-        ModelTarget::ZdrWarningOff(id),
+    for (target, locked, warns) in [
+        (ModelTarget::Tee(id.clone()), true, true),
+        (ModelTarget::ZdrConfirmed(id.clone()), false, true),
+        (ModelTarget::ZdrConfirmed(id.clone()), false, false),
+        (ModelTarget::ZdrWarningOff(id), false, false),
     ] {
         let mut log = Log::new();
+        if !locked {
+            update(&mut log, TeeOnly(false));
+        }
+        if !warns {
+            update(&mut log, WarnOnSwitch(false));
+        }
         let selection = log.ok(home(), model_chat("a", None));
         let intent = ModelSelection {
             target,
             selection,
             history: None,
-            privacy: None,
+            privacy: log.model.privacy().revision,
         };
         let first = select_model(&mut log, c, intent.clone());
 
@@ -1089,6 +1097,55 @@ fn a_same_model_selection_keeps_the_exact_request_and_warning_choice() {
         );
         for model in [&log.model, &replay(&log.records)] {
             assert_eq!(model.selection_result(&c, &revision), expected);
+        }
+    }
+}
+
+#[test]
+fn a_faulty_pair_confirms_nothing_when_privacy_forbids_the_choice() {
+    let c = chat(1);
+    for (target, locked, warns) in [
+        (ModelTarget::ZdrConfirmed("b".into()), true, true),
+        (ModelTarget::ZdrWarningOff("b".into()), true, false),
+        (ModelTarget::ZdrWarningOff("b".into()), false, true),
+    ] {
+        let mut log = Log::new();
+        if !locked {
+            update(&mut log, TeeOnly(false));
+        }
+        if !warns {
+            update(&mut log, WarnOnSwitch(false));
+        }
+        let selection = log.ok(home(), model_chat("a", None));
+        let intent = ModelSelection {
+            target,
+            selection,
+            history: None,
+            privacy: log.model.privacy().revision,
+        };
+        let re = select_model(&mut log, c, intent);
+        assert!(log.model.selection_candidate(&re).is_some());
+        let revision = log.ok(
+            home(),
+            Body::Chat {
+                chat: c,
+                home: home(),
+                title: "Chat".to_owned(),
+                model: Some("b".into()),
+                effort: None,
+                level: Some(PrivacyLevel::Unchecked),
+                re: None,
+            },
+        );
+        assert!(!log.model.selection_waiting(&re));
+        log.ok(home(), ack(re));
+
+        for model in [&log.model, &replay(&log.records)] {
+            assert_eq!(model.selection_result(&c, &revision), None);
+            let chat = model.chat(&c).unwrap();
+            assert_eq!(chat.model, Some("b".into()));
+            assert_eq!(chat.level, Some(PrivacyLevel::Unchecked));
+            assert!(model.pending(&home()).next().is_none());
         }
     }
 }

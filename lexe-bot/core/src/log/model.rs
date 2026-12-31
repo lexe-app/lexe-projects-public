@@ -1566,10 +1566,11 @@ impl Model {
             return false;
         };
 
-        let model = match &intent.target {
-            ModelTarget::Tee(id)
-            | ModelTarget::ZdrConfirmed(id)
-            | ModelTarget::ZdrWarningOff(id) => id,
+        let privacy_permits = match &intent.target {
+            ModelTarget::Tee(_) => true,
+            ModelTarget::ZdrConfirmed(_) => !self.privacy.tee_only,
+            ModelTarget::ZdrWarningOff(_) =>
+                !self.privacy.tee_only && !self.privacy.warn_on_switch,
         };
 
         // Routing and answer matching fix the writer. Compare counts
@@ -1578,7 +1579,8 @@ impl Model {
             && request.seq < records.selection.seq
             && change.previous.n == Some(intent.selection.n)
             && context.unchanged_except_chat(intent)
-            && self.chats[chat].model.as_ref() == Some(model)
+            && privacy_permits
+            && self.chats[chat].model.as_ref() == Some(intent.target.model())
     }
 
     /// Creates `chat`, or changes its title, model and effort.
