@@ -745,6 +745,7 @@ pub enum Intent {
     },
 
     // --- Model choice --- //
+    // TODO(ai): Remove once the web and app use ChooseModel.
     /// Chooses a TEE model for an idle chat on a home that takes choices.
     SelectModel {
         /// The chat whose control the user pressed.
@@ -753,6 +754,17 @@ pub enum Intent {
         model: String,
         /// The snapshot from `ChatView::model_selection_seen`.
         seen: String,
+    },
+    /// Chooses the exact model shown by this chat's model choice control.
+    ChooseModel {
+        /// The chat whose control the user pressed.
+        chat: String,
+        /// The exact model the user picked.
+        model: String,
+        /// The snapshot from the chosen model's option.
+        seen: String,
+        /// What the user chose on the warning shown for that snapshot.
+        warning: ModelChoiceWarning,
     },
     /// Edits one account privacy preference.
     SetPrivacy {
@@ -770,6 +782,20 @@ pub enum Intent {
         id: Secret,
         revision: u64,
     },
+}
+
+/// What the person did about the warning for this choice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ModelChoiceWarning {
+    /// The person chose the model without confirming a warning.
+    None,
+    /// The person confirmed the warning.
+    Confirmed,
+    /// The person confirmed and asked to skip warnings on later choices.
+    ConfirmedAndSuppress,
 }
 
 /// One privacy preference and its new value.

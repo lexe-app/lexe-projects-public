@@ -1,17 +1,29 @@
 //! Writing model choices and projecting this device's replayed answers.
 
+use std::collections::BTreeSet;
+
 use lexe_bot_core::{
+    enclave::EnclaveCheck,
     ids::{ChatId, HomeId, ModelId},
     log::{
-        Body, ModelSelection, ModelTarget, Outcome, Record, RecordRef, Request,
-        model::{PendingRequest, SelectionContext},
+        Body, HomeKind, ModelSelection, ModelTarget, Outcome, Privacy,
+        PrivacyChange, PrivacyRevision, Record, RecordRef, Request,
+        model::{Chat, PendingRequest, SelectionContext},
     },
 };
 
-use super::AccountState;
-use crate::view::{
-    ErrorKind, ErrorView, ModelSelectionOutcome, ModelSelectionView,
+use super::{AccountState, CONFIRM_NON_TEE_SWITCH, TEE_ONLY_ROUTE_REFUSAL};
+use crate::{
+    intent::ModelChoiceWarning,
+    keys::Keys,
+    view::{
+        ErrorKind, ErrorView, ModelChoiceOption, ModelSelectionOutcome,
+        ModelSelectionTarget, ModelSelectionView, PrivacyLevelView,
+        PrivacyRestrictionsView, SyncState,
+    },
 };
+
+const CHANGED: &str = "The chat changed. Choose a model again.";
 
 /// The most recent model choice from this device accepted by the log.
 pub(super) struct LoggedSelection {
@@ -23,6 +35,8 @@ pub(super) struct LoggedSelection {
     intent: ModelSelection,
     /// A refusal while the choice still named the current revisions.
     refusal: Option<(u64, String)>,
+    /// The chat revision proved by the accepted pair.
+    confirmed: Option<RecordRef>,
 }
 
 impl AccountState {
@@ -65,42 +79,190 @@ impl AccountState {
         model: ModelId,
         seen: &str,
     ) -> Result<Request, ErrorView> {
-        let refuse = |message| ErrorView::new(ErrorKind::Other, message);
-        if !self.selects_model.contains(&home) {
+        let context = self.choice_context(&chat, &home)?;
+        if self.model_selection_snapshot(&chat, context) != seen {
+            return Err(refuse(CHANGED));
+        }
+        Ok(selection_request(ModelTarget::Tee(model), context))
+    }
+
+    /// Rechecks the exact model and the warning shown before numbering a
+    /// choice.
+    pub(crate) fn choose_model(
+        &self,
+        chat: &Chat,
+        model: ModelId,
+        seen: &str,
+        warning: ModelChoiceWarning,
+    ) -> Result<(Request, bool), ErrorView> {
+        let context = self.choice_context(&chat.id, &chat.home)?;
+        let route = self.model_choice_route(&chat.home);
+        let privacy = self.privacy_restrictions();
+        let option = self.model_choice_option(
+            chat,
+            &model.0,
+            Ok(context),
+            route,
+            &privacy,
+        );
+        if let Some(why) = option.unavailable {
+            return Err(refuse(&why));
+        }
+        if option.seen.as_deref() != Some(seen) {
+            return Err(refuse(CHANGED));
+        }
+        let (target, suppress) = match (option.level, option.warns, warning) {
+            (Some(PrivacyLevelView::Tee), _, _) =>
+                (ModelTarget::Tee(model), false),
+            (_, false, _) => (ModelTarget::ZdrWarningOff(model), false),
+            (_, true, ModelChoiceWarning::None) =>
+                return Err(refuse(CONFIRM_NON_TEE_SWITCH)),
+            (_, true, warning) => (
+                ModelTarget::ZdrConfirmed(model),
+                warning == ModelChoiceWarning::ConfirmedAndSuppress,
+            ),
+        };
+        Ok((selection_request(target, context), suppress))
+    }
+
+    fn choice_context(
+        &self,
+        chat: &ChatId,
+        home: &HomeId,
+    ) -> Result<SelectionContext, ErrorView> {
+        if !self.selects_model.contains(home) {
             return Err(refuse("This home doesn't take model choices."));
         }
-        if self.turn_open(&chat)
+        self.refuse_unpaired(home)?;
+        self.refuse_halted(home)?;
+        if self.turn_open(chat)
             || self.unanswered().any(|asked| {
-                asked.chat == Some(chat) && asked.request.is_turn()
+                asked.chat == Some(*chat) && asked.request.is_turn()
             })
         {
             return Err(refuse("Wait for this chat's turn or Stop to finish."));
         }
         if self.unanswered().any(|asked| {
-            asked.chat == Some(chat)
+            asked.chat == Some(*chat)
                 && matches!(asked.request, Request::SelectModel { .. })
         }) {
             return Err(refuse(
                 "This chat already has a model choice waiting.",
             ));
         }
-        let Some(context) = self
-            .model
-            .selection_context(&chat)
-            .filter(|_| !self.deleting(&chat))
-        else {
-            return Err(refuse("This chat isn't ready for a model choice."));
-        };
-        if self.model_selection_snapshot(&chat, context) != seen {
-            return Err(refuse("The chat changed. Choose a model again."));
+        self.model
+            .selection_context(chat)
+            .filter(|_| !self.deleting(chat))
+            .ok_or_else(|| refuse("This chat isn't ready for a model choice."))
+    }
+
+    pub(super) fn model_choices(&self, chat: &Chat) -> Vec<ModelChoiceOption> {
+        if !self.selects_model.contains(&chat.home) {
+            return Vec::new();
         }
-        let intent = Some(ModelSelection {
-            target: ModelTarget::Tee(model),
-            selection: context.selection,
-            history: context.history,
-            privacy: context.privacy,
-        });
-        Ok(Request::SelectModel { intent })
+        let context = self.choice_context(&chat.id, &chat.home);
+        let context = context.as_ref().copied().map_err(|e| e.message.as_str());
+        let route = self.model_choice_route(&chat.home);
+        let privacy = self.privacy_restrictions();
+        let mut listed = BTreeSet::new();
+        self.models
+            .iter()
+            .filter(|model| listed.insert(model.id.as_str()))
+            .map(|model| {
+                self.model_choice_option(
+                    chat, &model.id, context, route, &privacy,
+                )
+            })
+            .collect()
+    }
+
+    fn model_choice_route(&self, home: &HomeId) -> Option<PrivacyLevelView> {
+        match self.models_check(home) {
+            Some(EnclaveCheck::Direct) => Some(PrivacyLevelView::Unchecked),
+            Some(
+                EnclaveCheck::Verified(_)
+                | EnclaveCheck::Checking
+                | EnclaveCheck::Failed,
+            ) => Some(PrivacyLevelView::Tee),
+            Some(EnclaveCheck::Unknown) | None => None,
+        }
+    }
+
+    fn model_choice_option(
+        &self,
+        chat: &Chat,
+        model: &str,
+        context: Result<SelectionContext, &str>,
+        route: Option<PrivacyLevelView>,
+        privacy: &PrivacyRestrictionsView,
+    ) -> ModelChoiceOption {
+        use PrivacyLevelView::{Tee, Unchecked, Zdr};
+
+        let mut listings = self.models.iter().filter(|m| m.id == model);
+        let listed = listings
+            .next()
+            .filter(|_| listings.next().is_none())
+            .map(|m| m.level);
+        let level = match (route, listed) {
+            (Some(Tee), Some(Tee)) => Some(Tee),
+            (Some(Unchecked), _) => Some(Unchecked),
+            _ => None,
+        };
+        let available = || {
+            let context = context?;
+            if model.is_empty()
+                || model.contains(char::is_whitespace)
+                || self.free_tier_model().is_some_and(|free| free.0 != model)
+            {
+                return Err("That model isn't available on this home.");
+            }
+            let Some(listed) = listed else {
+                return Err("That model isn't available on this home.");
+            };
+            match (route, listed) {
+                (Some(Tee), Tee) => (),
+                (Some(Unchecked), Zdr)
+                    if self.home(&chat.home).is_some_and(|home| {
+                        *home.home_kind == HomeKind::Machine
+                    }) && self.enforces_tee_only.contains(&chat.home) =>
+                    if privacy.tee_only {
+                        return Err(TEE_ONLY_ROUTE_REFUSAL);
+                    },
+                (None, _) =>
+                    return Err(
+                        "This home hasn't reported how it reaches its models.",
+                    ),
+                (Some(Tee), _) =>
+                    return Err("Choose a model that runs in an enclave."),
+                _ =>
+                    return Err(
+                        "This home can't switch to that model outside a TEE.",
+                    ),
+            }
+            let warns = level != Some(Tee) && privacy.warn_on_switch;
+            let snapshot = serde_json::to_string(&(
+                self.device.writer,
+                self.model_selection_snapshot(&chat.id, context),
+                chat.home,
+                model,
+                listed,
+                level,
+                privacy,
+            ))
+            .expect("Model choice snapshot serializes");
+            Ok((snapshot, warns))
+        };
+        let (seen, warns, unavailable) = match available() {
+            Ok((seen, warns)) => (Some(seen), warns, None),
+            Err(why) => (None, false, Some(why.to_owned())),
+        };
+        ModelChoiceOption {
+            model: model.to_owned(),
+            level,
+            warns,
+            seen,
+            unavailable,
+        }
     }
 
     /// A turn carries no choice reference. Check this device's choice
@@ -141,6 +303,7 @@ impl AccountState {
                             seq,
                             intent: intent.clone(),
                             refusal: None,
+                            confirmed: None,
                         },
                     );
                 } else {
@@ -161,6 +324,40 @@ impl AccountState {
                     choice.refusal = Some((seq, message.clone()));
                 }
             }
+            Body::Ack {
+                outcome: Outcome::Done,
+                ..
+            } => {
+                if let Some(chat) = answered.and_then(|a| a.chat)
+                    && let Some(revision) = self.confirmed_choice(&chat)
+                    && let Some(choice) = self.model_selections.get_mut(&chat)
+                {
+                    choice.confirmed = Some(revision);
+                }
+            }
+            Body::Privacy(Privacy::V1 {
+                after,
+                change: PrivacyChange::WarnOnSwitch(false),
+            }) if record.writer == self.device.writer
+                && self.model.privacy().revision
+                    == Some(PrivacyRevision {
+                        seq,
+                        record: record.as_ref(),
+                    }) =>
+            {
+                // The edit can also come from Settings. Both use the same
+                // record, and replay hides the completed switch in either case.
+                self.model_selections.retain(|chat, choice| {
+                    matches!(choice.intent.target, ModelTarget::Tee(_))
+                        || choice.intent.privacy != *after
+                        || !self.model.selection_context(chat).is_some_and(
+                            |context| {
+                                choice.confirmed == Some(context.selection)
+                                    && choice.intent.history == context.history
+                            },
+                        )
+                });
+            }
             Body::Purge { seqs, .. } => {
                 // Forget what a replay of the husks can no longer read.
                 let erased = |seq| {
@@ -168,13 +365,21 @@ impl AccountState {
                         (first..first + count).contains(&seq)
                     })
                 };
-                self.model_selections.retain(|_, choice| {
+                self.model_selections.retain(|chat, choice| {
                     if choice
                         .refusal
                         .as_ref()
                         .is_some_and(|(ack, _)| erased(*ack))
                     {
                         choice.refusal = None;
+                    }
+                    if let Some(confirmed) = choice.confirmed
+                        && self
+                            .model
+                            .selection_result(chat, &confirmed)
+                            .is_none()
+                    {
+                        choice.confirmed = None;
                     }
                     !erased(choice.seq)
                 });
@@ -227,13 +432,101 @@ impl AccountState {
             };
             (&choice.intent, outcome)
         };
-        let ModelTarget::Tee(model) = &intent.target else {
-            return None;
+        let target = match &intent.target {
+            ModelTarget::Tee(_) => ModelSelectionTarget::Tee,
+            ModelTarget::ZdrConfirmed(_) => ModelSelectionTarget::ZdrConfirmed,
+            ModelTarget::ZdrWarningOff(_) =>
+                ModelSelectionTarget::ZdrWarningOff,
         };
         Some(ModelSelectionView {
-            model: model.0.clone(),
+            model: intent.target.model().0.clone(),
+            target,
             outcome,
         })
+    }
+
+    fn confirmed_choice(&self, chat: &ChatId) -> Option<RecordRef> {
+        let choice = self.model_selections.get(chat)?;
+        let revision = self.model.selection_context(chat)?.selection;
+        (self.model.selection_result(chat, &revision)
+            == Some((choice.re, &choice.intent)))
+        .then_some(revision)
+    }
+
+    /// Queues the preference only once the exact switch is confirmed.
+    pub(crate) fn complete_model_warning(
+        &mut self,
+        now: u64,
+        keys: &Keys,
+    ) -> Option<Record> {
+        if self.suppress_model_warnings.is_empty()
+            || matches!(self.sync, SyncState::Refused { .. })
+        {
+            return None;
+        }
+        let mut suppress = false;
+        let mut held = std::mem::take(&mut self.suppress_model_warnings);
+        held.retain(|chat, re| {
+            let choice = self.model_selections.get(chat);
+            if choice.is_some_and(|choice| choice.re == *re)
+                && self.confirmed_choice(chat).is_some()
+                && !self.deleting(chat)
+            {
+                suppress = true;
+                return false;
+            }
+            self.model_choice_waiting(chat, re)
+        });
+        self.suppress_model_warnings = held;
+        let prefs = self.model.privacy();
+        if !suppress
+            || !prefs.warn_on_switch
+            || self.queued_privacy().next().is_some()
+        {
+            return None;
+        }
+        let after = prefs.revision;
+        let change = PrivacyChange::WarnOnSwitch(false);
+        self.write(now, Body::Privacy(Privacy::V1 { after, change }), keys)
+            .ok()
+    }
+
+    fn model_choice_waiting(&self, chat: &ChatId, re: &RecordRef) -> bool {
+        self.model.selection_waiting(re)
+            || self.outbox.iter().any(|mine| {
+                if mine.record.as_ref() != *re {
+                    return false;
+                }
+                let Body::Request {
+                    request:
+                        Request::SelectModel {
+                            intent: Some(intent),
+                        },
+                    ..
+                } = &mine.record.body
+                else {
+                    return false;
+                };
+                self.model.selection_context(chat) == Some(context_of(intent))
+            })
+    }
+}
+
+fn refuse(message: &str) -> ErrorView {
+    ErrorView::new(ErrorKind::Other, message)
+}
+
+fn selection_request(
+    target: ModelTarget,
+    context: SelectionContext,
+) -> Request {
+    Request::SelectModel {
+        intent: Some(ModelSelection {
+            target,
+            selection: context.selection,
+            history: context.history,
+            privacy: context.privacy,
+        }),
     }
 }
 

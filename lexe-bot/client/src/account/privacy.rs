@@ -30,33 +30,9 @@ impl AccountState {
             preferences.revision,
         ))
         .expect("Privacy references serialize");
-        let mut asked = PrivacyValuesView {
-            tee_only: preferences.tee_only,
-            non_tee_memory: preferences.non_tee_memory,
-            warn_on_switch: preferences.warn_on_switch,
-            unlocked_model: (&preferences.unlocked_model).into(),
-        };
-        let mut latest = None;
-        for change in self.queued_privacy() {
-            match change {
-                PrivacyChange::TeeOnly(value) => asked.tee_only = *value,
-                PrivacyChange::NonTeeMemory(value) =>
-                    asked.non_tee_memory = *value,
-                PrivacyChange::WarnOnSwitch(value) =>
-                    asked.warn_on_switch = *value,
-                PrivacyChange::UnlockedModel(value) =>
-                    asked.unlocked_model = value.into(),
-            }
-            latest = Some(change);
-        }
+        let (asked, latest) = self.asked_privacy();
         let non_tee_memory_allowed = self.model.non_tee_memory_allowed();
-        let in_force = PrivacyRestrictionsView {
-            tee_only: preferences.tee_only || asked.tee_only,
-            warn_on_switch: preferences.warn_on_switch || asked.warn_on_switch,
-            non_tee_memory_allowed: non_tee_memory_allowed
-                && !asked.tee_only
-                && asked.non_tee_memory,
-        };
+        let in_force = self.restrictions_for(&asked);
         let last_edit = latest
             .map(|change| PrivacyEditView {
                 change: change.into(),
@@ -76,6 +52,49 @@ impl AccountState {
             seen,
             last_edit,
         })
+    }
+
+    /// Account restrictions including edits this device has queued.
+    pub(super) fn privacy_restrictions(&self) -> PrivacyRestrictionsView {
+        self.restrictions_for(&self.asked_privacy().0)
+    }
+
+    fn asked_privacy(&self) -> (PrivacyValuesView, Option<&PrivacyChange>) {
+        let prefs = self.model.privacy();
+        let mut asked = PrivacyValuesView {
+            tee_only: prefs.tee_only,
+            non_tee_memory: prefs.non_tee_memory,
+            warn_on_switch: prefs.warn_on_switch,
+            unlocked_model: (&prefs.unlocked_model).into(),
+        };
+        let mut latest = None;
+        for change in self.queued_privacy() {
+            match change {
+                PrivacyChange::TeeOnly(value) => asked.tee_only = *value,
+                PrivacyChange::WarnOnSwitch(value) =>
+                    asked.warn_on_switch = *value,
+                PrivacyChange::NonTeeMemory(value) =>
+                    asked.non_tee_memory = *value,
+                PrivacyChange::UnlockedModel(value) =>
+                    asked.unlocked_model = value.into(),
+            }
+            latest = Some(change);
+        }
+        (asked, latest)
+    }
+
+    fn restrictions_for(
+        &self,
+        asked: &PrivacyValuesView,
+    ) -> PrivacyRestrictionsView {
+        let prefs = self.model.privacy();
+        PrivacyRestrictionsView {
+            tee_only: prefs.tee_only || asked.tee_only,
+            warn_on_switch: prefs.warn_on_switch || asked.warn_on_switch,
+            non_tee_memory_allowed: self.model.non_tee_memory_allowed()
+                && !asked.tee_only
+                && asked.non_tee_memory,
+        }
     }
 
     pub(crate) fn set_privacy(
@@ -120,7 +139,9 @@ impl AccountState {
         self.write(at, Body::Privacy(Privacy::V1 { after, change }), keys)
     }
 
-    fn queued_privacy(&self) -> impl Iterator<Item = &PrivacyChange> {
+    pub(super) fn queued_privacy(
+        &self,
+    ) -> impl Iterator<Item = &PrivacyChange> {
         self.outbox
             .iter()
             .filter_map(|mine| match &mine.record.body {

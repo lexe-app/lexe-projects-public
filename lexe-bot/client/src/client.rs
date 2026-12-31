@@ -1084,6 +1084,11 @@ impl Inner {
             effects.extend(state.dispatch(intent, now));
         }
         if let Some(account) = state.session.account_mut() {
+            if let Some(record) =
+                account.state.complete_model_warning(now, &account.keys)
+            {
+                effects.push(Effect::Append(vec![record]));
+            }
             effects.append(&mut account.state.effects);
         }
         // A reply the user sees, as it comes or as they look, is read.
@@ -1770,6 +1775,7 @@ impl Account {
         let mut set_bot = None;
         // An `always_allow`'s `tool_allow`, which comes before its `approve`.
         let mut tool_allow = None;
+        let mut suppress_warning = false;
         let (home, chat, request) = match intent {
             Intent::OpenChat { chat } => {
                 let chat = chat.as_deref().map(|chat| state.listed_chat(chat));
@@ -1977,6 +1983,18 @@ impl Account {
                 let request =
                     state.select_model(id, home, ModelId(model), &seen)?;
                 (home, Some(id), request)
+            }
+            Intent::ChooseModel {
+                chat,
+                model,
+                seen,
+                warning,
+            } => {
+                let chat = state.held_chat(&chat)?;
+                let (request, suppress) =
+                    state.choose_model(chat, ModelId(model), &seen, warning)?;
+                suppress_warning = suppress;
+                (chat.home, Some(chat.id), request)
             }
             Intent::ShareFile { home, path } => {
                 let home = state.known_home(&home)?;
@@ -2648,7 +2666,11 @@ impl Account {
             let allow = Body::ToolAllow(allow);
             records.push(state.write(now, allow, &self.keys)?);
         }
-        records.push(state.write(now, body, &self.keys)?);
+        let record = state.write(now, body, &self.keys)?;
+        if suppress_warning && let Some(chat) = chat {
+            state.suppress_model_warnings.insert(chat, record.as_ref());
+        }
+        records.push(record);
         // A new chat sent from the opening ends the Debug page's replay.
         if opened && state.replay.is_some_and(|replay| replay.home == home) {
             state.replay = None;

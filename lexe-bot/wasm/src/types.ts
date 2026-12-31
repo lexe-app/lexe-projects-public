@@ -720,11 +720,15 @@ effort?: string | null,
  */
 asked_effort?: AskedEffortView | null, 
 /**
- * The revisions shown by this chat's model choice control. Pass this
+ * The revisions shown by this chat's TEE model choice control. Pass this
  * value unchanged to `select_model`. Absent if its home does not
  * advertise choices or the revisions cannot be established.
  */
 model_selection_seen?: string | null, 
+/**
+ * Exact models and availability on a home that advertises choices.
+ */
+model_choices?: Array<ModelChoiceOption>, 
 /**
  * This device's last choice for the chat.
  */
@@ -2194,7 +2198,23 @@ model: string,
 /**
  * The snapshot from `ChatView::model_selection_seen`.
  */
-seen: string, } | { "kind": "set_privacy", seen: string, change: PrivacyChangeView, } | { "kind": "share_file", home: string, path: string, } | { "kind": "stop_share", id: Secret, revision: number, };
+seen: string, } | { "kind": "choose_model", 
+/**
+ * The chat whose control the user pressed.
+ */
+chat: string, 
+/**
+ * The exact model the user picked.
+ */
+model: string, 
+/**
+ * The snapshot from the chosen model's option.
+ */
+seen: string, 
+/**
+ * What the user chose on the warning shown for that snapshot.
+ */
+warning: ModelChoiceWarning, } | { "kind": "set_privacy", seen: string, change: PrivacyChangeView, } | { "kind": "share_file", home: string, path: string, } | { "kind": "stop_share", id: Secret, revision: number, };
 
 /**
  * What a mailed link does.
@@ -2419,9 +2439,39 @@ top_up: PayWith | null, };
 export type MissedView = { "kind": "wont_run", at: number, };
 
 /**
+ * The exposure and availability of a listed model on this chat's home.
+ */
+export type ModelChoiceOption = { 
+/**
+ * The exact model ID.
+ */
+model: string, 
+/**
+ * Who could read the next message on this route, if known.
+ */
+level: PrivacyLevelView | null, 
+/**
+ * Whether the device needs confirmation before writing this choice.
+ */
+warns: boolean, 
+/**
+ * Pass this snapshot unchanged to `choose_model` when available.
+ */
+seen: string | null, 
+/**
+ * Why the model cannot be chosen, in words for the user.
+ */
+unavailable: string | null, };
+
+/**
  * An account's remembered model choice while its TEE lock is off.
  */
 export type ModelChoiceView = { "kind": "unset" } | { "kind": "last_used", model: string, } | { "kind": "fixed", model: string, };
+
+/**
+ * What the person did about the warning for this choice.
+ */
+export type ModelChoiceWarning = "none" | "confirmed" | "confirmed_and_suppress";
 
 /**
  * A model's prices as a UI's table of them shows them: what lexe.bot
@@ -2453,13 +2503,22 @@ export type ModelSelectionOutcome = { "kind": "pending" } | { "kind": "done" } |
 message: string, } | { "kind": "changed" };
 
 /**
+ * The target kind of a choice written by this device.
+ */
+export type ModelSelectionTarget = "tee" | "zdr_confirmed" | "zdr_warning_off";
+
+/**
  * The model this device chose for a chat and what the log says of it.
  */
 export type ModelSelectionView = { 
 /**
- * The exact TEE model asked for.
+ * The exact model asked for.
  */
 model: string, 
+/**
+ * The target the device wrote for that model.
+ */
+target: ModelSelectionTarget, 
 /**
  * What became of the choice.
  */

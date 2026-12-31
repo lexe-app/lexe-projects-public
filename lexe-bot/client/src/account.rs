@@ -104,6 +104,13 @@ mod privacy;
 mod selection;
 mod shares;
 
+pub(crate) const CONFIRM_NON_TEE_SWITCH: &str =
+    "Confirm this switch before choosing a model outside a TEE.";
+pub(crate) const TEE_ONLY_ROUTE_REFUSAL: &str = concat!(
+    "This account sends chats to TEE models only. ",
+    "This chat's model or route is outside a TEE.",
+);
+
 /// A wake refused for want of credit, which stands until a read finds the
 /// account may spend more than the first read after it found.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -424,6 +431,8 @@ pub(crate) struct AccountState {
     file_shares: BTreeMap<HomeId, shares::FileShare>,
     /// The latest accepted local model choice for each chat.
     model_selections: BTreeMap<ChatId, selection::LoggedSelection>,
+    /// Choices that should turn off the warning once confirmed.
+    pub(crate) suppress_model_warnings: BTreeMap<ChatId, RecordRef>,
     /// The cloud homes whose last status said they started without their
     /// computer. Their models spend the other pool, as machine homes' do.
     pub homes_without_computer: BTreeSet<HomeId>,
@@ -1052,6 +1061,7 @@ impl AccountState {
             shares_files: BTreeSet::new(),
             file_shares: BTreeMap::new(),
             model_selections: BTreeMap::new(),
+            suppress_model_warnings: BTreeMap::new(),
             homes_without_computer: BTreeSet::new(),
             deletions: BTreeMap::new(),
             deleted: BTreeSet::new(),
@@ -2004,6 +2014,7 @@ impl AccountState {
         self.forget_live(chat);
         self.turn_ends.remove(&chat);
         self.model_selections.remove(&chat);
+        self.suppress_model_warnings.remove(&chat);
         self.seqs.remove(&chat);
         if let Some(search) = &mut self.search {
             search.forget(chat);
@@ -3054,6 +3065,7 @@ impl AccountState {
                 asked_effort: self.asked_effort(id),
                 model_selection_seen: self
                     .model_selection_seen(&id, &chat.home),
+                model_choices: self.model_choices(chat),
                 model_selection: self.model_selection(&id),
                 run,
                 waiting_since,
@@ -3105,6 +3117,7 @@ impl AccountState {
             effort: self.chat_effort(&home, model, effort),
             asked_effort: self.asked_effort(id),
             model_selection_seen: None,
+            model_choices: Vec::new(),
             model_selection: None,
             run,
             waiting_since,

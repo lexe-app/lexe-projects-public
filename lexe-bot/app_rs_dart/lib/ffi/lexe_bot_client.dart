@@ -4088,6 +4088,7 @@ class ChatView {
   final String? effort;
   final AskedEffortView? askedEffort;
   final String? modelSelectionSeen;
+  final List<ModelChoiceOption> modelChoices;
   final ModelSelectionView? modelSelection;
   final RunView run;
   final int? waitingSince;
@@ -4107,6 +4108,7 @@ class ChatView {
     this.effort = null,
     this.askedEffort = null,
     this.modelSelectionSeen = null,
+    this.modelChoices = const [],
     this.modelSelection = null,
     required this.run,
     this.waitingSince,
@@ -4130,6 +4132,7 @@ class ChatView {
           effort == other.effort &&
           askedEffort == other.askedEffort &&
           modelSelectionSeen == other.modelSelectionSeen &&
+          _uniffiDeepEquals(modelChoices, other.modelChoices) &&
           modelSelection == other.modelSelection &&
           run == other.run &&
           waitingSince == other.waitingSince &&
@@ -4150,6 +4153,7 @@ class ChatView {
     effort,
     askedEffort,
     modelSelectionSeen,
+    _uniffiDeepHash(modelChoices),
     modelSelection,
     run,
     waitingSince,
@@ -4210,6 +4214,11 @@ class FfiConverterChatView {
     );
     final modelSelectionSeen = modelSelectionSeen_lifted.value;
     new_offset += modelSelectionSeen_lifted.bytesRead;
+    final modelChoices_lifted = FfiConverterSequenceModelChoiceOption.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final modelChoices = modelChoices_lifted.value;
+    new_offset += modelChoices_lifted.bytesRead;
     final modelSelection_lifted = FfiConverterOptionalModelSelectionView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -4270,6 +4279,7 @@ class FfiConverterChatView {
         effort: effort,
         askedEffort: askedEffort,
         modelSelectionSeen: modelSelectionSeen,
+        modelChoices: modelChoices,
         modelSelection: modelSelection,
         run: run,
         waitingSince: waitingSince,
@@ -4295,6 +4305,9 @@ class FfiConverterChatView {
         FfiConverterOptionalString.allocationSize(value.effort) +
         FfiConverterOptionalAskedEffortView.allocationSize(value.askedEffort) +
         FfiConverterOptionalString.allocationSize(value.modelSelectionSeen) +
+        FfiConverterSequenceModelChoiceOption.allocationSize(
+          value.modelChoices,
+        ) +
         FfiConverterOptionalModelSelectionView.allocationSize(
           value.modelSelection,
         ) +
@@ -4345,6 +4358,10 @@ class FfiConverterChatView {
     );
     new_offset += FfiConverterOptionalString.write(
       value.modelSelectionSeen,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceModelChoiceOption.write(
+      value.modelChoices,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterOptionalModelSelectionView.write(
@@ -4399,6 +4416,9 @@ class FfiConverterChatView {
         FfiConverterOptionalString.allocationSize(value.effort) +
         FfiConverterOptionalAskedEffortView.allocationSize(value.askedEffort) +
         FfiConverterOptionalString.allocationSize(value.modelSelectionSeen) +
+        FfiConverterSequenceModelChoiceOption.allocationSize(
+          value.modelChoices,
+        ) +
         FfiConverterOptionalModelSelectionView.allocationSize(
           value.modelSelection,
         ) +
@@ -8403,6 +8423,124 @@ class FfiConverterMethodsView {
   }
 }
 
+class ModelChoiceOption {
+  final String model;
+  final PrivacyLevelView? level;
+  final bool warns;
+  final String? seen;
+  final String? unavailable;
+  const ModelChoiceOption({
+    required this.model,
+    this.level,
+    required this.warns,
+    this.seen,
+    this.unavailable,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ModelChoiceOption &&
+          model == other.model &&
+          level == other.level &&
+          warns == other.warns &&
+          seen == other.seen &&
+          unavailable == other.unavailable;
+  @override
+  get hashCode => (model, level, warns, seen, unavailable).hashCode;
+}
+
+class FfiConverterModelChoiceOption {
+  static ModelChoiceOption lift(RustBuffer buf) {
+    return FfiConverterModelChoiceOption.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ModelChoiceOption> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final model_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final model = model_lifted.value;
+    new_offset += model_lifted.bytesRead;
+    final level_lifted = FfiConverterOptionalPrivacyLevelView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final level = level_lifted.value;
+    new_offset += level_lifted.bytesRead;
+    final warns_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final warns = warns_lifted.value;
+    new_offset += warns_lifted.bytesRead;
+    final seen_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final seen = seen_lifted.value;
+    new_offset += seen_lifted.bytesRead;
+    final unavailable_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final unavailable = unavailable_lifted.value;
+    new_offset += unavailable_lifted.bytesRead;
+    return LiftRetVal(
+      ModelChoiceOption(
+        model: model,
+        level: level,
+        warns: warns,
+        seen: seen,
+        unavailable: unavailable,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(ModelChoiceOption value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.model) +
+        FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
+        FfiConverterBool.allocationSize(value.warns) +
+        FfiConverterOptionalString.allocationSize(value.seen) +
+        FfiConverterOptionalString.allocationSize(value.unavailable) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ModelChoiceOption value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.model,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalPrivacyLevelView.write(
+      value.level,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.warns,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.seen,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.unavailable,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(ModelChoiceOption value) {
+    return FfiConverterString.allocationSize(value.model) +
+        FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
+        FfiConverterBool.allocationSize(value.warns) +
+        FfiConverterOptionalString.allocationSize(value.seen) +
+        FfiConverterOptionalString.allocationSize(value.unavailable) +
+        0;
+  }
+}
+
 class ModelPriceView {
   final PriceView reads;
   final PriceView recent;
@@ -8489,16 +8627,22 @@ class FfiConverterModelPriceView {
 
 class ModelSelectionView {
   final String model;
+  final ModelSelectionTarget target;
   final ModelSelectionOutcome outcome;
-  const ModelSelectionView({required this.model, required this.outcome});
+  const ModelSelectionView({
+    required this.model,
+    required this.target,
+    required this.outcome,
+  });
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is ModelSelectionView &&
           model == other.model &&
+          target == other.target &&
           outcome == other.outcome;
   @override
-  get hashCode => (model, outcome).hashCode;
+  get hashCode => (model, target, outcome).hashCode;
 }
 
 class FfiConverterModelSelectionView {
@@ -8513,13 +8657,18 @@ class FfiConverterModelSelectionView {
     );
     final model = model_lifted.value;
     new_offset += model_lifted.bytesRead;
+    final target_lifted = FfiConverterModelSelectionTarget.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final target = target_lifted.value;
+    new_offset += target_lifted.bytesRead;
     final outcome_lifted = FfiConverterModelSelectionOutcome.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final outcome = outcome_lifted.value;
     new_offset += outcome_lifted.bytesRead;
     return LiftRetVal(
-      ModelSelectionView(model: model, outcome: outcome),
+      ModelSelectionView(model: model, target: target, outcome: outcome),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -8527,6 +8676,7 @@ class FfiConverterModelSelectionView {
   static RustBuffer lower(ModelSelectionView value) {
     final total_length =
         FfiConverterString.allocationSize(value.model) +
+        FfiConverterModelSelectionTarget.allocationSize(value.target) +
         FfiConverterModelSelectionOutcome.allocationSize(value.outcome) +
         0;
     final buf = Uint8List(total_length);
@@ -8540,6 +8690,10 @@ class FfiConverterModelSelectionView {
       value.model,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterModelSelectionTarget.write(
+      value.target,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterModelSelectionOutcome.write(
       value.outcome,
       Uint8List.view(buf.buffer, new_offset),
@@ -8549,6 +8703,7 @@ class FfiConverterModelSelectionView {
 
   static int allocationSize(ModelSelectionView value) {
     return FfiConverterString.allocationSize(value.model) +
+        FfiConverterModelSelectionTarget.allocationSize(value.target) +
         FfiConverterModelSelectionOutcome.allocationSize(value.outcome) +
         0;
   }
@@ -15235,18 +15390,24 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 109:
-        final lifted = SetPrivacyIntent.read(subview);
+        final lifted = ChooseModelIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 110:
-        final lifted = ShareFileIntent.read(subview);
+        final lifted = SetPrivacyIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 111:
+        final lifted = ShareFileIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 112:
         final lifted = StopShareIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -21183,6 +21344,102 @@ class SelectModelIntent extends Intent {
   get hashCode => (chat, model, seen).hashCode;
 }
 
+class ChooseModelIntent extends Intent {
+  final String chat;
+  final String model;
+  final String seen;
+  final ModelChoiceWarning warning;
+  const ChooseModelIntent({
+    required this.chat,
+    required this.model,
+    required this.seen,
+    required this.warning,
+  });
+  ChooseModelIntent._(
+    String this.chat,
+    String this.model,
+    String this.seen,
+    ModelChoiceWarning this.warning,
+  );
+  static LiftRetVal<ChooseModelIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final chat_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final chat = chat_lifted.value;
+    new_offset += chat_lifted.bytesRead;
+    final model_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final model = model_lifted.value;
+    new_offset += model_lifted.bytesRead;
+    final seen_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final seen = seen_lifted.value;
+    new_offset += seen_lifted.bytesRead;
+    final warning_lifted = FfiConverterModelChoiceWarning.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final warning = warning_lifted.value;
+    new_offset += warning_lifted.bytesRead;
+    return LiftRetVal(
+      ChooseModelIntent._(chat, model, seen, warning),
+      new_offset,
+    );
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(chat) +
+        FfiConverterString.allocationSize(model) +
+        FfiConverterString.allocationSize(seen) +
+        FfiConverterModelChoiceWarning.allocationSize(warning) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 109);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      chat,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      model,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      seen,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterModelChoiceWarning.write(
+      warning,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ChooseModelIntent &&
+          chat == other.chat &&
+          model == other.model &&
+          seen == other.seen &&
+          warning == other.warning;
+  @override
+  get hashCode => (chat, model, seen, warning).hashCode;
+}
+
 class SetPrivacyIntent extends Intent {
   final String seen;
   final PrivacyChangeView change;
@@ -21219,7 +21476,7 @@ class SetPrivacyIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 109);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 110);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       seen,
@@ -21276,7 +21533,7 @@ class ShareFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 110);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 111);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -21333,7 +21590,7 @@ class StopShareIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 111);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 112);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       id,
@@ -21352,6 +21609,44 @@ class StopShareIntent extends Intent {
       other is StopShareIntent && id == other.id && revision == other.revision;
   @override
   get hashCode => (id, revision).hashCode;
+}
+
+enum ModelChoiceWarning { none, confirmed, confirmedAndSuppress }
+
+class FfiConverterModelChoiceWarning {
+  static LiftRetVal<ModelChoiceWarning> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(ModelChoiceWarning.none, 4);
+      case 2:
+        return LiftRetVal(ModelChoiceWarning.confirmed, 4);
+      case 3:
+        return LiftRetVal(ModelChoiceWarning.confirmedAndSuppress, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static ModelChoiceWarning lift(RustBuffer buffer) {
+    return FfiConverterModelChoiceWarning.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(ModelChoiceWarning input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(ModelChoiceWarning _value) {
+    return 4;
+  }
+
+  static int write(ModelChoiceWarning value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
 }
 
 sealed class PrivacyChangeView {
@@ -32634,6 +32929,44 @@ class ChangedModelSelectionOutcome extends ModelSelectionOutcome {
       identical(this, other) || other is ChangedModelSelectionOutcome;
   @override
   get hashCode => 0;
+}
+
+enum ModelSelectionTarget { tee, zdrConfirmed, zdrWarningOff }
+
+class FfiConverterModelSelectionTarget {
+  static LiftRetVal<ModelSelectionTarget> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(ModelSelectionTarget.tee, 4);
+      case 2:
+        return LiftRetVal(ModelSelectionTarget.zdrConfirmed, 4);
+      case 3:
+        return LiftRetVal(ModelSelectionTarget.zdrWarningOff, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static ModelSelectionTarget lift(RustBuffer buffer) {
+    return FfiConverterModelSelectionTarget.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(ModelSelectionTarget input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(ModelSelectionTarget _value) {
+    return 4;
+  }
+
+  static int write(ModelSelectionTarget value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
 }
 
 sealed class NewChatView {
@@ -44112,6 +44445,51 @@ class FfiConverterSequenceMemoryEntryView {
   }
 
   static RustBuffer lower(List<MemoryEntryView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceModelChoiceOption {
+  static List<ModelChoiceOption> lift(RustBuffer buf) {
+    return FfiConverterSequenceModelChoiceOption.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<ModelChoiceOption>> read(Uint8List buf) {
+    List<ModelChoiceOption> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterModelChoiceOption.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<ModelChoiceOption> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterModelChoiceOption.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<ModelChoiceOption> value) {
+    return value
+            .map((l) => FfiConverterModelChoiceOption.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<ModelChoiceOption> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

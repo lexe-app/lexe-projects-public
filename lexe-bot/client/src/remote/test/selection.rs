@@ -9,6 +9,8 @@ use lexe_bot_core::{
 use super::*;
 use crate::view::ModelSelectionOutcome;
 
+mod non_tee;
+
 /// The model requested by the choice control.
 const TARGET: &str = "glm-5.3";
 /// The fake home's words when its acceptance path is closed.
@@ -159,6 +161,10 @@ impl Choice {
     /// Presses the choice control, then waits for the real outbox to append.
     async fn press(&self) -> (RecordRef, ModelSelection) {
         self.client.dispatch(self.pick(self.seen()));
+        self.wait_for_choice().await
+    }
+
+    async fn wait_for_choice(&self) -> (RecordRef, ModelSelection) {
         let mut found = None;
         poll_until("the signed choice in the log", async || {
             let servers = self.platform.servers();

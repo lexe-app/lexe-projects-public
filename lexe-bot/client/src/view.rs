@@ -1514,12 +1514,17 @@ pub struct ChatView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub asked_effort: Option<AskedEffortView>,
-    /// The revisions shown by this chat's model choice control. Pass this
+    // TODO(ai): Remove once the web and app use model_choices.
+    /// The revisions shown by this chat's TEE model choice control. Pass this
     /// value unchanged to `select_model`. Absent if its home does not
     /// advertise choices or the revisions cannot be established.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub model_selection_seen: Option<String>,
+    /// Exact models and availability on a home that advertises choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub model_choices: Vec<ModelChoiceOption>,
     /// This device's last choice for the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
@@ -1567,10 +1572,43 @@ pub struct AskedEffortView {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ModelSelectionView {
-    /// The exact TEE model asked for.
+    /// The exact model asked for.
     pub model: String,
+    /// The target the device wrote for that model.
+    pub target: ModelSelectionTarget,
     /// What became of the choice.
     pub outcome: ModelSelectionOutcome,
+}
+
+/// The exposure and availability of a listed model on this chat's home.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ModelChoiceOption {
+    /// The exact model ID.
+    pub model: String,
+    /// Who could read the next message on this route, if known.
+    pub level: Option<PrivacyLevelView>,
+    /// Whether the device needs confirmation before writing this choice.
+    pub warns: bool,
+    /// Pass this snapshot unchanged to `choose_model` when available.
+    pub seen: Option<String>,
+    /// Why the model cannot be chosen, in words for the user.
+    pub unavailable: Option<String>,
+}
+
+/// The target kind of a choice written by this device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSelectionTarget {
+    /// The model runs in a TEE.
+    Tee,
+    /// The person confirmed a switch outside a TEE.
+    ZdrConfirmed,
+    /// The person chose a model outside a TEE with the warning off.
+    ZdrWarningOff,
 }
 
 /// What the device can establish about its choice from the log and outbox.
