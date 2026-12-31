@@ -198,8 +198,9 @@ void main() {
     ),
   ]) {
     testWidgets(
-      "a blocked composer says why and offers its action for ${why.name}",
+      "a blocked composer says why and fills its action for ${why.name}",
       (tester) async {
+        await phone(tester, size: const Size(390, 844));
         final summary = creditSummary(
           standing: rs.OutCreditsStanding(why: why),
           left: 0,
@@ -232,6 +233,9 @@ void main() {
               .map((button) => button.label),
           [?label],
         );
+        if (label != null) {
+          expect(find.widgetWithText(FilledButton, label), findsOne);
+        }
       },
     );
   }
@@ -749,6 +753,7 @@ void main() {
   testWidgets(
     "the paid overview opens the existing amount and payment form",
     (tester) async {
+      await phone(tester, size: const Size(390, 844));
       final t = TestStore()..signIn();
       final summary = creditSummary(
         plan: rs.RenewsCreditsPlan(at: refillAt),
@@ -760,8 +765,9 @@ void main() {
         plan: activePlan(refillAt),
       );
       await show(tester, t, credits: true);
-      expect(find.text("Buy credits"), findsOne);
-      await tester.tap(find.text("Buy credits"));
+      final buyButton = find.widgetWithText(FilledButton, "Buy credits");
+      expect(buyButton, findsOne);
+      await tester.tap(buyButton);
       await tester.pump();
       expect(find.widgetWithText(TextField, "Amount"), findsOne);
       expect(find.text("Pay with"), findsOne);

@@ -16,7 +16,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart' show isDesktop, seconds;
-import 'package:lexe_bot/widget/payment.dart' show CreditButton;
+import 'package:lexe_bot/widget/payment.dart' show CreditButton, Look;
 
 /// Gives the summary that bars chat. A spent computer only bars it on Cloud.
 rs.CreditsSummary? blockedCredits(rs.CreditsView? credits, rs.HomeView? home) {
@@ -298,6 +298,7 @@ class CreditLimit extends StatelessWidget {
                 if (label != null)
                   CreditButton(
                     label: label,
+                    look: this.onStop == null ? Look.primary : Look.secondary,
                     onPressed: () => action == rs.CreditsAction.addEmail
                         ? openCreditEmail(context, this.store)
                         : openCredits(context, this.store, action: action),

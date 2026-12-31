@@ -924,6 +924,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
         active && !open && (takesPayment || (apple != null && !this.appleOpen))
         ? CreditButton(
             label: "Buy credits",
+            look: overview ? Look.primary : Look.secondary,
             onPressed: takesPayment
                 ? this.open
                 : () => this.setState(() => this.appleOpen = true),
