@@ -28,7 +28,7 @@ use lexe_bot_core::{
     offer,
 };
 use lexe_sha256::sha256;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -236,6 +236,7 @@ struct SearchInput {
     after: Option<String>,
     before: Option<String>,
     unread: Option<bool>,
+    #[serde(default, deserialize_with = "optional_nonblank")]
     folder: Option<String>,
     /// A number, which models may send as a float.
     limit: Option<f64>,
@@ -271,6 +272,7 @@ struct MailInput {
 #[derive(Deserialize)]
 struct EventsInput {
     account: Option<String>,
+    #[serde(default, deserialize_with = "optional_nonblank")]
     calendar: Option<String>,
     from: String,
     to: String,
@@ -280,6 +282,7 @@ struct EventsInput {
 #[derive(Deserialize)]
 struct CreateInput {
     account: Option<String>,
+    #[serde(default, deserialize_with = "optional_nonblank")]
     calendar: Option<String>,
     title: String,
     start: String,
@@ -332,6 +335,7 @@ enum Day {
 #[derive(Deserialize)]
 struct UpdateInput {
     account: Option<String>,
+    #[serde(default, deserialize_with = "optional_nonblank")]
     calendar: Option<String>,
     id: String,
     notify: bool,
@@ -405,6 +409,7 @@ struct PlannedUpdate {
 #[derive(Deserialize)]
 struct DeleteInput {
     account: Option<String>,
+    #[serde(default, deserialize_with = "optional_nonblank")]
     calendar: Option<String>,
     id: String,
     notify: bool,
@@ -431,6 +436,15 @@ struct PlannedDelete {
 enum Addresses {
     One(String),
     Many(Vec<String>),
+}
+
+/// Models may send `""` for omitted arguments, so decode blanks as absent.
+fn optional_nonblank<'de, D>(de: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(de)?;
+    Ok(value.filter(|text| !text.trim().is_empty()))
 }
 
 impl From<Day> for Weekday {
@@ -514,6 +528,7 @@ impl Reach {
         account: Option<&str>,
     ) -> Result<Connection, String> {
         let kind = helpers::kind(grant);
+        let account = account.filter(|name| !name.trim().is_empty());
         self.source.resolve(grant, account).map_err(|e| match e {
             ResolveError::NotConnected => match self.source.unavailable() {
                 Some(why) => format!(

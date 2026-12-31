@@ -1311,6 +1311,14 @@ async fn a_search_tells_the_mails_apart() {
             ids(&world.run("search_mail", input).await.unwrap(), "mails")
         };
         assert_eq!(search(json!({})).await, ["m4", "m2", "m1"]);
+        assert_eq!(
+            search(json!({ "account": " \t" })).await,
+            ["m4", "m2", "m1"]
+        );
+        assert_eq!(
+            search(json!({ "folder": " \t" })).await,
+            ["m4", "m2", "m1"]
+        );
         assert_eq!(search(json!({ "text": "pizza" })).await, ["m1"]);
         assert_eq!(search(json!({ "from": "bob" })).await, ["m1"]);
         assert_eq!(
@@ -2049,6 +2057,53 @@ async fn an_event_of_the_users_alone_tells_nobody() {
             assert_eq!(google.notified(&ada()), notified);
         }
         assert!(!world.has_event(&id));
+    }
+}
+
+#[tokio::test]
+async fn a_blank_calendar_matches_the_default() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let range = json!({
+            "from": "2026-11-20T00:00:00+01:00",
+            "to": "2026-11-21T00:00:00+01:00",
+        });
+        let empty = world.run("list_events", range.clone()).await.unwrap();
+        for calendar in ["", " \t"] {
+            let input = json!({
+                "calendar": calendar,
+                "title": "Run",
+                "start": "2026-11-20T07:00",
+                "end": "2026-11-20T08:00",
+            });
+            let created = world.run("create_event", input).await.unwrap();
+            let id = created["created"]["id"].as_str().unwrap();
+            assert!(world.has_event(id), "{provider:?}");
+
+            let change = json!({
+                "calendar": calendar, "id": id, "notify": false, "title": "Walk",
+            });
+            world.run("update_event", change).await.unwrap();
+            let default =
+                world.run("list_events", range.clone()).await.unwrap();
+            assert_eq!(default["events"][0]["id"], id);
+            assert_eq!(
+                default["events"][0]["title"],
+                json!({ "untrusted": "Walk" })
+            );
+            let mut list = range.clone();
+            list["calendar"] = json!(calendar);
+            let listed = world.run("list_events", list).await.unwrap();
+            assert_eq!(listed, default, "{provider:?}");
+
+            let delete =
+                json!({ "calendar": calendar, "id": id, "notify": false });
+            world.run("delete_event", delete).await.unwrap();
+            assert_eq!(
+                world.run("list_events", range.clone()).await.unwrap(),
+                empty
+            );
+        }
     }
 }
 
