@@ -17,6 +17,17 @@ rs.PrivacyView prefs({bool locked = true, bool? pending}) => rs.PrivacyView(
   unlockedModel: fixed,
   lockedModelFixed: false,
   nonTeeMemoryAllowed: false,
+  asked: rs.PrivacyValuesView(
+    teeOnly: pending ?? locked,
+    nonTeeMemory: false,
+    warnOnSwitch: true,
+    unlockedModel: fixed,
+  ),
+  inForce: rs.PrivacyRestrictionsView(
+    teeOnly: locked || pending == true,
+    warnOnSwitch: true,
+    nonTeeMemoryAllowed: false,
+  ),
   seen: "shown",
   lastEdit: pending == null
       ? null

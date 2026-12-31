@@ -675,13 +675,13 @@ pub struct SettingsView {
     /// This build's version, which Settings show at their foot, as
     /// `lexe.bot 0.1.2`.
     pub version: String,
-    /// Confirmed account privacy preferences and this device's latest edit.
+    /// Account privacy preferences and this device's edits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub privacy: Option<PrivacyView>,
 }
 
-/// Account privacy as this device has read it in the log.
+/// Account privacy as read in the log, with this device's pending edits.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -694,9 +694,34 @@ pub struct PrivacyView {
     pub locked_model_fixed: bool,
     /// Whether a non-TEE model may read or change memory.
     pub non_tee_memory_allowed: bool,
+    /// The values to show in Settings, including this device's queued edits.
+    pub asked: PrivacyValuesView,
+    /// Restrictions apply as soon as they are queued. Grants wait for the log.
+    pub in_force: PrivacyRestrictionsView,
     /// Pass this revision unchanged to `set_privacy`.
     pub seen: String,
     pub last_edit: Option<PrivacyEditView>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PrivacyValuesView {
+    pub tee_only: bool,
+    pub non_tee_memory: bool,
+    pub warn_on_switch: bool,
+    pub unlocked_model: ModelChoiceView,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PrivacyRestrictionsView {
+    pub tee_only: bool,
+    pub warn_on_switch: bool,
+    /// Access waits for the log and stops as soon as either privacy setting
+    /// bars it.
+    pub non_tee_memory_allowed: bool,
 }
 
 /// An account's remembered model choice while its TEE lock is off.

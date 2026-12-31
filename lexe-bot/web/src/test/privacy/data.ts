@@ -188,6 +188,17 @@ export const initial: Controls = {
     locked_model: birch.id,
     unlocked_model: { kind: "fixed", model: bay.id },
     non_tee_memory_allowed: false,
+    asked: {
+      tee_only: true,
+      non_tee_memory: false,
+      warn_on_switch: true,
+      unlocked_model: { kind: "fixed", model: bay.id },
+    },
+    in_force: {
+      tee_only: true,
+      warn_on_switch: true,
+      non_tee_memory_allowed: false,
+    },
     seen: "fixture",
     last_edit: null,
   },

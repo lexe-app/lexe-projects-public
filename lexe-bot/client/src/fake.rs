@@ -739,6 +739,8 @@ pub enum Scenario {
     PrivacyRace,
     /// Both homes enforce the lock. One chat uses a non-TEE model.
     PrivacyLock,
+    /// The lock and warnings start off. Re-lock waits for the next upload.
+    PrivacyStacked,
 }
 
 impl FromStr for Scenario {
@@ -949,7 +951,9 @@ impl Client {
                     world.turn_cut(cloud, now, Scenario::CutAnswer);
                 }
             }
-            Scenario::PrivacyLock | Scenario::PrivacyRace => {
+            Scenario::PrivacyLock
+            | Scenario::PrivacyRace
+            | Scenario::PrivacyStacked => {
                 let cloud = world.wake_cloud();
                 world.pair_laptop().enforces_tee_only = true;
                 world.home(cloud).enforces_tee_only = true;
@@ -971,6 +975,20 @@ impl Client {
                             re: None,
                         },
                     );
+                }
+                if scenario == Scenario::PrivacyStacked {
+                    let writer = world.next_id();
+                    for change in [
+                        PrivacyChange::TeeOnly(false),
+                        PrivacyChange::WarnOnSwitch(false),
+                    ] {
+                        let after = world.home(cloud).model.privacy().revision;
+                        world.write(
+                            writer,
+                            now,
+                            Body::Privacy(Privacy::V1 { after, change }),
+                        );
+                    }
                 }
             }
             Scenario::ModelQuiet => {
@@ -1454,10 +1472,25 @@ impl Backend for FakeBackend {
                 ctx.poke();
             }),
             Effect::Append(records) => Box::pin(async move {
+                let holds_relock = ctx.scenario == Scenario::PrivacyStacked
+                    && records.last().is_some_and(|record| {
+                        matches!(
+                            record.body,
+                            Body::Privacy(Privacy::V1 {
+                                change: PrivacyChange::TeeOnly(true),
+                                ..
+                            })
+                        )
+                    });
                 ctx.lock().uploads.extend(records);
+                if holds_relock {
+                    return;
+                }
                 ctx.write_settings_after_read().await;
                 let latency = match ctx.scenario {
-                    Scenario::SyncSlow | Scenario::PrivacyRace => Ctx::SLOW,
+                    Scenario::SyncSlow
+                    | Scenario::PrivacyRace
+                    | Scenario::PrivacyStacked => Ctx::SLOW,
                     _ => Ctx::LATENCY,
                 };
                 ctx.platform.sleep(latency).await;
@@ -2627,6 +2660,7 @@ impl Ctx {
             | Scenario::ModelChoiceRefused
             | Scenario::PrivacyRace
             | Scenario::PrivacyLock
+            | Scenario::PrivacyStacked
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2913,6 +2947,7 @@ impl Ctx {
             | Scenario::ModelChoiceRefused
             | Scenario::PrivacyRace
             | Scenario::PrivacyLock
+            | Scenario::PrivacyStacked
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -4963,7 +4998,9 @@ impl Ctx {
         let mut bodies = Vec::new();
         let outcome = if matches!(
             self.scenario,
-            Scenario::ModelChoiceSlow | Scenario::PrivacyLock
+            Scenario::ModelChoiceSlow
+                | Scenario::PrivacyLock
+                | Scenario::PrivacyStacked
         ) && let Some(ModelTarget::Tee(model)) = target
             && world
                 .catalog()
@@ -14231,6 +14268,7 @@ mod test {
             ("model_choice_refused", Scenario::ModelChoiceRefused),
             ("privacy_race", Scenario::PrivacyRace),
             ("privacy_lock", Scenario::PrivacyLock),
+            ("privacy_stacked", Scenario::PrivacyStacked),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

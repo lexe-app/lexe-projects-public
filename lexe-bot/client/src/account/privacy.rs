@@ -11,7 +11,8 @@ use crate::{
     keys::Keys,
     view::{
         ErrorKind, ErrorView, ModelChoiceView, PrivacyEditOutcome,
-        PrivacyEditView, PrivacyView,
+        PrivacyEditView, PrivacyRestrictionsView, PrivacyValuesView,
+        PrivacyView,
     },
 };
 
@@ -29,8 +30,34 @@ impl AccountState {
             preferences.revision,
         ))
         .expect("Privacy references serialize");
-        let last_edit = self
-            .queued_privacy()
+        let mut asked = PrivacyValuesView {
+            tee_only: preferences.tee_only,
+            non_tee_memory: preferences.non_tee_memory,
+            warn_on_switch: preferences.warn_on_switch,
+            unlocked_model: (&preferences.unlocked_model).into(),
+        };
+        let mut latest = None;
+        for change in self.queued_privacy() {
+            match change {
+                PrivacyChange::TeeOnly(value) => asked.tee_only = *value,
+                PrivacyChange::NonTeeMemory(value) =>
+                    asked.non_tee_memory = *value,
+                PrivacyChange::WarnOnSwitch(value) =>
+                    asked.warn_on_switch = *value,
+                PrivacyChange::UnlockedModel(value) =>
+                    asked.unlocked_model = value.into(),
+            }
+            latest = Some(change);
+        }
+        let non_tee_memory_allowed = self.model.non_tee_memory_allowed();
+        let in_force = PrivacyRestrictionsView {
+            tee_only: preferences.tee_only || asked.tee_only,
+            warn_on_switch: preferences.warn_on_switch || asked.warn_on_switch,
+            non_tee_memory_allowed: non_tee_memory_allowed
+                && !asked.tee_only
+                && asked.non_tee_memory,
+        };
+        let last_edit = latest
             .map(|change| PrivacyEditView {
                 change: change.into(),
                 outcome: PrivacyEditOutcome::Pending,
@@ -43,7 +70,9 @@ impl AccountState {
             unlocked_model: (&preferences.unlocked_model).into(),
             locked_model,
             locked_model_fixed: settings.is_some_and(|s| s.model_fixed),
-            non_tee_memory_allowed: self.model.non_tee_memory_allowed(),
+            non_tee_memory_allowed,
+            asked,
+            in_force,
             seen,
             last_edit,
         })
@@ -78,7 +107,7 @@ impl AccountState {
                 | PrivacyChange::WarnOnSwitch(true)
         );
         if !restricts {
-            if self.queued_privacy().is_some() {
+            if self.queued_privacy().next().is_some() {
                 return Err(ErrorView::new(
                     ErrorKind::Other,
                     "Wait for the last privacy change to finish.",
@@ -91,11 +120,10 @@ impl AccountState {
         self.write(at, Body::Privacy(Privacy::V1 { after, change }), keys)
     }
 
-    fn queued_privacy(&self) -> Option<&PrivacyChange> {
+    fn queued_privacy(&self) -> impl Iterator<Item = &PrivacyChange> {
         self.outbox
             .iter()
-            .rev()
-            .find_map(|mine| match &mine.record.body {
+            .filter_map(|mine| match &mine.record.body {
                 Body::Privacy(Privacy::V1 { change, .. }) => Some(change),
                 _ => None,
             })

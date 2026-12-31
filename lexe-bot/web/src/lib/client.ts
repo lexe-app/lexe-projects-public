@@ -219,6 +219,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   model_choice_refused: "Cloud refuses a model choice after a delay",
   privacy_lock: "Both homes enforce TEE models only",
   privacy_race: "Another device restores the privacy lock during an edit",
+  privacy_stacked: "The privacy lock and confirmations wait to upload",
 };
 
 /** `?fake=<name>` named a scenario the fake doesn't have. */

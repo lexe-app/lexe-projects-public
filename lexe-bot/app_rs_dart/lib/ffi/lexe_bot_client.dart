@@ -10347,6 +10347,197 @@ class FfiConverterPrivacyEditView {
   }
 }
 
+class PrivacyRestrictionsView {
+  final bool teeOnly;
+  final bool warnOnSwitch;
+  final bool nonTeeMemoryAllowed;
+  const PrivacyRestrictionsView({
+    required this.teeOnly,
+    required this.warnOnSwitch,
+    required this.nonTeeMemoryAllowed,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PrivacyRestrictionsView &&
+          teeOnly == other.teeOnly &&
+          warnOnSwitch == other.warnOnSwitch &&
+          nonTeeMemoryAllowed == other.nonTeeMemoryAllowed;
+  @override
+  get hashCode => (teeOnly, warnOnSwitch, nonTeeMemoryAllowed).hashCode;
+}
+
+class FfiConverterPrivacyRestrictionsView {
+  static PrivacyRestrictionsView lift(RustBuffer buf) {
+    return FfiConverterPrivacyRestrictionsView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PrivacyRestrictionsView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final teeOnly_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final teeOnly = teeOnly_lifted.value;
+    new_offset += teeOnly_lifted.bytesRead;
+    final warnOnSwitch_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final warnOnSwitch = warnOnSwitch_lifted.value;
+    new_offset += warnOnSwitch_lifted.bytesRead;
+    final nonTeeMemoryAllowed_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final nonTeeMemoryAllowed = nonTeeMemoryAllowed_lifted.value;
+    new_offset += nonTeeMemoryAllowed_lifted.bytesRead;
+    return LiftRetVal(
+      PrivacyRestrictionsView(
+        teeOnly: teeOnly,
+        warnOnSwitch: warnOnSwitch,
+        nonTeeMemoryAllowed: nonTeeMemoryAllowed,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PrivacyRestrictionsView value) {
+    final total_length =
+        FfiConverterBool.allocationSize(value.teeOnly) +
+        FfiConverterBool.allocationSize(value.warnOnSwitch) +
+        FfiConverterBool.allocationSize(value.nonTeeMemoryAllowed) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PrivacyRestrictionsView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterBool.write(
+      value.teeOnly,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.warnOnSwitch,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.nonTeeMemoryAllowed,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PrivacyRestrictionsView value) {
+    return FfiConverterBool.allocationSize(value.teeOnly) +
+        FfiConverterBool.allocationSize(value.warnOnSwitch) +
+        FfiConverterBool.allocationSize(value.nonTeeMemoryAllowed) +
+        0;
+  }
+}
+
+class PrivacyValuesView {
+  final bool teeOnly;
+  final bool nonTeeMemory;
+  final bool warnOnSwitch;
+  final ModelChoiceView unlockedModel;
+  const PrivacyValuesView({
+    required this.teeOnly,
+    required this.nonTeeMemory,
+    required this.warnOnSwitch,
+    required this.unlockedModel,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PrivacyValuesView &&
+          teeOnly == other.teeOnly &&
+          nonTeeMemory == other.nonTeeMemory &&
+          warnOnSwitch == other.warnOnSwitch &&
+          unlockedModel == other.unlockedModel;
+  @override
+  get hashCode => (teeOnly, nonTeeMemory, warnOnSwitch, unlockedModel).hashCode;
+}
+
+class FfiConverterPrivacyValuesView {
+  static PrivacyValuesView lift(RustBuffer buf) {
+    return FfiConverterPrivacyValuesView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PrivacyValuesView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final teeOnly_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final teeOnly = teeOnly_lifted.value;
+    new_offset += teeOnly_lifted.bytesRead;
+    final nonTeeMemory_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final nonTeeMemory = nonTeeMemory_lifted.value;
+    new_offset += nonTeeMemory_lifted.bytesRead;
+    final warnOnSwitch_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final warnOnSwitch = warnOnSwitch_lifted.value;
+    new_offset += warnOnSwitch_lifted.bytesRead;
+    final unlockedModel_lifted = FfiConverterModelChoiceView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final unlockedModel = unlockedModel_lifted.value;
+    new_offset += unlockedModel_lifted.bytesRead;
+    return LiftRetVal(
+      PrivacyValuesView(
+        teeOnly: teeOnly,
+        nonTeeMemory: nonTeeMemory,
+        warnOnSwitch: warnOnSwitch,
+        unlockedModel: unlockedModel,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PrivacyValuesView value) {
+    final total_length =
+        FfiConverterBool.allocationSize(value.teeOnly) +
+        FfiConverterBool.allocationSize(value.nonTeeMemory) +
+        FfiConverterBool.allocationSize(value.warnOnSwitch) +
+        FfiConverterModelChoiceView.allocationSize(value.unlockedModel) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PrivacyValuesView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterBool.write(
+      value.teeOnly,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.nonTeeMemory,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.warnOnSwitch,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterModelChoiceView.write(
+      value.unlockedModel,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PrivacyValuesView value) {
+    return FfiConverterBool.allocationSize(value.teeOnly) +
+        FfiConverterBool.allocationSize(value.nonTeeMemory) +
+        FfiConverterBool.allocationSize(value.warnOnSwitch) +
+        FfiConverterModelChoiceView.allocationSize(value.unlockedModel) +
+        0;
+  }
+}
+
 class PrivacyView {
   final bool teeOnly;
   final bool nonTeeMemory;
@@ -10355,6 +10546,8 @@ class PrivacyView {
   final String? lockedModel;
   final bool lockedModelFixed;
   final bool nonTeeMemoryAllowed;
+  final PrivacyValuesView asked;
+  final PrivacyRestrictionsView inForce;
   final String seen;
   final PrivacyEditView? lastEdit;
   const PrivacyView({
@@ -10365,6 +10558,8 @@ class PrivacyView {
     this.lockedModel,
     required this.lockedModelFixed,
     required this.nonTeeMemoryAllowed,
+    required this.asked,
+    required this.inForce,
     required this.seen,
     this.lastEdit,
   });
@@ -10379,6 +10574,8 @@ class PrivacyView {
           lockedModel == other.lockedModel &&
           lockedModelFixed == other.lockedModelFixed &&
           nonTeeMemoryAllowed == other.nonTeeMemoryAllowed &&
+          asked == other.asked &&
+          inForce == other.inForce &&
           seen == other.seen &&
           lastEdit == other.lastEdit;
   @override
@@ -10390,6 +10587,8 @@ class PrivacyView {
     lockedModel,
     lockedModelFixed,
     nonTeeMemoryAllowed,
+    asked,
+    inForce,
     seen,
     lastEdit,
   ).hashCode;
@@ -10437,6 +10636,16 @@ class FfiConverterPrivacyView {
     );
     final nonTeeMemoryAllowed = nonTeeMemoryAllowed_lifted.value;
     new_offset += nonTeeMemoryAllowed_lifted.bytesRead;
+    final asked_lifted = FfiConverterPrivacyValuesView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final asked = asked_lifted.value;
+    new_offset += asked_lifted.bytesRead;
+    final inForce_lifted = FfiConverterPrivacyRestrictionsView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final inForce = inForce_lifted.value;
+    new_offset += inForce_lifted.bytesRead;
     final seen_lifted = FfiConverterString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -10456,6 +10665,8 @@ class FfiConverterPrivacyView {
         lockedModel: lockedModel,
         lockedModelFixed: lockedModelFixed,
         nonTeeMemoryAllowed: nonTeeMemoryAllowed,
+        asked: asked,
+        inForce: inForce,
         seen: seen,
         lastEdit: lastEdit,
       ),
@@ -10472,6 +10683,8 @@ class FfiConverterPrivacyView {
         FfiConverterOptionalString.allocationSize(value.lockedModel) +
         FfiConverterBool.allocationSize(value.lockedModelFixed) +
         FfiConverterBool.allocationSize(value.nonTeeMemoryAllowed) +
+        FfiConverterPrivacyValuesView.allocationSize(value.asked) +
+        FfiConverterPrivacyRestrictionsView.allocationSize(value.inForce) +
         FfiConverterString.allocationSize(value.seen) +
         FfiConverterOptionalPrivacyEditView.allocationSize(value.lastEdit) +
         0;
@@ -10510,6 +10723,14 @@ class FfiConverterPrivacyView {
       value.nonTeeMemoryAllowed,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterPrivacyValuesView.write(
+      value.asked,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterPrivacyRestrictionsView.write(
+      value.inForce,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterString.write(
       value.seen,
       Uint8List.view(buf.buffer, new_offset),
@@ -10529,6 +10750,8 @@ class FfiConverterPrivacyView {
         FfiConverterOptionalString.allocationSize(value.lockedModel) +
         FfiConverterBool.allocationSize(value.lockedModelFixed) +
         FfiConverterBool.allocationSize(value.nonTeeMemoryAllowed) +
+        FfiConverterPrivacyValuesView.allocationSize(value.asked) +
+        FfiConverterPrivacyRestrictionsView.allocationSize(value.inForce) +
         FfiConverterString.allocationSize(value.seen) +
         FfiConverterOptionalPrivacyEditView.allocationSize(value.lastEdit) +
         0;

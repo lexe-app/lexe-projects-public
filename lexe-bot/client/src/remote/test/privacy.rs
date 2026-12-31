@@ -234,6 +234,8 @@ async fn queued_privacy_holds_grants_and_allows_restrictions_offline() {
     edit(&client, &seen, unlock.clone());
     shows(&mut watch, unlock, PrivacyEditOutcome::Pending).await;
     assert!(view(&watch).tee_only);
+    assert!(!view(&watch).asked.tee_only);
+    assert!(view(&watch).in_force.tee_only);
     assert_eq!(view(&watch).seen, seen);
 
     edit(
@@ -279,6 +281,7 @@ async fn replay_remembers_the_overtaken_edit() {
     let unlock = PrivacyChangeView::TeeOnly { value: false };
     edit(&client, &before, unlock.clone());
     shows(&mut watch, unlock.clone(), PrivacyEditOutcome::Pending).await;
+    assert!(!view(&watch).asked.tee_only);
     {
         let mut servers = platform.servers();
         writer.write(
@@ -290,11 +293,69 @@ async fn replay_remembers_the_overtaken_edit() {
     }
     shows(&mut watch, unlock.clone(), PrivacyEditOutcome::Changed).await;
     assert!(view(&watch).tee_only);
+    assert!(view(&watch).asked.tee_only);
     assert_ne!(view(&watch).seen, before);
 
     let (_client, mut watch) = restarted(client, watch, &platform).await;
     shows(&mut watch, unlock, PrivacyEditOutcome::Changed).await;
     assert!(view(&watch).tee_only);
+    assert!(view(&watch).asked.tee_only);
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_relock_survives_a_later_memory_restriction() {
+    let (client, platform, mut watch, _) = open().await;
+    update(
+        &client,
+        &mut watch,
+        PrivacyChangeView::TeeOnly { value: false },
+    )
+    .await;
+    update(
+        &client,
+        &mut watch,
+        PrivacyChangeView::NonTeeMemory { value: true },
+    )
+    .await;
+    offline(&platform, &mut watch).await;
+
+    let seen = view(&watch).seen.clone();
+    let relock = PrivacyChangeView::TeeOnly { value: true };
+    let restrict = PrivacyChangeView::NonTeeMemory { value: false };
+    edit(&client, &seen, relock);
+    edit(&client, &seen, restrict.clone());
+    shows(&mut watch, restrict.clone(), PrivacyEditOutcome::Pending).await;
+    let prefs = view(&watch);
+    assert!(!prefs.tee_only && prefs.non_tee_memory);
+    assert!(prefs.non_tee_memory_allowed);
+    assert!(prefs.asked.tee_only && !prefs.asked.non_tee_memory);
+    assert!(prefs.in_force.tee_only && !prefs.in_force.non_tee_memory_allowed);
+
+    platform.servers().bot_down = None;
+    shows(&mut watch, restrict, PrivacyEditOutcome::Done).await;
+    let prefs = view(&watch);
+    assert!(prefs.tee_only && prefs.asked.tee_only);
+    assert!(!prefs.non_tee_memory && !prefs.asked.non_tee_memory);
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_relock_overrides_a_queued_unlock() {
+    let (client, platform, mut watch, _) = open().await;
+    offline(&platform, &mut watch).await;
+    let seen = view(&watch).seen.clone();
+    let unlock = PrivacyChangeView::TeeOnly { value: false };
+    let relock = PrivacyChangeView::TeeOnly { value: true };
+
+    edit(&client, &seen, unlock.clone());
+    shows(&mut watch, unlock, PrivacyEditOutcome::Pending).await;
+    assert!(!view(&watch).asked.tee_only);
+    edit(&client, &seen, relock.clone());
+    shows(&mut watch, relock.clone(), PrivacyEditOutcome::Pending).await;
+    assert!(view(&watch).asked.tee_only);
+
+    platform.servers().bot_down = None;
+    shows(&mut watch, relock, PrivacyEditOutcome::Done).await;
+    assert!(view(&watch).tee_only && view(&watch).asked.tee_only);
 }
 
 #[tokio::test(start_paused = true)]
