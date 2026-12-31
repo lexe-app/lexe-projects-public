@@ -32,11 +32,17 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>To take photos to attach to your messages.</string>
 	<!-- The share sheet, to which the app hands a downloaded file, offers
 	     to save a picture or video to Photos, and iOS ends an app that
 	     does so without this string. -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>To save the pictures and videos you download to Photos.</string>
+	<!-- App Store validation requires this for the picker plugin. The app
+	     uses the system photo picker without requesting library access. -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>To choose photos to attach to your messages.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

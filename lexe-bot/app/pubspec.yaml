@@ -33,6 +33,12 @@ dependencies:
   flutter_math_fork: ^0.7.4
   flutter_svg: ^2.3.4
 
+  # The Flutter team's camera and photo picker for attachments on phones.
+  image_picker: ^1.2.4
+  # Enables Android's Photo Picker on supported releases and caps selection.
+  image_picker_android: ^0.8.13
+  image_picker_platform_interface: ^2.11.2
+
   # Apple's In-App Purchase in the iOS app: the StoreKit half of the
   # Flutter team's in_app_purchase alone, as the app sells nothing through
   # Google Play. 0.4.17 fixes purchases that never completed on iOS 27.
