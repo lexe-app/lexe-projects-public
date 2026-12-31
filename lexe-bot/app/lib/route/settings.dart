@@ -140,6 +140,7 @@ Future<void> openSettings(
   bool about = false,
   bool verification = false,
   bool privacy = false,
+  bool email = false,
 }) => openPage(
   context,
   (inDialog) => SettingsPage(
@@ -152,6 +153,7 @@ Future<void> openSettings(
     about: about,
     verification: verification,
     privacy: privacy,
+    email: email,
   ),
   width: (window) => window >= _panesWindow ? panesWidth : 620,
 );
@@ -178,6 +180,7 @@ class SettingsPage extends StatefulWidget {
     this.about = false,
     this.verification = false,
     this.privacy = false,
+    this.email = false,
   });
 
   final ClientStore store;
@@ -205,6 +208,9 @@ class SettingsPage extends StatefulWidget {
 
   /// Opens at the account privacy switch.
   final bool privacy;
+
+  /// Opens at the account email setting.
+  final bool email;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -310,6 +316,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 SettingsPage(sharedLinks: true) => _sharedLinksId,
                 SettingsPage(about: true) => _aboutId,
                 SettingsPage(privacy: true) => _privacyId,
+                SettingsPage(email: true) => _emailId,
                 _ => null,
               },
               version: version,
@@ -439,9 +446,12 @@ class _SettingsPageState extends State<SettingsPage> {
           child: _AccountNumberSetting(account.number),
         ),
         Subsection(
-          id: "email",
+          id: _emailId,
           title: "Email",
-          child: EmailSetting(store: store, account: account),
+          child: _Place(
+            reveal: this.widget.email && !panes && !this.shown,
+            child: EmailSetting(store: store, account: account),
+          ),
         ),
         Subsection(
           id: "password",
@@ -1974,6 +1984,7 @@ const String _pricesValue = " prices";
 const String _modelTitle = "Model for new chats";
 
 const String _privacyId = "privacy";
+const String _emailId = "email";
 
 /// The account lock and the defaults for each position of the switch.
 class _PrivacySettings extends StatelessWidget {

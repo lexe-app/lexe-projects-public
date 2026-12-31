@@ -1,60 +1,94 @@
-// The credit page: what the account may spend, the plan with its extra
-// credits, its payment methods, the models' prices, and its history, newest
-// first, read a page at a time. Payments by card go through Stripe's page,
-// in the system browser. Where the app takes no payment, as on iOS, it says
-// where to pay instead.
+// Credits and refills, with disclosures for the plan, payments and activity.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         CreditEntryView,
         CreditHistoryView,
+        CreditsAction,
         CreditsView,
         MoreCreditsIntent,
         OpenCreditsIntent,
         RefreshCreditsIntent;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart' hide Intent;
+import 'package:lexe_bot/apple.dart' show applePurchasesOf;
 import 'package:lexe_bot/credits.dart'
     show
         HistoryShown,
-        Summary,
-        SummaryFree,
-        SummaryLeft,
-        SummaryOut,
+        chooserRows,
         entryAmount,
         entryLabel,
         entryWhen,
         firstEntries,
         kindsNote;
+import 'package:lexe_bot/credits_simple.dart'
+    show
+        balanceLine,
+        cloudComputerNotice,
+        countedCredits,
+        outReason,
+        refillLine;
+import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
 import 'package:lexe_bot/models.dart' show hasPrices;
+import 'package:lexe_bot/places.dart' show Place, placesOf;
+import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show SectionLabel, dialogMargin, insetAppBar, openPage;
+    show
+        SectionLabel,
+        dialogMargin,
+        insetAppBar,
+        openPage,
+        seconds,
+        takesPayment;
 import 'package:lexe_bot/widget/methods.dart' show MethodsPanel;
 import 'package:lexe_bot/widget/models.dart' show ModelPrices;
 import 'package:lexe_bot/widget/payment.dart'
-    show Callout, CreditButton, ShowFocus;
-import 'package:lexe_bot/widget/plan.dart' show PlanPanel;
+    show Callout, CreditButton, Look, ShowFocus;
+import 'package:lexe_bot/widget/plan.dart' show ExtraCredits, PlanPanel;
 
 /// Opens the credit page: a page on a phone, a dialog on a wide screen.
-Future<void> openCredits(BuildContext context, ClientStore store) => openPage(
+/// An `action` from chat can open payment controls on arrival.
+Future<void> openCredits(
+  BuildContext context,
+  ClientStore store, {
+  CreditsAction? action,
+}) => openPage(
   context,
-  (inDialog) => CreditsPage(store: store, inDialog: inDialog),
+  (inDialog) => CreditsPage(store: store, inDialog: inDialog, action: action),
 );
 
+/// Opens the account email form that unlocks free credits.
+Future<void> openCreditEmail(BuildContext context, ClientStore store) =>
+    openSettings(context, store, onChat: store.openChat, email: true);
+
+/// Identifies each disclosure independently of its label.
+enum _Detail { breakdown, plan, methods, prices, activity }
+
+/// The account's credit summary and details in a page or dialog.
 class CreditsPage extends StatefulWidget {
-  const CreditsPage({super.key, required this.store, this.inDialog = false});
+  const CreditsPage({
+    super.key,
+    required this.store,
+    this.inDialog = false,
+    this.action,
+  });
 
   final ClientStore store;
 
   /// Shown in a dialog, which closes, rather than a page, which goes back.
   final bool inDialog;
 
+  /// The credit action that led here, if the user pressed one in chat.
+  final CreditsAction? action;
+
   @override
   State<CreditsPage> createState() => _CreditsPageState();
 }
 
+/// Tracks open disclosures and reads the activity a page at a time.
 class _CreditsPageState extends State<CreditsPage> {
   /// The read asked for last, which shows busy while it runs: the next
   /// page, or the first, as the page opens or on "Refresh".
@@ -65,14 +99,36 @@ class _CreditsPageState extends State<CreditsPage> {
 
   ClientStore get store => this.widget.store;
 
-  /// As the history's first page said it, or the account since.
+  /// The disclosures the user opened, apart from active payment flows.
+  final Set<_Detail> details = {};
+
+  /// The row to scroll to after opening the plan.
+  final GlobalKey planRow = GlobalKey();
+
+  /// Prefers live payment and balance updates to the history's snapshot.
   CreditsView? get credits =>
-      this.store.creditHistory.value?.credits ?? this.store.credits.value;
+      this.store.credits.value ?? this.store.creditHistory.value?.credits;
+
+  /// Reveals the plan and, if requested and available, its payment chooser.
+  void openPlan(CreditsView credits, {bool choose = false}) {
+    this.setState(() => this.details.add(_Detail.plan));
+    if (choose && takesPayment && chooserRows(credits).isNotEmpty) {
+      placesOf(this.store).openChooser(Place.plan);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = this.planRow.currentContext;
+      if (context == null) return;
+      Scrollable.ensureVisible(context, alignment: 0.1);
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     this.store.dispatch(const OpenCreditsIntent());
+    if (this.widget.action == CreditsAction.reviewPayment) {
+      this.details.add(_Detail.plan);
+    }
   }
 
   /// Reads the next page, or the first again, unless one is on its way.
@@ -104,7 +160,7 @@ class _CreditsPageState extends State<CreditsPage> {
     );
     return [
       SectionLabel(
-        "HISTORY",
+        "ACTIVITY",
         // By the entries' amounts, as the label's end is a little further.
         trailing: shown == HistoryShown.entries
             ? Padding(
@@ -118,6 +174,7 @@ class _CreditsPageState extends State<CreditsPage> {
               )
             : null,
       ),
+      const _Note("Credits update after charges post."),
       _Note(kindsNote(this.credits?.offer.searchPrice)),
       if (history == null || shown != HistoryShown.entries)
         switch (shown) {
@@ -180,118 +237,373 @@ class _CreditsPageState extends State<CreditsPage> {
             store.credits,
             store.creditHistory,
             store.models,
+            placesOf(store),
+            ?applePurchasesOf(store),
+            seconds,
           ]),
           builder: (context, _) {
             final history = store.creditHistory.value;
             final credits = this.credits;
             return ListView(
               padding: margin.copyWith(bottom: Space.s600),
-              children: [
-                if (credits != null) ...[
-                  _Summary(credits: credits),
-                  const SectionLabel("PLAN"),
-                  // Apart from its label, as each child of the list is, and
-                  // from the next section.
-                  Semantics(
-                    container: true,
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: Space.s300),
-                      child: PlanPanel(store: store, credits: credits),
-                    ),
-                  ),
-                  const SectionLabel("PAYMENT METHODS"),
-                  Semantics(
-                    container: true,
-                    child: Padding(
-                      padding: const EdgeInsets.only(bottom: Space.s300),
-                      child: MethodsPanel(store: store, credits: credits),
-                    ),
-                  ),
-                ],
-                if (store.models.value case final models
-                    when hasPrices(models)) ...[
-                  const SectionLabel("MODEL PRICES"),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Space.s400),
-                    child: ModelPrices(models: models),
-                  ),
-                ],
-                ...this.history(history),
-              ],
+              children: this.content(context, credits, history),
             );
           },
         ),
       ),
     );
   }
+
+  /// Builds the overview and disclosures from the current credits and activity.
+  List<Widget> content(
+    BuildContext context,
+    CreditsView? credits,
+    CreditHistoryView? history,
+  ) {
+    final store = this.store;
+    final models = store.models.value;
+    final summary = credits?.summary;
+    // Older snapshots can still show plan and payment details before a read.
+    if (credits == null || summary == null) {
+      return [
+        if (credits != null) ...[
+          const SectionLabel("PLAN"),
+          PlanPanel(store: store, credits: credits),
+          const SectionLabel("PAYMENT METHODS"),
+          MethodsPanel(store: store, credits: credits),
+        ],
+        if (hasPrices(models)) ...[
+          const SectionLabel("MODEL PRICES"),
+          if (credits != null) _Note(credits.worth),
+          _Inset(ModelPrices(models: models)),
+        ],
+        ...this.history(history),
+      ];
+    }
+
+    final manage =
+        summary.plan is! rs.FreeCreditsPlan &&
+        summary.plan is! rs.NoPlanCreditsPlan;
+    final places = placesOf(store);
+    final flow = places.flowPlace(credits);
+    final topUp =
+        summary.action == CreditsAction.buyCredits ||
+        places.isOpen(Place.extra, credits);
+    return [
+      _Overview(summary: summary),
+      _PlanCard(
+        summary: summary,
+        price: switch (summary.planPrice) {
+          rs.UsdCreditsPlanPrice(:final amount) => amount,
+          rs.AppStoreCreditsPlanPrice(:final product) => applePurchasesOf(
+            store,
+          )?.price(product),
+        },
+        action: switch (summary.action) {
+          CreditsAction.seePlan => CreditButton(
+            label: manage ? "Restart plan" : "Start plan",
+            onPressed: () => this.openPlan(credits, choose: true),
+            look: Look.primary,
+            wide: true,
+          ),
+          CreditsAction.reviewPayment => CreditButton(
+            label: "Review payment",
+            onPressed: () => this.openPlan(credits),
+            look: Look.primary,
+            wide: true,
+          ),
+          CreditsAction.addEmail => CreditButton(
+            label: "Add email",
+            onPressed: () => openCreditEmail(context, store),
+            look: Look.primary,
+            wide: true,
+          ),
+          _ => null,
+        },
+        purchase: topUp
+            ? ExtraCredits(
+                store: store,
+                credits: credits,
+                overview: true,
+                openOnMount: this.widget.action == CreditsAction.buyCredits,
+              )
+            : null,
+      ),
+      if (manage || summary.saved > 0 || summary.owed > 0)
+        this.detail(
+          _Detail.breakdown,
+          "Credit breakdown",
+          () => [
+            if (manage)
+              _Note(
+                "${countedCredits(summary.weeklyLeft, unit: "weekly credit")} "
+                "left. Unused weekly credits expire at the refill.",
+              ),
+            _Note(
+              "${countedCredits(summary.saved)} saved. Saved credits carry "
+              "over and are used after weekly credits.",
+            ),
+            if (summary.owed > 0)
+              _Note("You owe ${countedCredits(summary.owed)}."),
+          ],
+        ),
+      this.detail(
+        _Detail.plan,
+        manage ? "Manage plan" : "Plan details",
+        () => [PlanPanel(store: store, credits: credits, showTopUp: !topUp)],
+        key: this.planRow,
+        active:
+            places.isOpen(Place.plan, credits) ||
+            places.isOpen(Place.retry, credits),
+      ),
+      this.detail(
+        _Detail.methods,
+        "Payment methods",
+        () => [MethodsPanel(store: store, credits: credits)],
+        active:
+            places.isOpen(Place.add, credits) ||
+            (flow?.startsWith("wallet:") ?? false),
+      ),
+      if (hasPrices(models))
+        this.detail(
+          _Detail.prices,
+          "Model prices",
+          () => [_Note(credits.worth), _Inset(ModelPrices(models: models))],
+        ),
+      this.detail(_Detail.activity, "Activity", () => this.history(history)),
+    ];
+  }
+
+  /// Opens a disclosure in place and keeps it open while its flow is `active`.
+  Widget detail(
+    _Detail detail,
+    String label,
+    List<Widget> Function() body, {
+    Key? key,
+    bool active = false,
+  }) {
+    final open = active || this.details.contains(detail);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          expanded: open,
+          child: ListTile(
+            key: key,
+            minTileHeight: 48,
+            title: Text(label),
+            trailing: Icon(open ? Icons.expand_less : Icons.expand_more),
+            onTap: active
+                ? null
+                : () => this.setState(() {
+                    if (open) {
+                      this.details.remove(detail);
+                    } else {
+                      this.details.add(detail);
+                    }
+                  }),
+          ),
+        ),
+        if (open) ...body(),
+        const Divider(height: 1),
+      ],
+    );
+  }
 }
 
-/// What the page says first: on the free tier, the day's credits; why the
-/// account can spend nothing, or what it may spend and where that comes
-/// from; then what a credit is worth.
-class _Summary extends StatelessWidget {
-  const _Summary({required this.credits});
+/// The usable balance, next refill and any account-wide spending notice.
+class _Overview extends StatelessWidget {
+  const _Overview({required this.summary});
 
-  final CreditsView credits;
+  final rs.CreditsSummary summary;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      switch (Summary.of(this.credits)) {
-        SummaryFree(:final lead, :final trial) => _Lines(
-          first: lead,
-          style: Fonts.fontUI.copyWith(
-            fontSize: Fonts.size400,
-            fontVariations: [Fonts.weightSemiBold],
+  Widget build(BuildContext context) {
+    final summary = this.summary;
+    final p = LxPalette.of(context);
+    final refill = refillLine(summary);
+    final spent = switch (summary.standing) {
+      rs.OutCreditsStanding(why: rs.WhyOut.daySpent || rs.WhyOut.usedUp) =>
+        true,
+      _ => false,
+    };
+    final soft = Fonts.fontUI.copyWith(color: p.fgSecondary);
+    return Padding(
+      padding: const EdgeInsets.all(Space.s400),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.s200,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              balanceLine(summary),
+              style: Fonts.fontUI.copyWith(
+                fontSize: Fonts.size700,
+                fontVariations: [Fonts.weightSemiBold],
+                fontFeatures: [Fonts.featTabularNumbers],
+              ),
+            ),
           ),
-          second: trial,
-        ),
-        SummaryOut(:final why) => _Inset(Callout(lines: [why], alert: false)),
-        SummaryLeft(:final left, :final from) => _Lines(
-          first: left,
-          style: Fonts.fontUI.copyWith(
-            fontSize: Fonts.size700,
-            fontVariations: [Fonts.weightSemiBold],
-            fontFeatures: [Fonts.featTabularNumbers],
-          ),
-          second: from,
-        ),
-      },
-      _Note(this.credits.worth),
-    ],
-  );
+          if (summary.standing is rs.OutCreditsStanding &&
+              (!spent || refill == null))
+            Text(outReason(summary), style: soft),
+          if (refill != null) Text(refill, style: soft),
+          if (summary.trialWaiting case final waiting?)
+            Text(
+              "Your trial's ${countedCredits(waiting)} will arrive on a later day.",
+              style: soft,
+            ),
+          if (summary.plan is rs.FreeCreditsPlan &&
+              summary.computerSpent &&
+              summary.standing is! rs.OutCreditsStanding)
+            Text(cloudComputerNotice, style: soft),
+        ],
+      ),
+    );
+  }
 }
 
-/// The summary's lines: `first` in `style`, then `second`, quieter.
-class _Lines extends StatelessWidget {
-  const _Lines({
-    required this.first,
-    required this.style,
-    required this.second,
+/// Shows the plan's cost, dates and the one action available from the overview.
+class _PlanCard extends StatelessWidget {
+  const _PlanCard({
+    required this.summary,
+    required this.price,
+    required this.action,
+    required this.purchase,
   });
 
-  final String? first;
-  final TextStyle style;
-  final String? second;
+  final rs.CreditsSummary summary;
+  final String? price;
+  final Widget? action;
+
+  /// The saved-credit purchase controls when they replace the plan action.
+  final Widget? purchase;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(Space.s400, Space.s400, Space.s400, 0),
-    child: Column(
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final rs.CreditsSummary(:plan, action: next, :planWeeklyCredits) =
+        this.summary;
+    final free = plan is rs.FreeCreditsPlan;
+    final soft = Fonts.fontUI.copyWith(color: p.fgSecondary);
+    final warning = soft.copyWith(color: p.warning);
+    String date(int at) => formatDay(at * 1000);
+    final files = switch (plan) {
+      rs.EndsCreditsPlan(:final filesAt) ||
+      rs.ComplimentaryCreditsPlan(:final filesAt) ||
+      rs.PaymentDueCreditsPlan(paused: true, :final filesAt) ||
+      rs.AppleRetryingCreditsPlan(:final filesAt) ||
+      rs.EndedCreditsPlan(:final filesAt) => filesAt,
+      _ => null,
+    };
+    return Container(
+      margin: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s400),
+      padding: const EdgeInsets.all(Space.s400),
+      decoration: BoxDecoration(
+        border: Border.all(color: p.border),
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Space.s200,
+        children: [
+          if (free) const _PlanPrice("Free", r"$0"),
+          if (free && next == CreditsAction.seePlan) const Divider(),
+          if (!free || next == CreditsAction.seePlan) ...[
+            _PlanPrice(
+              "Plan",
+              this.price == null ? null : "${this.price} a month",
+            ),
+            ...switch (plan) {
+              rs.FreeCreditsPlan() || rs.NoPlanCreditsPlan() => [
+                Text(
+                  "${countedCredits(planWeeklyCredits)} a week and your own cloud computer.",
+                  style: soft,
+                ),
+              ],
+              rs.RenewsCreditsPlan(:final at) => [
+                Text("Renews on ${date(at)}.", style: soft),
+              ],
+              rs.EndsCreditsPlan(:final at) => [
+                Text("Ends on ${date(at)}.", style: soft),
+              ],
+              rs.ComplimentaryCreditsPlan(:final until) => [
+                Text("Free until ${date(until)}.", style: soft),
+              ],
+              rs.PaymentDueCreditsPlan(
+                :final failedPrice,
+                :final paused,
+                :final since,
+                :final graceUntil,
+              ) =>
+                [
+                  Text(
+                    failedPrice == null
+                        ? "Your plan payment is due."
+                        : "Your $failedPrice payment failed.",
+                    style: warning,
+                  ),
+                  Text(
+                    paused
+                        ? "Paused since ${date(since)}."
+                        : "Chat works until ${formatDayAndTime(graceUntil * 1000)}.",
+                    style: warning,
+                  ),
+                ],
+              rs.AppleRetryingCreditsPlan(:final since) => [
+                Text(
+                  "Apple has been retrying your payment since ${date(since)}.",
+                  style: warning,
+                ),
+              ],
+              rs.EndedCreditsPlan(:final at) ||
+              rs.BrokenCreditsPlan(
+                :final at,
+              ) => [Text("Ended on ${date(at)}.", style: soft)],
+              rs.UnknownCreditsPlan() => [
+                Text("The plan status is unavailable.", style: soft),
+              ],
+            },
+            if (files != null)
+              Text(
+                "Cloud files may be deleted from ${date(files)}. Your chats stay.",
+                style: warning,
+              ),
+          ],
+          ?this.action,
+          ?this.purchase,
+        ],
+      ),
+    );
+  }
+}
+
+/// Pairs a plan name with its price when the storefront provides one.
+class _PlanPrice extends StatelessWidget {
+  const _PlanPrice(this.label, this.price);
+
+  final String label;
+  final String? price;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Fonts.fontUI.copyWith(fontVariations: [Fonts.weightSemiBold]);
+    return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (this.first case final first?) Text(first, style: this.style),
-        if (this.second case final second?)
-          Text(
-            second,
-            style: Fonts.fontUI.copyWith(
-              color: LxPalette.of(context).fgSecondary,
+        Expanded(child: Text(this.label, style: style)),
+        if (this.price case final price?)
+          Flexible(
+            child: Text(
+              price,
+              style: style.copyWith(fontFeatures: [Fonts.featTabularNumbers]),
+              textAlign: TextAlign.end,
             ),
           ),
       ],
-    ),
-  );
+    );
+  }
 }
 
 /// A small line that says what something on the page means.
@@ -427,6 +739,7 @@ class _Skeleton extends StatelessWidget {
   }
 }
 
+/// A placeholder for one value while activity loads.
 class _Bar extends StatelessWidget {
   const _Bar({required this.width, required this.height, required this.color});
 

@@ -119,16 +119,21 @@ class PlanPanel extends StatefulWidget {
     required this.store,
     required this.credits,
     this.full = true,
+    this.showTopUp = true,
   });
 
   final ClientStore store;
   final CreditsView credits;
   final bool full;
 
+  /// Shows the saved-credit controls here when the overview has none.
+  final bool showTopUp;
+
   @override
   State<PlanPanel> createState() => _PlanPanelState();
 }
 
+/// Keeps the plan's payment chooser and its focus in step.
 class _PlanPanelState extends State<PlanPanel> {
   /// The button that acted last here, which takes focus back as what it
   /// opened closes.
@@ -315,7 +320,7 @@ class _PlanPanelState extends State<PlanPanel> {
             apple != null ? "Subscribe" : "Start the plan",
             wide: true,
           ),
-        extra,
+        if (this.widget.showTopUp) extra,
       ],
       PlanKind.ended => [
         if (credits.plan?.standing case final EndedPlanStanding ended) ...[
@@ -340,12 +345,12 @@ class _PlanPanelState extends State<PlanPanel> {
               )
               case final button?)
             Align(alignment: Alignment.centerLeft, child: button),
-          extra,
+          if (this.widget.showTopUp) extra,
         ],
       ],
       PlanKind.subscribed => [
         this.stands(context, credits, retrying: retrying, canPay: canPay),
-        extra,
+        if (this.widget.showTopUp) extra,
         this.settings(context, credits, choosing: choosing, canPay: canPay),
       ],
     };
@@ -792,20 +797,36 @@ class _Allowance extends StatelessWidget {
 /// The Plan panel shows what extra credits pay for, including on Free.
 /// Only an active plan offers a way to buy more.
 class ExtraCredits extends StatefulWidget {
-  const ExtraCredits({super.key, required this.store, required this.credits});
+  const ExtraCredits({
+    super.key,
+    required this.store,
+    required this.credits,
+    this.overview = false,
+    this.openOnMount = false,
+  });
 
   final ClientStore store;
   final CreditsView credits;
+
+  /// Shows the purchase action without the plan panel's credit breakdown.
+  final bool overview;
+
+  /// Opens the purchase controls on arrival from the composer's limit.
+  final bool openOnMount;
 
   @override
   State<ExtraCredits> createState() => _ExtraCreditsState();
 }
 
+/// Keeps the amount and purchase controls while the user pays.
 class _ExtraCreditsState extends State<ExtraCredits> {
   final TextEditingController dollars = TextEditingController();
   final FocusNode amount = FocusNode();
   final FocusNode buyButton = FocusNode();
   final GlobalKey<ChooserState> chooser = GlobalKey();
+
+  /// Whether to show App Store purchases in place of the overview button.
+  late bool appleOpen = this.widget.openOnMount;
 
   Places get places => placesOf(this.widget.store);
 
@@ -814,6 +835,15 @@ class _ExtraCreditsState extends State<ExtraCredits> {
     super.initState();
     this.dollars.text = this.places.dollars ?? "";
     this.dollars.addListener(this.typed);
+    if (this.widget.openOnMount && takesPayment) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!this.mounted) return;
+        final credits = this.widget.credits;
+        if (extraActive(credits) && !this.places.isOpen(Place.extra, credits)) {
+          this.open();
+        }
+      });
+    }
   }
 
   @override
@@ -862,7 +892,8 @@ class _ExtraCreditsState extends State<ExtraCredits> {
     final p = LxPalette.of(context);
     final credits = this.widget.credits;
     final places = this.places;
-    if (!showsExtra(credits)) return const SizedBox.shrink();
+    final overview = this.widget.overview;
+    if (!overview && !showsExtra(credits)) return const SizedBox.shrink();
     final offer = credits.offer;
     final active = extraActive(credits);
     final open = takesPayment && active && places.isOpen(Place.extra, credits);
@@ -891,60 +922,72 @@ class _ExtraCreditsState extends State<ExtraCredits> {
       height: 1.4,
     );
 
+    final buy =
+        active && !open && (takesPayment || (apple != null && !this.appleOpen))
+        ? CreditButton(
+            label: overview ? "Buy credits" : "Buy extra credits",
+            onPressed: takesPayment
+                ? this.open
+                : () => this.setState(() => this.appleOpen = true),
+            wide: overview,
+            small: !overview,
+            focusNode: this.buyButton,
+          )
+        : null;
+
     // Focus that went with the form goes to the button that opens it.
     return KeepFocus(
       watch: (open, credits),
       target: () => open ? null : this.buyButton,
       child: Container(
-        margin: const EdgeInsets.only(top: Space.s300),
-        padding: const EdgeInsets.only(top: Space.s450),
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: p.border)),
-        ),
+        margin: overview ? null : const EdgeInsets.only(top: Space.s300),
+        padding: overview ? null : const EdgeInsets.only(top: Space.s450),
+        decoration: overview
+            ? null
+            : BoxDecoration(
+                border: Border(top: BorderSide(color: p.border)),
+              ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Space.s100,
           children: [
-            Beside(
-              words: MergeSemantics(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: Space.s100,
-                  children: [
-                    Semantics(
-                      header: true,
-                      child: Text(
-                        "Extra credits",
-                        style: Fonts.fontUI.copyWith(
-                          color: p.foreground,
-                          fontVariations: [Fonts.weightMedium],
+            if (!overview)
+              Beside(
+                words: MergeSemantics(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: Space.s100,
+                    children: [
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          "Extra credits",
+                          style: Fonts.fontUI.copyWith(
+                            color: p.foreground,
+                            fontVariations: [Fonts.weightMedium],
+                          ),
                         ),
                       ),
-                    ),
-                    Text(
-                      credits.balance,
-                      style: Fonts.fontUI.copyWith(
-                        color: lacking(credits) ? p.error : p.fgSecondary,
-                        fontFeatures: [Fonts.featTabularNumbers],
+                      Text(
+                        credits.balance,
+                        style: Fonts.fontUI.copyWith(
+                          color: lacking(credits) ? p.error : p.fgSecondary,
+                          fontFeatures: [Fonts.featTabularNumbers],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+                action: takesPayment ? buy : null,
               ),
-              action: active && !open && takesPayment
-                  ? CreditButton(
-                      label: "Buy extra credits",
-                      onPressed: this.open,
-                      small: true,
-                      focusNode: this.buyButton,
-                    )
-                  : null,
-            ),
-            Balanced(child: Text(extraAbout(credits), style: hint)),
-            if (active && apple != null)
+            if (!overview)
+              Balanced(child: Text(extraAbout(credits), style: hint)),
+            if (overview && buy != null) buy,
+            if (active && apple != null && (!overview || this.appleOpen))
               _ApplePacks(apple: apple, packs: offer.apple!.packs),
             if (active &&
                 !takesPayment &&
+                (!overview || apple == null || this.appleOpen) &&
                 chooserRows(credits, invoice: true).isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: Space.s200),

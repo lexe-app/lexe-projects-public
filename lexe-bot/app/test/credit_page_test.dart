@@ -320,8 +320,8 @@ void main() {
   });
 
   group("the credit page", () {
-    testWidgets("says what is left first, then the plan, the payment "
-        "methods, the models' prices and what each charge is", (tester) async {
+    testWidgets("shows the plan, methods, model prices and activity "
+        "before a summary is available", (tester) async {
       final allowance = AllowanceView(
         size: "5,000",
         left: "3,515",
@@ -333,10 +333,6 @@ void main() {
         tester,
         creditsView(
           null,
-          spendable: "3,515 credits",
-          spendableFrom:
-              "3,515 of this week's 5,000 weekly credits are left, and 0 are "
-              "extra credits.",
           plan: activePlan(until, allowance: allowance),
           card: visa,
           planWith: const CardPayWith(),
@@ -376,10 +372,6 @@ void main() {
 
       // Top to bottom in this order.
       final said = [
-        "You have 3,515 credits",
-        "3,515 of this week's 5,000 weekly credits are left, and 0 are extra "
-            "credits.",
-        worthWords,
         "PLAN",
         r"The plan is $25 a month, and includes 5,000 weekly credits.",
         allowanceLine(allowance),
@@ -389,8 +381,9 @@ void main() {
         "PAYMENT METHODS",
         "Card, through Stripe",
         "MODEL PRICES",
+        worthWords,
         "Models are priced in credits.",
-        "HISTORY",
+        "ACTIVITY",
         kindsNote(offerView.searchPrice),
         "Cloud's computer",
       ];
@@ -398,35 +391,6 @@ void main() {
         for (final text in said) tester.getTopLeft(find.text(text).first).dy,
       ];
       expect(tops, [...tops]..sort());
-    });
-
-    testWidgets("says why nothing is left in its place", (tester) async {
-      await openPage(
-        tester,
-        creditsView(WhyOut.usedUp, plan: activePlan(until)),
-      );
-      expect(find.text("Out: usedUp."), findsOneWidget);
-      expect(find.text(worthWords), findsOneWidget);
-      expect(find.textContaining("You have "), findsNothing);
-    });
-
-    testWidgets("leads with the free tier's day, then its trial", (
-      tester,
-    ) async {
-      const lead = "62 of 100 free credits left today.";
-      const trial = "Yours arrives on a later day.";
-      final free = freeView(
-        "62 free credits left today",
-        lead: const TimedWords(before: lead, after: ""),
-        trial: trial,
-      );
-      await openPage(tester, creditsView(null, free: free));
-      final tops = [
-        for (final text in [lead, trial, worthWords])
-          tester.getTopLeft(find.text(text)).dy,
-      ];
-      expect(tops, [...tops]..sort());
-      expect(find.textContaining("You have "), findsNothing);
     });
 
     testWidgets("shows the history's first few entries, then the page read, "
