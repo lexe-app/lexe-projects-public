@@ -1,6 +1,9 @@
 use lexe_tokio::task::LxTask;
 use serde_json::json;
-use tokio::io::{DuplexStream, duplex};
+use tokio::{
+    io::{DuplexStream, duplex},
+    net::TcpSocket,
+};
 
 use super::*;
 use crate::browser::MAX_REQUEST;
@@ -94,24 +97,42 @@ async fn an_old_service_has_no_forward_yet() {
     }
 }
 
+/// Binds one port on `127.0.0.1` and, where the machine has it, on `::1`,
+/// and listens on neither. Each socket refuses connections until it
+/// listens, and no other process can take its port meanwhile, as a port
+/// only found free or held by a connection could go to another's listener.
+fn bound_loopbacks() -> (TcpSocket, Option<TcpSocket>, u16) {
+    loop {
+        let v4 = TcpSocket::new_v4().unwrap();
+        v4.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let port = v4.local_addr().unwrap().port();
+
+        let Ok(v6) = TcpSocket::new_v6() else {
+            return (v4, None, port);
+        };
+        match v6.bind((Ipv6Addr::LOCALHOST, port).into()) {
+            Ok(()) => return (v4, Some(v6), port),
+            // Another process has the port on `::1`: take another.
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => (),
+            Err(_) => return (v4, None, port),
+        }
+    }
+}
+
 /// The CLI dials a port on `127.0.0.1`, else on `::1`, and nothing else.
 #[tokio::test]
 async fn dials_reach_either_loopback() {
-    let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let port = v4.local_addr().unwrap().port();
-    let socket = dial(port).await.unwrap();
-    assert!(socket.peer_addr().unwrap().ip().is_ipv4());
-
-    // With its listener gone, the port refuses connections. The accepted
-    // connection still holds it, so that no other process takes it.
-    let (_held, _) = v4.accept().await.unwrap();
-    drop(v4);
+    let (v4, v6, port) = bound_loopbacks();
     assert!(dial(port).await.is_none());
 
-    // A machine without IPv6's loopback has no more to show.
-    let Ok(_v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await else {
-        return;
-    };
+    // A machine without IPv6's loopback has only the first to show.
+    if let Some(v6) = v6 {
+        let _v6 = v6.listen(1).unwrap();
+        let socket = dial(port).await.unwrap();
+        assert!(socket.peer_addr().unwrap().ip().is_ipv6());
+    }
+
+    let _v4 = v4.listen(1).unwrap();
     let socket = dial(port).await.unwrap();
-    assert!(socket.peer_addr().unwrap().ip().is_ipv6());
+    assert!(socket.peer_addr().unwrap().ip().is_ipv4());
 }
