@@ -8,8 +8,14 @@ import 'package:app_rs_dart/ffi/app_rs.dart'
     show maxAttachmentBytes, maxAttachments;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:file_selector/file_selector.dart' show XFile, openFiles;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart' show ImagePicker, ImageSource;
+import 'package:image_picker_android/image_picker_android.dart'
+    show ImagePickerAndroid;
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart'
+    show ImagePickerPlatform;
 import 'package:lexe_bot/privacy.dart' show SendHold, teeRequired;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart'
@@ -34,6 +40,58 @@ import 'package:mime/mime.dart' show lookupMimeType;
 /// The files the user picks in the system's picker, several at once; none
 /// if they cancel.
 typedef PickFiles = Future<List<XFile>> Function();
+
+typedef TakePhoto = Future<XFile?> Function();
+typedef PickPhotos = Future<List<XFile>> Function(int limit);
+
+Future<XFile?> _takePhoto() => ImagePicker().pickImage(
+  source: ImageSource.camera,
+  requestFullMetadata: false,
+);
+
+Future<List<XFile>> _pickPhotos(int limit) {
+  final platform = ImagePickerPlatform.instance;
+  if (platform is ImagePickerAndroid) platform.useAndroidPhotoPicker = true;
+  return ImagePicker().pickMultiImage(limit: limit, requestFullMetadata: false);
+}
+
+enum _AttachmentSource {
+  camera("Take photo", Icons.photo_camera_outlined),
+  photos("Photos", LxIcons.image),
+  files("Files", LxIcons.files);
+
+  const _AttachmentSource(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
+
+  bool givesTemporaryName(String name) => switch (this) {
+    camera => true,
+    photos =>
+      defaultTargetPlatform == TargetPlatform.iOS
+          ? name.startsWith("image_picker_")
+          : _androidPhotoPlaceholder.hasMatch(name),
+    files => false,
+  };
+}
+
+// Android's Photo Picker can expose a media ID as the display name.
+final _androidPhotoPlaceholder = RegExp(
+  r"^(?:scaled_)?(?:image_picker|[0-9]+)(?:\.[^.]+)?$",
+);
+
+String _availableName(String stem, String suffix, Set<String> taken) {
+  var name = "$stem$suffix";
+  for (var n = 2; taken.contains(name); n++) {
+    name = "$stem $n$suffix";
+  }
+  return name;
+}
+
+bool get _hasPhotoPicker => switch (defaultTargetPlatform) {
+  TargetPlatform.iOS || TargetPlatform.android => true,
+  _ => false,
+};
 
 /// Tasks and typed messages use the opening drawn beside the composer.
 bool sendMessage(
@@ -95,6 +153,8 @@ class Composer extends StatefulWidget {
     this.onChat,
     this.onSend,
     this.pickFiles = openFiles,
+    this.takePhoto = _takePhoto,
+    this.pickPhotos = _pickPhotos,
   });
 
   final ClientStore store;
@@ -112,6 +172,8 @@ class Composer extends StatefulWidget {
   /// Called after each message it sends.
   final VoidCallback? onSend;
   final PickFiles pickFiles;
+  final TakePhoto takePhoto;
+  final PickPhotos pickPhotos;
 
   @override
   State<Composer> createState() => ComposerState();
@@ -129,6 +191,8 @@ class ComposerState extends State<Composer> {
   /// Why each file the user last picked or dropped and the composer refused
   /// wasn't attached, by name.
   List<String> refused = const [];
+
+  bool _pickingAttachment = false;
 
   // The log keeps the last choice across visits. Show a problem only for
   // a pick made here, but hold Send for any pending choice.
@@ -282,18 +346,79 @@ class ComposerState extends State<Composer> {
   }
 
   Future<void> attach() async {
-    final picked = await this.widget.pickFiles();
-    if (this.mounted) await this.take(picked);
+    if (this._pickingAttachment) return;
+    final draft = this.draftKey;
+    final store = this.widget.store;
+    bool stillHere() =>
+        this.mounted &&
+        identical(this.widget.store, store) &&
+        !store.isClosed &&
+        this.draftKey == draft;
+
+    this._pickingAttachment = true;
+    try {
+      final source = _hasPhotoPicker
+          ? await this._attachmentMenu(photosFit: this.files.length < _maxFiles)
+          : _AttachmentSource.files;
+      if (source == null || !stillHere()) return;
+      final remaining = _maxFiles - this.files.length;
+      final picked = switch (source) {
+        _AttachmentSource.camera => [?(await this.widget.takePhoto())],
+        _AttachmentSource.photos =>
+          remaining > 0 ? await this.widget.pickPhotos(remaining) : <XFile>[],
+        _AttachmentSource.files => await this.widget.pickFiles(),
+      };
+      if (stillHere()) await this._take(picked, source: source);
+    } on PlatformException catch (error) {
+      if (!stillHere()) return;
+      final why = switch (error.code) {
+        "camera_access_denied" ||
+        "camera_access_restricted" => "Camera access was denied.",
+        "no_available_camera" => "No camera is available.",
+        _ => "Couldn't open the attachment picker.",
+      };
+      this.setState(() => this.refused = [why]);
+    } finally {
+      this._pickingAttachment = false;
+    }
   }
+
+  Future<_AttachmentSource?> _attachmentMenu({required bool photosFit}) =>
+      showModalBottomSheet<_AttachmentSource>(
+        context: this.context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        requestFocus: false,
+        builder: (context) => Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final source in _AttachmentSource.values)
+                    ListTile(
+                      enabled: source != _AttachmentSource.photos || photosFit,
+                      leading: Icon(source.icon),
+                      title: Text(source.label),
+                      minTileHeight: kMinInteractiveDimension,
+                      onTap: () => Navigator.pop(context, source),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
 
   /// Attaches `text`, pasted, as a text file: "Pasted text.txt", numbered
   /// from the second.
   void pasteAsFile(String text) {
     final taken = {for (final file in this.files) file.name};
-    var name = "Pasted text.txt";
-    for (var n = 2; taken.contains(name); n++) {
-      name = "Pasted text $n.txt";
-    }
+    final name = _availableName("Pasted text", ".txt", taken);
     // A file in memory is named by its path.
     final file = XFile.fromData(
       utf8.encode(text),
@@ -306,9 +431,13 @@ class ComposerState extends State<Composer> {
   /// Uploads each of `files` the composer takes: one over the limit, past
   /// the most a message carries, or that can't be read, is refused at once,
   /// by name, as is each of `folders`.
-  Future<void> take(
+  Future<void> take(List<XFile> files, {List<String> folders = const []}) =>
+      this._take(files, folders: folders);
+
+  Future<void> _take(
     List<XFile> files, {
     List<String> folders = const [],
+    _AttachmentSource source = _AttachmentSource.files,
   }) async {
     if (files.isEmpty && folders.isEmpty) return;
     final draft = this.draftKey;
@@ -317,29 +446,39 @@ class ComposerState extends State<Composer> {
       for (final folder in folders)
         "Only files can be attached, so the folder $folder isn't attached.",
     ];
-    var count = this.files.length;
+    final taken = {for (final file in files) file.name};
     for (final file in files) {
-      final int size;
+      int? size;
       try {
         size = await file.length();
       } on FileSystemException {
-        refused.add("${file.name} can't be read.");
-        continue;
+        // Report the read failure under the name shown to the user.
       }
-      if (count >= _maxFiles) {
+      if (store.isClosed) return;
+      final attached = store.files(draft).value;
+      var name = file.name;
+      if (source.givesTemporaryName(name)) {
+        final dot = name.lastIndexOf(".");
+        final suffix = dot > 0 ? name.substring(dot) : "";
+        taken.addAll(attached.map((file) => file.name));
+        name = _availableName("Photo", suffix, taken);
+        taken.add(name);
+      }
+      if (size == null) {
+        refused.add("$name can't be read.");
+      } else if (attached.length >= _maxFiles) {
         refused.add(
-          "A message can have at most $_maxFiles files, so ${file.name} "
+          "A message can have at most $_maxFiles files, so $name "
           "isn't attached.",
         );
       } else if (size > _maxBytes) {
-        refused.add("${file.name} is over ${formatBytes(_maxBytes)}.");
+        refused.add("$name is over ${formatBytes(_maxBytes)}.");
       } else {
-        count++;
         final mediaType = file.mimeType ?? lookupMimeType(file.name) ?? "";
         unawaited(
           store.attach(
             draft,
-            name: file.name,
+            name: name,
             size: size,
             mediaType: mediaType,
             read: file.readAsBytes,
@@ -347,7 +486,9 @@ class ComposerState extends State<Composer> {
         );
       }
     }
-    if (this.mounted) this.setState(() => this.refused = refused);
+    if (this.mounted && this.draftKey == draft) {
+      this.setState(() => this.refused = refused);
+    }
   }
 
   void stop() {
