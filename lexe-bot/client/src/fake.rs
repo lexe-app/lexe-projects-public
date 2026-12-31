@@ -251,6 +251,7 @@ mod browser;
 pub mod demo;
 mod desktop;
 mod files;
+mod shares;
 
 /// What the fake lexe.bot offers.
 static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
@@ -741,6 +742,8 @@ pub enum Scenario {
     PrivacyLock,
     /// The lock and warnings start off. Re-lock waits for the next upload.
     PrivacyStacked,
+    /// Cloud shares files. Work laptop has a shared copy but is offline.
+    SharedLinks,
 }
 
 impl FromStr for Scenario {
@@ -1004,6 +1007,7 @@ impl Client {
             Scenario::MemoryUndated => world.memory_undated(now),
             Scenario::MemoryFull => world.memory_full(now),
             Scenario::MemoryOff => world.turn_memory_off(now),
+            Scenario::SharedLinks => world.shared_links(now),
             Scenario::FilesAsleep => kept = world.files_opened(now),
             Scenario::MailConnected | Scenario::SendAuto => {
                 let cloud = world.wake_cloud();
@@ -1364,6 +1368,8 @@ impl CodeFlow {
 
 /// A fake `lexebot`.
 struct FakeHome {
+    shares_files: bool,
+    offline: bool,
     enforces_tee_only: bool,
     selects_model: bool,
     /// The player answers these chats.
@@ -2661,6 +2667,7 @@ impl Ctx {
             | Scenario::PrivacyRace
             | Scenario::PrivacyLock
             | Scenario::PrivacyStacked
+            | Scenario::SharedLinks
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2948,6 +2955,7 @@ impl Ctx {
             | Scenario::PrivacyRace
             | Scenario::PrivacyLock
             | Scenario::PrivacyStacked
+            | Scenario::SharedLinks
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -3120,7 +3128,9 @@ impl Ctx {
         let mut work = Vec::new();
         let mut stops = Vec::new();
         let homes = world.homes.values_mut().filter(|h| {
-            (h.kind != HomeKind::Cloud || h.awake) && h.halted.is_none()
+            !h.offline
+                && (h.kind != HomeKind::Cloud || h.awake)
+                && h.halted.is_none()
         });
         for home in homes {
             let pending = home.model.pending(&home.id).cloned();
@@ -4921,6 +4931,26 @@ impl Ctx {
                 self.platform.sleep(Self::SLOW).await;
                 self.select_model(home, re, named);
             }
+            Request::StopShare { intent: Some(stop) }
+                if self.scenario == Scenario::SharedLinks =>
+            {
+                self.write(
+                    home,
+                    Body::ShareStopped {
+                        home,
+                        id: stop.id,
+                        revision: stop.revision,
+                    },
+                );
+                self.write(
+                    home,
+                    Body::Ack {
+                        re,
+                        outcome: Outcome::Done,
+                        cut: false,
+                    },
+                );
+            }
             Request::SelectModel { .. } | Request::StopShare { .. } => {
                 let why = match self.lock().home(home).kind {
                     HomeKind::Cloud =>
@@ -6372,6 +6402,11 @@ impl Ctx {
             "Nothing was connected. Allow alone does not connect a service.";
         let connected;
         let (output, is_error, reply) = match (name.as_str(), allow) {
+            (shares::TOOL, true) => {
+                self.share_approved(home, chat, call, &input);
+                (shares::SHARED, false, "I shared the copy.")
+            }
+            (shares::TOOL, false) => (denied, true, "I didn't share the file."),
             (OFFER_CONNECTION, true) =>
                 (script::ALREADY_CONNECTED, false, script::CONNECTED_REPLY),
             (OFFER_CONNECTION, false) =>
@@ -9299,6 +9334,8 @@ impl FakeHome {
                 _ => Some(SandboxState::InForce),
             },
             runs: BTreeMap::new(),
+            shares_files: false,
+            offline: false,
             enforces_tee_only: false,
             selects_model: false,
             stories: BTreeSet::new(),
@@ -9364,6 +9401,7 @@ impl FakeHome {
                 computer: ComputerView::Absent,
             },
             (HomeKind::Cloud, false) => HomeState::Asleep,
+            (_, false) if self.offline => HomeState::Offline,
             (_, false) => HomeState::Unpaired {
                 pairing: PairingState::NeedsCode { error: None },
             },
@@ -9471,7 +9509,7 @@ impl FakeHome {
             stops_through: true,
             sets_effort: self.sets_effort(),
             selects_model: self.selects_model,
-            shares_files: false,
+            shares_files: self.shares_files && !no_computer,
             enforces_tee_only: self.enforces_tee_only,
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
@@ -14269,6 +14307,7 @@ mod test {
             ("privacy_race", Scenario::PrivacyRace),
             ("privacy_lock", Scenario::PrivacyLock),
             ("privacy_stacked", Scenario::PrivacyStacked),
+            ("shared_links", Scenario::SharedLinks),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

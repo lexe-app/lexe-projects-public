@@ -12,7 +12,7 @@ use lexe_bot_core::{
     session::{
         FileAfter, FileChange, FileChangedOutcome, FileEntry, FileKind,
         FileOutcome, FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome,
-        FilesOutcome, MAX_FILE_ENTRIES, MAX_FILE_LEN, TrashEntry,
+        FilesOutcome, MAX_FILE_ENTRIES, MAX_FILE_LEN, ShareOutcome, TrashEntry,
         TrashListedOutcome, TrashRestoredOutcome,
     },
     text,
@@ -431,6 +431,7 @@ pub(super) fn is_for(message: &ToHome) -> bool {
     matches!(
         message,
         ToHome::ListFiles { .. }
+            | ToHome::ShareFile { .. }
             | ToHome::ReadFile { .. }
             | ToHome::ReadFileRange { .. }
             | ToHome::WatchFiles { .. }
@@ -463,7 +464,8 @@ impl Ctx {
         let ctx = self.clone();
         let latency = match &message {
             ToHome::WriteCancel { .. } => None,
-            ToHome::WriteFile { base: Some(_), .. } => Some(Self::SAVED_AFTER),
+            ToHome::WriteFile { base: Some(_), .. }
+            | ToHome::ShareFile { .. } => Some(Self::SAVED_AFTER),
             _ => Some(Self::LATENCY),
         };
         let opens = matches!(message, ToHome::ReadFile { .. });
@@ -477,7 +479,13 @@ impl Ctx {
                 if !world.home(home).session {
                     return;
                 }
-                let answer = world.home(home).files.answer(message, now);
+                let answer = match message {
+                    ToHome::ShareFile { request, path } => {
+                        let outcome = ctx.share_file(&mut world, home, &path);
+                        Some(ToClient::ShareFinished { request, outcome })
+                    }
+                    _ => world.home(home).files.answer(message, now),
+                };
                 if let Some(answer) = answer {
                     ctx.send(&mut world, home, answer);
                 }
@@ -490,6 +498,27 @@ impl Ctx {
                 _ => (),
             }
         }));
+    }
+
+    fn share_file(
+        &self,
+        world: &mut World,
+        home: HomeId,
+        path: &str,
+    ) -> ShareOutcome {
+        let path = resolve(path);
+        // The server log changes during the read.
+        if path == "server.log" || world.home(home).files.size(&path).is_err() {
+            let why = "The copy was not shared. The file could not be read.";
+            return ShareOutcome::Failed {
+                why: why.to_owned(),
+            };
+        }
+        let now = self.platform.now_ms();
+        let copy = shares::record(home, name(&path), now, None);
+        let id = copy.id.clone();
+        self.write_locked(world, home.into(), Body::Share(copy));
+        ShareOutcome::Done { id }
     }
 
     /// Says which of the files that `home` watches changed.
@@ -1430,7 +1459,7 @@ fn parent(path: &str) -> &str {
 }
 
 /// The last part of `path`.
-fn name(path: &str) -> &str {
+pub(super) fn name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 

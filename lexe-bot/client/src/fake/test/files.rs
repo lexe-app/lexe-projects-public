@@ -13,6 +13,7 @@ use crate::{
         HomeFilesView, Newer, TrashEntryView, TrashState,
     },
     markdown::MdBlock,
+    view::FileShareView,
 };
 
 /// The files that `name`'s view shows.
@@ -949,4 +950,120 @@ async fn an_older_home_has_no_editable_files() {
         .await;
     let file = files(&ui.mirror, "Work laptop").file.as_ref().unwrap();
     assert!(file.version.is_some() && !file.editable);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shared_links_wait_for_their_creator() {
+    let (client, mut ui) = started(Scenario::SharedLinks).await;
+    ui.until("the shareable home and both copies", |m| {
+        m.homes.iter().any(|h| h.shares_files)
+            && account(m).is_some_and(|a| a.shares.len() == 2)
+    })
+    .await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let laptop = home_id(&ui.mirror, "Work laptop");
+    let copies = &account(&ui.mirror).unwrap().shares;
+    assert!(copies[0].source.is_some());
+    assert_eq!(copies[1].home, laptop);
+    assert!(copies[1].source.is_none());
+    let offline = copies[1].clone();
+    client.dispatch(Intent::StopShare {
+        id: offline.id.clone(),
+        revision: offline.revision,
+    });
+
+    let share = |path: &str| Intent::ShareFile {
+        home: home.clone(),
+        path: path.to_owned(),
+    };
+    let file =
+        |m: &Mirror| m.homes.iter().find(|h| h.id == home)?.file_share.clone();
+    client.dispatch(share("notes/summary.md"));
+    ui.until("sharing", |m| {
+        matches!(file(m), Some(FileShareView::Sharing { .. }))
+    })
+    .await;
+    ui.until("the new Files copy", |m| {
+        let Some(FileShareView::Shared { path, id }) = file(m) else {
+            return false;
+        };
+        let copies = &account(m).unwrap().shares;
+        path == "notes/summary.md" && copies.len() == 3 && copies[0].id == id
+    })
+    .await;
+    let new = account(&ui.mirror).unwrap().shares[0].clone();
+    assert_eq!(new.home, home);
+    assert_eq!(new.file_name, "summary.md");
+    assert!(new.source.is_none());
+    client.dispatch(Intent::StopShare {
+        id: new.id.clone(),
+        revision: new.revision,
+    });
+    ui.until("stopping", |m| account(m).unwrap().shares[0].stopping)
+        .await;
+    ui.until("the stopped copy gone", |m| {
+        account(m).unwrap().shares.iter().all(|s| s.id != new.id)
+    })
+    .await;
+
+    client.dispatch(share("server.log"));
+    ui.until("the failed share", |m| {
+        matches!(file(m), Some(FileShareView::Failed { path, why })
+            if path == "server.log"
+            && why == "The copy was not shared. The file could not be read.")
+    })
+    .await;
+    let copies = &account(&ui.mirror).unwrap().shares;
+    assert_eq!(copies.len(), 2);
+    let waiting = copies.iter().find(|s| s.id == offline.id).unwrap();
+    assert!(waiting.stopping);
+    assert_eq!(
+        waiting.stop_notice.as_deref(),
+        Some(
+            "This link stays live until the computer that shared it is \
+              back and stops sharing."
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn approving_a_second_share_keeps_both_calls_links() {
+    let (client, mut ui) = started(Scenario::SharedLinks).await;
+    let first =
+        |m: &Mirror| account(m)?.shares.iter().find_map(|s| s.source.clone());
+    ui.until("the first call's link", |m| first(m).is_some())
+        .await;
+    let first = first(&ui.mirror).unwrap();
+    client.dispatch(Intent::OpenChat {
+        chat: Some(first.chat.clone()),
+    });
+    let asked = |m: &Mirror| {
+        m.blocks.iter().find_map(|b| match &b.content {
+            BlockContent::Approval {
+                call,
+                state: ApprovalState::Asked { .. },
+                ..
+            } => Some(call.clone()),
+            _ => None,
+        })
+    };
+    ui.until("the second question", |m| asked(m).is_some())
+        .await;
+    let call = asked(&ui.mirror).unwrap();
+    assert_ne!(first.call, call);
+    client.dispatch(Intent::Approve {
+        chat: first.chat.clone(),
+        call: call.clone(),
+        allow: true,
+    });
+    ui.until("the second share's turn to end", |m| {
+        m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
+            && account(m).is_some_and(|a| a.shares.len() == 3)
+    })
+    .await;
+    let copies = &account(&ui.mirror).unwrap().shares;
+    let second = copies[0].source.as_ref().unwrap();
+    assert_eq!(second.chat, first.chat);
+    assert_eq!(second.call, call);
+    assert_eq!(copies[1].source.as_ref(), Some(&first));
 }
