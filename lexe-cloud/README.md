@@ -23,6 +23,8 @@ image, provisions containers and answers clients.
   root; the vTPM's attestation key certificate, chained to Microsoft's,
   proving the host runs in Azure; and that key's TPM quote over PCRs 4, 8,
   9 and 11, the nonce and the hash of hostd's TLS certificate.
+  Images enforcing admission also quote PCR 14 for the container mode
+  and PCR 13 for the first authorized desktop wake of this boot.
 - A release log names each image, and a client trusts only an image that
   is in it. The log is built for independent witnesses to cosign, so that
   Lexe cannot show one user a release that others do not see. No witness
@@ -81,9 +83,13 @@ alone.
 root, the attestation key's certificate against Microsoft's, and the TPM
 quote that key signed over the nonce and PCRs 4, 8, 9 and 11. PCRs 4, 9
 and 11 must be those of a trusted release; PCR 8 records the host's role,
-which `--kms-host` requires to be a KMS host's. hostd serves a report for
-a nonce at `/attest?nonce=<hex>`. From this directory, with a report in
-`doc.json`:
+which `--kms-host` requires to be a KMS host's. These checks alone do
+not establish that a desktop is reserved for one account. That requires
+a trusted enforcing release and a match on both the quoted desktop mode
+and the expected wake, including its owner.
+
+hostd serves a report for a nonce at `/attest?nonce=<hex>`. From this
+directory, with a report in `doc.json`:
 
 ```sh
 cargo run -p lexe-cloud-attest -- inspect doc.json

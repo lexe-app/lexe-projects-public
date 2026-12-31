@@ -11,12 +11,8 @@
     # only through the host's.
     tenantDeniedNetworks = [ "168.63.129.16/32" ];
 
-    tenantSlots = {
-      slot1.uidBase = 131072;
-      slot2.uidBase = 196608;
-      slot3.uidBase = 262144;
-      slot4.uidBase = 327680;
-    };
+    # One desktop wake per boot, on either desktop tier.
+    tenantSlots.slot1.uidBase = 131072;
     # Homes awake without their desktop, `lexebot` alone in each: as many as
     # fit an idle host's free memory at its 512M cap.
     serviceOnlySlots = 13;

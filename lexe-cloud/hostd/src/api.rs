@@ -12,6 +12,7 @@ use axum::{
     routing::{MethodRouter, get, post},
 };
 use lexe_cloud_core::{
+    admission::Admission,
     attest::{self, AttestationDoc, Nonce},
     hostd_api::{
         ContainerStatus, DataDiskLun, Empty, ErrorResponse, HostdErrorKind,
@@ -115,6 +116,7 @@ pub fn router(state: RouterState) -> Router {
     Router::new()
         .route("/attest", shed_load(get(attest), 1, ATTEST_QUEUE))
         .route("/health", get(health))
+        .route("/admission", post(admit))
         .route(
             "/provision",
             shed_load(post(provision), PROVISION_CONCURRENCY, PROVISION_QUEUE),
@@ -246,6 +248,15 @@ async fn health(State(state): State<RouterState>) -> LxJson<Release> {
     LxJson(state.release.as_ref().clone())
 }
 
+async fn admit(
+    _: ControlPlane,
+    State(state): State<RouterState>,
+    LxJson(admission): LxJson<Admission>,
+) -> Result<LxJson<Empty>, HostdApiError> {
+    state.role.admit(admission).await?;
+    Ok(LxJson(Empty {}))
+}
+
 async fn provision(
     State(state): State<RouterState>,
     LxJson(request): LxJson<ProvisionRequest>,
@@ -261,7 +272,7 @@ pub(crate) async fn provision_container(
     state: &RouterState,
     request: ProvisionRequest,
 ) -> Result<ContainerStatus, HostdApiError> {
-    state.role.take(Role::ContainerHost).await?;
+    state.role.provision(&request).await?;
     let wait = request.wait;
     let containers = state.containers.clone();
     let (claimed_tx, claimed_rx) = oneshot::channel();
@@ -559,6 +570,7 @@ impl IntoResponse for HostdApiError {
                         HostdErrorKind::KmsHost,
                     RoleError::Wrong(WrongRole(Role::ContainerHost)) =>
                         HostdErrorKind::ContainerHost,
+                    RoleError::Conflict => HostdErrorKind::Conflict,
                     RoleError::Unrecorded => HostdErrorKind::RoleUnrecorded,
                 };
                 (kind, err.to_string())
@@ -601,6 +613,7 @@ mod test {
     };
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
+        admission::{DesktopWake, Mode},
         attest::Evidence,
         hostd_api::{ContainerService, ServiceOnlyRequest},
         ids::{DataDiskId, InstanceId},
@@ -618,6 +631,7 @@ mod test {
     use crate::{
         load,
         platform::FAKE_EVIDENCE,
+        role::test::registers,
         runner::{FakeRunner, Runner},
         services::ChildServices,
         tls::HostKey,
@@ -636,6 +650,14 @@ mod test {
         control_enabled: bool,
         host_key: Arc<HostKey>,
     ) -> RouterState {
+        fake_slots(control_enabled, host_key, 1)
+    }
+
+    fn fake_slots(
+        control_enabled: bool,
+        host_key: Arc<HostKey>,
+        slots: u8,
+    ) -> RouterState {
         let commands = [("lexe-bot".to_owned(), "exec sleep 60".to_owned())];
         let localhost = std::net::Ipv4Addr::LOCALHOST.into();
         let services = ChildServices::new(commands.into(), localhost).unwrap();
@@ -643,7 +665,7 @@ mod test {
         let containers =
             Containers::new(vec!["slot1".to_owned()], runner.clone());
         let service_only = ServiceOnlyHomes::new(
-            vec!["service1".to_owned()],
+            (1..=slots).map(|n| format!("service{n}")).collect(),
             ["lexe-bot".to_owned()].into(),
             runner,
         );
@@ -1265,6 +1287,168 @@ mod test {
             assert_eq!(json["code"], HostdErrorKind::Rejection.code(), "{uri}");
             assert!(json["msg"].is_string(), "{uri}");
         }
+    }
+
+    fn admission(request: Admission) -> Request<Body> {
+        Request::post("/admission")
+            .header("content-type", "application/json")
+            .header(AUTHORIZATION, format!("Bearer {CONTROL_TOKEN}"))
+            .body(Body::from(to_json(&request).to_string()))
+            .unwrap()
+    }
+
+    async fn denied(router: &Router, request: Request<Body>) {
+        let (status, json) = send(router, request).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{json}");
+        assert_eq!(json["code"], HostdErrorKind::Conflict.code());
+    }
+
+    async fn refuses_desktops(router: &Router) {
+        denied(router, provision_request(&"04".repeat(32))).await;
+        denied(
+            router,
+            post_json("/provision/key", to_json(&key_request(1))),
+        )
+        .await;
+        denied(
+            router,
+            post_json(
+                "/provision/sealed",
+                serde_json::json!({
+                    "tenant_id": "01".repeat(16), "sealed": "00"
+                }),
+            ),
+        )
+        .await;
+    }
+
+    async fn refuses_services(router: &Router) {
+        denied(
+            router,
+            post_json(
+                "/service-only/provision/key",
+                to_json(&service_only_key_request(1)),
+            ),
+        )
+        .await;
+        denied(
+            router,
+            post_json(
+                "/service-only/provision/sealed",
+                serde_json::json!({
+                    "id": "01".repeat(16), "sealed": "00"
+                }),
+            ),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn desktop_needs_control_mode_and_wake_even_after_restart() {
+        let registers = registers();
+        let request = key_request(1);
+        let wake = DesktopWake {
+            owner: session::test::root_secret(1).derive_user_pk(),
+            container_id: request.container_id,
+            instance_id: request.instance_id,
+            data_disk_id: request.data_disk_id,
+        };
+        let mode = Admission::Mode(Mode::Desktop);
+        let reserve = Admission::Reserve(wake);
+        assert_eq!(
+            send(&fake_router(false), admission(mode)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        for _ in 0..2 {
+            let key = session::test::host_key();
+            let router = router(RouterState {
+                role: Arc::new(registers.start().await),
+                ..fake_state(true, key.clone())
+            });
+            for action in [mode, reserve] {
+                let mut wrong = admission(action);
+                wrong
+                    .headers_mut()
+                    .insert(AUTHORIZATION, "Bearer wrong".parse().unwrap());
+                assert_eq!(
+                    send(&router, wrong).await.0,
+                    StatusCode::UNAUTHORIZED
+                );
+                refuses_desktops(&router).await;
+                refuses_services(&router).await;
+                assert_eq!(
+                    send(&router, admission(action)).await.0,
+                    StatusCode::OK
+                );
+            }
+            refuses_services(&router).await;
+            let mut other = key_request(1);
+            other.instance_id = InstanceId::from_array([9; 16]);
+            let mut disk = key_request(1);
+            disk.data_disk_id = DataDiskId::from_array([9; 16]);
+            for wrong in [key_request(9), other, disk] {
+                denied(&router, post_json("/provision/key", to_json(&wrong)))
+                    .await;
+            }
+            // The owner is inside the sealed request. Reject a mismatch
+            // there and on the direct path, then allow a fresh key.
+            denied(&router, provision_request(&"04".repeat(32))).await;
+            let (_, (status, _)) = provision_sealed(&router, &key, 1, 2).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let (first, (status, json)) =
+                provision_sealed(&router, &key, 1, 1).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            let (second, (status, json)) =
+                provision_sealed(&router, &key, 1, 1).await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+            assert_ne!(first.provision_pk, second.provision_pk);
+            let sleep = sleep_request(
+                &wake.container_id.to_string(),
+                Some(CONTROL_TOKEN),
+            );
+            assert_eq!(send(&router, sleep).await.0, StatusCode::OK);
+            refuses_services(&router).await;
+            let other = DesktopWake {
+                owner: session::test::root_secret(2).derive_user_pk(),
+                ..wake
+            };
+            denied(&router, admission(Admission::Reserve(other))).await;
+            denied(
+                &router,
+                post_json("/provision/key", to_json(&key_request(2))),
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn service_mode_keeps_thirteen_reusable_slots() {
+        let key = session::test::host_key();
+        let state = RouterState {
+            role: Arc::new(registers().start().await),
+            ..fake_slots(true, key.clone(), 13)
+        };
+        let homes = state.service_only.clone();
+        let router = router(state);
+        let mode = Admission::Mode(Mode::ServiceOnly);
+        assert_eq!(send(&router, admission(mode)).await.0, StatusCode::OK);
+        refuses_desktops(&router).await;
+        for n in 1..=13 {
+            let (status, json) =
+                service_only_sealed(&router, &key, n, "lexe-bot").await;
+            assert_eq!(status, StatusCode::OK, "{json}");
+        }
+        assert_eq!(homes.list().await.len(), 13);
+        let (status, _) =
+            service_only_sealed(&router, &key, 14, "lexe-bot").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        homes.sleep(&service_only_key_request(1).id).await.unwrap();
+        let (status, json) =
+            service_only_sealed(&router, &key, 14, "lexe-bot").await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(homes.list().await.len(), 13);
+        homes.sleep_all().await;
+        refuses_desktops(&router).await;
     }
 
     #[tokio::test]

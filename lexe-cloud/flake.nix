@@ -70,6 +70,18 @@
         }
       ];
 
+      # Cross-container isolation probes need peers. Only the test VMs
+      # get these extra slots.
+      testHostModules = hostModules "staging" ++ [
+        {
+          lexe-cloud.tenantSlots = {
+            slot2.uidBase = 196608;
+            slot3.uidBase = 262144;
+            slot4.uidBase = 327680;
+          };
+        }
+      ];
+
       # The test host `agentvm-nixos-cvm`, switched in place on Lexe's base
       # image. It has no user data, so its control token is a file.
       lexe-cloud-host = lib.nixosSystem {
@@ -298,6 +310,8 @@
             test ! -e ${units}/lexe-cloud-service-sample@service1.service.d
 
             hostd=${units}/lexe-cloud-hostd.service
+            grep -qF -- '--slot slot1' "$hostd"
+            test "$(grep -oF -- '--slot ' "$hostd" | wc -l)" = 1
             grep -qF -- '--service sample' "$hostd"
             # The host config's service-only slots, which only lexe-bot's
             # homes take.
@@ -319,7 +333,7 @@
             tenant = image.nixos.config.containers.slot1.config;
             tenantUnits = tenant.environment.etc."systemd/system".source;
             running = pkgs.testers.runNixOSTest (
-              import ./nix/tests/lexebot-network.nix { hostModules = hostModules "staging"; }
+              import ./nix/tests/lexebot-network.nix { hostModules = testHostModules; }
             );
           in
           pkgs.runCommand "lexe-cloud-lexebot-check" { } ''
@@ -386,16 +400,19 @@
         # A container boots in a slot as hostd starts it, on a VM
         # (`nix/tests/tenant-boot.nix`).
         tenant-boot = pkgs.testers.runNixOSTest (
-          import ./nix/tests/tenant-boot.nix { hostModules = hostModules "staging"; }
+          import ./nix/tests/tenant-boot.nix { hostModules = testHostModules; }
         );
         # Run `egress-probes.sh` against containers on a VM with simulated
         # internet and cloud endpoints.
         tenant-egress = pkgs.testers.runNixOSTest (
-          import ./nix/tests/tenant-egress.nix { hostModules = hostModules "staging"; }
+          import ./nix/tests/tenant-egress.nix { hostModules = testHostModules; }
         );
         # Check kernel restrictions and isolation between containers on a VM.
         tenant-isolation = pkgs.testers.runNixOSTest (
-          import ./nix/tests/tenant-isolation.nix { hostModules = hostModules "staging"; }
+          import ./nix/tests/tenant-isolation.nix { hostModules = testHostModules; }
+        );
+        admission = pkgs.testers.runNixOSTest (
+          import ./nix/tests/admission.nix { hostModules = hostModules "staging"; }
         );
         # The image's /var is new at each boot, the Azure agent runs no agent
         # planted on its disk, and the live PCRs are those the manifest's
