@@ -75,6 +75,15 @@ function resume(at: typeof place, top = scrollerOf(at)?.scrollTop) {
 const scrollerOf = (at: typeof place) => at?.box.closest(".files");
 
 /**
+ * Whether a dialog is open over `at`: one that doesn't hold it, as a
+ * question does, unlike the panel that holds the text.
+ */
+export function dialogOver(at: Element | null | undefined): boolean {
+  const open = document.querySelectorAll("dialog[open]");
+  return [...open].some((dialog) => !dialog.contains(at ?? null));
+}
+
+/**
  * Whether the focus is the editor's to move: within `from`, or nowhere, as
  * after a button that had it left the page or was disabled. Elsewhere, or
  * in a dialog, the user has put it there.
@@ -82,7 +91,7 @@ const scrollerOf = (at: typeof place) => at?.box.closest(".files");
 export function focusStrays(from: HTMLElement | undefined): boolean {
   const at = document.activeElement;
   const lost = !at || at === document.body || !!from?.contains(at);
-  return lost && !document.querySelector("dialog[open]");
+  return lost && !dialogOver(from);
 }
 
 /**

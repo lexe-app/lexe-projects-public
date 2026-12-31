@@ -206,8 +206,13 @@ function backOf(state: unknown): string | null {
   return typeof back === "string" && /^\/(?![/\\])/.test(back) ? back : null;
 }
 
-/** What a pane shows: the page that the file at `path` on `home` holds. */
-export type PaneContent = { kind: "page"; home: string; path: string };
+/**
+ * What a pane over the page shows: the page that the file at `path` on
+ * `home` holds, or the tabs of the chat it covers.
+ */
+export type PaneContent =
+  | { kind: "page"; home: string; path: string }
+  | { kind: "tabs" };
 
 /** Only a click supplies a file. Forward can repeat it within this tab. */
 type Viewer = {
@@ -224,9 +229,8 @@ let last = $state<Viewer | null>(null);
 let opened = 0;
 
 /**
- * A viewer adds one step. Other content takes its place. A page's file is
- * in the chat's fragment only, never sent to the server. A block key
- * escapes '='. Files already has its own address.
+ * A viewer adds one step, at the same address. Other content takes its
+ * place.
  */
 export function openPane(content: PaneContent, account: string): void {
   const route = parseRoute(router.path);
@@ -235,10 +239,6 @@ export function openPane(content: PaneContent, account: string): void {
   const state = { ...history.state, page: step };
   const under = router.viewer?.under ?? location.href;
   const url = new URL(under);
-  if (chat) {
-    const path = encodeURIComponent(content.path).replaceAll("%2F", "/");
-    url.hash = `page=${path}`;
-  }
 
   if (router.viewer) history.replaceState(state, "", url);
   else history.pushState(state, "", url);
@@ -253,7 +253,7 @@ export function forgetPane(): void {
   last = null;
 }
 
-/** Discard a viewer fragment on reload or from a pasted address. */
+/** Discard the fragment that addresses once named a chat's page by. */
 function fragment(): string {
   if (
     location.pathname.startsWith("/chat/") &&
@@ -306,9 +306,11 @@ window.addEventListener("popstate", (e) => {
       e.stopImmediatePropagation();
       history.pushState({ back: router.back }, "", url);
       // Over a question that is open, Back only answers it, to stay: a
-      // second one is never asked on top.
-      const asked =
-        document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+      // second one is never asked on top. The panel beside a chat is no
+      // question.
+      const asked = document.querySelectorAll<HTMLDialogElement>(
+        "dialog[open]:not(.page-dialog)",
+      );
       if (asked.length) {
         for (const dialog of asked) dialog.close();
         return;

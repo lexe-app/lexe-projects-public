@@ -12,7 +12,7 @@ import { type FrameMessage, handOver, pageName } from "./page";
  * The page that the file at `path` on home `home` holds, in the frame page's
  * sandbox, under a bar of the client's own: the file's name, its source, a
  * download, a link the page asks to open, and whether the frame removed the
- * page's own scripts. Full size is offered beside a chat.
+ * page's own scripts. Opened from a chat, it follows its home until it goes, as the chat's own read.
  */
 let {
   chat = null,
@@ -20,16 +20,13 @@ let {
   path,
   onclose,
   onescape = onclose,
-  full = false,
-  ontoggle,
 }: {
   chat?: string | null;
   home: string;
   path: string;
-  onclose: () => void;
+  /** Closes it, from its own button; none where something else does. */
+  onclose?: () => void;
   onescape?: () => void;
-  full?: boolean;
-  ontoggle?: () => void;
 } = $props();
 
 /**
@@ -37,6 +34,14 @@ let {
  * swap it in as the person clicks.
  */
 const SETTLE = 1000;
+
+// A chat's page is the chat's to read, and to close as it goes. Files keeps
+// its own read open underneath.
+$effect(() => {
+  if (!chat) return;
+  dispatch({ kind: "open_page", home, path });
+  return () => dispatch({ kind: "close_file", home });
+});
 
 const homeView = $derived(views.homes.find((h) => h.id === home));
 // Files can still be showing the same path when a chat opens it.
@@ -70,14 +75,17 @@ let settled = $state(false);
 let scripts = $state(0);
 
 // Escape reaches the pane only while focus is inside it. Move focus
-// before removing a control that has it.
-let close: HTMLButtonElement;
+// before removing a control that has it: to Close, else to the view.
+let view = $state<HTMLDivElement>();
+let close = $state<HTMLButtonElement>();
 let approval = $state<HTMLDivElement>();
 let warning = $state<HTMLDivElement>();
 let failure = $state<HTMLDivElement>();
 
 function beforeRemoval(row?: HTMLElement) {
-  if (row?.contains(document.activeElement)) close.focus({ preventScroll: true });
+  if (row?.contains(document.activeElement)) {
+    (close ?? view)?.focus({ preventScroll: true });
+  }
 }
 
 $effect.pre(() => {
@@ -129,13 +137,13 @@ function mountFrame(node: HTMLIFrameElement, html: string) {
 }
 
 function told(message: FrameMessage) {
-  if (message.kind === "escape") onescape();
+  if (message.kind === "escape") onescape?.();
   else if (message.kind === "scripts") scripts = message.count;
   else link = message.url;
 }
 </script>
 
-<div class="page-view">
+<div class="page-view" bind:this={view} tabindex="-1">
   <header class="bar">
     <div class="about">
       <p class="name">Page <bdi>{shownName}</bdi></p>
@@ -159,20 +167,17 @@ function told(message: FrameMessage) {
           <Icon name="download" size={14} /> Download
         </button>
       {/if}
-      {#if ontoggle}
-        <button type="button" class="secondary sm" onclick={ontoggle}>
-          {full ? "Beside chat" : "Full size"}
+      {#if onclose}
+        <button
+          type="button"
+          class="ghost icon sm"
+          bind:this={close}
+          aria-label="Close"
+          onclick={onclose}
+        >
+          <Icon name="x" size={16} />
         </button>
       {/if}
-      <button
-        type="button"
-        class="ghost icon sm"
-        bind:this={close}
-        aria-label="Close"
-        onclick={onclose}
-      >
-        <Icon name="x" size={16} />
-      </button>
     </div>
   </header>
   {#if link}
@@ -265,6 +270,7 @@ function told(message: FrameMessage) {
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    outline: none;
   }
 
   .bar {

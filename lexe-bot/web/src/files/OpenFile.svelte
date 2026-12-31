@@ -17,6 +17,7 @@ import { askChanged, withdrawChanged } from "./ChangedDialog.svelte";
 import { decodeBase64, download } from "./download";
 import {
   askOver,
+  dialogOver,
   discardChanges,
   edits,
   focusStrays,
@@ -481,7 +482,7 @@ function firstClickOnly(e: MouseEvent) {
 }
 
 function onkeydown(e: KeyboardEvent) {
-  if (!editing || e.isComposing || document.querySelector("dialog[open]")) {
+  if (!editing || e.isComposing || dialogOver(article)) {
     return;
   }
   if (e.key === "Escape") {

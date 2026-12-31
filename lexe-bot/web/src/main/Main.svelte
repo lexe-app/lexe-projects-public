@@ -240,8 +240,9 @@ function back() {
     height: auto;
   }
 
+  /* The panel beside the chat, at its share of the room. */
   .main:not(.settings-window):has(> :global(.page-dialog.pane)) {
-    grid-template-columns: var(--w-sidebar) minmax(24rem, 2fr) minmax(0, 3fr);
+    grid-template-columns: var(--w-sidebar) minmax(360px, 2fr) minmax(0, 3fr);
     grid-template-rows: minmax(0, 1fr);
   }
 

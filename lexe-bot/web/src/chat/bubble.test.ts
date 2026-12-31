@@ -9,6 +9,8 @@ import { expanded } from "./expanded.svelte";
 const { copied } = vi.hoisted(() => ({ copied: [] as string[] }));
 vi.mock("../lib/views.svelte", () => ({
   dispatch: () => {},
+  onAccountGone: () => () => {},
+  onChatGone: () => () => {},
   views: { chat: null, models: [], homes: [] },
 }));
 vi.mock("../ui/clipboard", () => ({

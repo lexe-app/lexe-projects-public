@@ -32,6 +32,7 @@ vi.mock("../lib/views.svelte", () => ({
   connected: async () => client,
   dispatch: () => {},
   onAccountGone: () => () => {},
+  onChatGone: () => () => {},
   setSettings: () => {},
   views: {
     chat: null,

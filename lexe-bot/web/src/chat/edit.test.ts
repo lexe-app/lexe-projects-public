@@ -8,6 +8,8 @@ import BlockView from "./BlockView.svelte";
 const { dispatched } = vi.hoisted(() => ({ dispatched: [] as Intent[] }));
 vi.mock("../lib/views.svelte", () => ({
   dispatch: (intent: Intent) => dispatched.push(intent),
+  onAccountGone: () => () => {},
+  onChatGone: () => () => {},
   views: { chat: null, models: [], homes: [] },
 }));
 // The confirmation, as the user agrees to it.

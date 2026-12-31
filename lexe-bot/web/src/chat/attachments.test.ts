@@ -18,6 +18,8 @@ const { client, sent, saved } = vi.hoisted(() => ({
 vi.mock("../lib/views.svelte", () => ({
   connected: async () => client,
   dispatch: (intent: unknown) => sent.push(intent),
+  onAccountGone: () => () => {},
+  onChatGone: () => () => {},
   views: { chat: null, models: [], homes: [] },
 }));
 vi.mock("../files/download", () => ({

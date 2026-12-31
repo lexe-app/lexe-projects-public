@@ -74,6 +74,8 @@ let {
   href,
   guardLeaving,
   back = null,
+  headingLevel = 1,
+  pickHome = true,
   menuButton,
 }: {
   place: FilesPlace;
@@ -91,6 +93,10 @@ let {
    * to.
    */
   back?: string | null;
+  /** The level of its heading. */
+  headingLevel?: 1 | 2;
+  /** Whether it offers to show another home, where there are several. */
+  pickHome?: boolean;
   /** The drawer's button, on a phone. */
   menuButton?: Snippet;
 } = $props();
@@ -643,8 +649,10 @@ it. -->
   >
     <header class="files-head" bind:this={head}>
       {@render menuButton?.()}
-      <h1>Files</h1>
-      {#if home && views.homes.length > 1}
+      <svelte:element this={`h${headingLevel}`} class="heading">
+        Files
+      </svelte:element>
+      {#if home && pickHome && views.homes.length > 1}
         <select
           class="home-pick"
           aria-label="Home"
@@ -1206,7 +1214,7 @@ it. -->
     padding: var(--space-2) var(--space-5);
   }
 
-  .files-head h1 {
+  .files-head .heading {
     font-size: var(--fs-base);
     font-weight: var(--fw-strong);
   }

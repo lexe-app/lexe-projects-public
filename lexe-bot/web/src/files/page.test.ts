@@ -44,7 +44,6 @@ function setUrl(url: string) {
 }
 
 afterEach(() => {
-  document.documentElement.style.removeProperty("font-size");
   views.homes = [];
   views.chat = null;
   happyDOM.setViewport({ width: originalWidth });
@@ -267,6 +266,8 @@ describe("the page's viewer", () => {
     }
     show(initial);
     const viewer = render(PageView, { home: "h", path, chat, onclose() {} });
+    // A chat's page opens its own read; the tests count what comes after.
+    send.mockClear();
     const frame = () => viewer.target.querySelector("iframe");
     return { ...viewer, frame, show, send, home, file };
   }
@@ -594,15 +595,12 @@ describe("a page beside its chat", () => {
     return { ...shown, resize };
   }
 
+  // The rule's em is one query's for the module, which happy-dom measures by
+  // the root's font size when it is made: a larger one can't be tried here.
   it.each([
-    [16, 1099, false],
-    [16, 1100, true],
-    [32, 1100, false],
-    [32, 2175, false],
-    [32, 2176, true],
-  ] as const)("at %ipx text and %ipx wide, pane is %s", (font, width, pane) => {
-    // happy-dom measures em in a media query by the root font size.
-    document.documentElement.style.fontSize = `${font}px`;
+    [1099, false],
+    [1100, true],
+  ] as const)("at %ipx wide, pane is %s", (width, pane) => {
     const { target } = show(width);
     expect(!!target.querySelector(".page-dialog.pane")).toBe(pane);
   });
@@ -645,7 +643,7 @@ describe("a page beside its chat", () => {
 
   it.each(["address", "Open", "status", "retry", "failed open"])(
     "keeps Escape working when the focused %s disappears",
-    (where) => {
+    async (where) => {
       vi.useFakeTimers();
       const { target, control } = show();
       const composer = target.appendChild(document.createElement("div"));
@@ -689,18 +687,16 @@ describe("a page beside its chat", () => {
         if (where !== "status") focused.click();
         update(failed ? { state: { kind: "loading" } } : {});
       }
-      expect(document.activeElement).toBe(
-        target.querySelector('[aria-label="Close"]'),
-      );
+      expect(document.activeElement).toBe(target.querySelector(".page-view"));
       document.activeElement!.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
       );
-      expect(document.activeElement).toBe(box);
+      await vi.waitFor(() => expect(document.activeElement).toBe(box));
     },
   );
 
-  it("keeps the frame through Full size, Escape and a resize", () => {
-    const { target, click, resize } = show(390);
+  it("keeps the frame through Escape and a resize", async () => {
+    const { target, resize } = show(390);
     resize(1440);
     const dialog = target.querySelector("dialog")!;
     const frame = target.querySelector("iframe")!;
@@ -714,12 +710,10 @@ describe("a page beside its chat", () => {
     expect(document.activeElement).toBe(box);
     expect(dialog.classList.contains("pane")).toBe(true);
     const length = history.length;
-    click("Full size");
-    expect(dialog.classList.contains("pane")).toBe(false);
+    frame.focus();
     post({ kind: "escape" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(box));
     expect(dialog.classList.contains("pane")).toBe(true);
-    post({ kind: "escape" });
-    expect(document.activeElement).toBe(box);
     resize(390);
     expect(dialog.classList.contains("pane")).toBe(false);
     resize(1440);
@@ -728,38 +722,27 @@ describe("a page beside its chat", () => {
     expect(history.length).toBe(length);
   });
 
-  it("shares one step between files and keeps block jumps separate", async () => {
+  it("opens its tabs with no step in the history, and keeps block jumps apart", () => {
     const { target } = show();
     const length = history.length;
-    expect(location.hash).toBe("#page=~/a%20%23%26/deck.html");
-    expect(location.search).toBe("");
-    navigate("/chat/ab#block");
-    expect(takeFragment()).toBe("block");
-    expect(location.hash).toBe("#page=~/a%20%23%26/deck.html");
+    const shown = () =>
+      target.querySelector("[role=tab][aria-selected=true]")?.textContent;
     openPage("h", "./next.html");
     flushSync();
-    expect(target.querySelector("bdi")?.textContent).toBe("next.html");
-    expect(target.querySelector("iframe")).toBeNull();
-    expect(history.length).toBe(length);
-    history.back();
-    await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
-    expect(location.hash).toBe("");
-    history.forward();
-    await vi.waitFor(() =>
-      expect(target.querySelector("bdi")?.textContent).toBe("next.html"),
-    );
-    expect(location.hash).toBe("#page=./next.html");
-    navigate("/chat/c");
+    expect(shown()?.trim()).toBe("next.html");
+    navigate("/chat/ab#block");
+    expect(takeFragment()).toBe("block");
     flushSync();
-    expect(router.lastViewer).toBeNull();
-    expect(target.querySelector("dialog")).toBeNull();
-    expect(location.pathname).toBe("/chat/c");
+    expect(target.querySelectorAll("[role=tab]").length).toBe(2);
+    expect(shown()?.trim()).toBe("next.html");
+    expect(location.search).toBe("");
+    expect(history.length).toBe(length);
   });
 
   it.each(["locked", "signed_out", "account", "chat"])(
-    "forgets the page on %s",
+    "forgets the panel's step over the chat on %s",
     (change) => {
-      const { target } = show();
+      const { target } = show(390);
       if (change === "chat") views.chat = { ...chat, id: "c" };
       else if (change === "account")
         views.session = {
@@ -768,7 +751,7 @@ describe("a page beside its chat", () => {
         } as SessionView;
       else views.session = { kind: change } as SessionView;
       flushSync();
-      expect(target.querySelector("dialog")).toBeNull();
+      expect(target.querySelector("dialog[open]")).toBeNull();
       expect(router.lastViewer).toBeNull();
       expect(location.hash).toBe("");
     },

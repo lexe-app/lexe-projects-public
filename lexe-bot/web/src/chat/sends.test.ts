@@ -8,6 +8,8 @@ import BlockView from "./BlockView.svelte";
 const dispatch = vi.hoisted(() => vi.fn((_: Intent) => {}));
 vi.mock("../lib/views.svelte", () => ({
   dispatch,
+  onAccountGone: () => () => {},
+  onChatGone: () => () => {},
   views: { chat: null, models: [], homes: [] },
 }));
 

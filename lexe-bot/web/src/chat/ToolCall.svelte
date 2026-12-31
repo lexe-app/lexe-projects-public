@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { parentPath, shownAs, writtenFile } from "../files/files";
-import { viewPage } from "../files/openPage";
+import { openLinked } from "../files/openPage";
 import { type Answer, SHARE_DOCUMENT } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
 import { plural, waited, when } from "../lib/format";
@@ -300,13 +300,14 @@ function watchWidth(code: Element) {
   {/if}
   {#if written}
     {@const { home, path, href } = written}
-    <!-- A page opens over the chat, and Files offers the way back to this
-    call. -->
+    <!-- It opens in a tab beside the chat, or with a modifier key in Files,
+    which offers the way back to this call. -->
     <a
       class="open"
       {href}
       onclick={(e) =>
-        viewPage(e, home, path) || followLink(e, href, chatPath(chat, key))}
+        openLinked(e, home, path, false) ||
+        followLink(e, href, chatPath(chat, key))}
     >
       {#if shownAs(path)?.kind === "page"}
         <Icon name="page" size={14} /> View page

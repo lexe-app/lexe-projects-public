@@ -5,8 +5,15 @@ import { startFake } from "../test/fake";
 const until = (check: () => void, timeout = 20_000) =>
   vi.waitFor(check, { timeout, interval: 10 });
 
+type HappyDom = {
+  happyDOM: { setViewport(viewport: { width: number }): void };
+};
+const { happyDOM } = window as unknown as HappyDom;
+const originalWidth = window.innerWidth;
+
 afterEach(() => {
   document.body.replaceChildren();
+  happyDOM.setViewport({ width: originalWidth });
 });
 
 describe("a page that a chat links, on the fake", () => {
@@ -41,6 +48,9 @@ describe("a page that a chat links, on the fake", () => {
     const { navigate, chatPath, openPane, filesPath } = await import(
       "../lib/router.svelte"
     );
+    const { openPage } = await import("../files/openPage");
+    // Wide, so that the chat's pages open in tabs beside it.
+    happyDOM.setViewport({ width: 1440 });
     navigate(chatPath(chat.id));
     const SidePane = (await import("../main/SidePane.svelte")).default;
     const viewer = mount(SidePane, { target });
@@ -90,7 +100,6 @@ describe("a page that a chat links, on the fake", () => {
       expect(dialog()?.querySelector(".name bdi")?.textContent).toBe(
         "plan.html",
       );
-      expect(location.hash).toBe(`#page=${asked}`);
       expect(file()).toMatchObject({
         page_chat: chat.id,
         asked_path: asked,
@@ -108,8 +117,10 @@ describe("a page that a chat links, on the fake", () => {
       return frame;
     }
 
+    /** Closes each tab, which hides the panel. */
     async function close() {
-      dialog()!.querySelector<HTMLElement>("[aria-label='Close']")!.click();
+      const each = dialog()!.querySelectorAll<HTMLElement>(".tab .close");
+      for (const x of each) x.click();
       await until(() => {
         expect(dialog()).toBeNull();
         expect(file()).toBeNull();
@@ -202,15 +213,9 @@ describe("a page that a chat links, on the fake", () => {
     if (session?.kind !== "ready") throw Error("Expected a signed-in session");
     const other = "artifacts/other.html";
     await write(other, "<h1>Porto</h1>");
-    openPane(
-      { kind: "page", home: homeId, path: `~/${path}` },
-      session.account.number,
-    );
+    openPage(homeId, `~/${path}`);
     flushSync();
-    openPane(
-      { kind: "page", home: homeId, path: other },
-      session.account.number,
-    );
+    openPage(homeId, other);
     flushSync();
     expect(dialog()?.querySelector("iframe")).toBeNull();
     await until(() => {
@@ -245,7 +250,7 @@ describe("a page that a chat links, on the fake", () => {
     await until(() => expect(dialog()).toBeNull());
     expect(file()?.state).toMatchObject({ kind: "text", text: edited });
     navigate(chatPath(chat.id));
-    openPane({ kind: "page", home: homeId, path }, session.account.number);
+    openPage(homeId, path);
     flushSync();
     expect(dialog()?.querySelector("iframe")).toBeNull();
     await until(() => {

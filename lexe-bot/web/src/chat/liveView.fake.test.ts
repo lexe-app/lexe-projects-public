@@ -97,17 +97,6 @@ describe("the browser's live view, on the fake", () => {
     view()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
     await until(() => expect(view()).toBeNull());
 
-    // Beside it, "Desktop" opens the cloud home's desktop, which the fake
-    // hasn't.
-    const desktop = () =>
-      document.querySelector<HTMLDialogElement>("dialog.desktop");
-    click("Desktop", head);
-    await until(() =>
-      expect(words(desktop())).toContain("The fake has no desktop."),
-    );
-    desktop()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
-    await until(() => expect(desktop()).toBeNull());
-
     click("I couldn't", card()!);
     await until(() =>
       expect(words(target)).toContain(

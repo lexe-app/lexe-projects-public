@@ -8,7 +8,6 @@ import CreditStatus from "../credits/CreditStatus.svelte";
 import { places } from "../credits/places.svelte";
 import { freeTimeLine } from "../credits/plan";
 import { composerLimit } from "../credits/simple";
-import { openDesktopView } from "../desktop/open";
 import { deleteChat } from "../lib/actions";
 import {
   effectsAfter,
@@ -53,6 +52,8 @@ import {
   wakeLabel,
   wakeNote,
 } from "../main/homes";
+import TabsButton from "../main/TabsButton.svelte";
+import { panelBeside, tabsOf } from "../main/tabs.svelte";
 import HistoryDialog from "../privacy/HistoryDialog.svelte";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
 import { openSettings, settingsDestination } from "../settings/open";
@@ -155,6 +156,8 @@ const chat = $derived(
 const folded = $derived(foldApprovals(views.blocks.items));
 const blocks = $derived(folded.items);
 const lastReply = $derived(lastReplyAt(blocks));
+/** The chat's tabs, in the panel beside it. */
+const tabs = $derived(chat ? tabsOf(chat.id) : undefined);
 /** The chat's home, or where a new chat goes, unless a chat is awaited. */
 const home = $derived<HomeView | undefined>(
   views.homes.find((h) => (chat ? h.id === chat.home : !awaited && h.selected)),
@@ -638,18 +641,6 @@ $effect.pre(() => {
           <span>Browser</span>
         </button>
       {/if}
-      {#if chat && home?.kind === "cloud"}
-        <button
-          type="button"
-          class="ghost sm tool"
-          aria-label="Desktop"
-          title="Desktop"
-          onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
-        >
-          <Icon name="monitor" size={16} />
-          <span>Desktop</span>
-        </button>
-      {/if}
       {#if chat}
         <Menu label="Chat actions">
           {#if home}
@@ -712,6 +703,11 @@ $effect.pre(() => {
             <Icon name="trash" size={16} /> Delete
           </button>
         </Menu>
+      {/if}
+      <!-- The window's top right control; the panel has it while it shows
+      beside the chat. -->
+      {#if chat && tabs && !panelBeside(tabs)}
+        <TabsButton chat={chat.id} home={home?.id} place="chat" />
       {/if}
     </div>
   </header>

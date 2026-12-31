@@ -117,7 +117,7 @@ describe("a file's link in a chat", () => {
     expect(control("trip.md")).toBe(link);
   });
 
-  it("opens a page over the chat, but in Files with a modifier", () => {
+  it("opens a page in a tab beside the chat, but in Files with a modifier", () => {
     views.chat = notes;
     views.session = { kind: "ready", account: { number: "1" } } as SessionView;
     render(SidePane, {});
@@ -157,7 +157,8 @@ describe("a file's link in a chat", () => {
 
     link.click();
     flushSync();
-    expect(dialog()?.getAttribute("aria-label")).toBe("Page deck.html");
+    const tab = dialog()?.querySelector("[role=tab][aria-selected=true]");
+    expect(tab?.textContent?.trim()).toBe("deck.html");
     expect(router.path).toBe("/chat/c");
   });
 });
