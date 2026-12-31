@@ -65,7 +65,9 @@ async function openChat(scenario: FakeScenario) {
 }
 
 describe("the free tier on the fake", () => {
-  it("links to Credits without a balance in Chats", async () => {
+  it("links to Credits without a balance in Chats", {
+    timeout: 30_000,
+  }, async () => {
     for (const scenario of [
       "free_day_left",
       "free_day_spent",

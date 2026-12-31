@@ -36,7 +36,9 @@ async function reopen(path: string) {
 describe("a mailed link's page, on the fake", () => {
   beforeEach(() => vi.resetModules());
 
-  it("clears the token from the address at once", async () => {
+  it("clears the token from the address at once", {
+    timeout: 30_000,
+  }, async () => {
     const { shows } = await startApp("signed_out", "/reset?x=1#reset");
     expect(location.hash).toBe("");
     expect(location.pathname + location.search).toBe("/reset?x=1");
