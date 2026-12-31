@@ -248,7 +248,7 @@ function goOn() {
               : CUT_OFF_NOTE}
           </p>
           {#if cost}
-            <TurnCost key={block.key} {cost} />
+            <TurnCost key={block.key} />
             {#if splitShown(block.key)}<CostSplit {cost} />{/if}
           {/if}
         </div>

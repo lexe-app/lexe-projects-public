@@ -778,9 +778,6 @@ $effect.pre(() => {
               {@const { label, detail, note, stuck, action, since } =
                 row.status}
               {@const clock = since == null ? null : waited(since, now())}
-              {@const figure =
-                chat.cost && !stuck ? `about ${chat.cost.credits}` : null}
-              {@const after = [clock, figure].filter((part) => part !== null)}
               <p class={["run", stuck && "stuck"]} tabindex="-1">
                 {#if stuck}
                   <Icon name="alert" size={14} />
@@ -789,11 +786,7 @@ $effect.pre(() => {
                 {/if}
                 <span>
                   <span class={[!stuck && "shimmer"]}>
-                    {label}{after.length
-                      ? ` · ${after.join(" · ")}`
-                      : stuck
-                        ? ""
-                        : "…"}
+                    {label}{clock ? ` · ${clock}` : stuck ? "" : "…"}
                   </span>
                   {#if detail}<span class="muted detail">{detail}</span>{/if}
                   {#if note}<span class="muted note">{note}</span>{/if}

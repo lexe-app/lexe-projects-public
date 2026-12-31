@@ -70,12 +70,17 @@ async function start(scenario: FakeScenario, title: string) {
 
 type Shown = Awaited<ReturnType<typeof start>>;
 
-/** The words of what shows a cost, which end in it. */
-const COST = /\babout [\d,]+ credits?$/;
+/** A cost control or the estimate after opening its steps. */
+const COST = /^(Reply cost$|About [\d,]+ credits\b)/;
 /** Where each cut turn's cost shows. */
 const WITH_NOTE = ".block.turn_end .cost";
 const ON_REPLY = ".block.assistant .actions.shown .cost";
-const ON_STEPS = ".steps > .disclosure";
+const STEP_DISCLOSURE = ".steps > .disclosure";
+const ON_STEPS = `${STEP_DISCLOSURE} .cost-split p:first-child`;
+
+function openSteps({ target }: Shown) {
+  target.querySelector<HTMLButtonElement>(`${STEP_DISCLOSURE} button`)!.click();
+}
 
 /** The labels of `note`'s buttons, less its cost's. */
 const buttons = (note: Element) =>
@@ -202,15 +207,17 @@ describe("a turn cut off at the model's limit, on the fake", () => {
     expect(all(WITH_NOTE)).toEqual([]);
   });
 
-  it("has its note under its folded steps, with their cost", {
+  it("has its note under its steps and reveals their cost", {
     timeout: 60_000,
   }, async () => {
     const shown = await start("cut_after_calls", "Launch notes");
     const { all, notes } = shown;
-    const steps = all(ON_STEPS)[0];
+    const steps = all(STEP_DISCLOSURE)[0];
     expect(words(steps)).toMatch(/^1 step\b/);
     expect(all(".block.tool_call")).toEqual([]);
     expect(follows(steps, notes()[0])).toBe(true);
+    expect(all(ON_STEPS)).toEqual([]);
+    openSteps(shown);
     await goesOn(shown, ON_STEPS);
     expect(all(WITH_NOTE)).toEqual([]);
   });
@@ -244,6 +251,7 @@ describe("a chat that went on from a cut turn, on the fake", () => {
     async (scenario, title, order, cost) => {
       const shown = await start(scenario, title);
       const { all, notes, noBubble } = shown;
+      if (cost === ON_STEPS) openSteps(shown);
       await until(() => {
         expect(kinds(shown)).toEqual(order);
         isNote(notes()[0], []);

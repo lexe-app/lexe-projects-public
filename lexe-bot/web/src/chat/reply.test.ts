@@ -204,7 +204,7 @@ describe("a reply's actions", () => {
 });
 
 describe("what a request with no steps cost", () => {
-  it("follows the model's name, as plain text with no web search", () => {
+  it("opens the estimate and reuse explanation with no web search", () => {
     const cost: CostView = {
       credits: "7 credits",
       searches: 0,
@@ -214,15 +214,19 @@ describe("what a request with no steps cost", () => {
     const { target } = show("m", true, cost);
     const figure = target.querySelector<HTMLElement>(".actions .cost")!;
     expect(figure.previousElementSibling?.classList).toContain("model");
-    expect(textOf(figure)).toBe("about 7 credits");
-    expect(figure.tagName).toBe("SPAN");
-    expect(figure.tabIndex).toBe(-1);
-    expect(figure.hasAttribute("aria-expanded")).toBe(false);
+    expect(textOf(figure)).toBe("Reply cost");
+    expect(figure.tagName).toBe("BUTTON");
+    expect(figure.getAttribute("aria-expanded")).toBe("false");
+    expect(target.querySelector(".cost-split")).toBeNull();
 
-    const before = target.innerHTML;
     figure.click();
     flushSync();
-    expect(target.innerHTML).toBe(before);
+    expect(figure.getAttribute("aria-expanded")).toBe("true");
+    const detail = target.querySelector(".cost-split")!;
+    expect([...detail.querySelectorAll("p")].map(textOf)).toEqual([
+      "About 7 credits.",
+      "Rereading the chat can cost more when the model can't reuse earlier work.",
+    ]);
   });
 
   it("opens to its split with web searches", () => {
@@ -236,14 +240,14 @@ describe("what a request with no steps cost", () => {
     const figure = target.querySelector<HTMLElement>(".actions .cost")!;
     expect(figure.previousElementSibling?.classList).toContain("model");
     expect(figure.tagName).toBe("BUTTON");
-    expect(textOf(figure)).toBe("about 167 credits");
+    expect(textOf(figure)).toBe("Reply cost");
     expect(target.querySelector(".cost-split")).toBeNull();
 
     figure.click();
     flushSync();
     expect(figure.getAttribute("aria-expanded")).toBe("true");
-    expect(textOf(target.querySelector(".cost-split"))).toBe(
-      "150 for 2 web searches, 17 for the model",
+    expect(textOf(target.querySelector(".cost-split p:last-child"))).toBe(
+      "150 credits for searches and 17 for the model.",
     );
     figure.click();
     flushSync();
@@ -271,7 +275,7 @@ describe("what a request with no steps cost", () => {
       oncontinue: () => {},
     });
     const figure = target.querySelector<HTMLElement>("button.cost")!;
-    expect(textOf(figure)).toBe("about 167 credits");
+    expect(textOf(figure)).toBe("Reply cost");
     // It goes with the note's words, and not with Continue.
     const note = target.querySelector(".stopped")!.parentElement!;
     expect(note.contains(figure)).toBe(true);
@@ -281,7 +285,9 @@ describe("what a request with no steps cost", () => {
     flushSync();
     expect(figure.getAttribute("aria-expanded")).toBe("true");
     const split = target.querySelector(".cost-split");
-    expect(textOf(split)).toBe("150 for 2 web searches, 17 for the model");
+    expect(textOf(split?.querySelector("p:last-child") ?? null)).toBe(
+      "150 credits for searches and 17 for the model.",
+    );
     // The split opens under its figure, before Continue where that wraps.
     expect(note.contains(split)).toBe(true);
   });

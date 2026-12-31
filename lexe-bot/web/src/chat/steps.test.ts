@@ -190,12 +190,15 @@ describe("a turn's steps", () => {
       model_credits: "17",
     };
     const page = open([ask(cost), ...turn.slice(1)]);
-    expect(words(page.toggle())).toBe("3 steps, 1 failed · about 167 credits");
+    expect(words(page.toggle())).toBe("3 steps, 1 failed");
     page.toggle()?.click();
     flushSync();
     expect(page.body()).toHaveLength(2);
-    expect(words(page.body()[0])).toBe(
-      "150 for 2 web searches, 17 for the model",
+    expect(words(page.body()[0].querySelector("p"))).toBe(
+      "About 167 credits, including 2 web searches.",
+    );
+    expect(words(page.body()[0].querySelector("p:last-child"))).toBe(
+      "150 credits for searches and 17 for the model.",
     );
     expect(page.calls()).toHaveLength(3);
 
@@ -204,13 +207,16 @@ describe("a turn's steps", () => {
     const raised = { ...cost, credits: "170 credits", model_credits: "20" };
     views.blocks = { chat: chat.id, items: [ask(raised), ...turn.slice(1)] };
     flushSync();
-    expect(words(page.toggle())).toBe("3 steps, 1 failed · about 170 credits");
-    expect(words(page.body()[0])).toBe(
-      "150 for 2 web searches, 20 for the model",
+    expect(words(page.toggle())).toBe("3 steps, 1 failed");
+    expect(words(page.body()[0].querySelector("p"))).toBe(
+      "About 170 credits, including 2 web searches.",
+    );
+    expect(words(page.body()[0].querySelector("p:last-child"))).toBe(
+      "150 credits for searches and 20 for the model.",
     );
   });
 
-  it("open to the steps alone where the request made no web search", () => {
+  it("show the estimate above steps that made no web search", () => {
     const cost: CostView = {
       credits: "25 credits",
       searches: 0,
@@ -220,10 +226,9 @@ describe("a turn's steps", () => {
     const page = open([ask(cost), ...turn.slice(1)]);
     page.toggle()?.click();
     flushSync();
-    expect(words(page.toggle())).toBe("3 steps, 1 failed · about 25 credits");
-    expect(page.body().map((e) => e.classList.contains("rows"))).toEqual([
-      true,
-    ]);
+    expect(words(page.toggle())).toBe("3 steps, 1 failed");
+    expect(words(page.body()[0].querySelector("p"))).toBe("About 25 credits.");
+    expect(page.body()[0].querySelectorAll("p")).toHaveLength(2);
     expect(page.calls()).toHaveLength(3);
   });
 
@@ -237,8 +242,8 @@ describe("a turn's steps", () => {
     const page = open([ask(one), ...turn.slice(1)]);
     page.toggle()?.click();
     flushSync();
-    const split = () => words(page.body()[0]);
-    expect(split()).toBe("75 for 1 web search, 17 for the model");
+    const split = () => words(page.body()[0].querySelector("p"));
+    expect(split()).toBe("About 92 credits, including 1 web search.");
 
     const many = {
       ...one,
@@ -248,7 +253,7 @@ describe("a turn's steps", () => {
     };
     views.blocks = { chat: chat.id, items: [ask(many), ...turn.slice(1)] };
     flushSync();
-    expect(split()).toBe("90,000 for 1,200 web searches, 17 for the model");
+    expect(split()).toBe("About 90,017 credits, including 1,200 web searches.");
   });
 
   it("say one step as such", () => {

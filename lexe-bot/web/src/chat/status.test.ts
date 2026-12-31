@@ -146,7 +146,7 @@ describe("the row of what the agent is doing", () => {
     expect(words(row())).toMatch(/^Still waiting for the model · 1 min 5 s /);
   });
 
-  it("says what the running request has cost, once it has a figure", () => {
+  it("keeps running estimates off the status row", () => {
     vi.useFakeTimers({ now: 100_000 });
     const { row, setChat } = show();
     const cost = {
@@ -159,11 +159,11 @@ describe("the row of what the agent is doing", () => {
     setChat({ run: "tool", waiting_since });
     expect(words(row())).toBe("Working…");
     setChat({ run: "tool", waiting_since, cost });
-    expect(words(row())).toBe("Working · about 89 credits");
+    expect(words(row())).toBe("Working…");
 
     vi.advanceTimersByTime(1_000);
     flushSync();
-    expect(words(row())).toBe("Working · 5 s · about 89 credits");
+    expect(words(row())).toBe("Working · 5 s");
   });
 
   it("shows under an answer that went quiet", () => {

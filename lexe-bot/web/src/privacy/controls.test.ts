@@ -146,14 +146,14 @@ const skip = () =>
   document.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
 
 describe("Switching this chat", () => {
-  it("uses each option’s home exposure and reason, with names and prices from the catalog", async () => {
+  it("uses each option’s home exposure and reason, with names from the catalog", async () => {
     const page = show();
     await open();
     expect(names()).toEqual([birch.name, bay.name, pine.name, "missing"]);
     const [tee, unchecked, outside, unknown] = rows();
     expect(tee.textContent).toContain("In a TEE");
     expect(unchecked.textContent).toContain("Outside a TEE · Unchecked route");
-    expect(unchecked.querySelector(".cost")?.textContent).toBe("4x the price");
+    expect(unchecked.querySelector(".cost")).toBeNull();
     expect(outside.textContent).toContain("Outside a TEE");
     expect(outside.textContent).toContain(options[2].unavailable);
     expect(unknown.textContent).toContain("Exposure unknown");

@@ -6,7 +6,6 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import PickMenu from "../chat/PickMenu.svelte";
 import PickRow from "../chat/PickRow.svelte";
-import { relativePrice } from "../lib/format";
 import type { ChooseModel } from "./controls";
 import PrivacyDialog from "./PrivacyDialog.svelte";
 
@@ -135,8 +134,6 @@ $effect(() => {
       {/snippet}
       {#if model?.with_plan}
         <span class="cost">{model.with_plan}</span>
-      {:else if model?.relative_cost != null}
-        <span class="cost">{relativePrice(model.relative_cost)}</span>
       {/if}
     </PickRow>
   {:else}

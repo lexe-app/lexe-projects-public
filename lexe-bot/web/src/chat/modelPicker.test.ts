@@ -114,11 +114,11 @@ describe("ModelPicker", () => {
     const { rows } = await opened([FLASH, GLM]);
     expect(rows).toEqual([
       {
-        shown: `DeepSeek V4.1 Flash 1214 ${TEE} Cheapest`,
+        shown: `DeepSeek V4.1 Flash 1214 ${TEE}`,
         checked: false,
         focused: false,
       },
-      { shown: `GLM 5.3 ${TEE} 3.4x the price`, checked: true, focused: true },
+      { shown: `GLM 5.3 ${TEE}`, checked: true, focused: true },
     ]);
     // A screen reader hears each row's words as they show.
     const labelled = document.querySelectorAll("[role^=menuitem][aria-label]");
@@ -136,7 +136,7 @@ describe("ModelPicker", () => {
     const unpriced = { ...GLM, relative_cost: null, price: null };
     const { rows } = await opened([FLASH, unpriced, QWEN]);
     expect(rows.map((row) => row.shown)).toEqual([
-      `DeepSeek V4.1 Flash 1214 ${TEE} Cheapest`,
+      `DeepSeek V4.1 Flash 1214 ${TEE}`,
       `GLM 5.3 ${TEE}`,
     ]);
   });
@@ -197,8 +197,8 @@ describe("ModelPicker", () => {
     // Settings' picker, with no home: a new chat's home isn't known there.
     expect(rows).toEqual([
       { shown: "Last used", checked: true },
-      { shown: "DeepSeek V4.1 Flash 1214 Cheapest", checked: false },
-      { shown: "GLM 5.3 3.4x the price", checked: false },
+      { shown: "DeepSeek V4.1 Flash 1214", checked: false },
+      { shown: "GLM 5.3", checked: false },
     ]);
     all[0].click();
     expect(lastUsed.onpick).toHaveBeenCalled();
@@ -221,7 +221,7 @@ describe("ModelPicker", () => {
     ];
     expect(
       all.map((row) => row.textContent?.replace(/\s+/g, " ").trim()),
-    ).toEqual(["DeepSeek V4.1 Flash 1214 Cheapest", "GLM 5.3 With a plan"]);
+    ).toEqual(["DeepSeek V4.1 Flash 1214", "GLM 5.3 With a plan"]);
     expect(all.map((row) => row.disabled)).toEqual([false, true]);
 
     // The keys pass over it.
@@ -255,7 +255,7 @@ describe("ModelPicker", () => {
     ]);
     expect(rows.map((r) => r.shown)).toEqual([
       `${GLM.name} ${TEE} With a plan`,
-      `${FLASH.name} ${TEE} Cheapest`,
+      `${FLASH.name} ${TEE}`,
     ]);
     expect(rows.map((r) => r.focused)).toEqual([false, true]);
     const draft = document.querySelector<HTMLButtonElement>(
@@ -323,8 +323,8 @@ describe("ModelPicker", () => {
     const direct = { level: "unchecked" } as HomeView;
     const { page, rows } = await opened([FLASH, GLM], direct);
     expect(rows.map((row) => row.shown)).toEqual([
-      `DeepSeek V4.1 Flash 1214 ${OPEN} Cheapest`,
-      `GLM 5.3 ${OPEN} 3.4x the price`,
+      `DeepSeek V4.1 Flash 1214 ${OPEN}`,
+      `GLM 5.3 ${OPEN}`,
     ]);
     // An open lock leaves out the caption that no one else reads the chats.
     expect(page.lines()).toEqual([]);
@@ -340,8 +340,8 @@ describe("ModelPicker", () => {
     const zdr = { ...GLM, level: "zdr" } as const;
     const { page, rows } = await opened([FLASH, zdr], CHECKED, "unchecked");
     expect(rows.map((row) => row.shown)).toEqual([
-      `DeepSeek V4.1 Flash 1214 ${OPEN} Cheapest`,
-      `GLM 5.3 ${OPEN} 3.4x the price`,
+      `DeepSeek V4.1 Flash 1214 ${OPEN}`,
+      `GLM 5.3 ${OPEN}`,
     ]);
     expect(page.lines()).toEqual([]);
   });
@@ -350,16 +350,16 @@ describe("ModelPicker", () => {
     const zdr = { ...GLM, level: "zdr" } as const;
     const { rows } = await opened([FLASH, zdr], CHECKED, "tee");
     expect(rows.map((row) => row.shown)).toEqual([
-      `DeepSeek V4.1 Flash 1214 ${TEE} Cheapest`,
-      `GLM 5.3 ${OPEN} 3.4x the price`,
+      `DeepSeek V4.1 Flash 1214 ${TEE}`,
+      `GLM 5.3 ${OPEN}`,
     ]);
   });
 
   it("shows no lock while the home's way to the models is unknown", async () => {
     const { page, rows } = await opened([FLASH, GLM], null);
     expect(rows.map((row) => row.shown)).toEqual([
-      "DeepSeek V4.1 Flash 1214 Cheapest",
-      "GLM 5.3 3.4x the price",
+      "DeepSeek V4.1 Flash 1214",
+      "GLM 5.3",
     ]);
     expect(page.lines()).toEqual([CAPTION]);
   });
@@ -367,8 +367,8 @@ describe("ModelPicker", () => {
   it("leaves out the caption in a chat whose own lock is open", async () => {
     const { page, rows } = await opened([FLASH, GLM], null, "unchecked");
     expect(rows.map((row) => row.shown)).toEqual([
-      "DeepSeek V4.1 Flash 1214 Cheapest",
-      "GLM 5.3 3.4x the price",
+      "DeepSeek V4.1 Flash 1214",
+      "GLM 5.3",
     ]);
     expect(page.lines()).toEqual([]);
   });

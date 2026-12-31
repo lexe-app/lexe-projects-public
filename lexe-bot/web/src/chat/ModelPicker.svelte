@@ -16,11 +16,9 @@ import PickRow from "./PickRow.svelte";
 
 /**
  * Picks a model: a button naming the picked one opens a menu of `models`,
- * each with the lock of who can read it and its price against the cheapest
- * model's, or "With a plan" for one the free tier doesn't run, which can't be
- * picked, and where they have prices, "How model prices work", which opens a
- * dialog of them. With `lastUsed`, "Last used" is a choice too, above the
- * models. On Free, only the composer can pick the available model.
+ * each with its privacy lock and plan requirement. "How model prices work"
+ * opens the price list. The Settings field also shows relative prices and
+ * may offer "Last used" above the models.
  */
 let {
   models,
@@ -130,7 +128,7 @@ let explaining = $state(false);
       {/if}
       {#if model.with_plan}
         <span class="cost">{model.with_plan}</span>
-      {:else if model.relative_cost !== null}
+      {:else if field && model.relative_cost !== null}
         <span class="cost">{relativePrice(model.relative_cost)}</span>
       {/if}
     </PickRow>

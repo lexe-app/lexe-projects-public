@@ -1356,17 +1356,20 @@ async function cost({ page, shot }) {
   const messages = page.getByRole("region", { name: "Messages" });
   await send(page, "Research Lisbon in March");
   const steps = messages.getByRole("button", {
-    name: "2 steps · about 167 credits",
+    name: "2 steps",
+    exact: true,
   });
   await steps.waitFor();
   await shot("finished");
   await steps.click();
-  await messages.getByText("About 167 credits", { exact: true }).waitFor();
+  await messages
+    .getByText("About 167 credits, including 2 web searches.", { exact: true })
+    .waitFor();
   await shot("opened");
   await go(page, "/");
   await send(page, "Mull it over");
-  await messages.getByRole("button", { name: "about 7 credits" }).click();
-  await messages.getByText("The model: 7", { exact: true }).waitFor();
+  await messages.getByRole("button", { name: "Reply cost" }).click();
+  await messages.getByText("About 7 credits.", { exact: true }).waitFor();
   await shot("reply");
   await go(page, "/");
   await send(page, "A quick one");
@@ -1375,7 +1378,7 @@ async function cost({ page, shot }) {
   await shot("none");
   await go(page, "/");
   await send(page, "Toil through my notes");
-  await messages.locator(".run", { hasText: "about 8 credits" }).waitFor();
+  await messages.locator(".run", { hasText: /Working|Thinking/ }).waitFor();
   await shot("running");
 }
 

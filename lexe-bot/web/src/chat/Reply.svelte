@@ -143,8 +143,12 @@ async function fork() {
           {REPORT.action}
         </button>
       </Menu>
-      {#if model}<span class="model">{model}</span>{/if}
-      {#if cost}<TurnCost {key} {cost} />{/if}
+      {#if model}
+        <span class="model">{model}</span>
+      {/if}
+      {#if cost}
+        <TurnCost {key} />
+      {/if}
     </div>
     {#if cost && splitShown(key)}<CostSplit {cost} />{/if}
   {/if}
@@ -178,6 +182,7 @@ async function fork() {
 
   .actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 2px;
     margin-left: calc(-1 * var(--space-2));
