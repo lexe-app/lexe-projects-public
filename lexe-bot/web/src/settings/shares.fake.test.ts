@@ -251,6 +251,10 @@ describe("Shared links", () => {
     expect(cloud.textContent).toContain("summary.md");
     expect(cloud.textContent).toContain(`Cloud · ${when(share.published_at)}`);
     expect(laptop.textContent).toContain("Work laptop");
+    const notice =
+      "This link stays live until the computer that shared it is back and stops sharing.";
+    expect(laptop.textContent).not.toContain(notice);
+    expect(laptop.textContent).not.toContain("Stopping…");
     app.copy(share, cloud);
     const stop = () => button("Stop sharing", cloud)!.click();
     stop();
@@ -272,11 +276,16 @@ describe("Shared links", () => {
     ).toBe(true);
     expect(app.text()).not.toContain("summary.md");
     button("Stop sharing", laptop)!.click();
-    await answer("Stop sharing");
-    await app.shows(
-      "This link stays live until the computer that shared it is back and stops sharing.",
+    await until(() =>
+      expect(document.querySelector("dialog")?.open).toBe(true),
     );
-    expect(laptop.textContent).toContain("Stopping…");
+    const warning = document.querySelector("dialog")!;
+    expect(warning.textContent).toContain("Stop sharing terms.txt?");
+    expect(warning.textContent).toContain(
+      `${notice} Anyone who already saved a copy keeps it.`,
+    );
+    await answer("Stop sharing");
+    await app.shows(`Stopping… ${notice}`);
     expect(button("Copy link", laptop)).toBeUndefined();
     expect(button("Stop sharing", laptop)).toBeUndefined();
     app.chat("Share the notes");

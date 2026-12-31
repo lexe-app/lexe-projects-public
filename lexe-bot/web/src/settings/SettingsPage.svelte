@@ -326,10 +326,11 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
 
 const versionClicked = fiveClicks(() => navigate("/debug"));
 
-async function stopSharing({ file_name, id, revision }: ShareView) {
+async function stopSharing(share: ShareView) {
+  const { file_name, id, revision, stop_notice } = share;
   const ok = await confirmDialog({
     title: `Stop sharing ${file_name}?`,
-    body: "The link will stop working. Anyone who already saved a copy keeps it.",
+    body: `${stop_notice ?? "The link will stop working."} Anyone who already saved a copy keeps it.`,
     confirmLabel: "Stop sharing",
   });
   if (ok) dispatch({ kind: "stop_share", id, revision });
