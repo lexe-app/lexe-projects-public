@@ -1450,7 +1450,15 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                         : OutlinedButton.styleFrom(
                             alignment: Alignment.centerLeft,
                           ),
-                    child: Text(text, textAlign: align),
+                    child: Text(
+                      text,
+                      textAlign: align,
+                      style: TextStyle(height: secondary.height),
+                      textHeightBehavior: const TextHeightBehavior(
+                        applyHeightToFirstAscent: false,
+                        applyHeightToLastDescent: false,
+                      ),
+                    ),
                   ),
                 ],
                 if (!held &&

@@ -18,9 +18,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/route/chat.dart' show ChatHeader;
+import 'package:lexe_bot/route/chat.dart' show ChatHeader, NewChatWelcome;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme, Space;
 
 import 'feedback_test.dart' show field, invitation, pumpForm, tapAndSettle;
 import 'fixtures.dart';
@@ -98,6 +98,40 @@ int lines(WidgetTester tester, String text) => paragraph(tester, text)
     .length;
 
 void main() {
+  testWidgets(
+    "wrapped suggestions use the new chat lead's line height",
+    (tester) async {
+      await phone(tester, size: const Size(390, 844));
+      final t = TestStore()..signIn();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(body: NewChatWelcome(store: t.store)),
+        ),
+      );
+
+      double lineSpacing(String text) {
+        final boxes = paragraph(tester, text).getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: text.length),
+        );
+        final bottoms = boxes.map((box) => box.bottom).toSet().toList();
+        expect(bottoms, hasLength(2));
+        return bottoms.last - bottoms.first;
+      }
+
+      const lead =
+          "Ask about anything. Only you can read your chats and files.";
+      final [bloodTest, jobOffer, mood] = suggestions;
+      final spacing = lineSpacing(lead);
+      expect(lineSpacing(bloodTest), closeTo(spacing, 1));
+      expect(lineSpacing(jobOffer), closeTo(spacing, 1));
+      expect(lines(tester, mood), 1);
+      final oneLineButton = find.widgetWithText(OutlinedButton, mood);
+      expect(tester.getSize(oneLineButton).height, Space.buttonHeight);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets("a routine's row keeps its title whole on two lines, with its "
       "switch and a menu that runs or deletes it", (tester) async {
     await phone(tester);
