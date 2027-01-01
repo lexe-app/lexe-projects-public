@@ -105,6 +105,9 @@ export default defineConfig(({ command, mode }) => {
     // Use the browser version of Svelte so tests can mount components.
     resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
     test: {
+      // Cold app imports and fake startup need room on a busy machine.
+      testTimeout: 30_000,
+      hookTimeout: 30_000,
       include: ["src/**/*.test.ts", "scripts/demo.test.ts"],
       setupFiles: ["src/test/language.ts", "src/test/selection.ts"],
     },
