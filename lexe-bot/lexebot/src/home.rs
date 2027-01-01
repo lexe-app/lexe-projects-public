@@ -36,6 +36,7 @@ use crate::{
     folders::Folders,
     hub::{ClientId, Hub},
     in_use::InUse,
+    incognito::Incognito,
     lanes::LaneKey,
     log::{Append, AppendError, HomeLog},
     mark::Marks,
@@ -63,6 +64,9 @@ pub struct Home {
     pub log: Arc<HomeLog>,
     pub hub: Arc<Hub>,
     pub harness: Arc<dyn Agent>,
+    // TODO(ai): Remove the allowance once sessions run private turns.
+    #[allow(dead_code)]
+    pub(crate) incognito: Option<Incognito>,
     pub computer: Arc<dyn Computer>,
     pub(crate) share_store: Option<Arc<dyn ShareStore>>,
     /// A cloud home's browser for the agent; `None` on a machine, and on a

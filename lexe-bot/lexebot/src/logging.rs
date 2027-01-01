@@ -14,6 +14,8 @@ use tokio::sync::broadcast;
 use tracing::Level;
 use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
 
+use crate::incognito;
+
 /// The lines kept, and their subscribers.
 #[derive(Clone)]
 struct Lines(Arc<LinesInner>);
@@ -55,6 +57,9 @@ pub fn init(default: &str) {
 fn log_panics() {
     let default = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
+        if incognito::running() {
+            return;
+        }
         if !tracing::enabled!(Level::ERROR) {
             return default(info);
         }

@@ -38,8 +38,8 @@ use tokio::{
 };
 
 use crate::{
-    connections::tools::declarations::Declarations, log::HomeLog, privacy,
-    secrets::Secrets,
+    connections::tools::declarations::Declarations, incognito::Cache,
+    log::HomeLog, privacy, secrets::Secrets,
 };
 
 /// Makes a client of the provider from what `home/start` gives for it.
@@ -81,6 +81,34 @@ pub struct Tap {
     /// A cloud home's reports of its slow requests.
     slow: Option<Arc<SlowReports>>,
     privacy: Option<Arc<HomeLog>>,
+}
+
+/// One private run's provider. It shares funding, checks and usage with
+/// the home, and holds only the cache values of this chat.
+struct IncognitoProvider {
+    tap: Arc<Tap>,
+    log: Arc<HomeLog>,
+    cache: Cache,
+}
+
+#[async_trait]
+impl Provider for IncognitoProvider {
+    async fn stream(
+        &self,
+        request: Request,
+    ) -> Result<ResponseStream, ProviderError> {
+        self.tap.send(request, Purpose::Turn, Some(self)).await
+    }
+
+    async fn stream_summary(
+        &self,
+        request: Request,
+        redact: &SummaryRedaction<'_>,
+    ) -> Result<ResponseStream, ProviderError> {
+        self.tap
+            .send(request, Purpose::Summary(redact), Some(self))
+            .await
+    }
 }
 
 /// Only a personal machine can be configured to call a provider directly.
@@ -313,6 +341,18 @@ impl Tap {
         self
     }
 
+    pub(crate) fn incognito(
+        self: &Arc<Self>,
+        log: Arc<HomeLog>,
+        cache: Cache,
+    ) -> Arc<dyn Provider> {
+        Arc::new(IncognitoProvider {
+            tap: self.clone(),
+            log,
+            cache,
+        })
+    }
+
     pub(crate) fn with_connection_declarations(
         mut self,
         declarations: Option<Declarations>,
@@ -535,7 +575,7 @@ impl Tap {
         &self,
         request: Request,
     ) -> Result<Response, ProviderError> {
-        self.send(request, Purpose::Background)
+        self.send(request, Purpose::Background, None)
             .await?
             .response()
             .await
@@ -671,7 +711,7 @@ impl Provider for Tap {
         &self,
         request: Request,
     ) -> Result<ResponseStream, ProviderError> {
-        let stream = self.send(request, Purpose::Turn).await;
+        let stream = self.send(request, Purpose::Turn, None).await;
         stream.inspect_err(|e| tracing::warn!("A model request failed: {e:?}"))
     }
 
@@ -680,7 +720,7 @@ impl Provider for Tap {
         request: Request,
         redact: &SummaryRedaction<'_>,
     ) -> Result<ResponseStream, ProviderError> {
-        let stream = self.send(request, Purpose::Summary(redact)).await;
+        let stream = self.send(request, Purpose::Summary(redact), None).await;
         stream.inspect_err(|e| tracing::warn!("A model request failed: {e:?}"))
     }
 }
@@ -694,8 +734,9 @@ impl Tap {
     /// blocked every probe for the refused key.
     async fn send(
         &self,
-        request: Request,
+        mut request: Request,
         purpose: Purpose<'_>,
+        incognito: Option<&IncognitoProvider>,
     ) -> Result<ResponseStream, ProviderError> {
         // The provider merges params into the body after writing the model.
         if request.params.contains_key("model") {
@@ -704,12 +745,24 @@ impl Tap {
             )));
         }
         let model = request.model.clone();
-        let cache_key = self.cache_key(request.cache_key.as_deref());
-        let mut request = Request {
-            cache_key: Some(cache_key),
-            cache_secret: Some(self.cache_namespace()),
-            ..request
+        let (key, namespace) = match incognito {
+            Some(private) => (
+                hex::encode(&private.cache.key),
+                provider::CacheSecret(hex::encode(&private.cache.namespace)),
+            ),
+            None => (
+                self.cache_key(request.cache_key.as_deref()),
+                self.cache_namespace(),
+            ),
         };
+        request.cache_key = Some(key);
+        request.cache_secret = Some(namespace);
+        if incognito.is_some() {
+            // OpenAI merges provider params after the cache fields.
+            request.params.remove("prompt_cache_key");
+            request.params.remove("user_cache_secret");
+        }
+        let privacy = incognito.map(|run| &run.log).or(self.privacy.as_ref());
         let mut sent_memory = None;
         let mut step = Self::RETRY_WAIT;
         let mut tries = 1;
@@ -717,6 +770,11 @@ impl Tap {
         let mut cap_deadline = None;
         let mut probed_key = None;
         let (inner, clock) = loop {
+            if incognito.is_some_and(|run| run.log.halted().is_some()) {
+                return Err(privacy::provider_failure(
+                    "The home's account log halted.",
+                ));
+            }
             let authorize = |account: Option<&Model>| {
                 let client = self.client.lock().unwrap();
                 let level = match purpose {
@@ -734,7 +792,7 @@ impl Tap {
                 };
                 Ok((client.inner.clone(), client.key_generation, allows_memory))
             };
-            let (inner, key_generation, allows_memory) = match &self.privacy {
+            let (inner, key_generation, allows_memory) = match privacy {
                 Some(log) => log.read(|account| authorize(Some(account))),
                 None => authorize(None),
             }
@@ -768,23 +826,28 @@ impl Tap {
                         _ => privacy::redact(&mut request),
                     }
                 }
-                let check_on_retry = self.enforces_tee_only()
+                let check_on_retry = privacy.is_some()
                     && allows_memory
                     && (matches!(purpose, Purpose::Summary(_))
                         || privacy::contains_memory(&request));
                 // Grant changes can affect the next request, including the
                 // next step of a turn. Retries reuse this request's snapshot.
-                if let Some(declarations) = &self.declarations {
+                if incognito.is_none()
+                    && let Some(declarations) = &self.declarations
+                {
                     declarations.apply(&mut request);
                 }
                 self.secrets.scrub_request(&mut request);
                 check_on_retry
             });
             attempt += 1;
-            let slow = self.slow.clone();
-            let mut clock = RequestClock::new(model.clone(), attempt, slow);
+            let mut clock = incognito.is_none().then(|| {
+                RequestClock::new(model.clone(), attempt, self.slow.clone())
+            });
             let sent = inner.stream(request.clone()).await;
-            clock.responded(&sent);
+            if let Some(clock) = &mut clock {
+                clock.responded(&sent);
+            }
             match sent {
                 Ok(inner) => break (inner, clock),
                 Err(ProviderError::AtCap(message))
@@ -808,7 +871,9 @@ impl Tap {
                         }
                         return Err(ProviderError::NoCredit);
                     }
-                    tracing::info!("At the key's cap, waiting: {message}");
+                    if incognito.is_none() {
+                        tracing::info!("At the key's cap, waiting: {message}");
+                    }
                     tokio::time::sleep(Self::CAP_RETRY.min(left)).await;
                 }
                 Err(error) => {
@@ -817,7 +882,9 @@ impl Tap {
                     let Some(wait) = wait else {
                         return Err(error);
                     };
-                    tracing::debug!("Retrying a model request: {error:?}");
+                    if incognito.is_none() {
+                        tracing::debug!("Retrying a model request: {error:?}");
+                    }
                     tokio::time::sleep(wait).await;
                     step *= 2;
                     tries += 1;
@@ -828,10 +895,11 @@ impl Tap {
         // Ends the clock at the first event, which begins the answer unless
         // it fails, logs a failure's detail, and counts the usage the final
         // response reports.
-        let state = (inner, self.usage.clone(), model, Some(clock));
+        let state =
+            (inner, self.usage.clone(), model, clock, incognito.is_some());
         let events = stream::unfold(
             state,
-            |(mut inner, usage, model, mut clock)| async move {
+            |(mut inner, usage, model, mut clock, private)| async move {
                 let event = inner.next().await;
                 if let Some(mut clock) = clock.take() {
                     match &event {
@@ -841,7 +909,7 @@ impl Tap {
                     }
                 }
                 let event = event?;
-                if let Err(e) = &event {
+                if !private && let Err(e) = &event {
                     tracing::warn!("A model response failed: {e:?}");
                 }
                 if let Ok(Event::Done(response)) = &event
@@ -850,7 +918,7 @@ impl Tap {
                     let counts = &mut usage.lock().unwrap();
                     Self::count(counts, model.clone(), used);
                 }
-                Some((event, (inner, usage, model, clock)))
+                Some((event, (inner, usage, model, clock, private)))
             },
         );
         Ok(ResponseStream::new(events))

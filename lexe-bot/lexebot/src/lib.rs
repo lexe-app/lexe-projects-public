@@ -44,6 +44,7 @@ mod home;
 mod html;
 mod hub;
 mod in_use;
+mod incognito;
 mod lanes;
 pub mod local;
 mod log;

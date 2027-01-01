@@ -27,6 +27,7 @@ mod first_chat;
 mod folders;
 mod forged;
 mod in_use;
+mod incognito;
 mod login;
 mod machine_keys;
 mod memory;

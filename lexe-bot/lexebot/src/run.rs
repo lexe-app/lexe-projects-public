@@ -53,6 +53,7 @@ use crate::{
     home::Home,
     hub::{Hub, HubKind},
     in_use::InUse,
+    incognito::Incognito,
     lanes,
     local::{self, LocalReply},
     log::{Gate, HomeLog, Reader, Replica},
@@ -235,6 +236,7 @@ impl Tasks {
 pub(crate) struct ReleaseGates {
     pub accept_choices: bool,
     pub enforce_tee_only: bool,
+    pub incognito: bool,
     pub tools_by_grant: bool,
 }
 
@@ -543,6 +545,8 @@ impl Running {
         let gates = ReleaseGates {
             accept_choices,
             enforce_tee_only: false,
+            // TODO(ai): Remove once clients offer incognito chats.
+            incognito: false,
             // TODO(ai): Remove once a full round has run with declarations
             // by grant.
             tools_by_grant: true,
@@ -1045,6 +1049,9 @@ impl Running {
         let tools = tools.chain(tool).collect();
         let harness = wiring.harness(tap.clone(), tools, &site, started.bots);
         let prompt = site.prompt(&*harness);
+        let incognito = gates
+            .incognito
+            .then(|| Incognito::new(log.clone(), secrets.clone(), tap.clone()));
         let home = Arc::new(Home {
             psk: session_psk,
             config,
@@ -1054,6 +1061,7 @@ impl Running {
             log,
             hub,
             harness,
+            incognito,
             computer,
             share_store,
             browser,
