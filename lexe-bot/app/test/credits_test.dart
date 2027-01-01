@@ -203,6 +203,7 @@ import 'package:lexe_bot/widget/components.dart' show forStore, takesPayment;
 import 'package:lexe_bot/widget/homes.dart' show homeStatus;
 
 import 'credit_views.dart';
+import 'credits_simple_test.dart' show creditSummary;
 import 'fake.dart';
 
 /// Nov 14, 2026, at noon in the local zone.
@@ -653,16 +654,30 @@ void main() {
 
     test("says its terms, and a first payment's months free", () {
       expect(
-        termsLine(offerView),
+        termsLine(creditsView(null, summary: creditSummary())),
         r"The plan is $25 a month, and includes 5,000 weekly credits.",
       );
       expect(
-        termsLine(offerWith(planFreeMonths: 1)),
+        termsLine(
+          creditsView(
+            null,
+            offer: offerWith(planFreeMonths: 1),
+            summary: creditSummary(),
+          ),
+        ),
         r"The plan is $25 a month, and includes 5,000 weekly credits. You get "
         "your first two months for the price of one.",
       );
       expect(
-        onIos(() => termsLine(offerWith(planFreeMonths: 1))),
+        onIos(
+          () => termsLine(
+            creditsView(
+              null,
+              offer: offerWith(planFreeMonths: 1),
+              summary: creditSummary(),
+            ),
+          ),
+        ),
         r"The plan is $25 a month, and includes 5,000 weekly credits.",
       );
     });
@@ -770,6 +785,7 @@ void main() {
       PayWith? planWith = const WalletPayWith(id: 1),
     }) => creditsView(
       null,
+      summary: creditSummary(),
       plan: plan,
       card: visa,
       wallets: wallets ?? [walletView(1)],
@@ -825,6 +841,7 @@ void main() {
   group("the plan's renewal", () {
     CreditsView credits(PlanView plan, {PayWith? planWith}) => creditsView(
       null,
+      summary: creditSummary(),
       plan: plan,
       card: visa,
       wallets: [walletView(1)],
@@ -1773,8 +1790,12 @@ void main() {
     });
 
     test("says what the web sells, or that this app doesn't", () {
-      String? line(PaymentPurpose purpose, {required bool linked}) =>
-          onWebLine(purpose, offerView, linked: linked);
+      String? line(PaymentPurpose purpose, {required bool linked}) => onWebLine(
+        purpose,
+        offerView,
+        linked: linked,
+        planPrice: offerView.planPrice,
+      );
       expect(
         line(PaymentPurpose.plan, linked: true),
         r"The plan is $25 a month on the web.",

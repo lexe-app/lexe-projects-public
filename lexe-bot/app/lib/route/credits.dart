@@ -20,7 +20,8 @@ import 'package:lexe_bot/credits.dart'
         entryLabel,
         entryWhen,
         firstEntries,
-        kindsNote;
+        kindsNote,
+        summaryPlanPrice;
 import 'package:lexe_bot/credits_simple.dart'
     show
         balanceLine,
@@ -298,13 +299,7 @@ class _CreditsPageState extends State<CreditsPage> {
       _Overview(summary: summary),
       _PlanCard(
         summary: summary,
-        price: switch (summary.planPrice) {
-          rs.UsdCreditsPlanPrice(:final amount) => amount,
-          rs.AppStoreCreditsPlanPrice(:final product) => applePurchasesOf(
-            store,
-          )?.price(product),
-          null => null,
-        },
+        price: summaryPlanPrice(summary, apple: applePurchasesOf(store)),
         action: switch (summary.action) {
           CreditsAction.seePlan => CreditButton(
             label: manage ? "Restart plan" : "Start plan",
@@ -595,17 +590,16 @@ class _PlanPrice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = Fonts.fontUI.copyWith(fontVariations: [Fonts.weightSemiBold]);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return OverflowBar(
+      alignment: MainAxisAlignment.spaceBetween,
+      spacing: Space.s200,
+      overflowSpacing: Space.s100,
       children: [
-        Expanded(child: Text(this.label, style: style)),
+        Text(this.label, style: style),
         if (this.price case final price?)
-          Flexible(
-            child: Text(
-              price,
-              style: style.copyWith(fontFeatures: [Fonts.featTabularNumbers]),
-              textAlign: TextAlign.end,
-            ),
+          Text(
+            price,
+            style: style.copyWith(fontFeatures: [Fonts.featTabularNumbers]),
           ),
       ],
     );

@@ -19,6 +19,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CreditsView,
         DismissConnectIntent,
         DismissPaymentIntent,
+        EndedCreditsPlan,
         EndedPlanStanding,
         ErrorKind,
         ErrorView,
@@ -104,6 +105,15 @@ CreditsView out(
   return creditsView(
     why,
     balanceMicro: 0,
+    summary: why == WhyOut.ended
+        ? creditSummary(
+            left: 0,
+            standing: const OutCreditsStanding(why: WhyOut.ended),
+            plan: EndedCreditsPlan(at: day(-40), filesAt: day(5)),
+            action: CreditsAction.seePlan,
+            dailyCredits: null,
+          )
+        : null,
     plan: switch (why) {
       WhyOut.lapsed => duePlan(
         day(-40),

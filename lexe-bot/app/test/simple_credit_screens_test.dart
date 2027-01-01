@@ -1,8 +1,11 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/app_store.dart' show FakeAppStore;
+import 'package:lexe_bot/apple.dart' show ApplePurchases;
 import 'package:lexe_bot/credits_simple.dart' show refillLine;
 import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
@@ -19,9 +22,11 @@ import 'apple_test.dart' show appleOffer, openApple, planProduct;
 import 'composer_test.dart' show models;
 import 'credit_views.dart' show activePlan, creditsView;
 import 'credits_simple_test.dart' show creditSummary;
+import 'fake.dart' show drawUntil, startFake, untilShown;
 import 'fixtures.dart' show TestStore, cloudIn, userBlock;
 import 'phone_width_test.dart' show phone;
 import 'readable_text.dart' show expectReadableText;
+import 'storefront_test.dart' show inStore;
 import 'welcome_test.dart' show openingIn;
 
 final now = DateTime.now();
@@ -648,6 +653,86 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
+
+  for (final (scenario, iosPrice, androidPrice) in const [
+    ("plan_due_card", r"$25", r"$25"),
+    ("plan_apple", r"$29.99", null),
+    ("plan_apple_retrying", r"$29.99", null),
+  ]) {
+    testWidgets(
+      "agrees on the held plan price in $scenario",
+      (tester) async {
+        await phone(tester, size: const Size(390, 844));
+        final sellsApple = defaultTargetPlatform == TargetPlatform.iOS;
+        final store = startFake(
+          scenario,
+          pays: sellsApple ? rs.Pays.throughApple : rs.Pays.elsewhere,
+        );
+        if (sellsApple) {
+          inStore(tester, "USA");
+          ApplePurchases(store, FakeAppStore());
+        }
+        await drawUntil(tester, () => store.credits.value?.summary != null);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: LxTheme.light(),
+            home: CreditsPage(store: store),
+          ),
+        );
+        final price = sellsApple ? iosPrice : androidPrice;
+        if (price != null) {
+          await untilShown(tester, find.text("$price a month"));
+        }
+        final manage = find.text("Manage plan");
+        await tester.ensureVisible(manage);
+        await tester.tap(manage);
+        final terms = price == null
+            ? "The plan includes 5,000 weekly credits."
+            : "The plan is $price a month, and includes 5,000 weekly credits.";
+        await untilShown(tester, find.text(terms));
+        if (price == null) {
+          expect(find.textContaining("a month"), findsNothing);
+        } else {
+          final other = price == r"$25" ? r"$29.99" : r"$25";
+          expect(find.textContaining("$other a month"), findsNothing);
+        }
+        if (scenario == "plan_due_card") {
+          expect(find.text(r"Your $25 payment failed."), findsOne);
+        }
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+    );
+  }
+
+  testWidgets("aligns a plan price at the edge, then under the label", (
+    tester,
+  ) async {
+    await phone(tester, size: const Size(390, 844));
+    final t = TestStore()..signIn();
+    t.store.credits.value = creditsView(
+      null,
+      summary: creditSummary(plan: rs.RenewsCreditsPlan(at: refillAt)),
+    );
+    await show(tester, t, credits: true);
+    final label = find.text("Plan");
+    final price = find.text(r"$25 a month");
+    final row = find.ancestor(of: price, matching: find.byType(OverflowBar));
+    expect(tester.getTopLeft(price).dy, tester.getTopLeft(label).dy);
+    expect(tester.getTopRight(price).dx, tester.getTopRight(row).dx);
+
+    tester.view.physicalSize = const Size(320, 844);
+    tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(price).dy,
+      greaterThan(tester.getTopLeft(label).dy),
+    );
+    expect(tester.getTopLeft(price).dx, tester.getTopLeft(label).dx);
+  });
 
   testWidgets(
     "omits a plan price the app cannot display",

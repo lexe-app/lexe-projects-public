@@ -11,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         AddCardIntent,
         AllowanceDrawnFrom,
         AllowanceView,
+        AppStoreCreditsPlanPrice,
         AppleOutcome,
         AppleRenewal,
         BothDrawnFrom,
@@ -27,6 +28,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CreditHistoryView,
         CreditKind,
         CreditsDrawnFrom,
+        CreditsSummary,
         CreditsView,
         DrawnFrom,
         DuePlanStanding,
@@ -72,6 +74,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingPaymentState,
         StartingPortalView,
         UnknownPlanStanding,
+        UsdCreditsPlanPrice,
         WalletKind,
         WalletPayWith,
         WalletView,
@@ -82,6 +85,7 @@ import 'package:lexe_bot/apple.dart'
         Adding,
         Answered,
         ApplePlan,
+        ApplePurchases,
         Buying,
         NoneRestored,
         PlanRestored,
@@ -286,15 +290,26 @@ String headline(CreditsView credits, {DateTime? now}) {
   }
 }
 
-/// What the plan costs and gives, under where it stands, as Apple sells it,
-/// `apple`, where the app sells through Apple.
-String termsLine(OfferView offer, {ApplePlan? apple}) {
-  final terms = switch (planPriceOf(offer, apple: apple)) {
-    final price? => "The plan is $price a month, and includes ${offer.weekly}.",
-    null => "The plan includes ${offer.weekly}.",
+/// What a held plan costs and includes.
+String termsLine(CreditsView credits, {ApplePurchases? apple}) {
+  final offer = credits.offer;
+  final price = summaryPlanPrice(credits.summary, apple: apple);
+  if (price == null) return "The plan includes ${offer.weekly}.";
+  final free = switch (credits.summary?.planPrice) {
+    AppStoreCreditsPlanPrice() => apple?.planFreeMonths ?? 0,
+    _ => takesPayment ? offer.planFreeMonths : 0,
   };
-  return "$terms${_firstMonths(_firstFree(offer, apple))}";
+  return "The plan is $price a month, and includes ${offer.weekly}."
+      "${_firstMonths(free)}";
 }
+
+/// The summary's monthly price, localized by StoreKit for an Apple plan.
+String? summaryPlanPrice(CreditsSummary? summary, {ApplePurchases? apple}) =>
+    switch (summary?.planPrice) {
+      UsdCreditsPlanPrice(:final amount) => amount,
+      AppStoreCreditsPlanPrice(:final product) => apple?.price(product),
+      null => null,
+    };
 
 /// The plan's price a month where the app sells it: Apple's, which is null
 /// until StoreKit says it, where it sells through Apple; else the offer's.
@@ -394,8 +409,10 @@ String methodHint(CreditsView credits, {DateTime? now}) {
     return "Nothing is charged now, and renewal stays off.";
   }
   final until = standing is ActivePlanStanding ? standing.until : 0;
-  return "Nothing is charged now. The payment method you pick pays "
-      "${credits.offer.planPrice} on ${_date(until, now)}.";
+  final price = summaryPlanPrice(credits.summary);
+  final amount = price == null ? "" : " $price";
+  return "Nothing is charged now. The payment method you pick pays"
+      "$amount on ${_date(until, now)}.";
 }
 
 /// Under the renewal's switch: what pays and when, or when the plan ends;
@@ -417,7 +434,9 @@ String? renewalLine(CreditsView credits, {DateTime? now}) {
         return "Choose a payment method to keep the plan after $on.";
       }
       if (renews(credits)) {
-        return "${payer.name} pays ${credits.offer.planPrice} on $on.";
+        final price = summaryPlanPrice(credits.summary);
+        final amount = price == null ? "" : " $price";
+        return "${payer.name} pays$amount on $on.";
       }
       final kept = switch (breaksAt) {
         null => "",
@@ -1471,16 +1490,21 @@ String? onWebLine(
   PaymentPurpose purpose,
   OfferView offer, {
   required bool linked,
+  required String? planPrice,
 }) => switch ((purpose, linked)) {
   _ when sellsThroughApple(offer) && !linked => null,
   (PaymentPurpose.plan, _) when sellsThroughApple(offer) =>
-    "Or ${offer.planPrice} a month on the web.",
+    planPrice == null
+        ? "Or pay on the web."
+        : "Or $planPrice a month on the web.",
   (PaymentPurpose.card, _) when sellsThroughApple(offer) =>
     "Or pay on the web.",
   (PaymentPurpose.topUp, _) when sellsThroughApple(offer) =>
     "Or buy any amount on the web.",
   (PaymentPurpose.plan || PaymentPurpose.card, true) =>
-    "The plan is ${offer.planPrice} a month on the web.",
+    planPrice == null
+        ? "Pay on the web."
+        : "The plan is $planPrice a month on the web.",
   (PaymentPurpose.topUp, true) => "Buy credits on the web.",
   (PaymentPurpose.plan || PaymentPurpose.card, false) =>
     "The plan can't be bought in this app.",

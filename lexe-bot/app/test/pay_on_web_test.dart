@@ -13,17 +13,22 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CardPayWith,
         ChargingPaymentState,
         ComebackView,
+        CreditsSummary,
         CreditsUpdate,
         CreditsView,
         DuePlanStanding,
+        EndedCreditsPlan,
         EndedPlanStanding,
         ErrorKind,
         ErrorView,
         ExpiredWalletStanding,
         FailedPortalView,
+        NormalCreditsStanding,
         OfferView,
         OpenPortalIntent,
+        OutCreditsStanding,
         PayPlanIntent,
+        PaymentDueCreditsPlan,
         PaymentState,
         PaymentView,
         PlanFailureView,
@@ -31,6 +36,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ReadOnlyWalletStanding,
         ReadyPortalView,
         RemoveWalletIntent,
+        RenewsCreditsPlan,
         RetryPlanIntent,
         RevokedWalletStanding,
         SetRenewalIntent,
@@ -51,7 +57,6 @@ import 'package:lexe_bot/credits.dart'
         endedWords,
         extraAbout,
         headline,
-        termsLine,
         walletLines;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/places.dart' show Place, placesOf;
@@ -67,6 +72,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 
 import 'credit_page_test.dart' show day, dayOf, paying;
 import 'credit_views.dart';
+import 'credits_simple_test.dart' show creditSummary;
 import 'fixtures.dart' show RecordingLauncher, TestStore;
 import 'plan_screen_test.dart' show limited, pumpApp, pumpPane, pumpPlan;
 import 'storefront_test.dart' show inStore, storeKit;
@@ -123,8 +129,13 @@ CreditsView noPlan({OfferView offer = offerView}) => creditsView(
 
 /// An active plan that a Visa renews, unless not `renews`, with extra
 /// credits left and two wallets connected, and Stripe's `portal` if open.
-CreditsView active({bool renews = true, PortalView? portal}) => creditsView(
+CreditsView active({
+  bool renews = true,
+  PortalView? portal,
+  CreditsSummary? summary,
+}) => creditsView(
   null,
+  summary: summary,
   plan: activePlan(day(30), renews: renews, allowance: allowance),
   card: visa,
   wallets: [lexe, zeus],
@@ -136,10 +147,29 @@ CreditsView active({bool renews = true, PortalView? portal}) => creditsView(
 
 /// A plan whose payment from the Lexe wallet failed, and is tried again in
 /// its grace, or is paused past it, with `payment` if one is under way.
-CreditsView due({bool paused = false, PaymentView? payment}) {
+CreditsView due({
+  bool paused = false,
+  PaymentView? payment,
+  bool withSummary = false,
+}) {
   final since = day(paused ? -3 : 0);
   return creditsView(
     paused ? WhyOut.lapsed : null,
+    summary: withSummary
+        ? creditSummary(
+            plan: PaymentDueCreditsPlan(
+              since: since,
+              graceUntil: since + 86400,
+              paused: paused,
+              filesAt: day(42),
+              failedPrice: r"$25",
+            ),
+            dailyCredits: null,
+            standing: paused
+                ? const OutCreditsStanding(why: WhyOut.lapsed)
+                : const NormalCreditsStanding(),
+          )
+        : null,
     plan: duePlan(
       since,
       paused: paused,
@@ -170,6 +200,13 @@ final ended = EndedPlanStanding(
     paidUntil: day(27),
     breaksAt: day(42),
   ),
+);
+
+CreditsSummary endedSummary() => creditSummary(
+  left: 0,
+  plan: EndedCreditsPlan(at: ended.on_, filesAt: ended.comeback.breaksAt),
+  standing: const OutCreditsStanding(why: WhyOut.ended),
+  dailyCredits: null,
 );
 
 /// `credits`, as the core says with `message` why it is out.
@@ -503,11 +540,18 @@ void main() {
     testWidgets("keeps an active plan's facts and its methods, and sells "
         "saved credits on the web", (tester) async {
       inStore(tester, "USA");
-      final credits = active();
+      final credits = active(
+        summary: creditSummary(
+          plan: RenewsCreditsPlan(at: day(30)),
+          dailyCredits: null,
+        ),
+      );
       await openPage(tester, credits);
+      await tap(tester, "Manage plan");
+      await tap(tester, "Payment methods");
       says([
         headline(credits),
-        termsLine(offerView),
+        r"The plan is $25 a month, and includes 5,000 weekly credits.",
         allowanceLine(allowance),
         "12,345 credits",
         extraAbout(credits),
@@ -558,8 +602,10 @@ void main() {
     testWidgets("says what is due, why its payment failed and its next try, "
         "and leaves paying it to the web", (tester) async {
       inStore(tester, "USA");
-      final credits = due();
+      final credits = due(withSummary: true);
       final t = await openPage(tester, credits);
+      await tap(tester, "Manage plan");
+      await tap(tester, "Payment methods");
       final card = dueCard(
         (credits.plan!.standing as DuePlanStanding).due,
         tried: false,
@@ -628,11 +674,14 @@ void main() {
       final credits = creditsView(
         WhyOut.ended,
         plan: planView(ended),
+        summary: endedSummary(),
         card: visa,
         connectWallet: true,
         addCard: false,
       );
       await openPage(tester, credits);
+      await tap(tester, "Manage plan");
+      await tap(tester, "Payment methods");
       final words = endedWords(ended);
       says([
         words.headline,
@@ -717,8 +766,13 @@ void main() {
     ) async {
       inStore(tester, "USA");
       for (final credits in [
-        due(paused: true),
-        creditsView(WhyOut.ended, plan: planView(ended), connectWallet: true),
+        due(paused: true, withSummary: true),
+        creditsView(
+          WhyOut.ended,
+          plan: planView(ended),
+          summary: endedSummary(),
+          connectWallet: true,
+        ),
       ]) {
         await pumpPlan(tester, credits);
         await tester.pump();

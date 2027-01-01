@@ -7,21 +7,26 @@ import 'package:app_rs_dart/ffi/app_rs.dart' show FailedCallException;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ActivePlanStanding,
+        AppStoreCreditsPlanPrice,
         AppleOfferView,
         AppleOutcome,
         ApplePackView,
         AppleRenewal,
         CardPayWith,
         ComebackView,
+        CreditsSummary,
         CreditsUpdate,
         CreditsView,
+        EndedCreditsPlan,
         EndedPlanStanding,
         ErrorKind,
         ErrorView,
         OfferView,
         Pays,
         PlanView,
+        RenewsCreditsPlan,
         RetryingPlanStanding,
+        UsdCreditsPlanPrice,
         WhyOut;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +44,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 
 import 'credit_page_test.dart' show day, dayOf, until;
 import 'credit_views.dart' show creditsView, visa;
+import 'credits_simple_test.dart' show creditSummary;
 import 'fake.dart' show drawUntil, startFake, untilShown;
 import 'fixtures.dart' show RecordingLauncher, TestStore;
 import 'pay_on_web_test.dart' show buttons, ios, says;
@@ -87,9 +93,15 @@ CreditsView none({int planFreeMonths = 0}) => creditsView(
 );
 
 /// A plan that ended three days ago.
-CreditsView ended() => creditsView(
+CreditsView ended({bool paidByApple = true}) => creditsView(
   WhyOut.ended,
   balanceMicro: 0,
+  summary: creditSummary(
+    plan: EndedCreditsPlan(at: day(-3), filesAt: day(42)),
+    planPrice: paidByApple
+        ? const AppStoreCreditsPlanPrice(product: planProduct)
+        : const UsdCreditsPlanPrice(amount: r"$25"),
+  ),
   plan: PlanView(
     name: "lexe.bot",
     standing: EndedPlanStanding(
@@ -156,8 +168,13 @@ final noMonthsFree = {
 /// A plan paid until [until], whose subscription at Apple stands as
 /// `renewal`, which the Visa renews after if `card`. While Apple renews it,
 /// the core says that it renews, with nothing picked here to pay.
-CreditsView byApple(AppleRenewal? renewal, {bool card = false}) => creditsView(
+CreditsView byApple(
+  AppleRenewal? renewal, {
+  bool card = false,
+  CreditsSummary? summary,
+}) => creditsView(
   null,
+  summary: summary,
   plan: PlanView(
     name: "lexe.bot",
     standing: ActivePlanStanding(
@@ -689,7 +706,8 @@ void main() {
     }, variant: ios);
 
     testWidgets("restarts an ended plan from today", (tester) async {
-      await openApple(tester, ended());
+      await openApple(tester, ended(paidByApple: false));
+      await tap(tester, "Manage plan");
       says([r"$29.99 pays for the plan from today."]);
       expect(find.text("Restart the plan"), findsOneWidget);
     }, variant: ios);
@@ -726,10 +744,26 @@ void main() {
       t.apply(CreditsUpdate(credits: byApple(null)));
       await settle(tester);
       says([
-        "The plan is \$29.99 a month, and includes 5,000 weekly credits. "
-            "$twoMonths",
         "\$29.99 now pays for two months from ${dayOf(until)}, and the App "
             "Store renews it each month after.",
+      ]);
+
+      t.apply(
+        CreditsUpdate(
+          credits: byApple(
+            AppleRenewal.renews,
+            summary: creditSummary(
+              plan: RenewsCreditsPlan(at: until),
+              planPrice: const AppStoreCreditsPlanPrice(product: planProduct),
+            ),
+          ),
+        ),
+      );
+      await settle(tester);
+      await tap(tester, "Manage plan");
+      says([
+        "The plan is \$29.99 a month, and includes 5,000 weekly credits. "
+            "$twoMonths",
       ]);
 
       t.apply(CreditsUpdate(credits: ended()));
@@ -781,6 +815,7 @@ void main() {
 
         t.apply(CreditsUpdate(credits: ended()));
         await settle(tester);
+        await tap(tester, "Manage plan");
         says([r"$29.99 pays for the plan from today."]);
         promisesNone();
       }, variant: ios);

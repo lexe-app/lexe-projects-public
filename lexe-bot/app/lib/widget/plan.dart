@@ -79,6 +79,7 @@ import 'package:lexe_bot/credits.dart'
         showsExtra,
         standing,
         startingDollars,
+        summaryPlanPrice,
         termsLine,
         unknownPlan,
         useLabel;
@@ -291,6 +292,7 @@ class _PlanPanelState extends State<PlanPanel> {
             purpose: PaymentPurpose.plan,
             offer: credits.offer,
             web: this.widget.store.server.web,
+            planPrice: credits.offer.planPrice,
           );
 
     final extra = ExtraCredits(store: this.widget.store, credits: credits);
@@ -432,6 +434,7 @@ class _PlanPanelState extends State<PlanPanel> {
                         : PaymentPurpose.plan,
                     offer: credits.offer,
                     web: this.widget.store.server.web,
+                    planPrice: summaryPlanPrice(credits.summary),
                   )
                 else if (planPayer(credits) != null)
                   Padding(
@@ -450,10 +453,7 @@ class _PlanPanelState extends State<PlanPanel> {
             ),
           ),
         Balanced(
-          child: Text(
-            termsLine(credits.offer, apple: apple?.plan),
-            style: soft,
-          ),
+          child: Text(termsLine(credits, apple: apple), style: soft),
         ),
         if (allowance != null) _Allowance(allowance: allowance),
       ],
@@ -1077,10 +1077,12 @@ class OnTheWeb extends StatefulWidget {
     required this.purpose,
     required this.offer,
     required this.web,
+    this.planPrice,
   });
 
   final PaymentPurpose purpose;
   final OfferView offer;
+  final String? planPrice;
 
   /// The web app's origin.
   final String web;
@@ -1105,6 +1107,7 @@ class _OnTheWebState extends State<OnTheWeb> {
         this.widget.purpose,
         this.widget.offer,
         linked: linked,
+        planPrice: this.widget.planPrice,
       );
       if (line == null) return const SizedBox.shrink();
       final web = this.widget.web;
@@ -1197,6 +1200,7 @@ class AppleStart extends StatelessWidget {
             purpose: PaymentPurpose.plan,
             offer: this.credits.offer,
             web: web,
+            planPrice: this.credits.offer.planPrice,
           ),
       ],
     );

@@ -29,10 +29,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CreditHistoryView,
         CreditKind,
         CreditsChange,
+        CreditsSummary,
         CreditsUpdate,
         CreditsView,
         DismissConnectIntent,
         DismissPaymentIntent,
+        EndedCreditsPlan,
         EndedPlanStanding,
         ErrorKind,
         ErrorView,
@@ -69,6 +71,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RemoveWalletCreditsChange,
         RemoveWalletIntent,
         RenewalCreditsChange,
+        RenewsCreditsPlan,
         RetryPlanIntent,
         RetryingWalletStanding,
         RevokedWalletStanding,
@@ -121,6 +124,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
     show UrlLauncherPlatform;
 
 import 'credit_views.dart';
+import 'credits_simple_test.dart' show creditSummary;
 import 'fixtures.dart'
     show RecordingLauncher, TestStore, chatSummary, copies, syncing;
 
@@ -171,6 +175,7 @@ CreditsView subscribed(
   bool invoice = false,
   CardPayWith? topUpWith,
   ConnectView? connect,
+  CreditsSummary? summary,
 }) => creditsView(
   null,
   plan: plan,
@@ -184,6 +189,7 @@ CreditsView subscribed(
   payment: payment,
   changing: changing,
   connect: connect,
+  summary: summary,
 );
 
 /// A payment for `purpose`, charged to Alby Hub, but as the rest says.
@@ -319,8 +325,9 @@ void main() {
   });
 
   group("the credit page", () {
-    testWidgets("shows the plan, methods, model prices and activity "
-        "before a summary is available", (tester) async {
+    testWidgets("shows the plan, methods, model prices and activity", (
+      tester,
+    ) async {
       final allowance = AllowanceView(
         size: "5,000",
         left: "3,515",
@@ -333,12 +340,13 @@ void main() {
         creditsView(
           null,
           plan: activePlan(until, allowance: allowance),
+          summary: creditSummary(plan: RenewsCreditsPlan(at: until)),
           card: visa,
           planWith: const CardPayWith(),
           addCard: false,
         ),
       );
-      expect(find.text("MODEL PRICES"), findsNothing);
+      expect(find.text("Model prices"), findsNothing);
       t
         ..apply(
           const ModelsUpdate(
@@ -369,20 +377,29 @@ void main() {
         );
       await tester.pump();
 
+      for (final section in [
+        "Manage plan",
+        "Payment methods",
+        "Model prices",
+        "Activity",
+      ]) {
+        await tap(tester, section);
+      }
+
       // Top to bottom in this order.
       final said = [
-        "PLAN",
+        "Manage plan",
         r"The plan is $25 a month, and includes 5,000 weekly credits.",
         allowanceLine(allowance),
         "Saved credits",
         "Payment method",
         "Renew automatically",
-        "PAYMENT METHODS",
+        "Payment methods",
         "Card, through Stripe",
-        "MODEL PRICES",
+        "Model prices",
         worthWords,
         "Models are priced in credits.",
-        "ACTIVITY",
+        "Activity",
         kindsNote(offerView.searchPrice),
         "Cloud's computer",
       ];
@@ -652,7 +669,19 @@ void main() {
           breaksAt: day(5),
         ),
       );
-      final t = await openPage(tester, subscribed(planView(ended)));
+      final t = await openPage(
+        tester,
+        subscribed(
+          planView(ended),
+          summary: creditSummary(
+            plan: EndedCreditsPlan(
+              at: ended.on_,
+              filesAt: ended.comeback.breaksAt,
+            ),
+          ),
+        ),
+      );
+      await tap(tester, "Manage plan");
       expect(find.text("You turned off renewal."), findsOneWidget);
       await tap(tester, "Restart the plan");
       expect(find.text(restartHint(ended.comeback, offerView)), findsOneWidget);
@@ -731,8 +760,12 @@ void main() {
 
     testWidgets("changes the plan's method, saying it saves", (tester) async {
       final plan = activePlan(until);
-      final credits = subscribed(plan);
+      final credits = subscribed(
+        plan,
+        summary: creditSummary(plan: RenewsCreditsPlan(at: until)),
+      );
       final t = await openPage(tester, credits);
+      await tap(tester, "Manage plan");
       final changed = <String>[];
       final listening = placesOf(t.store).said.listen(changed.add);
       addTearDown(listening.cancel);
@@ -851,7 +884,14 @@ void main() {
     });
 
     testWidgets("turns renewal off and on", (tester) async {
-      final t = await openPage(tester, subscribed(activePlan(until)));
+      final t = await openPage(
+        tester,
+        subscribed(
+          activePlan(until),
+          summary: creditSummary(plan: RenewsCreditsPlan(at: until)),
+        ),
+      );
+      await tap(tester, "Manage plan");
       expect(
         find.text("Alby Hub pays \$25 on ${dayOf(until)}."),
         findsOneWidget,
