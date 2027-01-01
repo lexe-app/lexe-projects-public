@@ -245,10 +245,17 @@ class Tour {
 
   /// Opens a detail from its row on the overview.
   Future<void> openSetting(String label) async {
-    final row = find.widgetWithText(InkWell, label);
+    final overview = find.ancestor(
+      of: this.settingsHome,
+      matching: find.byType(Scaffold),
+    );
+    final row = find.descendant(
+      of: overview,
+      matching: find.widgetWithText(InkWell, label),
+    );
     await this.scrollSettingsTo(row);
-    await this.h.tap(row);
-    await this.h.until(this.settingsDetail);
+    await this.h.tap(row.hitTestable());
+    await this.h.until(this.settingsDetail.hitTestable());
   }
 
   Future<void> backToSettings() async {
