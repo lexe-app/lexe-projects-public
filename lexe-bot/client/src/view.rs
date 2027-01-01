@@ -3007,6 +3007,8 @@ pub struct ConnectorView {
     pub state: ConnectorStateView,
     /// Its server's tools, as its home last listed them.
     pub tools: Vec<ConnectorToolView>,
+    /// The nonempty groups in display order, with their headings.
+    pub tool_groups: Vec<ConnectorToolGroupView>,
     /// A `remove_connector` of it waits for its home's answer.
     pub removing: bool,
 }
@@ -3040,6 +3042,8 @@ pub struct ConnectorToolView {
     pub name: String,
     /// One line, as the server gives it.
     pub title: Option<String>,
+    /// What the home's record says it does.
+    pub kind: ConnectorToolKind,
     /// Whether a call of it asks the user first: unless the user allowed it
     /// always, or it is a listed service's tool and the mode is `auto` or
     /// its server says it changes nothing.
@@ -3051,6 +3055,31 @@ pub struct ConnectorToolView {
     /// allows, so that it can't be allowed always; `false` from a home
     /// that doesn't say.
     pub always_asks: bool,
+}
+
+/// What a connector tool does, in the order Settings shows the groups.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorToolKind {
+    /// Its record says read-only, and the service doesn't hold it to send.
+    Reads,
+    /// Its record says it doesn't send, and it can make a change.
+    Writes,
+    /// The service's rules hold it to reach other people.
+    Sends,
+    /// The record says neither that it reads nor whether it sends.
+    Other,
+}
+
+/// The heading for the connector's tools of one kind.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConnectorToolGroupView {
+    pub kind: ConnectorToolKind,
+    pub heading: String,
 }
 
 /// A service a home offers a connector to.

@@ -5062,15 +5062,84 @@ class FfiConverterConnectionView {
   }
 }
 
+class ConnectorToolGroupView {
+  final ConnectorToolKind kind;
+  final String heading;
+  const ConnectorToolGroupView({required this.kind, required this.heading});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ConnectorToolGroupView &&
+          kind == other.kind &&
+          heading == other.heading;
+  @override
+  get hashCode => (kind, heading).hashCode;
+}
+
+class FfiConverterConnectorToolGroupView {
+  static ConnectorToolGroupView lift(RustBuffer buf) {
+    return FfiConverterConnectorToolGroupView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ConnectorToolGroupView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final kind_lifted = FfiConverterConnectorToolKind.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final kind = kind_lifted.value;
+    new_offset += kind_lifted.bytesRead;
+    final heading_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final heading = heading_lifted.value;
+    new_offset += heading_lifted.bytesRead;
+    return LiftRetVal(
+      ConnectorToolGroupView(kind: kind, heading: heading),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(ConnectorToolGroupView value) {
+    final total_length =
+        FfiConverterConnectorToolKind.allocationSize(value.kind) +
+        FfiConverterString.allocationSize(value.heading) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ConnectorToolGroupView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterConnectorToolKind.write(
+      value.kind,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.heading,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(ConnectorToolGroupView value) {
+    return FfiConverterConnectorToolKind.allocationSize(value.kind) +
+        FfiConverterString.allocationSize(value.heading) +
+        0;
+  }
+}
+
 class ConnectorToolView {
   final String name;
   final String? title;
+  final ConnectorToolKind kind;
   final bool asks;
   final bool alwaysAllowed;
   final bool alwaysAsks;
   const ConnectorToolView({
     required this.name,
     this.title,
+    required this.kind,
     required this.asks,
     required this.alwaysAllowed,
     required this.alwaysAsks,
@@ -5081,11 +5150,12 @@ class ConnectorToolView {
       other is ConnectorToolView &&
           name == other.name &&
           title == other.title &&
+          kind == other.kind &&
           asks == other.asks &&
           alwaysAllowed == other.alwaysAllowed &&
           alwaysAsks == other.alwaysAsks;
   @override
-  get hashCode => (name, title, asks, alwaysAllowed, alwaysAsks).hashCode;
+  get hashCode => (name, title, kind, asks, alwaysAllowed, alwaysAsks).hashCode;
 }
 
 class FfiConverterConnectorToolView {
@@ -5105,6 +5175,11 @@ class FfiConverterConnectorToolView {
     );
     final title = title_lifted.value;
     new_offset += title_lifted.bytesRead;
+    final kind_lifted = FfiConverterConnectorToolKind.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final kind = kind_lifted.value;
+    new_offset += kind_lifted.bytesRead;
     final asks_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -5124,6 +5199,7 @@ class FfiConverterConnectorToolView {
       ConnectorToolView(
         name: name,
         title: title,
+        kind: kind,
         asks: asks,
         alwaysAllowed: alwaysAllowed,
         alwaysAsks: alwaysAsks,
@@ -5136,6 +5212,7 @@ class FfiConverterConnectorToolView {
     final total_length =
         FfiConverterString.allocationSize(value.name) +
         FfiConverterOptionalString.allocationSize(value.title) +
+        FfiConverterConnectorToolKind.allocationSize(value.kind) +
         FfiConverterBool.allocationSize(value.asks) +
         FfiConverterBool.allocationSize(value.alwaysAllowed) +
         FfiConverterBool.allocationSize(value.alwaysAsks) +
@@ -5153,6 +5230,10 @@ class FfiConverterConnectorToolView {
     );
     new_offset += FfiConverterOptionalString.write(
       value.title,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterConnectorToolKind.write(
+      value.kind,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterBool.write(
@@ -5173,6 +5254,7 @@ class FfiConverterConnectorToolView {
   static int allocationSize(ConnectorToolView value) {
     return FfiConverterString.allocationSize(value.name) +
         FfiConverterOptionalString.allocationSize(value.title) +
+        FfiConverterConnectorToolKind.allocationSize(value.kind) +
         FfiConverterBool.allocationSize(value.asks) +
         FfiConverterBool.allocationSize(value.alwaysAllowed) +
         FfiConverterBool.allocationSize(value.alwaysAsks) +
@@ -5188,6 +5270,7 @@ class ConnectorView {
   final ListedConnectorView? service;
   final ConnectorStateView state;
   final List<ConnectorToolView> tools;
+  final List<ConnectorToolGroupView> toolGroups;
   final bool removing;
   const ConnectorView({
     required this.id,
@@ -5197,6 +5280,7 @@ class ConnectorView {
     this.service,
     required this.state,
     required this.tools,
+    required this.toolGroups,
     required this.removing,
   });
   @override
@@ -5210,6 +5294,7 @@ class ConnectorView {
           service == other.service &&
           state == other.state &&
           _uniffiDeepEquals(tools, other.tools) &&
+          _uniffiDeepEquals(toolGroups, other.toolGroups) &&
           removing == other.removing;
   @override
   get hashCode => (
@@ -5220,6 +5305,7 @@ class ConnectorView {
     service,
     state,
     _uniffiDeepHash(tools),
+    _uniffiDeepHash(toolGroups),
     removing,
   ).hashCode;
 }
@@ -5266,6 +5352,11 @@ class FfiConverterConnectorView {
     );
     final tools = tools_lifted.value;
     new_offset += tools_lifted.bytesRead;
+    final toolGroups_lifted = FfiConverterSequenceConnectorToolGroupView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final toolGroups = toolGroups_lifted.value;
+    new_offset += toolGroups_lifted.bytesRead;
     final removing_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -5280,6 +5371,7 @@ class FfiConverterConnectorView {
         service: service,
         state: state,
         tools: tools,
+        toolGroups: toolGroups,
         removing: removing,
       ),
       new_offset - buf.offsetInBytes,
@@ -5295,6 +5387,9 @@ class FfiConverterConnectorView {
         FfiConverterOptionalListedConnectorView.allocationSize(value.service) +
         FfiConverterConnectorStateView.allocationSize(value.state) +
         FfiConverterSequenceConnectorToolView.allocationSize(value.tools) +
+        FfiConverterSequenceConnectorToolGroupView.allocationSize(
+          value.toolGroups,
+        ) +
         FfiConverterBool.allocationSize(value.removing) +
         0;
     final buf = Uint8List(total_length);
@@ -5332,6 +5427,10 @@ class FfiConverterConnectorView {
       value.tools,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterSequenceConnectorToolGroupView.write(
+      value.toolGroups,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterBool.write(
       value.removing,
       Uint8List.view(buf.buffer, new_offset),
@@ -5347,6 +5446,9 @@ class FfiConverterConnectorView {
         FfiConverterOptionalListedConnectorView.allocationSize(value.service) +
         FfiConverterConnectorStateView.allocationSize(value.state) +
         FfiConverterSequenceConnectorToolView.allocationSize(value.tools) +
+        FfiConverterSequenceConnectorToolGroupView.allocationSize(
+          value.toolGroups,
+        ) +
         FfiConverterBool.allocationSize(value.removing) +
         0;
   }
@@ -30507,6 +30609,46 @@ class UnknownConnectorStateView extends ConnectorStateView {
   get hashCode => 0;
 }
 
+enum ConnectorToolKind { reads, writes, sends, other }
+
+class FfiConverterConnectorToolKind {
+  static LiftRetVal<ConnectorToolKind> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(ConnectorToolKind.reads, 4);
+      case 2:
+        return LiftRetVal(ConnectorToolKind.writes, 4);
+      case 3:
+        return LiftRetVal(ConnectorToolKind.sends, 4);
+      case 4:
+        return LiftRetVal(ConnectorToolKind.other, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static ConnectorToolKind lift(RustBuffer buffer) {
+    return FfiConverterConnectorToolKind.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(ConnectorToolKind input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(ConnectorToolKind _value) {
+    return 4;
+  }
+
+  static int write(ConnectorToolKind value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 enum CreditKind {
   payment,
   topUp,
@@ -47170,6 +47312,53 @@ class FfiConverterSequenceConnectionView {
   }
 
   static RustBuffer lower(List<ConnectionView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceConnectorToolGroupView {
+  static List<ConnectorToolGroupView> lift(RustBuffer buf) {
+    return FfiConverterSequenceConnectorToolGroupView.read(
+      buf.asUint8List(),
+    ).value;
+  }
+
+  static LiftRetVal<List<ConnectorToolGroupView>> read(Uint8List buf) {
+    List<ConnectorToolGroupView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterConnectorToolGroupView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<ConnectorToolGroupView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterConnectorToolGroupView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<ConnectorToolGroupView> value) {
+    return value
+            .map((l) => FfiConverterConnectorToolGroupView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<ConnectorToolGroupView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

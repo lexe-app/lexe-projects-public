@@ -536,6 +536,7 @@ impl Tool for CallConnectorTool {
             read_only: false,
             hash: [0; 32],
             always_asks: None,
+            sends: None,
         });
         self.0.gate(mode, &connector, &tool)
     }
@@ -813,6 +814,7 @@ mod test {
             read_only,
             hash: [1; 32],
             always_asks: None,
+            sends: None,
         }
     }
 
@@ -1025,6 +1027,7 @@ mod test {
             read_only: false,
             hash: [1; 32],
             always_asks: None,
+            sends: None,
         };
         let arguments = json!({
             "title": "Milk\nand eggs",

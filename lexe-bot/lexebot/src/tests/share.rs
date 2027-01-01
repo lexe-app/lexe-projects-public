@@ -301,6 +301,7 @@ async fn an_auto_share_waits_and_returns_only_a_confirmation() {
                 read_only: true,
                 hash,
                 always_asks: Some(false),
+                sends: None,
             }],
             state: ConnectorState::Connected,
             rest: Default::default(),

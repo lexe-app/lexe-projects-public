@@ -21,6 +21,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ConnectionProvider,
         ConnectorOfferBlockContent,
         ConnectorStateView,
+        ConnectorToolGroupView,
+        ConnectorToolKind,
         ConnectorToolView,
         ConnectorView,
         DismissConnectionIntent,
@@ -124,6 +126,7 @@ ConnectorView heyConnector({
     const ConnectorToolView(
       name: "search_mail",
       title: "Search mail",
+      kind: ConnectorToolKind.reads,
       asks: false,
       alwaysAllowed: false,
       alwaysAsks: false,
@@ -131,11 +134,19 @@ ConnectorView heyConnector({
     ConnectorToolView(
       name: "add_todo",
       title: "Add a to-do",
+      kind: ConnectorToolKind.writes,
       asks: alwaysAsks || !allowed,
       alwaysAllowed: allowed && !alwaysAsks,
       alwaysAsks: alwaysAsks,
     ),
     ...extraTools,
+  ],
+  toolGroups: const [
+    ConnectorToolGroupView(kind: ConnectorToolKind.reads, heading: "Reads (1)"),
+    ConnectorToolGroupView(
+      kind: ConnectorToolKind.writes,
+      heading: "Writes (1)",
+    ),
   ],
   removing: false,
 );
@@ -712,6 +723,7 @@ void main() {
         extraTools: const [
           ConnectorToolView(
             name: "another_tool",
+            kind: ConnectorToolKind.sends,
             asks: true,
             alwaysAllowed: false,
             alwaysAsks: true,

@@ -1282,6 +1282,10 @@ pub struct ConnectorTool {
     /// said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always_asks: Option<bool>,
+    /// Whether the home's rules hold this tool to reach other people.
+    /// Absent when the rules can't say or the home didn't record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<bool>,
 }
 
 /// Whether a connector works, tagged by its `kind`.
@@ -2020,6 +2024,7 @@ mod test {
                 read_only: true,
                 hash: [15; 32],
                 always_asks: None,
+                sends: None,
             }],
             state: ConnectorState::SignIn {
                 why: "HEY refused its sign-in".to_owned(),
@@ -4076,6 +4081,25 @@ mod test {
                 read_only: true,
             }
         );
+    }
+
+    /// Both known values round-trip, and an older record omits the field.
+    #[test]
+    fn a_tools_sends_round_trips_when_known() {
+        let older = serde_json::to_value(&connector().tools[0]).unwrap();
+        assert_eq!(older.get("sends"), None);
+        let mut tool = serde_json::from_value::<ConnectorTool>(older).unwrap();
+        assert_eq!(tool.sends, None);
+
+        for sends in [false, true] {
+            tool.sends = Some(sends);
+            let json = serde_json::to_value(&tool).unwrap();
+            assert_eq!(json["sends"], sends);
+            assert_eq!(
+                serde_json::from_value::<ConnectorTool>(json).unwrap(),
+                tool
+            );
+        }
     }
 
     /// A reader takes a name as a label, and a time zone only if it may be

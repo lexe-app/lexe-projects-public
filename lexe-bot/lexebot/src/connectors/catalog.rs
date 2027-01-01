@@ -82,6 +82,11 @@ impl Listed {
         })
     }
 
+    /// What the home can say about sending in a tool record.
+    pub(crate) fn tool_sends(&self, tool: &ConnectorTool) -> Option<bool> {
+        self.sends.map(|_| self.may_send(tool))
+    }
+
     /// Whether `tool` asks whatever the user allows under its rules: it may
     /// reach other people ([`Self::may_send`]), the list has it always ask,
     /// or it may change something while `sends` is unread, as any such

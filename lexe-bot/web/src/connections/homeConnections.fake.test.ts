@@ -22,12 +22,22 @@ const LIST = {
     "Files",
     "HEY",
     "Mail, calendar and to-dos",
+    "Fastmail",
+    "Mail, calendar and contacts",
     "TickTick",
     "Tasks",
     "Another service",
     "Paste the address of its MCP server",
   ],
-  buttons: ["Connect", "Connect", "Connect", "Connect", "Connect", "Add"],
+  buttons: [
+    "Connect",
+    "Connect",
+    "Connect",
+    "Connect",
+    "Connect",
+    "Connect",
+    "Add",
+  ],
 };
 
 let unmountSection = () => {};

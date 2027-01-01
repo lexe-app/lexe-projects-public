@@ -316,9 +316,11 @@ impl Connectors {
             read_only: believed && tool.annotations.read_only == Some(true),
             hash: tool.hash(),
             always_asks: None,
+            sends: None,
         };
         kept.always_asks =
             Some(rules.is_some_and(|rules| rules.always_asks(&kept)));
+        kept.sends = rules.and_then(|rules| rules.tool_sends(&kept));
         kept
     }
 
@@ -326,47 +328,100 @@ impl Connectors {
     /// start has read it: revokes and drops each that the log doesn't show,
     /// or shows removed ([`Vault::prune_connectors`]), then writes each
     /// connected connector whose sign-in the vault lacks as to sign in
-    /// again.
+    /// again. Fills in older tool records where the service's rules say
+    /// whether a tool sends.
     pub(crate) async fn start(&self) {
         self.connections.until_started().await;
         let mut held = self.connections.hold_vault().await;
-        let Ok(vault) = held.open() else {
-            return;
-        };
-        let (pruned, lost) = self.log.read(|model| {
-            let pruned = vault.clone().prune_connectors(model, &self.home);
-            let lost = model.connectors().filter(|connector| {
-                connector.home == self.home
-                    && connector.state == ConnectorState::Connected
-                    && !vault.connectors().any(|e| e.connector == connector.id)
+        if let Ok(vault) = held.open() {
+            let pruned = self.log.read(|model| {
+                vault.clone().prune_connectors(model, &self.home)
             });
-            (pruned, lost.cloned().collect::<Vec<_>>())
-        });
-        let revokes = pruned.iter().map(|entry| self.revoke(vault, entry));
-        future::join_all(revokes).await;
+            let revokes = pruned.iter().map(|entry| self.revoke(vault, entry));
+            future::join_all(revokes).await;
 
-        if !pruned.is_empty() {
-            let prune = |vault: &mut Vault| {
-                self.log.read(|model| {
-                    vault.prune_connectors(model, &self.home);
-                });
-            };
-            if let Err(e) = held.write(prune).await {
-                tracing::warn!("Failed to save the squared connectors: {e}");
+            if !pruned.is_empty() {
+                let prune = |vault: &mut Vault| {
+                    self.log.read(|model| {
+                        vault.prune_connectors(model, &self.home);
+                    });
+                };
+                if let Err(e) = held.write(prune).await {
+                    tracing::warn!(
+                        "Failed to save the squared connectors: {e}"
+                    );
+                }
             }
         }
-        let bodies = lost.into_iter().map(|connector| Body::Connector {
-            connector: Connector {
-                state: ConnectorState::SignIn {
-                    why: Self::LOST.to_owned(),
-                },
-                ..connector
-            },
-            re: None,
+        let vault = held.open().ok();
+        let changes = self.log.read(|model| {
+            model
+                .connectors()
+                .filter(|c| c.home == self.home && !c.state.is_removed())
+                .filter_map(|c| {
+                    Self::start_record(c, vault).map(|body| (c.clone(), body))
+                })
+                .collect::<Vec<_>>()
         });
-        if let Err(e) = self.log.append(bodies.collect()).await {
-            tracing::warn!("Failed to record the sign-ins the vault lost: {e}");
+        if changes.is_empty() {
+            return;
         }
+
+        // A listing or sign-out queued but not yet applied can still race
+        // this write. The next fresh listing restores a differing list,
+        // and the next call that is refused records the sign-out again.
+        let written = self
+            .log
+            .append_if(|model| {
+                changes
+                    .into_iter()
+                    .filter_map(|(before, body)| {
+                        (model.connector(&before.id) == Some(&before))
+                            .then_some(body)
+                    })
+                    .collect()
+            })
+            .await;
+        if let Err(e) = written {
+            tracing::warn!("Failed to update the connector records: {e}");
+        }
+    }
+
+    /// A connector update if its sign-in was lost or a tool can be filled.
+    /// Fills only missing `sends` values from the service's rules.
+    fn start_record(
+        connector: &Connector,
+        vault: Option<&Vault>,
+    ) -> Option<Body> {
+        let lost = connector.state == ConnectorState::Connected
+            && vault.is_some_and(|vault| {
+                !vault.connectors().any(|e| e.connector == connector.id)
+            });
+        let rules =
+            Listed::ruling(connector).filter(|rules| rules.sends.is_some());
+        let fills_sends = rules.is_some()
+            && connector.tools.iter().any(|t| t.sends.is_none());
+        if !lost && !fills_sends {
+            return None;
+        }
+
+        let mut connector = connector.clone();
+        if lost {
+            connector.state = ConnectorState::SignIn {
+                why: Self::LOST.to_owned(),
+            };
+        }
+        if let Some(rules) = rules {
+            for tool in &mut connector.tools {
+                if tool.sends.is_none() {
+                    tool.sends = rules.tool_sends(tool);
+                }
+            }
+        }
+        Some(Body::Connector {
+            connector,
+            re: None,
+        })
     }
 
     /// Answers request `re`, a `remove_connector` of connector `id`:

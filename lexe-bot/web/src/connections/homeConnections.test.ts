@@ -549,6 +549,7 @@ const hey = (state: ConnectorStateView = { kind: "connected" }) =>
       {
         name: "list_mail",
         title: "List the mail",
+        kind: "reads",
         asks: false,
         always_allowed: false,
         always_asks: false,
@@ -556,10 +557,15 @@ const hey = (state: ConnectorStateView = { kind: "connected" }) =>
       {
         name: "add_todo",
         title: null,
+        kind: "writes",
         asks: true,
         always_allowed: false,
         always_asks: false,
       },
+    ],
+    tool_groups: [
+      { kind: "reads", heading: "Reads (1)" },
+      { kind: "writes", heading: "Writes (1)" },
     ],
     removing: false,
   }) as ConnectorView;

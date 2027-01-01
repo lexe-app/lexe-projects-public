@@ -23,8 +23,9 @@ use crate::{
     connections::FlowTo,
     intent::Secret,
     view::{
-        ConnectTarget, ConnectorStateView, ConnectorToolView, ConnectorView,
-        ErrorKind, ErrorView, ListedConnectorView, PreviewView, ToolTitle,
+        ConnectTarget, ConnectorStateView, ConnectorToolGroupView,
+        ConnectorToolKind, ConnectorToolView, ConnectorView, ErrorKind,
+        ErrorView, ListedConnectorView, PreviewView, ToolTitle,
     },
 };
 
@@ -271,11 +272,14 @@ impl AccountState {
             ConnectorToolView {
                 name: tool.name.clone(),
                 title: tool.title.clone(),
+                kind: helpers::tool_kind(tool),
                 asks: always_asks || (!trusted && !always_allowed),
                 always_allowed,
                 always_asks,
             }
         });
+        let tools = tools.collect::<Vec<_>>();
+        let tool_groups = helpers::tool_groups(&tools);
         let service = connector.listed.as_deref();
         let service = service.and_then(|key| self.service(connector.home, key));
         let removing = self.unanswered().any(|asked| {
@@ -291,7 +295,8 @@ impl AccountState {
             listed: connector.listed.clone(),
             service,
             state: helpers::state_view(&connector.state),
-            tools: tools.collect(),
+            tools,
+            tool_groups,
             removing,
         }
     }
@@ -565,6 +570,47 @@ pub(crate) mod helpers {
             ConnectorState::Unknown => ConnectorStateView::Unknown,
         }
     }
+
+    /// Sends if its record says so, even with a read-only hint, as the
+    /// home's rules take precedence. Then Reads if marked read-only,
+    /// Writes if known not to send, and Other if sending is unknown.
+    pub(super) fn tool_kind(tool: &ConnectorTool) -> ConnectorToolKind {
+        match (tool.sends, tool.read_only) {
+            (Some(true), _) => ConnectorToolKind::Sends,
+            (_, true) => ConnectorToolKind::Reads,
+            (Some(false), false) => ConnectorToolKind::Writes,
+            (None, false) => ConnectorToolKind::Other,
+        }
+    }
+
+    /// Headings and counts in Reads, Writes, Sends, Other order. Leaves
+    /// out empty groups. If all tools are Other, the heading is "Its tools".
+    pub(super) fn tool_groups(
+        tools: &[ConnectorToolView],
+    ) -> Vec<ConnectorToolGroupView> {
+        use ConnectorToolKind::{Other, Reads, Sends, Writes};
+
+        [
+            (Reads, "Reads"),
+            (Writes, "Writes"),
+            (Sends, "Sends"),
+            (Other, "Other"),
+        ]
+        .into_iter()
+        .filter_map(|(kind, name)| {
+            let count = tools.iter().filter(|tool| tool.kind == kind).count();
+            if count == 0 {
+                return None;
+            }
+            let heading = if kind == Other && count == tools.len() {
+                "Its tools".to_owned()
+            } else {
+                format!("{name} ({count})")
+            };
+            Some(ConnectorToolGroupView { kind, heading })
+        })
+        .collect()
+    }
 }
 
 #[cfg(test)]
@@ -621,6 +667,7 @@ pub(crate) mod test {
             read_only,
             hash: [name.len() as u8; 32],
             always_asks: None,
+            sends: None,
         }
     }
 
@@ -852,6 +899,52 @@ pub(crate) mod test {
     fn set_mode(log: &mut Log, mode: Mode) {
         let settings = log.state.settings_with(&[SettingChange::Mode(mode)]);
         log.write(device(), Body::Settings(settings));
+    }
+
+    /// Classifies tools from current and older homes and gives their headings.
+    #[test]
+    fn connector_tools_show_what_the_home_knows() {
+        use ConnectorToolKind::{Other, Reads, Sends, Writes};
+
+        let cases = [
+            ("send", false, Some(true), Sends),
+            ("draft", false, Some(false), Writes),
+            ("read", true, Some(false), Reads),
+            ("named_send", true, Some(true), Sends),
+            ("unknown", false, None, Other),
+            ("old_read", true, None, Reads),
+        ];
+        let mut log = started();
+        let mut hey = hey_connector();
+        hey.tools = cases
+            .iter()
+            .map(|(name, read_only, sends, _)| ConnectorTool {
+                sends: *sends,
+                ..tool(name, *read_only)
+            })
+            .collect();
+        log.keep_connector(hey);
+
+        let views = log.state.connector_views(home());
+        let view = &views[0];
+        let shown = view.tools.iter().map(|t| (t.name.as_str(), t.kind));
+        assert_eq!(
+            shown.collect::<Vec<_>>(),
+            cases.map(|(name, _, _, kind)| (name, kind))
+        );
+        let groups = view
+            .tool_groups
+            .iter()
+            .map(|g| (g.kind, g.heading.as_str()));
+        assert_eq!(
+            groups.collect::<Vec<_>>(),
+            [
+                (Reads, "Reads (2)"),
+                (Writes, "Writes (1)"),
+                (Sends, "Sends (2)"),
+                (Other, "Other (1)")
+            ]
+        );
     }
 
     /// In `ask`, a tool asks unless it is a listed service's that reads, or

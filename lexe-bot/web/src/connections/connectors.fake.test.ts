@@ -203,8 +203,15 @@ describe("connectors, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { cloud, show, click, fill } = await start("connectors_connected");
-    await until(() => expect(cloud().connectors.length).toBeGreaterThan(0));
-
+    await until(() => {
+      expect(cloud().connectors).toHaveLength(4);
+      expect(
+        cloud().connectors.find((c) => c.name === "Fastmail"),
+      ).toMatchObject({
+        listed: "fastmail",
+        service: { key: "fastmail", host: "api.fastmail.com" },
+      });
+    });
     show("settings");
     click("Add");
     fill("input[type=url]", "https://tasks.invalid/mcp");

@@ -1013,6 +1013,16 @@ revoke_at: string | null, };
 export type ConnectorStateView = { "kind": "connected" } | { "kind": "sign_in", why: string, } | { "kind": "removed", revoked: boolean, } | { "kind": "unknown" };
 
 /**
+ * The heading for the connector's tools of one kind.
+ */
+export type ConnectorToolGroupView = { kind: ConnectorToolKind, heading: string, };
+
+/**
+ * What a connector tool does, in the order Settings shows the groups.
+ */
+export type ConnectorToolKind = "reads" | "writes" | "sends" | "other";
+
+/**
  * A tool of a connector's server.
  */
 export type ConnectorToolView = { name: string, 
@@ -1020,6 +1030,10 @@ export type ConnectorToolView = { name: string,
  * One line, as the server gives it.
  */
 title: string | null, 
+/**
+ * What the home's record says it does.
+ */
+kind: ConnectorToolKind, 
 /**
  * Whether a call of it asks the user first: unless the user allowed it
  * always, or it is a listed service's tool and the mode is `auto` or
@@ -1069,6 +1083,10 @@ service: ListedConnectorView | null, state: ConnectorStateView,
  * Its server's tools, as its home last listed them.
  */
 tools: Array<ConnectorToolView>, 
+/**
+ * The nonempty groups in display order, with their headings.
+ */
+tool_groups: Array<ConnectorToolGroupView>, 
 /**
  * A `remove_connector` of it waits for its home's answer.
  */

@@ -1208,6 +1208,7 @@ fn tasks(world: &World) -> Connector {
             read_only: false,
             hash: [1; 32],
             always_asks: None,
+            sends: None,
         }],
         state: ConnectorState::Connected,
         rest: Map::new(),

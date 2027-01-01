@@ -614,6 +614,55 @@ impl World {
     }
 }
 
+/// Fills an old record once from its tools without contacting the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn start_fills_in_whether_recorded_tools_send() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let mut lists = service.hold_lists();
+    let connector = Connector {
+        listed: Some("hey".to_owned()),
+        tools: vec![ConnectorTool {
+            name: "send_draft".to_owned(),
+            title: Some("Send a draft".to_owned()),
+            read_only: true,
+            hash: [1; 32],
+            always_asks: None,
+            sends: None,
+        }],
+        ..world.connector_at(&service.server(), ConnectorState::Connected)
+    };
+    let vault = Vault {
+        entries: vec![entry(&service, connector.id, &refresh_token(0))],
+        rest: Default::default(),
+    };
+    world.set_vault(1, &vault);
+    world.write_as_home(vec![record(connector.clone())]);
+
+    let (running, _) = world.start(Vec::new()).await;
+    let filled = world
+        .until("the backfilled tool", |model| {
+            let latest = model.connector(&connector.id)?;
+            latest.tools[0].sends.is_some().then(|| latest.clone())
+        })
+        .await;
+    let mut expected = connector;
+    expected.tools[0].sends = Some(true);
+    assert_eq!(filled, expected);
+
+    let appended = world.backend.appended();
+    running.home.connectors.start().await;
+    assert_eq!(world.backend.appended(), appended);
+    assert!(matches!(
+        lists.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(service.tokens().is_empty());
+    assert!(service.calls().is_empty());
+    assert!(service.revocations().is_empty());
+    running.stop().await;
+}
+
 /// A sign-in at `service` of connector `id`, with refresh token `token`.
 fn entry(service: &FakeService, id: ConnectorId, token: &str) -> VaultEntry {
     VaultEntry::Connector(ConnectorEntry {
@@ -2051,6 +2100,7 @@ async fn an_address_at_a_listed_host_keeps_its_rules() {
         read_only,
         hash: [1; 32],
         always_asks: None,
+        sends: None,
     };
     let tools = vec![
         tool("send_money", false),

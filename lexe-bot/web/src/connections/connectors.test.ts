@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   ConnectorStateView,
+  ConnectorToolView,
   ConnectorView,
   HomeView,
   ListedConnectorView,
@@ -49,6 +50,7 @@ const connector = (
   service: HEY,
   state,
   tools: [],
+  tool_groups: [],
   removing: false,
   ...change,
 });
@@ -71,14 +73,18 @@ const home = (
 describe("a connector in Settings", () => {
   it("says its host and how many tools it has", () => {
     expect(connectorSummary(connector())).toBe("mcp.hey.com");
-    const tool = {
+    const tool: ConnectorToolView = {
       name: "list",
       title: null,
+      kind: "reads",
       asks: false,
       always_allowed: false,
       always_asks: false,
     };
-    const tools = [tool, { ...tool, name: "add" }];
+    const tools: ConnectorToolView[] = [
+      tool,
+      { ...tool, name: "add", kind: "writes" },
+    ];
     expect(connectorSummary(connector(undefined, { tools }))).toBe(
       "mcp.hey.com · 2 tools",
     );

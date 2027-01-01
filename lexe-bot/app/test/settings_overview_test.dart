@@ -318,6 +318,7 @@ rs.HomeView picturedHome(
             host: "calendar.invalid",
             state: rs.SignInConnectorStateView(why: "Access expired"),
             tools: [],
+            toolGroups: [],
             removing: false,
           ),
         ]

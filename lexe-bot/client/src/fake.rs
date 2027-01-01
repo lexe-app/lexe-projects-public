@@ -94,15 +94,15 @@
 //!   connects mail or calendar opens, then connects a few seconds later, as if
 //!   the user came back from the provider, and the offers waiting for it go on.
 //!   A `disconnect` is answered at once: Google's revoked, Microsoft's not.
-//! - The cloud home lists HEY and TickTick, which takes a pasted token. A flow
-//!   that connects a connector opens and connects as a connection's does, or at
-//!   once by a pasted token, and the offers waiting for it go on; one to an
-//!   address at a `.invalid` host fails, as no such host resolves. A
-//!   `remove_connector` is answered at once: a listed service's revoked, an
-//!   address's not. HEY is a service whose tools that send are read: a message
-//!   that names a to-do calls its tool that adds one, where HEY is connected,
-//!   which asks in `ask` unless the user allowed it always, as it is now; its
-//!   tool that sends asks every time.
+//! - The cloud home lists HEY, Fastmail and TickTick, which takes a pasted
+//!   token. A flow that connects a connector opens and connects as a
+//!   connection's does, or at once by a pasted token, and the offers waiting
+//!   for it go on; one to an address at a `.invalid` host fails, as no such
+//!   host resolves. A `remove_connector` is answered at once: a listed
+//!   service's revoked, an address's not. HEY is a service whose tools that
+//!   send are read: a message that names a to-do calls its tool that adds one,
+//!   where HEY is connected, which asks in `ask` unless the user allowed it
+//!   always, as it is now; its tool that sends asks every time.
 //! - "Cloud"'s computer holds a few files, which its sessions list and read
 //!   (`files`); "Work laptop" shows none. This device keeps copies of those it
 //!   opens, in memory, until it signs out, and "Cloud" says which of them
@@ -551,8 +551,8 @@ pub enum Scenario {
     /// connected to it, and a chat on it waiting at the agent's offer to
     /// connect that account's mail too.
     OfferAdding,
-    /// Signed in, with the cloud home awake and two connectors on it: HEY's,
-    /// which works, and TickTick's, by a pasted token it refused since.
+    /// Signed in, with the cloud home awake, three listed connectors and
+    /// a server added by its address. TickTick needs a new token.
     ConnectorsConnected,
     /// Signed in, with the cloud home awake and a chat on it waiting at the
     /// agent's offer to connect HEY.
@@ -1119,6 +1119,7 @@ impl Client {
                 let why = "TickTick refused the token".to_owned();
                 let signed_out = Some(ConnectorState::SignIn { why });
                 world.connect_connector(cloud, at, "ticktick", signed_out);
+                world.connectors_with_unknown_tools(cloud, at);
             }
             Scenario::ConnectorOfferWaiting => {
                 let cloud = world.wake_cloud();
@@ -4664,7 +4665,7 @@ impl Ctx {
                     name,
                     server: url,
                     listed: None,
-                    tools: vec![World::tool("search", "Search", false)],
+                    tools: vec![World::tool("search", "Search", false, None)],
                     state: ConnectorState::Connected,
                     rest: Map::new(),
                 }
@@ -8197,6 +8198,15 @@ impl World {
         vec![
             listed("hey", "HEY", "37signals", "mail, calendar and to-dos"),
             ListedConnector {
+                host: "api.fastmail.com".to_owned(),
+                ..listed(
+                    "fastmail",
+                    "Fastmail",
+                    "Fastmail",
+                    "mail, calendar and contacts",
+                )
+            },
+            ListedConnector {
                 token_at: Some(token_at.to_owned()),
                 ..listed("ticktick", "TickTick", "TickTick", "tasks")
             },
@@ -8213,13 +8223,26 @@ impl World {
     ) -> Connector {
         let tools = match listed.key.as_str() {
             "hey" => vec![
-                Self::tool("search_mail", "Search mail", true),
-                Self::tool(script::SEND_MAIL, "Send an email", false),
-                Self::tool(script::ADD_TODO, "Add a to-do", false),
+                Self::tool("search_mail", "Search mail", true, Some(false)),
+                Self::tool(
+                    script::SEND_MAIL,
+                    "Send an email",
+                    false,
+                    Some(true),
+                ),
+                Self::tool(script::ADD_TODO, "Add a to-do", false, Some(false)),
+                Self::tool("list_contacts", "List contacts", true, Some(false)),
+            ],
+            "fastmail" => vec![
+                Self::tool("search_mail", "Search mail", true, None),
+                ConnectorTool {
+                    always_asks: Some(true),
+                    ..Self::tool("send_mail", "Send mail", false, None)
+                },
             ],
             _ => vec![
-                Self::tool("list_tasks", "List tasks", true),
-                Self::tool("add_task", "Add a task", false),
+                Self::tool("list_tasks", "List tasks", true, Some(false)),
+                Self::tool("add_task", "Add a task", false, Some(false)),
             ],
         };
         Connector {
@@ -8234,15 +8257,48 @@ impl World {
         }
     }
 
-    /// A connector's tool `name`, titled `title`, as a home writes it: the
-    /// one that sends mail asks every time.
-    fn tool(name: &str, title: &str, read_only: bool) -> ConnectorTool {
+    /// Adds a listed service with unread send rules and an address-only
+    /// server whose tools are all Other.
+    fn connectors_with_unknown_tools(&mut self, home: HomeId, at: u64) {
+        self.connect_connector(home, at, "fastmail", None);
+        let connector = Connector {
+            id: self.next_id(),
+            home,
+            server: "https://tasks.example/mcp".to_owned(),
+            name: "Tasks".to_owned(),
+            listed: None,
+            tools: vec![
+                Self::tool("list_tasks", "List tasks", false, None),
+                Self::tool("add_task", "Add a task", false, None),
+            ],
+            state: ConnectorState::Connected,
+            rest: Map::new(),
+        };
+        self.write(
+            home.into(),
+            at,
+            Body::Connector {
+                connector,
+                re: None,
+            },
+        );
+    }
+
+    /// A named tool with its read-only hint and the home's send ruling.
+    /// A known send always asks.
+    fn tool(
+        name: &str,
+        title: &str,
+        read_only: bool,
+        sends: Option<bool>,
+    ) -> ConnectorTool {
         ConnectorTool {
             name: name.to_owned(),
             title: Some(title.to_owned()),
             read_only,
             hash: sha256::digest(name.as_bytes()).to_array(),
-            always_asks: Some(name == script::SEND_MAIL),
+            always_asks: Some(sends == Some(true)),
+            sends,
         }
     }
 

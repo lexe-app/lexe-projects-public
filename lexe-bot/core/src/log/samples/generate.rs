@@ -4436,6 +4436,7 @@ fn tool(
         read_only,
         hash: [byte; 32],
         always_asks: None,
+        sends: None,
     }
 }
 

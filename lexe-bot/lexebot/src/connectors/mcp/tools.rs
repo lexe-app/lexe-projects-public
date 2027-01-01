@@ -394,14 +394,70 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use lexe_bot_core::{
+        ids::{ConnectorId, HomeId},
+        log::{Connector, ConnectorState},
+    };
+    use lexe_byte_array::ByteArray;
     use serde_json::json;
 
     use super::*;
+    use crate::connectors::{Connectors, catalog::Listed};
 
     /// A tool named `name` whose input has `properties`.
     fn tool(name: &str, properties: Value) -> Value {
         let schema = json!({ "type": "object", "properties": properties });
         json!({ "name": name, "inputSchema": schema })
+    }
+
+    /// Keeps the service's send rules and the existing approval flags.
+    #[test]
+    fn kept_tools_use_the_services_rules_for_sends() {
+        // Service key, tool name, server hint, read-only, sends, always asks.
+        let cases = [
+            (Some("hey"), "send_draft", false, false, Some(true), true),
+            (Some("hey"), "send_draft", true, true, Some(true), true),
+            (
+                Some("hey"),
+                "create_draft",
+                false,
+                false,
+                Some(false),
+                false,
+            ),
+            (Some("hey"), "a_new_tool", false, false, Some(true), true),
+            (Some("hey"), "search_mail", true, true, Some(false), false),
+            (Some("cloudflare"), "execute", true, false, Some(true), true),
+            (Some("fastmail"), "edit", false, false, None, true),
+            (Some("fastmail"), "read", true, true, None, false),
+            (None, "read", true, false, None, false),
+        ];
+        for (listed, name, hint, read_only, sends, always_asks) in cases {
+            let server = listed
+                .and_then(Listed::find)
+                .map_or("https://example.com/mcp", |service| service.server);
+            let connector = Connector {
+                id: ConnectorId::from_array([1; 16]),
+                home: HomeId::from_array([2; 16]),
+                server: server.to_owned(),
+                name: "Service".to_owned(),
+                listed: listed.map(str::to_owned),
+                tools: Vec::new(),
+                state: ConnectorState::Connected,
+                rest: Map::new(),
+            };
+            let mut raw = tool(name, json!({}));
+            raw["annotations"] = json!({ "readOnlyHint": hint });
+            let tool = Tool::checked(raw).unwrap();
+            let kept = Connectors::kept(&connector, &tool);
+            assert_eq!(kept.read_only, read_only, "{listed:?} {name}");
+            assert_eq!(kept.sends, sends, "{listed:?} {name}");
+            assert_eq!(
+                kept.always_asks,
+                Some(always_asks),
+                "{listed:?} {name}"
+            );
+        }
     }
 
     #[test]
