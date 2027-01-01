@@ -5975,11 +5975,9 @@ mod helpers {
         }
     }
 
-    /// What is left of `allowance` beside a balance of `balance_micro`, in
-    /// USD micro-dollars, below zero by what is owed past it. Whole credits
-    /// round down, so this and the balance in whole credits could add up to
-    /// one less than what may be spent; counting the balance's fraction of a
-    /// credit here makes them add up to it.
+    /// The signed weekly amount in micro-dollars for the plan details and
+    /// credit breakdown. Include the balance's fractional credit so flooring
+    /// the two amounts separately gives the same result as flooring their sum.
     pub(super) fn allowance_left_micro(
         allowance: &Allowance,
         balance_micro: i64,
@@ -8298,6 +8296,8 @@ mod test {
         }
     }
 
+    /// Checks (credits left, weekly credits left, saved credits, debt),
+    /// then the plan's weekly amount and debt in words.
     #[test]
     fn gives_the_balance_and_its_parts() {
         let active = Some(api::PlanState::Active);
@@ -8317,7 +8317,7 @@ mod test {
                 active,
                 1_484_600,
                 12_345_678,
-                (15_861, 3_515, 12_345, 0),
+                (15_861, 3_516, 12_345, 0),
                 Some(("3,516", None)),
             ),
             (
@@ -8374,31 +8374,34 @@ mod test {
         }
     }
 
-    /// The summary rounds each part separately and rounds the total after
-    /// combining the underlying amounts, so fractions can add up to a credit.
+    /// The signed breakdown adds up before the headline clamps it at zero.
+    /// The plan details show the same weekly amount as the breakdown.
     #[test]
-    fn combines_credits_before_rounding_the_total() {
+    fn adds_up_to_what_may_be_spent() {
         let active = Some(api::PlanState::Active);
         let used = [0, 1, 999, 1_484_600, 4_999_999, 5_000_000, 7_000_300];
         let balances = [0, 1, 678, 999, 1_000, 12_345_678, -1, -1_000_001];
-        let whole = |micro: i64| (micro.max(0) / credit::CREDIT_MICRO) as u64;
         for (used, balance) in
             used.iter().flat_map(|&u| balances.map(|b| (u, b)))
         {
-            let view = planned(active, used, balance).view(Pays::Here, true);
+            let credits = planned(active, used, balance);
+            let available =
+                credits.spendable_micro.div_euclid(credit::CREDIT_MICRO);
+            let view = credits.view(Pays::Here, true);
             let summary = view.summary.unwrap();
-            let weekly = 5_000_000 - used;
-            let debt = -weekly.min(0) - balance.min(0);
-            let owed = ((debt + credit::CREDIT_MICRO - 1)
-                / credit::CREDIT_MICRO) as u64;
+            let parts = i128::from(summary.weekly_left)
+                + i128::from(summary.saved)
+                - i128::from(summary.owed);
+            assert_eq!(parts, i128::from(available), "{used} {balance}");
             assert_eq!(
-                (
-                    summary.left,
-                    summary.weekly_left,
-                    summary.saved,
-                    summary.owed
-                ),
-                (whole(weekly + balance), whole(weekly), whole(balance), owed),
+                summary.left,
+                available.max(0) as u64,
+                "{used} {balance}"
+            );
+            let allowance = view.plan.unwrap().allowance.unwrap();
+            assert_eq!(
+                allowance.left,
+                credit::helpers::grouped(summary.weekly_left),
                 "{used} {balance}",
             );
         }
@@ -8494,6 +8497,7 @@ mod test {
         assert_eq!(summary.refill, None);
     }
 
+    /// Checks daily balances, refills and actions through pauses and trials.
     #[test]
     fn summarizes_the_free_tiers_day() {
         use CreditsAction::{AddEmail, SeePlan};
@@ -8507,6 +8511,7 @@ mod test {
                 at: 1_794_614_400,
             })
         };
+        // The spendable day includes the effect of debt and rounds up.
         let cases = [
             (38 * CREDIT, 0, Normal, 62, 100),
             (99 * CREDIT, 0, Low, 1, 100),
@@ -8549,6 +8554,7 @@ mod test {
             assert_eq!(view.free.unwrap().balance, None);
         }
 
+        // A spent day still refills and offers a plan where it is sold.
         let mut sells_none = free(100 * CREDIT, None, 0);
         sells_none.offer.plan_methods.clear();
         let cases = [
@@ -8576,6 +8582,7 @@ mod test {
             assert_eq!(summary.action, action, "{pays:?}");
         }
 
+        // Debt that uses up the whole day leaves no refill.
         let below =
             "Your balance is 100 credits below zero. Start the plan to go on.";
         let alone = "Your balance is 100 credits below zero.";
@@ -8599,6 +8606,7 @@ mod test {
             assert_eq!(summary.action, action, "{pays:?}");
         }
 
+        // Under one saved credit leaves no balance line for Cloud.
         let models = "1,000 credits are worth $1. Credits pay for your agent's \
                       models and web searches";
         let computer = ", and for the time Cloud's computer is awake and the \
@@ -8608,6 +8616,7 @@ mod test {
         assert_eq!(view.free.unwrap().balance, None);
         assert_eq!(view.summary.unwrap().saved, 0);
 
+        // A trial balance remains usable after the daily credits are spent.
         let view =
             free(100 * CREDIT, None, 2_400 * CREDIT).view(Pays::Here, true);
         assert_eq!(view.worth, format!("{models}{computer}"));
@@ -8618,6 +8627,7 @@ mod test {
         assert_eq!((summary.left, summary.saved), (2_400, 2_400));
         assert_eq!(summary.refill, refill(100));
 
+        // A waiting trial shows the amount still to come.
         let mut waiting = free(38 * CREDIT, None, 0);
         waiting.free.as_mut().unwrap().trial = api::TrialStatus {
             state: Some(api::TrialState::Waiting),
@@ -8627,6 +8637,7 @@ mod test {
         let summary = waiting.view(Pays::Here, true).summary.unwrap();
         assert_eq!(summary.trial_waiting, Some(2_500));
 
+        // A pause gives its reason and a way to continue where available.
         let door = "Add an email address in Settings to get 100 free credits \
                     each day, or start the plan to go on.";
         let sign_in = "Your free credits were paused while you were away.";
@@ -8643,7 +8654,8 @@ mod test {
             assert_eq!(summary.left, 0);
             assert_eq!(summary.refill, None);
         }
-        let door = "Add an email address in Settings to get 100 free credits each day.";
+        let door = "Add an email address in Settings to get 100 free credits \
+                    each day.";
         let mut sells_none = free(0, Some(Door), 0);
         sells_none.offer.plan_methods.clear();
         let cases = [
@@ -8657,6 +8669,7 @@ mod test {
             assert_eq!(summary.action, AddEmail);
         }
 
+        // A paused account's debt still reduces the credits it can get.
         let door = "Add an email address in Settings to get 80 free credits \
                     each day, or start the plan to go on.";
         let cases = [
@@ -8677,6 +8690,7 @@ mod test {
             assert_eq!(summary.daily_credits, Some(daily), "{balance}");
             assert_eq!(summary.refill, None);
         }
+        // An unknown pause still leaves the day without a refill.
         let view = free(0, Some(Unknown), 0).view(Pays::Here, true);
         let summary = view.summary.unwrap();
         assert_eq!(

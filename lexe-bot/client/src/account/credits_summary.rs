@@ -24,12 +24,13 @@ impl Credits {
         let plan = self.summary_plan();
         let paid = self.plan.as_ref().filter(|_| self.plan_active());
         let allowance = paid.and_then(|plan| plan.allowance.as_ref());
-        let weekly_micro = allowance
-            .map_or(0, |week| week.micro.saturating_sub(week.used_micro));
-        let owed_micro = self
-            .balance_micro
-            .min(0)
-            .saturating_add(weekly_micro.min(0));
+        let weekly = allowance
+            .map_or(0, |week| {
+                helpers::allowance_left_micro(week, self.balance_micro)
+            })
+            .div_euclid(CREDIT_MICRO);
+        let balance = self.balance_micro.div_euclid(CREDIT_MICRO);
+        let owed = weekly.min(0).unsigned_abs() + balance.min(0).unsigned_abs();
         let free = self.free.as_ref();
         let daily_micro = free.map(|day| {
             credit::day_spendable(day.daily_micro, self.balance_micro)
@@ -69,9 +70,9 @@ impl Credits {
             plan,
             plan_price,
             plan_weekly_credits: whole(self.offer.allowance_micro),
-            weekly_left: whole(weekly_micro),
-            saved: whole(self.balance_micro),
-            owed: credit::helpers::credits_up(owed_micro.unsigned_abs()),
+            weekly_left: weekly.max(0).unsigned_abs(),
+            saved: balance.max(0).unsigned_abs(),
+            owed,
             daily_credits,
             trial_waiting,
             computer_spent: self.computer_spent(),
