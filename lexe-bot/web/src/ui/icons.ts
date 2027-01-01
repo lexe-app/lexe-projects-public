@@ -59,6 +59,9 @@ export const PATHS = {
   page: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/>',
   panel:
     '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14.5 4v16"/>',
+  // `panel`, mirrored.
+  "panel-left":
+    '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9.5 4v16"/>',
   paperclip:
     '<path d="m20.5 11.5-8.3 8.3a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13 7 4 4"/>',

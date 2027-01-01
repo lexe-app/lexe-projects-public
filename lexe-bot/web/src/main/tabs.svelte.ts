@@ -5,6 +5,7 @@
  */
 
 import { MediaQuery } from "svelte/reactivity";
+import { device } from "../lib/device.svelte";
 import {
   type FilesPlace,
   folderPlace,
@@ -111,11 +112,22 @@ export function tabsOf(chat: string): ChatTabs {
   return tabs;
 }
 
+/** Whether the open sidebar, the chat and the panel have room. */
+const roomOpen = new MediaQuery("(min-width: 1100px) and (min-width: 68em)");
+/** Likewise with the sidebar collapsed, which takes 13.75rem less. */
+const roomCollapsed = new MediaQuery(
+  "(min-width: 880px) and (min-width: 54.25em)",
+);
+
 /**
- * Whether the window has room for the panel beside the chat, even with a
- * large default font: 68em for the sidebar, the chat and the panel.
+ * Whether the window has room for the panel beside the chat and the sidebar
+ * as it is, open or collapsed, even with a large default font.
  */
-export const wide = new MediaQuery("(min-width: 1100px) and (min-width: 68em)");
+export const wide = {
+  get current(): boolean {
+    return (device.sidebarCollapsed ? roomCollapsed : roomOpen).current;
+  },
+};
 
 /** Whether the panel over the chat, in a narrow window, is in the history. */
 function overlaid(): boolean {

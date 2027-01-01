@@ -10,6 +10,7 @@ import { followCredits } from "../credits/places.svelte";
 import { checksOnReturn } from "../credits/stripe";
 import FilesPage from "../files/FilesPage.svelte";
 import { demoBuild } from "../lib/demo";
+import { device } from "../lib/device.svelte";
 import { navigate, type Route } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import RoutinesPage from "../routines/RoutinesPage.svelte";
@@ -28,8 +29,9 @@ import SyncBanner from "./SyncBanner.svelte";
 import { panelWidth } from "./tabs.svelte";
 
 /**
- * The signed-in app: the sidebar beside the page the route names. On a
- * phone-sized screen the sidebar is a drawer, opened from the page's header.
+ * The signed-in app: the sidebar beside the page the route names, open or
+ * collapsed to a strip. On a phone-sized screen the sidebar is a drawer,
+ * opened from the page's header.
  */
 let { route, account }: { route: Route; account: AccountView } = $props();
 
@@ -40,6 +42,10 @@ const settingsWindow = $derived(
       ["add", "credits", "bots", "routines", "debug"].includes(route.page)),
 );
 const narrow = new MediaQuery("max-width: 879px");
+/** Whether the sidebar is collapsed to its strip, as the drawer never is. */
+const collapsed = $derived(
+  device.sidebarCollapsed && !narrow.current && !settingsWindow,
+);
 let drawerOpen = $state(false);
 /**
  * Whether the account's deletion screen shows. It lives here rather than in
@@ -148,7 +154,7 @@ function back() {
 <a class="skip-link" href="#main">Skip to content</a>
 {#if demoBuild}<DemoBar />{/if}
 <div
-  class={["main", narrow.current && "narrow", demoBuild && "demo", settingsWindow && "settings-window"]}
+  class={["main", narrow.current && "narrow", collapsed && "collapsed", demoBuild && "demo", settingsWindow && "settings-window"]}
   style:--w-panel={panelWidth.current === null
     ? null
     : `${panelWidth.current}px`}
@@ -160,6 +166,7 @@ function back() {
         ? route.chat
         : (views.chat?.id ?? (route.page === "chat" ? route.chat : null))}
       {page}
+      {collapsed}
       onnavigate={() => drawerOpen && closeDrawer({ refocus: false })}
       {onclose}
     />
@@ -234,10 +241,17 @@ function back() {
 
 <style>
   .main {
+    /* The sidebar's column. */
+    --w-side: var(--w-sidebar);
     display: grid;
-    grid-template-columns: var(--w-sidebar) 1fr;
+    grid-template-columns: var(--w-side) 1fr;
     height: 100%;
     min-height: 0;
+  }
+
+  /* The strip's buttons, its padding and the divider. */
+  .main.collapsed {
+    --w-side: calc(3.25rem + 1px);
   }
 
   .main.demo {
@@ -250,7 +264,7 @@ function back() {
      handle sets, as far as the chat keeps CHAT_MIN (360px). */
   .main:not(.settings-window):has(> :global(.page-dialog.pane)) {
     grid-template-columns:
-      var(--w-sidebar) minmax(360px, 2fr)
+      var(--w-side) minmax(360px, 2fr)
       minmax(0, var(--w-panel, 3fr));
     grid-template-rows: minmax(0, 1fr);
   }

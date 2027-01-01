@@ -48,7 +48,8 @@ import {
   sidebarStatus,
 } from "./homes";
 import PairForm from "./PairForm.svelte";
-import type { NavLink } from "./sidebar";
+import SidebarStrip from "./SidebarStrip.svelte";
+import type { NavLink, StripTarget } from "./sidebar";
 import UpdateNotice from "./UpdateNotice.svelte";
 
 /**
@@ -56,12 +57,15 @@ import UpdateNotice from "./UpdateNotice.svelte";
  * shows bots, and the chats (each running or waiting marked), the homes and
  * their state, the credit, "Share feedback" where the client can send it,
  * and the account's menu. In the drawer, each home has one line, which opens
- * it in Settings, and the cloud home's Desktop.
+ * it in Settings, and the cloud home's Desktop. Collapsed, a strip of buttons
+ * (`SidebarStrip`) stands in its place, and what the open sidebar holds, such
+ * as its scroll and a code half typed, waits out of sight and reach.
  */
 let {
   account,
   current,
   page,
+  collapsed = false,
   onnavigate,
   onclose,
 }: {
@@ -78,6 +82,8 @@ let {
     | "files"
     | "credits"
     | "other";
+  /** Whether the strip stands in its place. */
+  collapsed?: boolean;
   /** Called once a link is followed, to close the drawer. */
   onnavigate: () => void;
   /** Shows a close button, in the drawer. */
@@ -140,6 +146,14 @@ const links = $derived<NavLink[]>([
 ]);
 /** Whether a new chat shows, or a new bot's, which starts as one. */
 const newOpen = $derived(current === null && page === "chat");
+/** What the sync's state says at the foot, if anything. */
+const syncLabel = $derived(
+  sync.kind === "connecting"
+    ? "Connecting"
+    : sync.kind === "offline"
+      ? "Offline, retrying"
+      : null,
+);
 /** The pinned bot being dragged to another place among them. */
 let dragged = $state<string | null>(null);
 /** The chat open, which "Share feedback" offers. */
@@ -179,6 +193,37 @@ function follow(e: MouseEvent, path: string) {
 function newChat(e: MouseEvent) {
   newBot.bot = null;
   follow(e, "/");
+}
+
+/** Collapses the sidebar, and focuses the strip's button that expands it. */
+async function collapse() {
+  device.setSidebarCollapsed(true);
+  await tick();
+  root.querySelector<HTMLElement>(".strip .sidebar-toggle")?.focus();
+}
+
+/**
+ * Expands the sidebar, and focuses in it what the strip's button stands for:
+ * the button that collapses it, the search box, or a home's row, scrolled to.
+ */
+async function expand(to: StripTarget) {
+  device.setSidebarCollapsed(false);
+  await tick();
+  if (to === "toggle") {
+    // Without a scroll to it, as the sidebar opens scrolled as it was left.
+    root
+      .querySelector<HTMLElement>(".open .sidebar-toggle")
+      ?.focus({ preventScroll: true });
+    return;
+  }
+  if (to === "search") {
+    root.querySelector<HTMLElement>(".open input[type=search]")?.focus();
+    return;
+  }
+  const home = root.querySelector(`[data-home="${CSS.escape(to.home)}"]`);
+  home?.scrollIntoView({ block: "nearest" });
+  const row = home?.querySelector<HTMLElement>(".home-row");
+  row?.focus({ preventScroll: true });
 }
 
 /** Ends renaming a chat, and focuses its row again. */
@@ -295,29 +340,48 @@ function wake(home: HomeView, button: HTMLElement) {
   {/if}
 {/snippet}
 
-<!-- The account's button and its menu. -->
-{#snippet accountMenu()}
-  {@const needsAttention = attention.length ? `${id}-attention` : undefined}
+<!-- The account's button and its menu. In the strip, the button is its icon,
+with a mark for what the open sidebar says of Settings and the sync. -->
+{#snippet accountMenu(inStrip: boolean)}
+  {@const prefix = inStrip ? `${id}-strip` : id}
+  {@const needsAttention = attention.length
+    ? `${prefix}-attention`
+    : undefined}
+  {@const syncState = inStrip && syncLabel ? `${prefix}-sync` : undefined}
   {#if needsAttention}
     <span id={needsAttention} hidden>Needs your attention</span>
   {/if}
+  {#if syncState}
+    <span id={syncState} hidden>{syncLabel}</span>
+  {/if}
   <Menu
     label="Account"
-    triggerDescriptionId={needsAttention}
+    triggerDescriptionId={[needsAttention, syncState]
+      .filter(Boolean)
+      .join(" ") || undefined}
     triggerClass="ghost account{page === 'settings' ? ' current' : ''}"
   >
     {#snippet trigger()}
       <span class="avatar"><Icon name="key" size={14} /></span>
-      <span class="account-text">
-        <span class="account-label">
-          Account
-          {#if attention.length}
-            <span class="settings-dot" aria-hidden="true" title="Settings needs your attention"></span>
-          {/if}
+      {#if inStrip}
+        {#if needsAttention || syncState}
+          <span
+            class={["account-mark dot", !needsAttention && sync.kind]}
+            aria-hidden="true"
+          ></span>
+        {/if}
+      {:else}
+        <span class="account-text">
+          <span class="account-label">
+            Account
+            {#if attention.length}
+              <span class="settings-dot" aria-hidden="true" title="Settings needs your attention"></span>
+            {/if}
+          </span>
+          <span class="mono"><AccountNumber number={account.number} /></span>
         </span>
-        <span class="mono"><AccountNumber number={account.number} /></span>
-      </span>
-      <Icon name="more" size={18} />
+        <Icon name="more" size={18} />
+      {/if}
     {/snippet}
     <button
       type="button"
@@ -350,7 +414,20 @@ function wake(home: HomeView, button: HTMLElement) {
   aria-label="Chats and homes"
   bind:this={root}
 >
-  <div class="open">
+  {#if collapsed}
+    <!-- In place of the open sidebar, which stays as it was under `inert`. -->
+    <SidebarStrip
+      {links}
+      newOpen={newOpen && !newBot.bot}
+      creditsOpen={page === "credits"}
+      onfollow={follow}
+      onnewchat={newChat}
+      onexpand={expand}
+    >
+      {#snippet account()}{@render accountMenu(true)}{/snippet}
+    </SidebarStrip>
+  {/if}
+  <div class="open" inert={collapsed}>
     <div class="head">
       <a class="wordmark" href="/" onclick={(e) => follow(e, "/")}>
         <Ghost />lexe.bot<DeploymentTag />
@@ -363,6 +440,16 @@ function wake(home: HomeView, button: HTMLElement) {
           onclick={onclose}
         >
           <Icon name="x" size={20} />
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="ghost sm sidebar-toggle"
+          aria-label="Collapse sidebar"
+          title="Collapse sidebar"
+          onclick={collapse}
+        >
+          <Icon name="panel-left" size={16} />
         </button>
       {/if}
     </div>
@@ -646,7 +733,10 @@ function wake(home: HomeView, button: HTMLElement) {
         {:else}
           {@const status = sidebarStatus(home, views.credits)}
           {@const failed = hostFailed(views.settings, home)}
-          <li class={["home", home.selected && "selected"]}>
+          <li
+            class={["home", home.selected && "selected"]}
+            data-home={home.id}
+          >
             <button
               type="button"
               class={["home-row", home.selected && "selected"]}
@@ -755,10 +845,10 @@ function wake(home: HomeView, button: HTMLElement) {
     <div class="foot">
       <ClientBadge />
       {#if sync.kind === "connecting"}
-        <p class="sync"><span class="dot connecting"></span> Connecting</p>
+        <p class="sync"><span class="dot connecting"></span> {syncLabel}</p>
       {:else if sync.kind === "offline"}
         <div title={sync.error.message}>
-          <p class="sync"><span class="dot offline"></span> Offline, retrying</p>
+          <p class="sync"><span class="dot offline"></span> {syncLabel}</p>
           <p class="sync-words">{sync.error.message}</p>
         </div>
       {/if}
@@ -782,7 +872,7 @@ function wake(home: HomeView, button: HTMLElement) {
           {FEEDBACK.action}
         </button>
       {/if}
-      {@render accountMenu()}
+      {@render accountMenu(false)}
     </div>
   </div>
 </nav>
@@ -801,9 +891,17 @@ function wake(home: HomeView, button: HTMLElement) {
   .sidebar {
     --glow: var(--sidebar-glow);
     --glow-at: 64% 36% at 100% 46%;
+    /* Its width while open, within the page's divider. */
+    --w-open: calc(var(--w-sidebar) - 1px);
+    position: relative;
     height: 100%;
     min-height: 0;
     background-color: var(--bg-sidebar);
+    /* The glow keeps its size from the right edge, so that the strip shows
+       the slice of it that the open sidebar has there. */
+    background-position: right;
+    background-repeat: no-repeat;
+    background-size: var(--w-open) 100%;
   }
 
   .open {
@@ -816,8 +914,19 @@ function wake(home: HomeView, button: HTMLElement) {
     overscroll-behavior: contain;
   }
 
+  /* Out of sight at its own size, so that its lists keep their scroll and its
+     words their lines. */
+  .open[inert] {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--w-open);
+    visibility: hidden;
+  }
+
   .head {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
     height: 2.5rem;
@@ -826,7 +935,14 @@ function wake(home: HomeView, button: HTMLElement) {
 
   .head:has(:global(.deployment-tag)) {
     container-type: inline-size;
+  }
+
+  /* As the tabs button, its edge in line with the rows' under it. */
+  .sidebar-toggle {
     flex: none;
+    width: 2rem;
+    margin-right: calc(-1 * var(--space-2));
+    padding: 0;
   }
 
   /* Leave a quarter of the header for Close. */
@@ -1381,6 +1497,15 @@ function wake(home: HomeView, button: HTMLElement) {
     border-radius: 50%;
     background: var(--accent-soft);
     color: var(--accent);
+  }
+
+  /* At the button's corner, cut out of the icon by a ring of the strip's
+     colour. */
+  .account-mark {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    box-shadow: 0 0 0 2px var(--bg-sidebar);
   }
 
   .account-text {

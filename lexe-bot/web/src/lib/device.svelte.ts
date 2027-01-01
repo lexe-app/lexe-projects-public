@@ -1,11 +1,18 @@
 /**
  * What the user chose for this device alone: whether a turn's end notifies,
- * the page's theme, and whether a file's text wraps. Kept in this origin's
- * `localStorage`, never sent.
+ * whether the sidebar is collapsed, the page's theme, and whether a file's
+ * text wraps. Kept in this origin's `localStorage`, never sent.
  */
 
 /** "on" while the user wants notifications, even if permission is denied. */
 const NOTIFY = "lexe-bot:notify";
+
+/**
+ * "collapsed" while the sidebar is; absent while it is open. Read as the page
+ * opens, and not followed from another tab, so that a window's layout changes
+ * only by its own button.
+ */
+const SIDEBAR = "lexe-bot:sidebar";
 
 /**
  * "light" or "dark" while one is chosen over the system's; absent while it
@@ -27,6 +34,9 @@ class DeviceChoices {
   /** Whether a turn's end notifies, where the browser lets it. */
   notify = $state(read(NOTIFY) === "on");
 
+  /** Whether the sidebar is collapsed, on a screen wide enough to show it. */
+  sidebarCollapsed = $state(read(SIDEBAR) === "collapsed");
+
   theme = $state<Theme>(themeOf(read(THEME)));
 
   /** Whether a file's long lines wrap, read or edited, rather than scroll. */
@@ -45,6 +55,11 @@ class DeviceChoices {
   setNotify(on: boolean): void {
     this.notify = on;
     write(NOTIFY, on ? "on" : null);
+  }
+
+  setSidebarCollapsed(collapsed: boolean): void {
+    this.sidebarCollapsed = collapsed;
+    write(SIDEBAR, collapsed ? "collapsed" : null);
   }
 
   setTheme(theme: Theme): void {

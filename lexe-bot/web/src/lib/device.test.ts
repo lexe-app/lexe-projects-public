@@ -48,3 +48,34 @@ describe("whether a file's text wraps", () => {
     expect(device.wordWrap).toBe(false);
   });
 });
+
+describe("whether the sidebar is collapsed", () => {
+  const SIDEBAR = "lexe-bot:sidebar";
+
+  it("is not until it is chosen, and a page that opens next has it", async () => {
+    const device = await opened();
+    expect(device.sidebarCollapsed).toBe(false);
+    device.setSidebarCollapsed(true);
+    expect(device.sidebarCollapsed).toBe(true);
+    expect(localStorage.getItem(SIDEBAR)).toBe("collapsed");
+    expect((await opened()).sidebarCollapsed).toBe(true);
+
+    device.setSidebarCollapsed(false);
+    expect(device.sidebarCollapsed).toBe(false);
+    expect(localStorage.getItem(SIDEBAR)).toBeNull();
+    expect((await opened()).sidebarCollapsed).toBe(false);
+  });
+
+  it("is not by a stored value that it doesn't know", async () => {
+    for (const stored of ["", "on", "true", "Collapsed", "{}"]) {
+      localStorage.setItem(SIDEBAR, stored);
+      expect((await opened()).sidebarCollapsed).toBe(false);
+    }
+  });
+
+  it("stays as it is while another tab changes it", async () => {
+    const device = await opened();
+    elsewhere(SIDEBAR, () => localStorage.setItem(SIDEBAR, "collapsed"));
+    expect(device.sidebarCollapsed).toBe(false);
+  });
+});

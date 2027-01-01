@@ -6,6 +6,7 @@ import type {
   HomeView,
   SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { device } from "../lib/device.svelte";
 import { chatPath, navigate } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
@@ -29,6 +30,7 @@ afterEach(() => {
   guardTab(null);
   document.documentElement.style.removeProperty("font-size");
   panelWidth.current = null;
+  device.sidebarCollapsed = false;
   vi.restoreAllMocks();
   happyDOM.setViewport({ width: originalWidth });
   views.chat = null;
@@ -117,21 +119,44 @@ describe("the panel beside a chat", () => {
   });
 
   it.each([
-    [16, 1099, false],
-    [16, 1100, true],
-    [32, 2175, false],
-    [32, 2176, true],
+    [16, "open", 1099, false],
+    [16, "open", 1100, true],
+    [32, "open", 2175, false],
+    [32, "open", 2176, true],
+    [16, "collapsed", 879, false],
+    [16, "collapsed", 880, true],
+    [32, "collapsed", 1735, false],
+    [32, "collapsed", 1736, true],
   ] as const)(
-    "with text of %ipx and a window %ipx wide, has room: %s",
-    async (font, width, room) => {
+    "with text of %ipx, the sidebar %s and a window %ipx wide, has room: %s",
+    async (font, sidebar, width, room) => {
       // happy-dom measures em by the root's font size as the query is made.
       document.documentElement.style.fontSize = `${font}px`;
       vi.resetModules();
+      const { device } = await import("../lib/device.svelte");
+      device.sidebarCollapsed = sidebar === "collapsed";
       const { wide } = await import("./tabs.svelte");
       happyDOM.setViewport({ width });
       expect(wide.current).toBe(room);
     },
   );
+
+  it("hides as the sidebar opens in a window without room for both", () => {
+    device.sidebarCollapsed = true;
+    const { panel, tabs, page } = show("e5", 1000);
+    page("~/a.html");
+    expect(panel()?.classList.contains("pane")).toBe(true);
+
+    device.sidebarCollapsed = false;
+    flushSync();
+    expect(panel()).toBeNull();
+
+    // Collapsed again, it has the panel back, its tab kept.
+    device.sidebarCollapsed = true;
+    flushSync();
+    expect(panel()?.classList.contains("pane")).toBe(true);
+    expect(tabs()).toEqual(["a.html*"]);
+  });
 
   it("hides the panel and keeps its tabs", () => {
     const { panel, tabs, page } = show("b2");
