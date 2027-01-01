@@ -105,7 +105,19 @@ async function start(scenario: FakeScenario) {
     dispatch({ kind: "open_chat", chat: chat()!.id });
     await until(() => expect(views.blocks.items.length).toBeGreaterThan(0));
   };
-  return { cloud, last, show, read, click, fill, said, send, open, copied };
+  return {
+    cloud,
+    last,
+    show,
+    read,
+    click,
+    fill,
+    said,
+    send,
+    open,
+    copied,
+    target,
+  };
 }
 
 describe("connectors, on the fake", () => {
@@ -150,7 +162,7 @@ describe("connectors, on the fake", () => {
   it("allows HEY's to-do tool always, until Ask again", {
     timeout: 30_000,
   }, async () => {
-    const { cloud, last, show, click, said, send, open } = await start(
+    const { cloud, last, show, click, said, send, open, target } = await start(
       "connector_call_waiting",
     );
     await open("Thanking Hatch");
@@ -190,6 +202,11 @@ describe("connectors, on the fake", () => {
     const tools = () =>
       [...document.querySelectorAll(".tool")].map((row) => words(row));
     show("settings", hey()!.id);
+    for (const summary of target.querySelectorAll<HTMLElement>(
+      ".tools summary",
+    )) {
+      summary.click();
+    }
     expect(tools()).toContain("Add a to-do Always allowed Ask again");
     expect(tools()).toContain("Send an email Always asks first");
     click("Ask again");
@@ -197,6 +214,55 @@ describe("connectors, on the fake", () => {
     await send(todo);
     await until(asked);
     expect(show("approval").buttons).toEqual(offersAlways);
+  });
+
+  it("shows the groups and their counts before any group is opened", {
+    timeout: 30_000,
+  }, async () => {
+    const { cloud, show, target } = await start("connectors_connected");
+    const connector = (name: string) =>
+      cloud().connectors.find((c) => c.name === name);
+    await until(() => expect(connector("Tasks")).toBeDefined());
+
+    const groups = () => [
+      ...target.querySelectorAll<HTMLDetailsElement>(".tools"),
+    ];
+    const headings = () =>
+      groups().map((group) => words(group.querySelector("summary")!));
+    const { lines } = show("settings", connector("HEY")!.id);
+    expect(lines).toContain("mcp.hey.com · 4 tools");
+    expect(headings()).toEqual(["Reads (2)", "Writes (1)", "Sends (1)"]);
+    expect(groups().every((group) => !group.open)).toBe(true);
+    const reads = groups()[0];
+    const summary = reads.querySelector("summary")!;
+    summary.focus();
+    expect(document.activeElement).toBe(summary);
+    summary.click();
+    expect(reads.open).toBe(true);
+    expect([...reads.querySelectorAll(".tool")].map(words)).toEqual([
+      "Search mail",
+      "List contacts",
+    ]);
+    expect(
+      groups()
+        .slice(1)
+        .every((group) => !group.open),
+    ).toBe(true);
+
+    show("settings", connector("Fastmail")!.id);
+    expect(headings()).toEqual(["Reads (1)", "Other (1)"]);
+    expect(groups().every((group) => !group.open)).toBe(true);
+
+    show("settings", connector("Tasks")!.id);
+    expect(headings()).toEqual(["Its tools"]);
+    const flat = groups()[0];
+    expect(flat.open).toBe(false);
+    flat.querySelector("summary")!.click();
+    expect(flat.open).toBe(true);
+    expect([...flat.querySelectorAll(".tool")].map(words)).toEqual([
+      "List tasks Asks first",
+      "Add a task Asks first",
+    ]);
   });
 
   it("says why a server added by its address didn't connect", {

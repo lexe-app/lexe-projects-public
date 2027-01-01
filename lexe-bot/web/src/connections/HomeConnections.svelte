@@ -176,52 +176,56 @@ async function remove(connector: ConnectorView) {
             <p class="address">{connector.name}</p>
             <p class="muted small">{connectorSummary(connector)}</p>
             {#if said}<p class="hint">{said}</p>{/if}
-            {#if connector.tools.length && kind !== "removed"}
+            {#if connector.tool_groups.length && kind !== "removed"}
               {@const sendMode =
                 connector.listed === null ? "ask" : settings?.send.mode}
               {@const showsSendHint =
                 sendMode === "auto" &&
                 connector.tools.some((tool) => tool.always_asks)}
-              <details class="tools" open>
-                <summary>Its tools</summary>
-                {#if showsSendHint}
-                  <p class="asks tools-hint">
-                    {#if settings?.mode === "ask"}
-                      For new chat requests, the agent asks before sending.
-                      Routines set to go ahead without asking can still send
-                      with eligible tools.
-                    {:else}
-                      For new chat requests and routine runs, the agent can send
-                      without asking if the tool supports it.
-                    {/if}
-                  </p>
-                {/if}
-                {#each connector.tools as tool (tool.name)}
-                  {@const named = tool.title ?? tool.name}
-                  <p class="tool">
-                    <span class="tool-name">{named}</span>
-                    {#if tool.always_asks}
-                      <span class="asks">
-                        {sendMode === "ask"
-                          ? "Always asks first"
-                          : "‘Always allow’ unavailable"}
-                      </span>
-                    {:else if tool.always_allowed}
-                      <span class="asks">Always allowed</span>
-                      <button
-                        type="button"
-                        class="ghost sm"
-                        aria-label="Ask again before {named}"
-                        onclick={() => askAgain(connector, tool.name)}
-                      >
-                        Ask again
-                      </button>
-                    {:else if tool.asks}
-                      <span class="asks">Asks first</span>
-                    {/if}
-                  </p>
-                {/each}
-              </details>
+              {#if showsSendHint}
+                <p class="asks tools-hint">
+                  {#if settings?.mode === "ask"}
+                    For new chat requests, the agent asks before sending.
+                    Routines set to go ahead without asking can still send with
+                    eligible tools.
+                  {:else}
+                    For new chat requests and routine runs, the agent can send
+                    without asking if the tool supports it.
+                  {/if}
+                </p>
+              {/if}
+              {#each connector.tool_groups as group (group.kind)}
+                <details class="tools">
+                  <summary>{group.heading}</summary>
+                  {#each connector.tools.filter(
+                    (tool) => tool.kind === group.kind,
+                  ) as tool (tool.name)}
+                    {@const named = tool.title ?? tool.name}
+                    <p class="tool">
+                      <span class="tool-name">{named}</span>
+                      {#if tool.always_asks}
+                        <span class="asks">
+                          {sendMode === "ask"
+                            ? "Always asks first"
+                            : "‘Always allow’ unavailable"}
+                        </span>
+                      {:else if tool.always_allowed}
+                        <span class="asks">Always allowed</span>
+                        <button
+                          type="button"
+                          class="ghost sm"
+                          aria-label="Ask again before {named}"
+                          onclick={() => askAgain(connector, tool.name)}
+                        >
+                          Ask again
+                        </button>
+                      {:else if tool.asks}
+                        <span class="asks">Asks first</span>
+                      {/if}
+                    </p>
+                  {/each}
+                </details>
+              {/each}
             {/if}
           </div>
           {#if kind !== "removed"}
@@ -377,7 +381,6 @@ async function remove(connector: ConnectorView) {
     }
   }
 
-  /* A connector's tools, which the user opens to see which ask first. */
   .tools {
     margin-top: var(--space-1);
     font-size: var(--fs-sm);
@@ -410,6 +413,11 @@ async function remove(connector: ConnectorView) {
   }
 
   @media (max-width: 639px) {
+    .tools summary {
+      min-block-size: 2.75rem;
+      align-content: center;
+    }
+
     .tool button {
       height: 2.75rem;
     }

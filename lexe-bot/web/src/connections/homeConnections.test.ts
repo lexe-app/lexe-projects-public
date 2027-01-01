@@ -581,11 +581,23 @@ function approvals(
   flushSync();
 }
 
+function openToolGroup(target: HTMLElement, heading: string) {
+  const summary = [
+    ...target.querySelectorAll<HTMLElement>(".tools summary"),
+  ].find((label) => label.textContent?.trim() === heading)!;
+  summary.click();
+  const group = summary.closest("details")!;
+  expect(group.open).toBe(true);
+  return group;
+}
+
 describe("a home's connectors, in Settings", () => {
   it("shows a connector and its tools, which Disconnect ends", async () => {
     const { lines, click, target } = section(listing([hey()]));
     expect(lines()).toContain("HEY");
     expect(lines()).toContain("mcp.hey.com · 2 tools");
+    openToolGroup(target, "Reads (1)");
+    openToolGroup(target, "Writes (1)");
     const tools = [...target.querySelectorAll(".tool")].map((tool) =>
       tool.textContent?.replace(/\s+/g, " ").trim(),
     );
@@ -599,6 +611,20 @@ describe("a home's connectors, in Settings", () => {
     expect(sent).toEqual([
       { kind: "remove_connector", home: "cloud", connector: "c1" },
     ]);
+  });
+
+  it("shows a single known kind as a closed group", () => {
+    const connector = hey();
+    connector.tools = connector.tools.slice(0, 1);
+    connector.tool_groups = connector.tool_groups.slice(0, 1);
+    const { target } = section(listing([connector]));
+    const groups = target.querySelectorAll<HTMLDetailsElement>(".tools");
+    expect(groups).toHaveLength(1);
+    expect(groups[0].open).toBe(false);
+    const reads = openToolGroup(target, "Reads (1)");
+    expect(reads.querySelector(".tool")?.textContent?.trim()).toBe(
+      "List the mail",
+    );
   });
 
   it("waits on a Disconnect, and shows one that went with no buttons", () => {
@@ -643,6 +669,8 @@ describe("a home's connectors, in Settings", () => {
     allowed.tools[1].always_allowed = true;
     allowed.tools[1].asks = false;
     const { target, click } = section(listing([allowed]));
+    openToolGroup(target, "Reads (1)");
+    const writes = openToolGroup(target, "Writes (1)");
     const tools = [...target.querySelectorAll(".tool")].map((tool) =>
       tool.textContent?.replace(/\s+/g, " ").trim(),
     );
@@ -652,7 +680,7 @@ describe("a home's connectors, in Settings", () => {
     ]);
     const again = target.querySelector(".tool button")!;
     expect(again.getAttribute("aria-label")).toBe("Ask again before add_todo");
-    expect(target.querySelector<HTMLDetailsElement>(".tools")?.open).toBe(true);
+    expect(writes.open).toBe(true);
     click("Ask again");
     expect(sent).toEqual([
       { kind: "ask_again", home: "cloud", connector: "c1", tool: "add_todo" },
@@ -663,15 +691,15 @@ describe("a home's connectors, in Settings", () => {
     const connector = { ...hey(), service: null };
     connector.tools[1].always_asks = true;
     connector.tools.push({ ...connector.tools[1], name: "another_tool" });
+    connector.tool_groups[1].heading = "Writes (2)";
     const { target, set } = section(listing([connector]));
-    const details = target.querySelector<HTMLDetailsElement>(".tools")!;
-    details.open = true;
+    const details = openToolGroup(target, "Writes (2)");
     const labels = () =>
       [...details.querySelectorAll(".tool .asks")].map((label) =>
         label.textContent?.trim(),
       );
     const notes = () =>
-      [...details.querySelectorAll(".tools-hint")].map((note) =>
+      [...target.querySelectorAll(".tools-hint")].map((note) =>
         note.textContent?.replace(/\s+/g, " ").trim(),
       );
 
@@ -693,7 +721,11 @@ describe("a home's connectors, in Settings", () => {
     expect(labels()).toEqual([unavailable, unavailable]);
     expect(notes()).toEqual([autoNote]);
 
-    const singleFlagged = { ...connector, tools: connector.tools.slice(0, 2) };
+    const singleFlagged = {
+      ...connector,
+      tools: connector.tools.slice(0, 2),
+      tool_groups: hey().tool_groups,
+    };
     set({ home: listing([singleFlagged]) });
     expect(labels()).toEqual([unavailable]);
     expect(notes()).toEqual([autoNote]);
@@ -711,12 +743,11 @@ describe("a home's connectors, in Settings", () => {
     manual.tools[1].always_asks = true;
     approvals("auto", "auto");
     const { target } = section(listing([manual]));
-    const details = target.querySelector<HTMLDetailsElement>(".tools")!;
-    details.open = true;
+    const details = openToolGroup(target, "Writes (1)");
     expect(details.querySelector(".tool .asks")?.textContent?.trim()).toBe(
       "Always asks first",
     );
-    expect(details.querySelector(".tools-hint")).toBeNull();
+    expect(target.querySelector(".tools-hint")).toBeNull();
     expect(details.querySelector("button")).toBeNull();
   });
 
