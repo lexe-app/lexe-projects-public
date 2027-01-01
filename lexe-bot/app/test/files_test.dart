@@ -970,6 +970,36 @@ void main() {
       expect(find.text("data.csv"), findsNothing);
     });
 
+    testWidgets("a problem's Dismiss goes under its words at large text", (
+      tester,
+    ) async {
+      const problem =
+          "This computer doesn't give lexe.bot permission to change this "
+          "file or folder.";
+      await listed(tester);
+      await menu(tester, "private", "Delete");
+      await untilShown(tester, find.text(problem));
+      final words = find.text(problem);
+      final dismiss = find.widgetWithText(TextButton, "Dismiss");
+      tester.view.physicalSize =
+          const Size(600, 844) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(dismiss).dx,
+        greaterThanOrEqualTo(tester.getTopRight(words).dx),
+      );
+
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(dismiss).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(words).dy),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets("a delete in a folder that trashes moves the entry to the "
         "Trash unasked, and Undo puts it back", (tester) async {
       await listed(tester);

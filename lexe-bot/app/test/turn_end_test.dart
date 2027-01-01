@@ -21,6 +21,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         FailedTurnOutcome,
         HomesUpdate,
         NoAnswerTurnOutcome,
+        NoCreditTurnOutcome,
         ParagraphMdBlock,
         PendingSendBlockContent,
         ReasoningBlockContent,
@@ -146,6 +147,76 @@ const Block thinking = Block(
 );
 
 void main() {
+  for (final size in const [Size(390, 844), Size(320, 568)]) {
+    for (final (name, message, label, outcome) in const [
+      (
+        "failed",
+        "Slack isn't connected on this computer.",
+        "Try again",
+        FailedTurnOutcome(message: "Slack isn't connected on this computer."),
+      ),
+      (
+        "no credit",
+        "Credits ran out before this reply was done.",
+        "See your credit",
+        NoCreditTurnOutcome(
+          message: "Credits ran out before this reply was done.",
+        ),
+      ),
+    ]) {
+      testWidgets(
+        "a $name turn's notice splits no word at ${size.width} points",
+        (tester) async {
+          await phone(tester, size: size);
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await pumpChat(tester, [
+            userBlock("u", "Tidy up"),
+            Block(
+              key: "end",
+              at: 3,
+              content: TurnEndBlockContent(outcome: outcome),
+            ),
+          ]);
+          final text = find.text(message);
+          final button = find.widgetWithText(OutlinedButton, label);
+          expect(
+            tester.getTopLeft(button).dx,
+            greaterThan(tester.getBottomRight(text).dx),
+          );
+
+          tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+          await tester.pumpAndSettle();
+          expect(
+            tester.getTopLeft(button).dy,
+            greaterThan(tester.getBottomLeft(text).dy),
+          );
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.descendant(of: text, matching: find.byType(RichText)),
+          );
+          for (final word in RegExp(r"\S+").allMatches(message)) {
+            expect(
+              paragraph.getBoxesForSelection(
+                TextSelection(baseOffset: word.start, extentOffset: word.end),
+              ),
+              hasLength(1),
+              reason: word[0],
+            );
+          }
+          final callout = tester.getRect(find.byType(ErrorCallout));
+          expect(
+            tester.getRect(button).right,
+            lessThanOrEqualTo(callout.right),
+          );
+          await tester.ensureVisible(button);
+          await tester.pumpAndSettle();
+          expect(button.hitTestable(), findsOne);
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
+
   testWidgets("is a quiet note whose one button sends Continue once", (
     tester,
   ) async {

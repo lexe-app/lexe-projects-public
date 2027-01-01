@@ -107,6 +107,7 @@ import 'package:lexe_bot/widget/components.dart'
         AppAlertDialog,
         Description,
         ErrorLine,
+        ErrorWithButton,
         FadedEdges,
         LineWrap,
         ReadableWidth,
@@ -4801,23 +4802,24 @@ class _TurnEnd extends StatelessWidget {
   }
 
   /// A failure's notice, saying `message`, with "Try again".
-  Widget failure(BuildContext context, String message) => ErrorCallout(
-    child: Row(
-      children: [
-        Expanded(
-          child: MessageSelection(actions: const [], child: ErrorLine(message)),
-        ),
-        if (this.onTryAgain case final onTryAgain?) ...[
-          const SizedBox(width: Space.s200),
-          OutlinedButton(
-            onPressed: () => onTryAgain(context),
-            style: _calloutButton(),
-            child: const Text("Try again"),
-          ),
-        ],
-      ],
-    ),
-  );
+  Widget failure(BuildContext context, String message) {
+    final line = MessageSelection(actions: const [], child: ErrorLine(message));
+    final onTryAgain = this.onTryAgain;
+    return ErrorCallout(
+      child: onTryAgain == null
+          ? line
+          : ErrorWithButton(
+              message: message,
+              line: line,
+              label: "Try again",
+              button: (label) => OutlinedButton(
+                onPressed: () => onTryAgain(context),
+                style: _calloutButton(),
+                child: label,
+              ),
+            ),
+    );
+  }
 }
 
 /// Room as tall as the row of a closed thought, with `child` in it, if any.
@@ -4893,21 +4895,19 @@ class CreditCallout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ErrorCallout(
-    child: Row(
-      children: [
-        Expanded(child: ErrorLine(this.message)),
-        const SizedBox(width: Space.s200),
-        OutlinedButton(
-          onPressed: this.onCredits,
-          style: _calloutButton(),
-          child: const Text("See your credit"),
-        ),
-      ],
+    child: ErrorWithButton(
+      message: this.message,
+      label: "See your credit",
+      button: (label) => OutlinedButton(
+        onPressed: this.onCredits,
+        style: _calloutButton(),
+        child: label,
+      ),
     ),
   );
 }
 
-/// A button's style in an error's box: compact, beside its line.
+/// A button's style in an error's box: compact, beside its line or under it.
 ButtonStyle _calloutButton() => OutlinedButton.styleFrom(
   minimumSize: const Size(0, 32),
   visualDensity: VisualDensity.compact,

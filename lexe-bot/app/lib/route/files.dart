@@ -85,6 +85,7 @@ import 'package:lexe_bot/widget/components.dart'
         AppAlertDialog,
         DialogWords,
         ErrorLine,
+        ErrorWithButton,
         Spinner,
         WarningCallout,
         confirmForGood,
@@ -1472,14 +1473,15 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
         SelectionContainer.disabled(
           child: Padding(
             padding: const EdgeInsets.only(top: Space.s300),
-            child: Row(
-              children: [
-                Expanded(child: ErrorLine(problem)),
-                TextButton(
-                  onPressed: () => this.setState(() => this.problem = null),
-                  child: const Text("Dismiss"),
-                ),
-              ],
+            child: ErrorWithButton(
+              message: problem,
+              label: "Dismiss",
+              labelStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size200),
+              gap: 0,
+              button: (label) => TextButton(
+                onPressed: () => this.setState(() => this.problem = null),
+                child: label,
+              ),
             ),
           ),
         ),

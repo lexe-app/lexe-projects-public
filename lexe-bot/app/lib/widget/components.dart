@@ -1457,25 +1457,90 @@ class ErrorLine extends StatelessWidget {
 
   final String message;
 
+  static const double _icon = 18;
+
+  /// How far in the message starts, past the icon.
+  static const double indent = _icon + Space.s200;
+  static final text = Fonts.fontUI.copyWith(
+    fontSize: Fonts.size200,
+    height: 1.35,
+  );
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(LxIcons.error, size: 18, color: p.error, fill: 1),
+        Icon(LxIcons.error, size: _icon, color: p.error, fill: 1),
         const SizedBox(width: Space.s200),
         Expanded(
-          child: Text(
-            this.message,
-            style: Fonts.fontUI.copyWith(
-              color: p.error,
-              fontSize: Fonts.size200,
-              height: 1.35,
-            ),
-          ),
+          child: Text(this.message, style: text.copyWith(color: p.error)),
         ),
       ],
+    );
+  }
+}
+
+/// An [ErrorLine] with a button beside it, or under it where the button would
+/// leave a word of the message too little room.
+class ErrorWithButton extends StatelessWidget {
+  const ErrorWithButton({
+    super.key,
+    required this.message,
+    this.line,
+    required this.label,
+    this.labelStyle = Fonts.fontButton,
+    required this.button,
+    this.gap = Space.s200,
+  });
+
+  final String message;
+
+  /// Draws the message in place of an [ErrorLine] alone.
+  final Widget? line;
+
+  /// The button's name, in the style that the button draws it in.
+  final String label;
+  final TextStyle labelStyle;
+
+  /// Makes the button around its label.
+  final Widget Function(Widget label) button;
+
+  /// Between the message and a button beside it.
+  final double gap;
+
+  @override
+  Widget build(BuildContext context) {
+    final line = this.line ?? ErrorLine(this.message);
+    final button = this.button(Text(this.label));
+    return LayoutBuilder(
+      builder: (context, room) {
+        final word = textWidths(
+          context,
+          this.message,
+          style: ErrorLine.text,
+        ).word;
+        // The theme's padding on both sides of a button's label.
+        final buttonWidth =
+            textWidths(context, this.label, style: this.labelStyle).line +
+            2 * Space.s500;
+        if (ErrorLine.indent + word + this.gap + buttonWidth <= room.maxWidth) {
+          return Row(
+            spacing: this.gap,
+            children: [
+              Expanded(child: line),
+              button,
+            ],
+          );
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Space.s200,
+          children: [line, button],
+        );
+      },
     );
   }
 }
