@@ -13,7 +13,7 @@ use std::{
     panic::AssertUnwindSafe,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -21,7 +21,10 @@ use std::{
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{RelayEvent, RelayMessage},
-    session::{Abilities, HomeEvent, HomeSession, HomeSessionConfig, ToHome},
+    session::{
+        Abilities, HomeEvent, HomeSession, HomeSessionConfig, MAX_MESSAGE_LEN,
+        PIECE_LEN, ToHome,
+    },
 };
 use lexe_crypto::rng::SysRng;
 use tokio::{sync::mpsc, task::JoinSet};
@@ -56,8 +59,11 @@ pub(crate) const AUTH_DEADLINE: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(10)
 };
-/// How many of a client's messages its session may queue.
-const SESSION_QUEUE: usize = 16;
+/// Before Auth, 16 sessions may each queue 16 frames. After Auth, all
+/// 64 sessions may each queue one full message of 65 frames. Each queued
+/// frame holds at most 65,535 bytes of sealed data.
+const AUTH_QUEUE: usize = 16;
+const SESSION_QUEUE: usize = MAX_MESSAGE_LEN.div_ceil(PIECE_LEN);
 
 /// Holds the relay's home end for as long as the home runs, reconnecting
 /// as needed. A new connection drops every session of the old.
@@ -89,7 +95,7 @@ async fn serve(
     unreachable.reached();
     let (out_tx, mut out_rx) = mpsc::channel(SOCKET_QUEUE);
     // Each session's queue of the client's messages.
-    let mut sessions = BTreeMap::<u32, mpsc::Sender<Vec<u8>>>::new();
+    let mut sessions = BTreeMap::<u32, Ingress>::new();
     let unauthenticated = Arc::new(AtomicUsize::new(0));
     let mut tasks = JoinSet::new();
     let mut pings = Pings::every(PING_INTERVAL);
@@ -126,18 +132,20 @@ async fn serve(
                             socket_tx.send(Message::Binary(data.into())).await?;
                             continue;
                         }
-                        let (tx, rx) = mpsc::channel(SESSION_QUEUE);
-                        sessions.insert(conn, tx);
+                        let (ingress, rx) = Ingress::new();
                         let pending = Pending::new(&unauthenticated);
-                        let session =
-                            Session::new(home.clone(), conn, &out_tx, pending);
+                        let session = Session::new(
+                            home.clone(), conn, &out_tx, pending,
+                            ingress.authenticated.clone(),
+                        );
+                        sessions.insert(conn, ingress);
                         tasks.spawn(session.run(rx));
                     }
                     // A client that floods its session is hung up on.
                     RelayEvent::Data(data) => {
                         let flooded = sessions
                             .get(&conn)
-                            .is_some_and(|tx| tx.try_send(data).is_err());
+                            .is_some_and(|ingress| !ingress.push(data));
                         if flooded {
                             sessions.remove(&conn);
                         }
@@ -164,6 +172,34 @@ async fn serve(
     }
 }
 
+struct Ingress {
+    queue: mpsc::Sender<Vec<u8>>,
+    authenticated: Arc<AtomicBool>,
+}
+
+impl Ingress {
+    fn new() -> (Self, mpsc::Receiver<Vec<u8>>) {
+        let (queue, rx) = mpsc::channel(SESSION_QUEUE);
+        let authenticated = Arc::default();
+        (
+            Self {
+                queue,
+                authenticated,
+            },
+            rx,
+        )
+    }
+
+    fn push(&self, piece: Vec<u8>) -> bool {
+        if !self.authenticated.load(Ordering::Acquire)
+            && self.queue.capacity() <= SESSION_QUEUE - AUTH_QUEUE
+        {
+            return false;
+        }
+        self.queue.try_send(piece).is_ok()
+    }
+}
+
 /// A client's session through the relay.
 struct Session {
     home: Arc<Home>,
@@ -175,6 +211,7 @@ struct Session {
     client: Option<(ClientId, mpsc::Receiver<(ClientId, Outbound)>)>,
     /// Until the client passes its `Auth`.
     pending: Option<Pending>,
+    authenticated: Arc<AtomicBool>,
     /// What the admitted client can show, as it said in `Auth`.
     abilities: Abilities,
     /// Once admitted, if it shows connectors: counts it as one that shows
@@ -214,6 +251,7 @@ impl Session {
         conn: u32,
         out: &mpsc::Sender<RelayMessage>,
         pending: Pending,
+        authenticated: Arc<AtomicBool>,
     ) -> Self {
         let paired = home
             .pairing
@@ -233,6 +271,7 @@ impl Session {
             out: out.clone(),
             client: None,
             pending: Some(pending),
+            authenticated,
             abilities: Abilities::default(),
             showing: None,
             rng,
@@ -317,6 +356,7 @@ impl Session {
             client, abilities, ..
         } = &event
         {
+            self.authenticated.store(true, Ordering::Release);
             self.pending = None;
             self.abilities = *abilities;
             let conn = self.conn;
@@ -398,5 +438,86 @@ impl Drop for Session {
         if let Some((client, _)) = &self.client {
             self.home.disconnect(*client);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lexe_bot_core::{
+        ids::{HomeId, UploadId},
+        keys::AgentSecret,
+        session::{ClientSession, MAX_FILE_CHUNK_LEN},
+        version::Software,
+    };
+    use lexe_byte_array::ByteArray;
+    use lexe_crypto::ed25519;
+    use secrecy::Secret;
+
+    use super::*;
+
+    #[test]
+    fn auth_does_not_get_a_larger_queue() {
+        let (ingress, _rx) = Ingress::new();
+        for _ in 0..AUTH_QUEUE {
+            assert!(ingress.push(vec![0]));
+        }
+        assert!(!ingress.push(vec![0]));
+    }
+
+    #[test]
+    fn one_upload_fits_in_a_session_queue() {
+        let home = HomeId::from_array([1; 16]);
+        let psk =
+            AgentSecret::new(Secret::new([2; 32])).derive_session_psk(&home);
+        let account_key = ed25519::KeyPair::from_seed(&[3; 32]);
+        let config = HomeSessionConfig {
+            home,
+            account_pk: *account_key.public_key(),
+            paired: None,
+        };
+        let mut rng = SysRng::new();
+        let mut server = HomeSession::new(&mut rng, &psk, config);
+        let mut client = ClientSession::new(
+            &mut rng,
+            &psk,
+            &home,
+            account_key,
+            ed25519::KeyPair::from_seed(&[4; 32]),
+            Software::this_build(Software::WEB, "web"),
+            Abilities::default(),
+        );
+        assert_eq!(server.recv(&client.outgoing()[0]), Ok(None));
+        client.recv(&server.outgoing()[0]).unwrap();
+        assert!(matches!(
+            server.recv(&client.outgoing()[0]),
+            Ok(Some(HomeEvent::Authenticated { admitted: true, .. }))
+        ));
+
+        let message = ToHome::WriteFile {
+            request: 1,
+            path: "one-chunk".to_owned(),
+            upload: UploadId::from_array([5; 16]),
+            offset: 0,
+            data: vec![b'x'; MAX_FILE_CHUNK_LEN as usize],
+            last: true,
+            replace: false,
+            base: None,
+        };
+        client.send(&message).unwrap();
+        let burst = client.outgoing();
+        let (ingress, mut rx) = Ingress::new();
+        ingress.authenticated.store(true, Ordering::Release);
+
+        // The socket task can read the entire burst before the session runs.
+        for (index, frame) in burst.into_iter().enumerate() {
+            assert!(ingress.push(frame), "Frame {index} was dropped");
+        }
+        let mut event = None;
+        while let Ok(frame) = rx.try_recv() {
+            if let Some(message) = server.recv(&frame).unwrap() {
+                assert!(event.replace(message).is_none());
+            }
+        }
+        assert_eq!(event, Some(HomeEvent::Message(message)));
     }
 }
