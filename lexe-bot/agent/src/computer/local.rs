@@ -35,10 +35,13 @@ use tokio::{
     sync::{mpsc, watch},
 };
 
-use crate::computer::{
-    self, Computer, ComputerError, Connection, DirEntry, Disk, EntryKind, Exec,
-    ExecEvent, ExecStream, ExitStatus, FileRead, FileStat,
-    local::reach::{Reach, Whitelist},
+use crate::{
+    computer::{
+        self, Computer, ComputerError, Connection, DirEntry, Disk, EntryKind,
+        Exec, ExecEvent, ExecStream, ExitStatus, FileRead, FileStat,
+        local::reach::{Reach, Whitelist},
+    },
+    incognito,
 };
 
 /// What a machine home's agent reaches in the folders the user governs.
@@ -830,7 +833,8 @@ mod helpers {
         path: PathBuf,
         call: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
     ) -> Result<T, ComputerError> {
-        let call = move || call(&path).map_err(|e| error(&path, e));
+        let call =
+            incognito::carry(move || call(&path).map_err(|e| error(&path, e)));
         // A panic's message is for the log alone, not for a tool's result,
         // which the model and the chat read.
         tokio::task::spawn_blocking(call).await.map_err(|_| {

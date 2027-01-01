@@ -24,8 +24,16 @@ pub async fn scope<T>(work: impl Future<Output = T>) -> T {
         .await
 }
 
-/// Runs private work on a blocking thread with the same diagnostic scope.
-pub(crate) fn sync<T>(work: impl FnOnce() -> T) -> T {
+/// `work` for a blocking thread, private there if the calling task is.
+pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let private = running();
+    move || match private {
+        true => sync(work),
+        false => work(),
+    }
+}
+
+fn sync<T>(work: impl FnOnce() -> T) -> T {
     PRIVATE.sync_scope((), || {
         subscriber::with_default(NoSubscriber::default(), work)
     })
@@ -40,14 +48,15 @@ mod tests {
         assert!(!running());
         scope(async {
             assert!(running());
+            let private = carry(|| {
+                assert!(running());
+                tracing::dispatcher::get_default(|dispatch| {
+                    assert!(dispatch.is::<NoSubscriber>());
+                });
+            });
             tokio::task::spawn_blocking(|| {
                 assert!(!running());
-                sync(|| {
-                    assert!(running());
-                    tracing::dispatcher::get_default(|dispatch| {
-                        assert!(dispatch.is::<NoSubscriber>());
-                    });
-                });
+                private();
                 assert!(!running());
             })
             .await
@@ -55,5 +64,6 @@ mod tests {
         })
         .await;
         assert!(!running());
+        carry(|| assert!(!running()))();
     }
 }

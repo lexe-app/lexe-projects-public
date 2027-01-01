@@ -149,11 +149,11 @@ pub(super) async fn inline(
     for (node, images) in inputs {
         for (index, data) in images.into_iter().enumerate() {
             let permit = INLINE_DECODE.acquire().await.expect("Open decoder");
-            decoder.spawn_blocking(move || {
+            decoder.spawn_blocking(incognito::carry(move || {
                 // A started decode holds the slot even if its turn ends.
                 let _permit = permit;
-                incognito::sync(|| helpers::prepare(data))
-            });
+                helpers::prepare(data)
+            }));
             let image = decoder
                 .join_next()
                 .await
