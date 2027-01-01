@@ -6,14 +6,17 @@ import Spinner from "./Spinner.svelte";
 
 /**
  * A button naming what is picked, which opens the menu of its choices, each
- * a `PickRow`, under `caption`, if any. While it `waits` the menu can't be
- * opened, and a loading circle takes the chevron's place.
+ * a `PickRow`, maybe in a `PickGroup`, under `caption`, if any. A long list
+ * scrolls. While it `waits` the menu can't be opened, and a loading circle
+ * takes the chevron's place.
  */
 let {
   label,
+  id,
+  describedBy,
   picked,
+  look = "pill",
   caption = null,
-  field = false,
   disabled = false,
   waits = null,
   touchTarget = false,
@@ -22,11 +25,18 @@ let {
   children,
 }: {
   label: string;
+  /** The button's `id`, for a `<label for>`. */
+  id?: string;
+  /** The `id` of what describes it. */
+  describedBy?: string;
   /** The picked choice's name. */
   picked: string;
+  /**
+   * How the button is drawn: the composer's quiet pill, a form's field, or a
+   * small standard button.
+   */
+  look?: "pill" | "field" | "button";
   caption?: string | null;
-  /** Drawn as a form's field, in place of the composer's quiet pill. */
-  field?: boolean;
   disabled?: boolean;
   /**
    * What the pick waits on, if anything: "named" while it is on its way,
@@ -34,6 +44,7 @@ let {
    * unseen and unsaid, so that the button is as wide as it is likely to be.
    */
   waits?: "named" | "unnamed" | null;
+  /** On a phone, the button is tall enough to tap with ease. */
   touchTarget?: boolean;
   /** Keep the choices below the trigger to leave the picker captions visible. */
   below?: boolean;
@@ -44,11 +55,20 @@ let {
 const unnamed = $derived(waits === "unnamed");
 </script>
 
-<div class={["picker", field && "boxed", touchTarget && "touch-target", below && "below"]}>
+<div
+  class={[
+    "picker",
+    look === "pill" && "quiet",
+    look === "field" && "boxed",
+    touchTarget && "touch-target",
+  ]}
+>
   <Menu
     {label}
     triggerLabel={unnamed ? label : `${label}: ${picked}`}
-    triggerClass="ghost pick"
+    triggerId={id}
+    triggerDescriptionId={describedBy}
+    triggerClass="pick {look === "button" ? "secondary sm" : "ghost"}"
     align="start"
     {disabled}
     {below}
@@ -86,6 +106,14 @@ const unnamed = $derived(waits === "unnamed");
   .picker :global(.pick) {
     gap: var(--space-1);
     max-width: 100%;
+  }
+
+  /* Filled while open, as a ghost button is. */
+  .picker :global(.pick.secondary[aria-expanded="true"]) {
+    background: var(--surface-2);
+  }
+
+  .quiet :global(.pick) {
     height: 2rem;
     padding: 0 var(--space-2);
     border-radius: var(--radius);
@@ -102,6 +130,7 @@ const unnamed = $derived(waits === "unnamed");
     min-height: 2.75rem;
     padding: var(--space-2) var(--space-3);
     border-color: var(--border-strong);
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--text-strong);
     font-size: inherit;
@@ -148,10 +177,6 @@ const unnamed = $derived(waits === "unnamed");
   .picker :global(.items) {
     width: max-content;
     max-width: min(22rem, calc(100vw - 2rem));
-  }
-
-  .touch-target :global(.items),
-  .below :global(.items) {
     max-height: min(50dvh, 24rem);
     overflow-y: auto;
   }

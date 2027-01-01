@@ -4,6 +4,7 @@ import ModelPricesDialog from "../credits/ModelPricesDialog.svelte";
 import { relativePrice } from "../lib/format";
 import { hasPrices } from "../lib/models";
 import Icon from "../ui/Icon.svelte";
+import PickGroup from "../ui/PickGroup.svelte";
 import PickMenu from "../ui/PickMenu.svelte";
 import PickRow from "../ui/PickRow.svelte";
 import { type Controls, type Mode, options } from "./controls";
@@ -42,7 +43,13 @@ const groups = [
 
 {#key view}
   {@const snapshot = view}
-  <PickMenu {label} {picked} field below disabled={rows.defaultsDisabled && !prices}>
+  <PickMenu
+    {label}
+    {picked}
+    look="field"
+    below
+    disabled={rows.defaultsDisabled && !prices}
+  >
     {#if onlast}
       <PickRow
         name="Last used"
@@ -56,8 +63,7 @@ const groups = [
     {#each groups as group (group.level)}
       {@const models = rows.listed.filter((m) => m.level === group.level)}
       {#if models.length}
-        <fieldset>
-          <legend>{group.name}</legend>
+        <PickGroup title={group.name}>
           {#each models as model (model.id)}
             {@const disabled = !rows.available.includes(model)}
             <PickRow
@@ -78,7 +84,7 @@ const groups = [
               The model’s host can read the chat when it runs outside a TEE.
             </p>
           {/if}
-        </fieldset>
+        </PickGroup>
       {/if}
     {/each}
     {#if !rows.available.length}
@@ -98,20 +104,6 @@ const groups = [
 {/if}
 
 <style>
-fieldset {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-legend {
-  padding: var(--space-2) var(--space-3) var(--space-1);
-  color: var(--text-muted);
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-label);
-}
-
 .cost {
   flex: none;
   margin-left: auto;

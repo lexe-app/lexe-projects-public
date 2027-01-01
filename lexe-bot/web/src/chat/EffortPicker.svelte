@@ -49,7 +49,13 @@ function nameOf(effort: string | null): string {
 </script>
 
 {#if efforts.length}
-  <PickMenu {label} {picked} {field} {waits} caption={CAPTION}>
+  <PickMenu
+    {label}
+    {picked}
+    look={field ? "field" : "pill"}
+    {waits}
+    caption={CAPTION}
+  >
     {#if lastUsed}
       <PickRow
         name="Last used"

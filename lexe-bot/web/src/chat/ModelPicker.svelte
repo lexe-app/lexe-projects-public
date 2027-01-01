@@ -101,7 +101,7 @@ let explaining = $state(false);
 <PickMenu
   {label}
   picked={prompt ?? picked}
-  {field}
+  look={field ? "field" : "pill"}
   caption={!prompt && allClosed ? CAPTION : null}
   disabled={!models.length}
   waits={switching ? "named" : null}
