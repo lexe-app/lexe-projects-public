@@ -463,7 +463,7 @@ class _MethodsPanelState extends State<MethodsPanel> {
   }
 }
 
-/// What a method pays for, beside its name: `Plan`, `Extra credits`.
+/// Names what a method pays for with `Plan` or `Credit purchases`.
 class _Pill extends StatelessWidget {
   const _Pill(this.text);
 

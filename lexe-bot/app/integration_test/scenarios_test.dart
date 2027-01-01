@@ -1,5 +1,5 @@
-// Each of the fake's scenarios (the client's `fake::Scenario`), as the app
-// shows it, with a step into it where the scenario calls for one: the waiting
+// The fake scenarios in this tour, as the app shows them, with a step into
+// each that calls for one: the waiting
 // list joined, an invite asked for and given, an unfinished sign-up finished, a
 // link to reset the account asked for, a mailed code entered, wrong, expired or
 // for an email taken, the account's email added, changed, removed or refused,
@@ -21,7 +21,8 @@
 // credits bought, each by card, wallet or invoice, the account deleted here,
 // refused or deleted elsewhere, the account reset elsewhere, and mail and
 // calendar offered in a chat, connected, skipped, broken and connected again,
-// refused or disconnected, in the chat and in Settings, a call that asks
+// refused or disconnected, in the chat and in Settings, a connector's tools
+// by kind in Settings, a call that asks
 // first because its chat read mail, a press that pays at its card, a chat's
 // photos, one in the viewer, and two dropped on its composer, the chats
 // searched, and a chat's export menus.
@@ -62,7 +63,6 @@ import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
 import 'package:lexe_bot/route/viewer.dart' show PictureViewer;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
-import 'package:lexe_bot/widget/blocks.dart' show CreditCallout;
 import 'package:lexe_bot/widget/chats.dart'
     show ChatSearchField, ChatTile, SearchHitTile;
 import 'package:lexe_bot/widget/components.dart' show ErrorLine, isDesktop;
@@ -123,57 +123,60 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.openCredits();
     await historyRead(t);
     await h.shoot("72-credits");
-    await t.scrollPageTo<CreditsPage>(find.text("Load more"));
+    await openCreditDetail(t, "Activity");
+    await showCredits(t, find.text("Load more"));
     await h.shoot("73-credits-end");
     // The first press shows the rest of the page read; the next reads on.
     await h.tap(find.text("Load more"));
-    await t.scrollPageTo<CreditsPage>(find.text("Load more"));
+    await showCredits(t, find.text("Load more"));
     final rows = h.store.creditHistory.value!.entries.length;
     await h.tap(find.text("Load more"));
     await h.untilThat(
       "the next page",
       () => h.store.creditHistory.value!.entries.length > rows,
     );
-    await h.shoot("73-credits-more");
+    await shootCreditsFrom(t, "Load more", "73-credits-more");
 
     // Stripe's portal, for the saved card, which opens itself.
+    await openCreditDetail(t, "Payment methods");
     await pressCredits(t, "Manage on Stripe");
     await h.until(find.widgetWithText(FilledButton, "Manage on Stripe"));
     expect(h.launcher.opened, ["https://portal.invalid/"]);
-    await shootCreditsFrom(t, "PAYMENT METHODS", "85-portal-ready");
+    await shootCreditsFrom(t, "Payment methods", "85-portal-ready");
     await pressCredits(t, "Close");
 
     // A wallet connected by Lexe: the options, Zeus's empty paste, the
     // flow's QR code, then the wallet once the fake approves it.
     await pressCredits(t, "Add a payment method");
-    await shootCreditsFrom(t, "PAYMENT METHODS", "44-wallet-options");
+    await shootCreditsFrom(t, "Payment methods", "44-wallet-options");
     await pressCredits(t, "Zeus");
     await h.until(find.text("Connection string"));
-    await shootCreditsFrom(t, "PAYMENT METHODS", "44-wallet-paste");
+    await shootCreditsFrom(t, "Payment methods", "44-wallet-paste");
     await pressCredits(t, "Lexe");
     await h.until(find.text("Continue in Lexe"));
-    await shootCreditsFrom(t, "PAYMENT METHODS", "44-wallet-open");
+    await shootCreditsFrom(t, "Payment methods", "44-wallet-open");
     await h.until(find.text("Disconnect"));
-    await shootCreditsFrom(t, "PAYMENT METHODS", "44-wallet-connected");
+    await shootCreditsFrom(t, "Payment methods", "44-wallet-connected");
 
     // The plan, which the wallet then renews in the card's place.
+    await openCreditDetail(t, "Manage plan");
     await pressCredits(t, "Change");
     await pick(t, "Lexe");
     await shootCreditsFrom(t, "Payment method", "44-wallet-plan");
     await pressCredits(t, "Use Lexe");
     await h.until(find.text("Payment method changed"));
-    await h.tap(within<CreditsPage>(t.button("Close")));
-    await h.untilGone(find.byType(CreditsPage));
+    await closeCredits(t);
 
     // Removing the machine home, once its name is typed.
     await openRemoval(t);
     await confirmRemoval(t);
     await h.untilGone(find.byType(AlertDialog));
     await h.untilGone(find.widgetWithText(HomeTile, "Work laptop"));
+    await t.backToSettings();
+    await h.untilGone(find.widgetWithText(InkWell, "Work laptop"));
     await h.shoot("96-home-removed");
 
     // Signing out clears the device, which the fake takes a moment over.
-    await t.backToSettings();
     await t.scrollSettingsTo(find.text("Sign out"));
     await h.tap(find.text("Sign out"));
     await h.until(find.text("Sign out of this device?"));
@@ -421,15 +424,14 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.back();
     await t.openSettings();
     await t.openSetting("Cloud");
-    final tile = find.text("Can't reach");
-    await t.scrollSettingsTo(tile);
-    await Scrollable.ensureVisible(tile.evaluate().first, alignment: 0.5);
+    await t.scrollSettingsTo(within<HomeTile>(find.text("Can't reach")));
     await h.shoot("106-home-unreachable-settings");
   },
   "disk_third_used": (t) async {
-    await shootDisk(t, "100-disk-third-used");
+    final disk = await shootDisk(t, "100-disk-third-used");
     await t.openSettings();
     await t.openSetting("Cloud");
+    await t.scrollSettingsTo(within<DiskRow>(find.text(disk.label)));
     await t.h.shoot("100-disk-third-used-settings");
   },
   "disk_almost_full": (t) async {
@@ -437,8 +439,9 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final disk = await shootDisk(t, "101-disk-almost-full");
 
     // Its warning in the home list opens Settings at the disk.
-    await h.tap(within<HomeTile>(find.text(disk.warning!.title)));
-    await h.until(find.byType(DiskRow));
+    final warning = find.text(disk.warning!.title);
+    await h.tap(within<HomeTile>(warning));
+    await t.scrollSettingsTo(within<DiskRow>(warning));
     await h.shoot("101-disk-almost-full-settings");
   },
   "model_quiet": (t) async {
@@ -536,15 +539,23 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // and a quick reply's, under a credit, none.
     await newChat();
     await t.send("Research Lisbon in March");
-    const steps = "2 steps · about 167 credits";
-    await h.until(find.text(steps));
+    await h.until(t.inChat(t.text("Lisbon is mild in March")));
+    await h.untilThat("the end", () => h.store.chat.value?.run == RunView.idle);
+    final steps = t.inChat(find.text("2 steps"));
+    await t.reveal(steps);
     await h.shoot("111-cost-finished");
-    await h.tap(find.text(steps));
-    await h.until(find.text("150 for 2 web searches, 17 for the model"));
+    await h.tap(steps);
+    final split = find.text("150 credits for searches and 17 for the model.");
+    await h.until(split);
+    await t.reveal(split);
     await h.shoot("111-cost-opened");
     await newChat();
     await t.send("Mull it over");
-    await h.until(find.text("about 7 credits"));
+    final cost = t.inChat(find.text("Reply cost"));
+    await h.until(cost);
+    await t.reveal(cost);
+    await h.tap(cost);
+    await h.until(find.text("About 7 credits."));
     await h.shoot("111-cost-reply");
     await newChat();
     await reply("A quick one", "Here is a quick answer");
@@ -552,7 +563,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     // A turn's steps folded, each turn in a new chat: a dozen above the note
     // of a turn stopped at its bound with no reply, then a running turn's
-    // eleven above its newest, the header saying what it has cost so far.
+    // eleven above its newest.
     await newChat();
     await t.send("Grind through my notes");
     await h.until(find.text("Stopped after 12 steps."));
@@ -561,8 +572,6 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.send("Toil through my notes");
     await h.until(find.text("11 steps, 2 failed"));
     await h.shoot("110-steps-running");
-    await h.until(within<ChatHeader>(find.textContaining("about 8 credits")));
-    await h.shoot("111-cost-running");
   },
   "deposit_kept": (t) async {
     final h = t.h;
@@ -574,26 +583,21 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(find.text("Measurements").first);
     await h.shoot("63-verification");
 
-    // The cloud home's report, from the fake's, with the models' and web
-    // search's measurements open. A finder sees only what is in view, and
-    // a scroll brings what it finds to the top, so the models' fact is
-    // found from above, and web search's from the section after it.
+    // The models and web search each have their own measurements.
     final encrypted = find.text(
       "Requests are encrypted to that enclave's key.",
     );
-    Future<void> openMeasurements() async {
-      final fact = find.ancestor(of: encrypted, matching: find.byType(Column));
-      await h.tap(
-        find.descendant(of: fact.first, matching: find.text("Measurements")),
+    await h.until(encrypted.at(1));
+    for (final service in [encrypted.first, encrypted.at(1)]) {
+      final fact = find.ancestor(of: service, matching: find.byType(Column));
+      final measurements = find.descendant(
+        of: fact.first,
+        matching: find.text("Measurements"),
       );
+      await t.scrollSettingsTo(measurements);
+      await h.tap(measurements);
     }
-
-    await t.scrollSettingsTo(encrypted);
-    await openMeasurements();
-    await t.scrollSettingsTo(
-      find.textContaining("enclave at websearch.tinfoil.sh"),
-    );
-    await openMeasurements();
+    await t.scrollSettingsTo(find.text("Web search"));
     await h.shoot("63-verification-search");
     await t.scrollSettingsTo(find.text("The models"));
     await h.shoot("63-verification-models");
@@ -620,21 +624,21 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await ready(t);
     await t.back();
     await t.openCredits();
-    // The history is below the page's fold, unbuilt until scrolled to.
     await h.untilThat(
       "the failed read",
       () => h.store.creditHistory.value?.error != null,
     );
-    await t.scrollPageTo<CreditsPage>(find.text("Try again"));
+    await openCreditDetail(t, "Activity");
+    await showCredits(t, find.text("Try again"));
     await h.shoot("74-credits-failed");
     await h.tap(find.text("Try again"));
     await h.until(find.text("Refresh"));
-    await t.scrollPageTo<CreditsPage>(find.text("Load more"));
+    await showCredits(t, find.text("Load more"));
     await h.tap(find.text("Load more"));
-    await t.scrollPageTo<CreditsPage>(find.text("Load more"));
+    await showCredits(t, find.text("Load more"));
     await h.tap(find.text("Load more"));
     await h.until(find.text("Try again"));
-    await t.scrollPageTo<CreditsPage>(find.text("Try again"));
+    await showCredits(t, find.text("Try again"));
     await h.shoot("75-credits-more-failed");
     await h.tap(find.text("Try again"));
     await h.untilGone(find.text("Try again"));
@@ -643,26 +647,25 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     await shootNewChat(t, "76-plan-none-new-chat");
     await shootCredits(t, "76-plan-none");
-    await h.tap(within<CreditsPage>(t.button("Close")));
-    await h.untilGone(find.byType(CreditsPage));
+    await closeCredits(t);
 
-    // On a new chat, the wait for Stripe's page, then a wallet connected in
-    // its place, which is then picked and pays for the plan.
+    // From a new chat, open Credits. Start by card, then cancel and pay
+    // with a newly connected wallet.
     await ready(t);
-    await t.press(find.text("Start the plan"));
-    await h.shoot("76-plan-none-choose");
-    await t.press(find.text("Continue to Stripe"));
-    await h.until(find.text("Waiting for Stripe…"));
+    await seePlanFromChat(t);
+    await pressCredits(t, "Start plan");
+    await shootCreditsFrom(t, "How do you want to pay?", "76-plan-none-choose");
+    await pressCredits(t, "Continue to Stripe");
+    await showCredits(t, find.text("Waiting for Stripe…"));
     await h.shoot("76-plan-none-waiting", settle: Duration.zero);
-    await t.press(find.text("Cancel"));
-    await h.until(find.text("Continue to Stripe"));
-    await t.press(find.text("Connect a wallet"));
-    await h.shoot("76-plan-none-wallets");
-    await t.press(find.widgetWithText(OutlinedButton, "Lexe"));
-    await h.until(find.text(r"Pay $25 with Lexe"));
-    await h.shoot("76-plan-none-wallet");
-    await t.press(find.text(r"Pay $25 with Lexe"));
+    await pressCredits(t, "Cancel");
+    await pick(t, "Connect a wallet");
+    await shootCreditsFrom(t, "Lexe", "76-plan-none-wallets");
+    await pressCredits(t, "Lexe");
+    await shootCreditsFrom(t, r"Pay $25 with Lexe", "76-plan-none-wallet");
+    await pressCredits(t, r"Pay $25 with Lexe");
     await h.until(t.text("Paid. The plan is paid until"));
+    await closeCredits(t);
     await h.until(find.text("What should we do?"));
     await h.shoot("76-plan-none-started");
   },
@@ -680,8 +683,9 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     // Its renewal turned on, then off again, which asks nothing while its
     // months last.
+    await openCreditDetail(t, "Manage plan");
     await pressSwitch(t);
-    await h.until(t.text("Renews on"));
+    await showCredits(t, t.text("Renews on"));
     await h.shoot("79-plan-resumed");
     await pressSwitch(t);
     await h.until(t.text("The plan ends on"));
@@ -692,10 +696,10 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await openCredits(t);
     // Refused, as the card went elsewhere: an error says why, and the switch
     // has nothing to renew the plan with.
+    await openCreditDetail(t, "Manage plan");
     await pressSwitch(t);
     await h.until(t.text("Nothing can renew this plan"));
-    await h.until(find.text("None yet"));
-    await h.shoot("79-resume-refused");
+    await shootCreditsFrom(t, "None yet", "79-resume-refused");
   },
   "delete_fails": (t) async {
     final h = t.h;
@@ -735,35 +739,20 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.widgetWithText(HomeTile, "Credit below zero"));
     await h.shoot("89-no-credit-home");
 
-    // A turn on the machine home, which ends for want of credit.
-    await h.tap(find.widgetWithText(OutlinedButton, "Pair"));
-    final dialog = find.byType(AlertDialog);
-    await t.type(
-      find.descendant(of: dialog, matching: find.byType(TextField)),
-      "12345678",
-    );
-    await t.hideKeyboard();
-    await h.tap(find.widgetWithText(FilledButton, "Pair"));
-    await h.untilGone(dialog);
-    await h.tap(find.widgetWithText(HomeTile, "Work laptop"));
-    if (!h.wide) await h.tap(find.text("New chat"));
-    await t.send("A quick fact");
-    await h.until(t.inChat(find.byType(CreditCallout)));
-    await h.shoot("90-no-credit-turn");
-
-    // Its way to the credit page, which says why.
-    await h.tap(
-      find.descendant(
-        of: find.byType(BlockListView),
-        matching: find.text("See your credit"),
-      ),
-    );
+    // The home links to Credits, which explains the balance below zero.
+    await h.tap(within<HomeTile>(find.text("See your credit")));
+    await h.until(find.byType(CreditsPage));
     await historyRead(t);
     await h.shoot("91-no-credit-page");
 
-    // Its server takes cards alone, and one is saved: nothing to add.
-    await shootCreditsFrom(t, "PAYMENT METHODS", "91-no-credit-no-wallet");
-    expect(find.text("Add a payment method"), findsNothing);
+    // Its server takes cards alone, and one is saved.
+    await openCreditDetail(t, "Payment methods");
+    await h.until(within<CreditsPage>(t.text("Visa ending in")));
+    await shootCreditsFrom(t, "Payment methods", "91-no-credit-no-wallet");
+    expect(
+      within<CreditsPage>(find.text("Add a payment method")),
+      findsNothing,
+    );
   },
   "plan_comped": (t) => shootCredits(t, "80-plan-comped"),
   "checkout_paid": (t) async {
@@ -771,28 +760,33 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await checkout(t, starting: "81-checkout-starting");
     await h.shoot("81-checkout-ready");
     await h.until(t.text("Paid. The plan is paid until"));
-    await h.until(t.text("Renews on"));
+    await showCredits(t, t.text("Renews on"));
     await h.shoot("82-checkout-paid");
 
     // Extra credits, once the plan is paid, for an amount typed.
-    await pressCredits(t, "Buy extra credits");
+    await pressCredits(t, "Buy credits");
     await t.type(t.field("Amount"), "40");
-    await shootCreditsFrom(t, "Extra credits", "86-extra-form");
+    await t.hideKeyboard();
+    await showCredits(t, t.field("Amount"));
+    await h.shoot("86-extra-form");
     await pressCredits(t, "Continue to Stripe");
     await h.until(find.text("Continue on Stripe"));
     expect(h.launcher.opened.last, startsWith("https://checkout.invalid/pay/"));
-    await shootCreditsFrom(t, "Extra credits", "87-extra-ready");
+    await shootCreditsFrom(t, "Continue on Stripe", "87-extra-ready");
     await h.until(find.text("Paid. 40,000 credits were added."));
-    await shootCreditsFrom(t, "Extra credits", "88-extra-paid");
+    await shootCreditsFrom(t, "Buy credits", "88-extra-paid");
   },
   "checkout_fails": (t) async {
     await checkout(t);
-    await t.h.until(find.text(r"Your $25 card payment didn't go through."));
-    await t.h.shoot("83-checkout-failed");
+    await shootCreditsFrom(
+      t,
+      r"Your $25 card payment didn't go through.",
+      "83-checkout-failed",
+    );
   },
   "checkout_expires": (t) async {
     await checkout(t);
-    await t.h.until(t.text("The payment page expired."));
+    await showCredits(t, t.text("The payment page expired."));
     await t.h.shoot("84-checkout-expired");
   },
   "routine_waits": (t) async {
@@ -834,9 +828,9 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "wallet_connected": (t) async {
     final h = t.h;
     await shootWallet(t, "46-wallet-ready", "Disconnect");
-    await shootCreditsFrom(t, "PLAN", "46-wallet-plan");
-    await h.tap(within<CreditsPage>(t.button("Close")));
-    await h.untilGone(find.byType(CreditsPage));
+    await openCreditDetail(t, "Manage plan");
+    await shootCreditsFrom(t, "Manage plan", "46-wallet-plan");
+    await closeCredits(t);
 
     // Deleting the account, which names the wallet, then signs out.
     await t.openDeletion();
@@ -878,11 +872,13 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // The plan, paid from the wallet on a new chat, which then becomes the
     // welcome as the cloud home wakes with no tap.
     await ready(t);
-    await t.press(find.text("Start the plan"));
-    await h.shoot("47-wallet-plan");
-    await t.press(find.text(r"Pay $25 with Lexe"));
-    await h.until(find.text("Charging your wallet…"));
+    await seePlanFromChat(t);
+    await pressCredits(t, "Start plan");
+    await shootCreditsFrom(t, "How do you want to pay?", "47-wallet-plan");
+    await pressCredits(t, r"Pay $25 with Lexe");
+    await showCredits(t, find.text("Charging your wallet…"));
     await h.shoot("47-wallet-charging", settle: Duration.zero);
+    await closeCredits(t);
     await h.until(find.text("What should we do?"));
     await h.untilThat(
       "the home waking",
@@ -897,31 +893,38 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("47-wallet-paid");
   },
   "wallet_charge_fails": (t) async {
-    final h = t.h;
     await openCredits(t);
-    await pressCredits(t, "Start the plan");
+    await pressCredits(t, "Start plan");
     await pressCredits(t, r"Pay $25 with Lexe");
-    await h.until(find.text(r"Your $25 payment from Lexe didn't go through."));
-    await shootCreditsFrom(t, "PLAN", "47-wallet-charge-failed");
+    await shootCreditsFrom(
+      t,
+      r"Your $25 payment from Lexe didn't go through.",
+      "47-wallet-charge-failed",
+    );
   },
   "invoice_paid": (t) async {
     final h = t.h;
     await payInvoice(t);
     await h.shoot("48-invoice", settle: Duration.zero);
     await h.until(find.text("Paid. 25,000 credits were added."));
-    await h.shoot("48-invoice-paid");
+    await shootCreditsFrom(t, "Buy credits", "48-invoice-paid");
   },
   "invoice_expires": (t) async {
     await payInvoice(t);
-    await t.h.until(find.text("This invoice expired unpaid."));
-    await t.h.shoot("48-invoice-expired");
+    await shootCreditsFrom(
+      t,
+      "This invoice expired unpaid.",
+      "48-invoice-expired",
+    );
   },
   "methods": (t) async {
     final h = t.h;
     await shootCredits(t, "111-methods");
-    await shootCreditsFrom(t, "PAYMENT METHODS", "111-methods-list");
+    await openCreditDetail(t, "Payment methods");
+    await shootCreditsFrom(t, "Payment methods", "111-methods-list");
 
     // The plan's method, changed to the saved card, then back to a wallet.
+    await openCreditDetail(t, "Manage plan");
     await pressCredits(t, "Change");
     await pick(t, "Visa ending in 4242");
     await shootCreditsFrom(t, "Payment method", "111-methods-change");
@@ -935,11 +938,12 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await showCredits(t, t.text(r"Alby Hub pays $25"));
 
     // Extra credits, from the wallet picked for them.
-    await pressCredits(t, "Buy extra credits");
-    await shootCreditsFrom(t, "Extra credits", "111-methods-extra");
+    await pressCredits(t, "Buy credits");
+    await shootCreditsFrom(t, "Pay with", "111-methods-extra");
     await pressCredits(t, r"Pay $25 with Coinos");
     await h.until(find.text("Paid. 25,000 credits were added."));
-    await showCredits(t, find.text("37,345 credits"));
+    await openCreditDetail(t, "Credit breakdown");
+    await showCredits(t, t.text("37,345 credits saved."));
 
     // The plan's wallet disconnected: nothing renews the plan.
     await pressCredits(t, "Disconnect");
@@ -947,14 +951,14 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("111-methods-disconnect");
     await h.tap(find.widgetWithText(FilledButton, "Disconnect"));
     await showCredits(t, t.text("Paid until"));
-    await shootCreditsFrom(t, "PLAN", "111-methods-disconnected");
+    await h.shoot("111-methods-disconnected");
   },
   "methods_no_plan": (t) async {
     final h = t.h;
     await shootCredits(t, "112-methods-no-plan");
 
     // The plan, started from the wallet connected before.
-    await pressCredits(t, "Start the plan");
+    await pressCredits(t, "Start plan");
     await shootCreditsFrom(
       t,
       "How do you want to pay?",
@@ -963,7 +967,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pressCredits(t, r"Pay $25 with Alby Hub");
     await h.until(t.text("Paid. The plan is paid until"));
     await h.until(t.text("Renews on"));
-    await shootCreditsFrom(t, "PLAN", "112-methods-no-plan-started");
+    await shootCreditsFrom(t, "Manage plan", "112-methods-no-plan-started");
   },
   "plan_extra_in_use": (t) => shootCredits(t, "113-plan-extra-in-use"),
   "plan_renewal_off": (t) async {
@@ -972,24 +976,27 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     // The wallet whose connection ended, connected again by a string pasted
     // in its row.
-    await shootCreditsFrom(t, "PAYMENT METHODS", "114-wallet-ended");
+    await openCreditDetail(t, "Payment methods");
+    await shootCreditsFrom(t, "Payment methods", "114-wallet-ended");
     await pressCredits(t, "Connect again");
     await pressCredits(t, "Zeus");
     await t.type(
       t.field("Connection string"),
       "nostr+walletconnect://wallet.invalid",
     );
-    await shootCreditsFrom(t, "PAYMENT METHODS", "114-wallet-paste");
+    await t.hideKeyboard();
+    await shootCreditsFrom(t, "Payment methods", "114-wallet-paste");
     await pressCredits(t, "Connect");
     await h.untilGone(t.text("This connection ended"));
     expect(t.field("Connection string"), findsNothing);
-    await shootCreditsFrom(t, "PAYMENT METHODS", "114-wallet-again");
+    await shootCreditsFrom(t, "Payment methods", "114-wallet-again");
   },
   "plan_due": (t) async {
     final h = t.h;
     await shootCredits(t, "115-plan-due");
 
     // Turning its renewal off now ends it, which it asks first.
+    await openCreditDetail(t, "Manage plan");
     await pressSwitch(t);
     await h.until(find.text("End the plan now?"));
     await h.shoot("115-plan-due-end");
@@ -998,10 +1005,10 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     // Tried again now, and paid.
     await pressCredits(t, "Retry now");
-    await h.until(find.text("Charging your wallet…"));
+    await showCredits(t, find.text("Charging your wallet…"));
     await h.shoot("115-plan-due-charging", settle: Duration.zero);
     await h.until(t.text("Paid. The plan is paid until"));
-    await h.until(t.text("Renews on"));
+    await showCredits(t, t.text("Renews on"));
     await h.shoot("115-plan-due-paid");
   },
   "plan_due_card": (t) async {
@@ -1009,6 +1016,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await shootCredits(t, "116-plan-due-card");
 
     // Paid at once by the card, with no page of Stripe's.
+    await openCreditDetail(t, "Manage plan");
     await pressCredits(t, "Retry now");
     await h.until(t.text("Paid. The plan is paid until"));
     expect(h.launcher.opened, isEmpty);
@@ -1019,6 +1027,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await shootCredits(t, "117-plan-paused");
 
     // What is due, paid by another wallet.
+    await openCreditDetail(t, "Manage plan");
     await pressCredits(t, "Change");
     await pick(t, "Coinos");
     await shootCreditsFrom(t, "Payment method", "117-plan-paused-change");
@@ -1026,12 +1035,11 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(t.text("Paid. The plan is paid until"));
   },
   "plan_retry_fails": (t) async {
-    final h = t.h;
     await openCredits(t);
+    await openCreditDetail(t, "Manage plan");
     await pressCredits(t, "Retry now");
-    await h.until(find.text("We tried just now."));
-    await h.until(find.text("Retry now"));
-    await shootCreditsFrom(t, "PLAN", "118-plan-retry-failed");
+    await showCredits(t, find.text("We tried just now."));
+    await shootCreditsFrom(t, "Retry now", "118-plan-retry-failed");
   },
   "plan_ended": (t) async {
     final h = t.h;
@@ -1039,8 +1047,12 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await shootCredits(t, "119-plan-ended");
 
     // Restarted from the wallet that can pay; the plan's can't.
-    await pressCredits(t, "Restart the plan");
-    await shootCreditsFrom(t, "PLAN", "119-plan-ended-choose");
+    await pressCredits(t, "Restart plan");
+    await shootCreditsFrom(
+      t,
+      "How do you want to pay?",
+      "119-plan-ended-choose",
+    );
     await pressCredits(t, r"Pay $25 with Coinos");
     await h.until(t.text("Paid. The plan is paid until"));
     await h.until(t.text("Renews on"));
@@ -1049,26 +1061,22 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     await openCredits(t);
 
-    // A wallet's flow, left open: coming back shows it in its place, and so
-    // does the new chat's page.
-    await pressCredits(t, "Start the plan");
+    // A pending wallet flow is still open when a new chat reopens Credits.
+    await pressCredits(t, "Start plan");
     await pick(t, "Connect a wallet");
     await pressCredits(t, "Lexe");
     await h.until(find.text("Continue in Lexe"));
-    await shootCreditsFrom(t, "Connect a wallet", "121-wallet-waits");
-    await h.tap(within<CreditsPage>(t.button("Close")));
-    await h.untilGone(find.byType(CreditsPage));
+    await shootCreditsFrom(t, "Continue in Lexe", "121-wallet-waits");
+    await closeCredits(t);
     await ready(t);
-    expect(within<NewChatWelcome>(find.text("Continue in Lexe")), findsOne);
-    await h.shoot("121-wallet-waits-new-chat");
-    await t.back();
-    await t.openCredits();
-    expect(within<CreditsPage>(find.text("Continue in Lexe")), findsOneWidget);
+    await seePlanFromChat(t);
+    await showCredits(t, find.text("Continue in Lexe"));
 
     // "Cancel" ends the flow, then closes the chooser.
     await pressCredits(t, "Cancel");
     await h.untilGone(within<CreditsPage>(find.text("Continue in Lexe")));
     await pressCredits(t, "Cancel");
+    await openCreditDetail(t, "Plan details");
     await showCredits(t, find.text("Start the plan"));
   },
   "sandbox_in_force": (t) async {
@@ -1124,13 +1132,14 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
         final connect = find.byWidgetPredicate(
           (widget) => widget is Text && widget.semanticsLabel == step,
         );
+        await t.scrollSettingsTo(connect);
         await h.tap(connect);
-        await h.until(find.text(step));
+        await t.scrollSettingsTo(find.text(step));
         await h.shoot("76-connections-none-settings-step");
         // The step stays where the list was, so on a phone its buttons are
         // below what shows.
         final cancel = find.text("Cancel");
-        await Scrollable.ensureVisible(h.tester.element(cancel));
+        await t.scrollSettingsTo(cancel);
         await h.tap(cancel);
         await h.untilGone(find.text(step));
       },
@@ -1187,7 +1196,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   },
   "free_day_spent": (t) async {
     await openDebug(t);
-    await t.h.until(find.textContaining("You have used your free credits"));
+    await t.h.until(t.text("Out of credits. More "));
     await t.h.shoot("124-debug-blocked");
   },
   // An account's first chat starts from the opening, whose connect line
@@ -1232,14 +1241,33 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "connection_broken": (t) async {
     final h = t.h;
     await ready(t);
-    await shootConnections(t, "76-connection-broken-settings");
+    await shootConnections(
+      t,
+      "76-connection-broken-settings",
+      account: "user@example.com",
+    );
     await offer(t, "Find Acme's invoice in my mail", "Connect your mail");
     await h.shoot("76-connection-broken-card");
     await h.tap(find.text("Continue with Google"));
     await h.tap(find.text("Agree and continue"));
     await h.until(find.text("Connected user@example.com"));
     await h.shoot("76-connection-broken-connected");
-    await shootConnections(t, "76-connection-broken-settings-connected");
+    await shootConnections(
+      t,
+      "76-connection-broken-settings-connected",
+      account: "user@example.com",
+    );
+  },
+  "connectors_connected": (t) async {
+    await ready(t);
+    await t.back();
+    await t.openSettings();
+    await t.openSetting("HEY");
+    final sends = find.text("Sends (1)");
+    await t.scrollSettingsTo(sends);
+    await t.h.tap(sends);
+    await t.scrollSettingsTo(find.text("Send an email"));
+    await t.h.shoot("126-connector-tools");
   },
   // A turned photo and three pictures in a chat, the photo in the viewer,
   // and two pictures dropped on the composer.
@@ -1544,8 +1572,7 @@ Future<void> shootNewChat(Tour t, String name) async {
   await t.back();
 }
 
-/// Waits for the credit page's history. Its rows can be below the page's
-/// fold, unbuilt, so the store says so.
+/// Waits for the read even when the Activity disclosure is closed.
 Future<void> historyRead(Tour t) => t.h.untilThat(
   "the history",
   () => t.h.store.creditHistory.value?.loading == false,
@@ -1565,23 +1592,31 @@ Future<void> shootCredits(Tour t, String name) async {
   await t.h.shoot(name);
 }
 
-/// Scrolls the credit page to the first of `finder`, from its top, once it
-/// is there.
+/// Opens Credits from the plan action on a blocked new chat.
+Future<void> seePlanFromChat(Tour t) async {
+  await t.h.tap(within<NewChatWelcome>(find.text("See plan")));
+  await t.h.until(find.byType(CreditsPage));
+}
+
+/// Closes Credits and waits for the page underneath.
+Future<void> closeCredits(Tour t) async {
+  await t.h.tap(within<CreditsPage>(t.button("Close")));
+  await t.h.untilGone(find.byType(CreditsPage));
+}
+
+/// Scrolls the credit page to the first match once it is built.
 Future<void> showCredits(Tour t, Finder finder) async {
-  final list = within<CreditsPage>(find.byType(Scrollable)).first;
-  final position = t.tester.state<ScrollableState>(list).position;
   final found = within<CreditsPage>(finder);
-  position.jumpTo(0);
-  await t.h.settle(const Duration(milliseconds: 100));
-  // What is past the fold isn't built.
-  await t.h.untilThat("$finder on the credit page", () {
-    if (found.evaluate().isNotEmpty) return true;
-    final end = position.pixels >= position.maxScrollExtent;
-    position.jumpTo(end ? 0 : position.pixels + 200);
-    return false;
-  });
-  await Scrollable.ensureVisible(t.tester.element(found.first));
-  await t.h.settle(const Duration(milliseconds: 200));
+  await t.h.until(found);
+  await t.tester.ensureVisible(found.first);
+  await t.tester.pump();
+}
+
+/// Opens a closed disclosure on Credits.
+Future<void> openCreditDetail(Tour t, String label) async {
+  final tile = find.widgetWithText(ListTile, label);
+  await showCredits(t, tile);
+  await t.h.tap(within<CreditsPage>(tile));
 }
 
 /// Shoots the credit page from `label` down, as `name`.
@@ -1602,9 +1637,9 @@ Future<void> pressCredits(Tour t, String label) async {
 
 /// Turns the plan's renewal on or off, on the credit page.
 Future<void> pressSwitch(Tour t) async {
-  await showCredits(t, find.byType(Switch));
-  await t.h.tap(within<CreditsPage>(find.byType(Switch)));
-  await showCredits(t, find.text("PLAN"));
+  final toggle = find.byType(Switch);
+  await showCredits(t, toggle);
+  await t.h.tap(within<CreditsPage>(toggle));
 }
 
 /// Picks the row `name` in the credit page's open chooser.
@@ -1614,7 +1649,6 @@ Future<void> pick(Tour t, String name) async {
     matching: find.text(name),
   );
   await showCredits(t, row);
-  // Not the new chat's, which a wide window shows beside the page.
   await t.h.tap(within<CreditsPage>(row));
 }
 
@@ -1623,7 +1657,7 @@ Future<void> pick(Tour t, String name) async {
 Future<void> checkout(Tour t, {String? starting}) async {
   final h = t.h;
   await openCredits(t);
-  await pressCredits(t, "Start the plan");
+  await pressCredits(t, "Start plan");
   // Pressed without settling, so as to find the page still opening.
   final pay = find.ancestor(
     of: find.text("Continue to Stripe"),
@@ -1633,7 +1667,7 @@ Future<void> checkout(Tour t, {String? starting}) async {
   await t.tester.tap(within<CreditsPage>(pay).first);
   await h.until(find.text("Opening Stripe…"));
   if (starting != null) await h.shoot(starting, settle: Duration.zero);
-  await h.until(find.text("Continue on Stripe"));
+  await showCredits(t, find.text("Continue on Stripe"));
   expect(h.launcher.opened, [startsWith("https://checkout.invalid/pay/")]);
 }
 
@@ -1652,7 +1686,7 @@ Future<void> homesWith(Tour t, String line, {String home = "Cloud"}) async {
   await t.back();
   await t.openSettings();
   await t.openSetting(home);
-  await t.h.until(t.text(line));
+  await t.scrollSettingsTo(t.text(line));
 }
 
 /// Shoots, as `name`, the empty chat and the homes, then Settings' homes once
@@ -1704,29 +1738,34 @@ Future<void> shootUpdate(Tour t, String name) async {
 /// Shoots, as `name`, the payment methods once a wallet's row says `line`.
 Future<void> shootWallet(Tour t, String name, String line) async {
   await openCredits(t);
+  await openCreditDetail(t, "Payment methods");
   await showCredits(t, t.text(line));
-  await shootCreditsFrom(t, "PAYMENT METHODS", name);
+  await t.h.shoot(name);
 }
 
 /// Connects a wallet by Lexe, and shoots, as `name`, how the flow ended
 /// once it says `line`.
 Future<void> shootConnect(Tour t, String name, String line) async {
   await openCredits(t);
+  await openCreditDetail(t, "Payment methods");
   await pressCredits(t, "Add a payment method");
   await pressCredits(t, "Lexe");
   await showCredits(t, t.text(line));
-  await shootCreditsFrom(t, "PAYMENT METHODS", name);
+  await t.h.shoot(name);
 }
 
 /// Asks for a Lightning invoice for the suggested extra credits, and shows
 /// it.
 Future<void> payInvoice(Tour t) async {
   await openCredits(t);
-  await pressCredits(t, "Buy extra credits");
+  await pressCredits(t, "Buy credits");
   await pick(t, "Pay an invoice");
   await pressCredits(t, "Show the invoice");
   await t.h.until(find.text("Copy invoice"));
-  await showCredits(t, find.text("Pay an invoice"));
+  await showCredits(
+    t,
+    find.text("Pay this invoice from any Lightning wallet."),
+  );
 }
 
 /// Opens Settings, and the dialog that removes the machine home.
@@ -1762,22 +1801,27 @@ Future<void> removeEmail(Tour t, String password) async {
   await t.h.tap(find.widgetWithText(FilledButton, "Remove email"));
 }
 
-/// Opens Settings at the cloud home's connections, shoots them as `name`,
-/// does `then` there if given, and closes Settings, back where it started
-/// a new chat.
+/// Shoots Cloud's connections or the selected account in Settings, runs
+/// `then` there if given, and returns to a new chat.
 Future<void> shootConnections(
   Tour t,
   String name, {
+  String? account,
   Future<void> Function()? then,
 }) async {
   final h = t.h;
   await t.back();
   await t.openSettings();
-  await t.openSetting("Cloud");
-  final connections = find.widgetWithText(InkWell, "Connections");
-  await t.scrollSettingsTo(connections);
-  await h.tap(connections);
-  await h.until(find.text("Connections on Cloud"));
+  if (account == null) {
+    await t.openSetting("Cloud");
+    final connections = find.widgetWithText(InkWell, "Connections");
+    await t.scrollSettingsTo(connections);
+    await h.tap(connections);
+    await h.until(find.text("Connections on Cloud"));
+  } else {
+    await t.openSetting(account);
+    await h.until(find.text("On Cloud"));
+  }
   await h.shoot(name);
   await then?.call();
   await t.closeSettings();
