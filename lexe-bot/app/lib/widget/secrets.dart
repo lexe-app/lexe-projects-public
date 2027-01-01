@@ -26,6 +26,7 @@ import 'package:lexe_bot/widget/components.dart'
     show
         ErrorLine,
         PartTitle,
+        busyButton,
         confirmForGood,
         hintStyle,
         smallButton,
@@ -310,7 +311,9 @@ class _HomeSecretsState extends State<HomeSecrets> {
       ],
       OutlinedButton(
         onPressed: saving ? null : () => this.delete(secret),
-        style: smallButtonOf(this.context),
+        style: deleting
+            ? busyButton(this.context, smallButtonOf(this.context))
+            : smallButtonOf(this.context),
         child: Text(deleting ? "Deleting…" : "Delete"),
       ),
     ];
@@ -483,7 +486,9 @@ class _HomeSecretsState extends State<HomeSecrets> {
           children: [
             FilledButton(
               onPressed: saving ? null : this.save,
-              style: smallButtonOf(this.context),
+              style: saving
+                  ? busyButton(this.context, smallButtonOf(this.context))
+                  : smallButtonOf(this.context),
               child: Text(saving ? "Saving…" : "Save"),
             ),
             TextButton(

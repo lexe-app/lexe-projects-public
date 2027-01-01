@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show Description, ErrorLine, Spinner, openPage;
+    show Description, ErrorLine, Spinner, WholeWords, busyButton, openPage;
 import 'package:lexe_bot/widget/shared_link.dart' show CopyLink, sharedLinks;
 
 const shareSnapshotLabel = "Share snapshot";
@@ -118,14 +118,15 @@ class _ReviewState extends State<_Review> {
         child: const Text("Cancel"),
       ),
       if (this.sharing)
-        const FilledButton(
+        FilledButton(
           onPressed: null,
-          child: Row(
+          style: busyButton(context),
+          child: const Row(
             mainAxisSize: MainAxisSize.min,
             spacing: Space.s200,
             children: [
               Spinner(),
-              Flexible(child: Text("Sharing…")),
+              Flexible(child: WholeWords("Sharing…")),
             ],
           ),
         )

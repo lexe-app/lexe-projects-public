@@ -1537,6 +1537,15 @@ ButtonStyle get smallButton => ButtonStyle(
 ButtonStyle smallButtonOf(BuildContext context) =>
     InCard.of(context) ? smallOutlined(touchTarget: true) : smallButton;
 
+/// `style` for a button disabled while its work goes on, whose label stays as
+/// easy to read as any text.
+ButtonStyle busyButton(BuildContext context, [ButtonStyle? style]) =>
+    ButtonStyle(
+      foregroundColor: WidgetStatePropertyAll(LxPalette.of(context).foreground),
+      // The label would fade from its usual color, which the fill now has.
+      animationDuration: Duration.zero,
+    ).merge(style);
+
 /// A small, steady spinner.
 class Spinner extends StatelessWidget {
   const Spinner({super.key, this.size = 14.0, this.color, this.label});

@@ -42,6 +42,7 @@ import 'package:lexe_bot/widget/components.dart'
         Marked,
         Spinner,
         WholeWords,
+        busyButton,
         copyText,
         fitsWords,
         textHeight,
@@ -157,35 +158,29 @@ class CreditButton extends StatelessWidget {
         Flexible(child: WholeWords(this.label, textAlign: TextAlign.center)),
       ],
     );
+    final shape = ButtonStyle(
+      minimumSize: WidgetStatePropertyAll(size),
+      padding: WidgetStatePropertyAll(padding),
+      textStyle: WidgetStatePropertyAll(text),
+    );
+    final style = this.busy ? busyButton(context, shape) : shape;
     return switch (this.look) {
       Look.primary => FilledButton(
         onPressed: onPressed,
         focusNode: this.focusNode,
-        style: FilledButton.styleFrom(
-          minimumSize: size,
-          padding: padding,
-          textStyle: text,
-        ),
+        style: style,
         child: child,
       ),
       Look.secondary => OutlinedButton(
         onPressed: onPressed,
         focusNode: this.focusNode,
-        style: OutlinedButton.styleFrom(
-          minimumSize: size,
-          padding: padding,
-          textStyle: text,
-        ),
+        style: style,
         child: child,
       ),
       Look.ghost => TextButton(
         onPressed: onPressed,
         focusNode: this.focusNode,
-        style: TextButton.styleFrom(
-          minimumSize: size,
-          padding: padding,
-          textStyle: text,
-        ),
+        style: style,
         child: child,
       ),
     };

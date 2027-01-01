@@ -625,7 +625,7 @@ final class LxTheme {
         style: FilledButton.styleFrom(
           foregroundColor: p.background,
           backgroundColor: p.foreground,
-          disabledForegroundColor: p.fgTertiary,
+          disabledForegroundColor: p.fgSecondary,
           disabledBackgroundColor: p.border,
           minimumSize: const Size(64, Space.buttonHeight),
           padding: const EdgeInsets.symmetric(horizontal: Space.s500),
