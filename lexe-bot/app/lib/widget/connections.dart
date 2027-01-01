@@ -1512,71 +1512,77 @@ class _Connector extends StatelessWidget {
             padding: const EdgeInsets.only(top: Space.s100),
             child: signIn ? ErrorLine(line) : Text(line, style: secondary),
           ),
-        if (kept && connector.tools.isNotEmpty)
-          ExpansionTile(
-            title: Text("Its tools", style: secondary),
-            dense: true,
-            tilePadding: EdgeInsets.zero,
-            childrenPadding: const EdgeInsets.only(bottom: Space.s200),
-            expandedCrossAxisAlignment: CrossAxisAlignment.start,
-            shape: const Border(),
-            collapsedShape: const Border(),
-            children: [
-              if (sendMode == SendMode.auto &&
-                  connector.tools.any((tool) => tool.alwaysAsks))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: Space.s100),
-                  child: Text(
-                    this.settings?.mode == ApprovalMode.ask
-                        ? "For new chat requests, the agent asks before "
-                              "sending. Routines set to go ahead without "
-                              "asking can still send with eligible tools."
-                        : "For new chat requests and routine runs, the "
-                              "agent can send without asking if the tool "
-                              "supports it.",
-                    style: approvalStyle,
-                  ),
-                ),
-              for (final tool in connector.tools)
-                Wrap(
-                  spacing: Space.s200,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(tool.title ?? tool.name, style: secondary),
-                    if (tool.alwaysAsks)
-                      Text(
-                        sendMode == SendMode.ask
-                            ? "Always asks first"
-                            : "‘Always allow’ unavailable",
-                        style: approvalStyle,
-                      )
-                    else if (tool.alwaysAllowed) ...[
-                      Text("Always allowed", style: approvalStyle),
-                      TextButton(
-                        onPressed: () => this.dispatch(
-                          AskAgainIntent(
-                            home: this.home,
-                            connector: connector.id,
-                            tool: tool.name,
+        if (kept &&
+            sendMode == SendMode.auto &&
+            connector.tools.any((tool) => tool.alwaysAsks))
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s100),
+            child: Text(
+              this.settings?.mode == ApprovalMode.ask
+                  ? "For new chat requests, the agent asks before "
+                        "sending. Routines set to go ahead without "
+                        "asking can still send with eligible tools."
+                  : "For new chat requests and routine runs, the "
+                        "agent can send without asking if the tool "
+                        "supports it.",
+              style: approvalStyle,
+            ),
+          ),
+        if (kept)
+          for (final group in connector.toolGroups)
+            ExpansionTile(
+              key: ValueKey(group.kind),
+              title: Text(group.heading, style: secondary),
+              minTileHeight: 44,
+              dense: true,
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: Space.s200),
+              expandedCrossAxisAlignment: CrossAxisAlignment.start,
+              shape: const Border(),
+              collapsedShape: const Border(),
+              children: [
+                for (final tool in connector.tools.where(
+                  (tool) => tool.kind == group.kind,
+                ))
+                  Wrap(
+                    spacing: Space.s200,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(tool.title ?? tool.name, style: secondary),
+                      if (tool.alwaysAsks)
+                        Text(
+                          sendMode == SendMode.ask
+                              ? "Always asks first"
+                              : "‘Always allow’ unavailable",
+                          style: approvalStyle,
+                        )
+                      else if (tool.alwaysAllowed) ...[
+                        Text("Always allowed", style: approvalStyle),
+                        TextButton(
+                          onPressed: () => this.dispatch(
+                            AskAgainIntent(
+                              home: this.home,
+                              connector: connector.id,
+                              tool: tool.name,
+                            ),
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: p.link,
+                            padding: EdgeInsets.zero,
+                            minimumSize: const Size(0, 36),
+                          ),
+                          child: Text(
+                            "Ask again",
+                            semanticsLabel:
+                                "Ask again before ${tool.title ?? tool.name}",
                           ),
                         ),
-                        style: TextButton.styleFrom(
-                          foregroundColor: p.link,
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(0, 36),
-                        ),
-                        child: Text(
-                          "Ask again",
-                          semanticsLabel:
-                              "Ask again before ${tool.title ?? tool.name}",
-                        ),
-                      ),
-                    ] else if (tool.asks)
-                      Text("Asks first", style: approvalStyle),
-                  ],
-                ),
-            ],
-          ),
+                      ] else if (tool.asks)
+                        Text("Asks first", style: approvalStyle),
+                    ],
+                  ),
+              ],
+            ),
         if (buttons.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: Space.s200),

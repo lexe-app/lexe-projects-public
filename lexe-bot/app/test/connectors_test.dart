@@ -115,6 +115,7 @@ ConnectorView heyConnector({
   bool alwaysAsks = false,
   ListedConnectorView? service = hey,
   List<ConnectorToolView> extraTools = const [],
+  List<ConnectorToolGroupView>? toolGroups,
 }) => ConnectorView(
   id: "c1",
   name: service?.name ?? "HEY",
@@ -141,13 +142,18 @@ ConnectorView heyConnector({
     ),
     ...extraTools,
   ],
-  toolGroups: const [
-    ConnectorToolGroupView(kind: ConnectorToolKind.reads, heading: "Reads (1)"),
-    ConnectorToolGroupView(
-      kind: ConnectorToolKind.writes,
-      heading: "Writes (1)",
-    ),
-  ],
+  toolGroups:
+      toolGroups ??
+      const [
+        ConnectorToolGroupView(
+          kind: ConnectorToolKind.reads,
+          heading: "Reads (1)",
+        ),
+        ConnectorToolGroupView(
+          kind: ConnectorToolKind.writes,
+          heading: "Writes (1)",
+        ),
+      ],
   removing: false,
 );
 
@@ -705,7 +711,7 @@ void main() {
       expect(labelled("Sign in to HEY again"), findsOneWidget);
       expect(labelled("Disconnect HEY"), findsOneWidget);
 
-      await tap(tester, "Its tools");
+      await tap(tester, "Writes (1)");
       expect(find.text("Always allowed"), findsOneWidget);
       expect(find.text("Asks first"), findsNothing);
       expect(labelled("Ask again before Add a to-do"), findsOneWidget);
@@ -713,6 +719,171 @@ void main() {
       expect(t.dispatched, [
         const AskAgainIntent(home: "cloud", connector: "c1", tool: "add_todo"),
       ]);
+    });
+
+    testWidgets("tool groups fit and open at 320 pt with large text", (
+      tester,
+    ) async {
+      final connector = heyConnector(
+        toolGroups: const [
+          ConnectorToolGroupView(
+            kind: ConnectorToolKind.reads,
+            heading: "Reads (2)",
+          ),
+          ConnectorToolGroupView(
+            kind: ConnectorToolKind.writes,
+            heading: "Writes (1)",
+          ),
+          ConnectorToolGroupView(
+            kind: ConnectorToolKind.sends,
+            heading: "Sends (1)",
+          ),
+          ConnectorToolGroupView(
+            kind: ConnectorToolKind.other,
+            heading: "Other (1)",
+          ),
+        ],
+        extraTools: const [
+          ConnectorToolView(
+            name: "send_draft",
+            title: "Send a draft",
+            kind: ConnectorToolKind.sends,
+            asks: true,
+            alwaysAllowed: false,
+            alwaysAsks: true,
+          ),
+          ConnectorToolView(
+            name: "list_contacts",
+            title: "List contacts",
+            kind: ConnectorToolKind.reads,
+            asks: false,
+            alwaysAllowed: false,
+            alwaysAsks: false,
+          ),
+          ConnectorToolView(
+            name: "other_tool",
+            kind: ConnectorToolKind.other,
+            asks: true,
+            alwaysAllowed: false,
+            alwaysAsks: false,
+          ),
+        ],
+      );
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await show(tester, home(connectors: [connector]), width: 320);
+      expect(find.text("mcp.hey.com · 5 tools"), findsOneWidget);
+      const headings = ["Reads (2)", "Writes (1)", "Sends (1)", "Other (1)"];
+      final tiles = find.byType(ExpansionTile);
+      expect(
+        tester
+            .widgetList<ExpansionTile>(tiles)
+            .map((tile) => (tile.title as Text).data),
+        headings,
+      );
+      for (final heading in headings) {
+        expect(
+          find.bySemanticsLabel(RegExp(RegExp.escape(heading))),
+          findsOneWidget,
+        );
+        final control = find.ancestor(
+          of: find.text(heading),
+          matching: find.byType(ListTile),
+        );
+        final rect = tester.getRect(control);
+        expect(rect.height, greaterThanOrEqualTo(44));
+        expect(rect.right, lessThanOrEqualTo(320));
+      }
+      expect(find.text("Search mail"), findsNothing);
+      expect(find.text("Add a to-do"), findsNothing);
+      expect(find.text("Send a draft"), findsNothing);
+      expect(find.text("other_tool"), findsNothing);
+
+      await tap(tester, "Reads (2)");
+      final search = find.text("Search mail");
+      final contacts = find.text("List contacts");
+      expect(search, findsOneWidget);
+      expect(contacts, findsOneWidget);
+      expect(
+        tester.getTopLeft(search).dy,
+        lessThan(tester.getTopLeft(contacts).dy),
+      );
+      expect(find.text("Send a draft"), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets("one known kind still has a closed group", (tester) async {
+      const tasks = ConnectorView(
+        id: "c2",
+        name: "Tasks",
+        host: "tasks.example",
+        state: ConnectedConnectorStateView(),
+        tools: [
+          ConnectorToolView(
+            name: "list_tasks",
+            title: "List tasks",
+            kind: ConnectorToolKind.reads,
+            asks: false,
+            alwaysAllowed: false,
+            alwaysAsks: false,
+          ),
+        ],
+        toolGroups: [
+          ConnectorToolGroupView(
+            kind: ConnectorToolKind.reads,
+            heading: "Reads (1)",
+          ),
+        ],
+        removing: false,
+      );
+      await show(tester, home(connectors: [tasks]));
+      expect(find.byType(ExpansionTile), findsOneWidget);
+      expect(find.text("List tasks"), findsNothing);
+      await tap(tester, "Reads (1)");
+      expect(find.text("List tasks"), findsOneWidget);
+    });
+
+    testWidgets("tools of unknown kinds share a closed Its tools list", (
+      tester,
+    ) async {
+      const tasks = ConnectorView(
+        id: "c2",
+        name: "Tasks",
+        host: "tasks.example",
+        state: ConnectedConnectorStateView(),
+        tools: [
+          ConnectorToolView(
+            name: "list_tasks",
+            title: "List tasks",
+            kind: ConnectorToolKind.other,
+            asks: true,
+            alwaysAllowed: false,
+            alwaysAsks: false,
+          ),
+          ConnectorToolView(
+            name: "add_task",
+            title: "Add a task",
+            kind: ConnectorToolKind.other,
+            asks: true,
+            alwaysAllowed: false,
+            alwaysAsks: false,
+          ),
+        ],
+        toolGroups: [
+          ConnectorToolGroupView(
+            kind: ConnectorToolKind.other,
+            heading: "Its tools",
+          ),
+        ],
+        removing: false,
+      );
+      await show(tester, home(connectors: [tasks]));
+      expect(find.byType(ExpansionTile), findsOneWidget);
+      expect(find.text("List tasks"), findsNothing);
+      await tap(tester, "Its tools");
+      expect(find.text("List tasks"), findsOneWidget);
+      expect(find.text("Add a task"), findsOneWidget);
+      expect(find.text("Asks first"), findsNWidgets(2));
     });
 
     testWidgets("the open tool list follows chat and send approvals", (
@@ -723,15 +894,25 @@ void main() {
         extraTools: const [
           ConnectorToolView(
             name: "another_tool",
-            kind: ConnectorToolKind.sends,
+            kind: ConnectorToolKind.writes,
             asks: true,
             alwaysAllowed: false,
             alwaysAsks: true,
           ),
         ],
+        toolGroups: const [
+          ConnectorToolGroupView(
+            kind: ConnectorToolKind.reads,
+            heading: "Reads (1)",
+          ),
+          ConnectorToolGroupView(
+            kind: ConnectorToolKind.writes,
+            heading: "Writes (2)",
+          ),
+        ],
       );
       final t = await show(tester, home(connectors: [connector]), width: 320);
-      await tap(tester, "Its tools");
+      await tap(tester, "Writes (2)");
       final unavailable = find.text("‘Always allow’ unavailable");
       final alwaysAsks = find.text("Always asks first");
       final routines = find.text(
@@ -791,7 +972,7 @@ void main() {
       final t = await show(tester, home(connectors: [connector]));
       t.apply(approvals(ApprovalMode.auto, SendMode.auto));
       await tester.pump();
-      await tap(tester, "Its tools");
+      await tap(tester, "Writes (1)");
       expect(find.text("Always asks first"), findsOneWidget);
       expect(find.text("‘Always allow’ unavailable"), findsNothing);
       expect(
