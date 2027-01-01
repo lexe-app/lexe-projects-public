@@ -36,7 +36,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show Spinner, confirmForGood, openPage;
+    show FieldDialog, Spinner, confirmForGood, openPage;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 
 /// Opens the routines: a page on a phone, a dialog on a wide screen. Their
@@ -1071,8 +1071,10 @@ class _RoutineEditorState extends State<_RoutineEditor> {
       style: OutlinedButton.styleFrom(minimumSize: const Size(96, 44)),
       child: Text(this.time.format(context)),
     );
-    return AlertDialog(
-      title: Text(editing ? "Edit routine" : "New routine"),
+    return FieldDialog(
+      title: editing ? "Edit routine" : "New routine",
+      submitLabel: editing ? "Save" : "Add routine",
+      onSubmit: this.save,
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
@@ -1293,17 +1295,6 @@ class _RoutineEditorState extends State<_RoutineEditor> {
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text("Cancel"),
-        ),
-        FilledButton(
-          onPressed: this.save,
-          style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
-          child: Text(editing ? "Save" : "Add routine"),
-        ),
-      ],
     );
   }
 }

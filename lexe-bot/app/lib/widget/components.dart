@@ -287,6 +287,73 @@ ButtonStyle forGoodFilled(LxPalette p) => FilledButton.styleFrom(
   minimumSize: const Size(96, 44),
 );
 
+/// A form dialog with padded actions and a smaller heading at large text.
+class FieldDialog extends StatelessWidget {
+  const FieldDialog({
+    super.key,
+    required this.content,
+    this.insetPadding,
+    required this.onSubmit,
+    this.scrollable = false,
+    required this.submitLabel,
+    required this.title,
+  });
+
+  final Widget content;
+  final EdgeInsets? insetPadding;
+  final VoidCallback onSubmit;
+  final bool scrollable;
+  final String submitLabel;
+  final String title;
+
+  static bool usesLargeText(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(Fonts.size500) > 40;
+
+  @override
+  Widget build(BuildContext context) {
+    final largeText = FieldDialog.usesLargeText(context);
+    return AlertDialog(
+      title: Text(this.title),
+      titleTextStyle: largeText
+          ? DialogTheme.of(
+              context,
+            ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
+          : null,
+      titlePadding: largeText ? const EdgeInsets.fromLTRB(24, 16, 24, 0) : null,
+      contentPadding: largeText
+          ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
+          : null,
+      insetPadding: this.insetPadding,
+      scrollable: this.scrollable,
+      content: this.content,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.standard,
+          ),
+          child: const Text("Cancel"),
+        ),
+        FilledButton(
+          onPressed: this.onSubmit,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(96, 44),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s500,
+              vertical: 14,
+            ),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.standard,
+          ),
+          child: Text(this.submitLabel),
+        ),
+      ],
+    );
+  }
+}
+
 /// What a dialog says, `text`, as wide as a dialog's text goes.
 class DialogWords extends StatelessWidget {
   const DialogWords(this.text, {super.key, required this.color});

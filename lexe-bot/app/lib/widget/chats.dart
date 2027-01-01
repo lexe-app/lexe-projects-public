@@ -21,6 +21,7 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
+        FieldDialog,
         SectionLabel,
         Spinner,
         confirmForGood,
@@ -734,60 +735,43 @@ class _RenameDialogState extends State<_RenameDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final largeText =
-        MediaQuery.textScalerOf(context).scale(Fonts.size500) > 40;
-    return AlertDialog(
-      title: const Text("Rename chat"),
-      titleTextStyle: largeText
-          ? DialogTheme.of(
-              context,
-            ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
-          : null,
-      titlePadding: largeText ? const EdgeInsets.fromLTRB(24, 16, 24, 0) : null,
-      contentPadding: largeText
-          ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
-          : null,
-      scrollable: true,
-      content: SizedBox(
-        width: 380,
-        child: TextField(
-          controller: this.controller,
-          autofocus: true,
-          minLines: 1,
-          maxLines: 3,
-          keyboardType: TextInputType.text,
-          inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
-          textInputAction: TextInputAction.done,
-          onSubmitted: (title) => Navigator.of(context).pop(title),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.standard,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+      final availableHeight = constraints.maxHeight - keyboard;
+      final compact =
+          FieldDialog.usesLargeText(context) &&
+          keyboard > 0 &&
+          availableHeight < 640;
+      return FieldDialog(
+        title: "Rename chat",
+        submitLabel: "Rename",
+        onSubmit: () => Navigator.of(context).pop(this.controller.text),
+        // Extra width gives the heading room to fit on one line.
+        insetPadding: compact
+            ? EdgeInsets.symmetric(
+                horizontal: ((constraints.maxWidth - 338) / 2).clamp(8.0, 40.0),
+                vertical: 4,
+              )
+            : null,
+        scrollable: true,
+        content: SizedBox(
+          width: 380,
+          child: TextField(
+            controller: this.controller,
+            autofocus: true,
+            minLines: 1,
+            // Scroll longer titles within the field in the shorter dialogs.
+            maxLines: compact && availableHeight < 540 ? 2 : 3,
+            keyboardType: TextInputType.text,
+            inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
+            textInputAction: TextInputAction.done,
+            onSubmitted: (title) => Navigator.of(context).pop(title),
           ),
-          child: const Text("Cancel"),
         ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(this.controller.text),
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(96, 44),
-            padding: const EdgeInsets.symmetric(
-              horizontal: Space.s500,
-              vertical: 14,
-            ),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.standard,
-          ),
-          child: const Text("Rename"),
-        ),
-      ],
-    );
-  }
+      );
+    },
+  );
 }
 
 /// Asks what the file of chat `chat` holds besides its messages, and has

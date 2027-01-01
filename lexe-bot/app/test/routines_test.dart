@@ -69,6 +69,7 @@ import 'package:lexe_bot/widget/file_edit.dart' show FileText;
 import 'fake.dart';
 import 'fixtures.dart';
 import 'phone_width_test.dart' show phone;
+import 'rename_chat_test.dart' show buttonPadding;
 
 /// The routine form's button that saves: "Add routine" or "Save".
 final saveButton = find.descendant(
@@ -495,6 +496,28 @@ void main() {
       expect(find.text("Edit routine"), findsOneWidget);
       expect(find.widgetWithText(FilledButton, "Save"), findsOneWidget);
     });
+
+    testWidgets(
+      "Edit routine keeps Save's padding at the largest text",
+      (tester) async {
+        await phone(tester, size: const Size(390, 844));
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final edited = routine();
+        await open(tester, [edited]);
+        await tester.tap(find.text(edited.prompt));
+        await tester.pumpAndSettle();
+        final standard = buttonPadding(tester, saveButton, "Save");
+
+        tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+        await tester.pumpAndSettle();
+        expect(
+          buttonPadding(tester, saveButton, "Save"),
+          closeTo(standard, 0.1),
+        );
+        expect(saveButton.hitTestable(), findsOne);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+    );
 
     for (final scale in [1.0, 3.118]) {
       testWidgets(
