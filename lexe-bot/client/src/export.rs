@@ -18,7 +18,7 @@
 //! send not yet in the log, each node's harness entry, the memory and what
 //! the user set about themselves.
 
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use lexe_bot_core::{
     feedback::FeedbackChat,
@@ -36,6 +36,9 @@ use crate::{
         ChatExportView, ErrorView, ExportParts, TurnOutcome, one_line, utc_date,
     },
 };
+
+pub(super) const USER_SPEAKER: &str = "You";
+pub(super) const ASSISTANT_SPEAKER: &str = "lexe.bot";
 
 impl AccountState {
     /// Chat `chat` as a Markdown file with `parts`, if the log has it.
@@ -95,7 +98,7 @@ impl AccountState {
                     text, attachments, ..
                 } => {
                     written.push(node.at);
-                    body.line(&format!("## You{at}"));
+                    body.line(&format!("## {USER_SPEAKER}{at}"));
                     if parts.details {
                         body.line(&format!("Message `{id}`"));
                     }
@@ -232,7 +235,7 @@ impl AccountState {
         file.append(body);
         ChatExportView {
             name: helpers::file_name(&chat.title),
-            text: file.0,
+            text: file.into_text(),
         }
     }
 
@@ -257,19 +260,19 @@ impl AccountState {
         let name =
             one_line(listed.map_or(&model.0, |listed| &listed.name), &[]);
         match name.is_empty() {
-            true => "## lexe.bot".to_owned(),
-            false => format!("## lexe.bot · {name}"),
+            true => format!("## {ASSISTANT_SPEAKER}"),
+            false => format!("## {ASSISTANT_SPEAKER} · {name}"),
         }
     }
 }
 
 /// Markdown written a block at a time, with a blank line between blocks.
 #[derive(Default)]
-struct Markdown(String);
+pub(super) struct Markdown(String);
 
 impl Markdown {
-    /// A line of the export's own.
-    fn line(&mut self, line: &str) {
+    /// A line of the document's own.
+    pub(super) fn line(&mut self, line: &str) {
         self.gap();
         self.0.push_str(line);
         self.0.push('\n');
@@ -292,6 +295,28 @@ impl Markdown {
         }
     }
 
+    /// Keep a message's Markdown inside its speaker's block quote.
+    pub(super) fn quote(&mut self, text: &str) {
+        // Markdown also treats a bare carriage return as a line break.
+        let text = if text.contains('\r') {
+            Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+        } else {
+            Cow::Borrowed(text)
+        };
+        self.gap();
+        for line in text.split_inclusive('\n') {
+            self.0.push_str("> ");
+            self.0.push_str(line);
+        }
+        if !text.ends_with('\n') {
+            self.0.push('\n');
+        }
+    }
+
+    pub(super) fn into_text(self) -> String {
+        self.0
+    }
+
     /// `text` as it is in a code block tagged `info`, with a newline at its
     /// end if it lacks one. The block's fence is longer than any run of
     /// backticks in `text`, and three at least, so that nothing in it ends
@@ -311,7 +336,7 @@ impl Markdown {
         self.0.push('\n');
     }
 
-    fn append(&mut self, other: Markdown) {
+    pub(super) fn append(&mut self, other: Markdown) {
         if !other.0.is_empty() {
             self.gap();
             self.0.push_str(&other.0);
@@ -324,6 +349,28 @@ impl Markdown {
             self.0.push('\n');
         }
     }
+}
+
+/// How many messages were `written`, at these unix milliseconds, and the
+/// UTC days of the first and the last.
+pub(super) fn message_count(written: &[u64]) -> String {
+    let (Some(first), Some(last)) = (written.first(), written.last()) else {
+        return "No messages".to_owned();
+    };
+    let count = match written.len() {
+        1 => "1 message".to_owned(),
+        n => format!("{n} messages"),
+    };
+    let day = |at: u64| {
+        let (year, month, day) = utc_date(at / 1_000);
+        format!("{year}-{month:02}-{day:02}")
+    };
+    let (first, last) = (day(*first), day(*last));
+    let days = match first == last {
+        true => first,
+        false => format!("{first} to {last}"),
+    };
+    format!("{count}, {days}")
 }
 
 mod helpers {
@@ -339,7 +386,7 @@ mod helpers {
 
     /// The line under the file's title: which `parts` it holds besides its
     /// messages, in the order the dialog offers them, then how many messages
-    /// were `written`, and when, as [`count`] says.
+    /// were `written`, and when, as [`message_count`] says.
     pub(super) fn exported(written: &[u64], parts: ExportParts) -> String {
         let names = [
             (parts.thinking, "thinking"),
@@ -359,31 +406,8 @@ mod helpers {
                 format!(" with {names} and {last}")
             }
         };
-        let count = count(written);
+        let count = message_count(written);
         format!("Exported from lexe.bot{with}. {count}.")
-    }
-
-    /// How many messages were `written`, at these unix milliseconds, and the
-    /// UTC days of the first and the last.
-    fn count(written: &[u64]) -> String {
-        let (Some(first), Some(last)) = (written.first(), written.last())
-        else {
-            return "No messages".to_owned();
-        };
-        let count = match written.len() {
-            1 => "1 message".to_owned(),
-            n => format!("{n} messages"),
-        };
-        let day = |at: u64| {
-            let (year, month, day) = utc_date(at / 1_000);
-            format!("{year}-{month:02}-{day:02}")
-        };
-        let (first, last) = (day(*first), day(*last));
-        let days = match first == last {
-            true => first,
-            false => format!("{first} to {last}"),
-        };
-        format!("{count}, {days}")
     }
 
     /// Unix milliseconds `at` as a UTC time, as `2026-11-30 09:00:05`.
