@@ -417,15 +417,21 @@ impl PrivateSession {
                 Payload::Approval {
                     call, sig: None, ..
                 } if Some(*call) == parent => (),
-                Payload::ToolResult { output, .. }
-                    if output
-                        .iter()
-                        .any(|part| matches!(part, Part::Blob { .. })) =>
-                    return Err(IncognitoRefusal::Attachment),
+                Payload::ToolResult { output, .. } => {
+                    if output.iter().any(|part| match part {
+                        Part::Blob { .. } => true,
+                        Part::Text { .. } | Part::Unknown => false,
+                    }) {
+                        return Err(IncognitoRefusal::Attachment);
+                    }
+                }
+                Payload::Assistant { .. }
+                | Payload::ToolCall { .. }
+                | Payload::Summary { .. }
+                | Payload::Effect { .. } => (),
                 Payload::User { .. }
                 | Payload::Approval { .. }
                 | Payload::Unknown => return Err(IncognitoRefusal::Path),
-                _ => (),
             }
             parent = Some(node.id);
             path.node(node);
