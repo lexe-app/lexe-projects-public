@@ -140,6 +140,10 @@ $effect(() => {
     gap: var(--space-2);
   }
 
+  .hint {
+    text-wrap: pretty;
+  }
+
   .refused {
     display: flex;
     gap: var(--space-1);
