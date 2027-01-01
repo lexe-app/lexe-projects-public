@@ -14,6 +14,7 @@ import { dispatch, views } from "../lib/views.svelte";
 import { city } from "../settings/about";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
+import { holdPage } from "./holdPage";
 import PostingTo from "./PostingTo.svelte";
 import {
   describeSchedule,
@@ -475,7 +476,7 @@ function run(routine: RoutineView) {
 {/if}
 
 {#if formShown}
-  <form class="new" onsubmit={save} novalidate>
+  <form class="new" onsubmit={save} novalidate {@attach holdPage}>
     <h2>{editing ? "Edit routine" : "New routine"}</h2>
     <div class="field">
       <label for="{id}-prompt">Message to the agent</label>

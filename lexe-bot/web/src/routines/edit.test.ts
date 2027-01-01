@@ -948,3 +948,109 @@ describe("a new routine", () => {
     expect(lines()).not.toContain(zone);
   });
 });
+
+/**
+ * Lays the page out, which happy-dom doesn't: its head, 50 px, and under it
+ * its sections, as tall as their contents, or as their least height if that
+ * is more. The contents are 900 px, and 150 more while "Posting to" has its
+ * inset. The view shows 600 px of it, or what `resize` gives it. Opens a new
+ * routine's form there then, and returns how the page is used.
+ */
+function openLaidOut() {
+  const opened = form(routine());
+  const HEAD = 50;
+  let view = 600;
+  const resized = new Map<object, () => void>();
+  class FakeObserver {
+    constructor(private readonly told: () => void) {}
+    observe() {
+      resized.set(this, this.told);
+    }
+    unobserve() {}
+    disconnect() {
+      resized.delete(this);
+    }
+  }
+  vi.stubGlobal("ResizeObserver", FakeObserver);
+
+  const page = () => document.querySelector<HTMLElement>("div.routines")!;
+  const sections = () => page().querySelector<HTMLElement>(".sections")!;
+  /** What the page is scrolled to, before a shorter page moves it. */
+  let scrolled = 0;
+  const pageHeight = () => {
+    const own = page().querySelector(".inset") ? 1_050 : 900;
+    const least = Number.parseFloat(sections().style.minHeight) || 0;
+    return Math.max(HEAD + Math.max(own, least), view);
+  };
+  const scrollTop = () => (scrolled = Math.min(scrolled, pageHeight() - view));
+  const is = (e: Element, name: string) => e.classList.contains(name);
+  // As its styles say, which a test doesn't load.
+  page().style.overflowY = "auto";
+  const layout = {
+    clientHeight: () => view,
+    scrollHeight: pageHeight,
+    scrollTop,
+  };
+  for (const [name, get] of Object.entries(layout)) {
+    Object.defineProperty(page(), name, { configurable: true, get });
+  }
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Element) {
+      return new DOMRect(0, is(this, "sections") ? HEAD - scrollTop() : 0);
+    },
+  );
+
+  const scrollTo = (top: number) => {
+    scrolled = Math.max(top, 0);
+    page().dispatchEvent(new Event("scroll"));
+  };
+  const resize = (height: number) => {
+    view = height;
+    for (const told of resized.values()) told();
+  };
+  /** How far the page is scrolled, and its height. */
+  const at = () => [scrollTop(), pageHeight()];
+  opened.click("New routine");
+  return { ...opened, at, scrollTo, resize, sections };
+}
+
+describe("the page a routine's form is on", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("doesn't move as the form gets shorter, until it is scrolled", () => {
+    const { pick, at, scrollTo } = openLaidOut();
+    pick(SAME);
+    scrollTo(500);
+    expect(at()).toEqual([500, 1_100]);
+    pick(EACH);
+    expect(at()).toEqual([500, 1_100]);
+    // The room scrolled out of sight is gone.
+    scrollTo(420);
+    expect(at()).toEqual([420, 1_020]);
+    scrollTo(100);
+    expect(at()).toEqual([100, 950]);
+  });
+
+  it("is held for a view of another height", () => {
+    const { pick, at, scrollTo, resize } = openLaidOut();
+    pick(SAME);
+    scrollTo(400);
+    resize(700);
+    pick(EACH);
+    expect(at()).toEqual([400, 1_100]);
+  });
+
+  it("ends where it would once the form closes", () => {
+    const { click, pick, at, scrollTo, sections } = openLaidOut();
+    pick(SAME);
+    scrollTo(500);
+    pick(EACH);
+    expect(at()).toEqual([500, 1_100]);
+    click("Cancel");
+    expect(at()).toEqual([350, 950]);
+    expect(sections().getAttribute("style") ?? "").toBe("");
+    // Nothing holds it any more.
+    scrollTo(200);
+    expect(sections().getAttribute("style") ?? "").toBe("");
+  });
+});
