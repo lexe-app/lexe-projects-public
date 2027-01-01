@@ -1238,9 +1238,11 @@ it. -->
     margin-left: auto;
   }
 
-  /* As narrow as a phone, the buttons' icons alone, their labels still
-     read. */
-  @container files (max-width: 479px) {
+  /* The buttons' icons alone where their labels don't fit on a row beside
+     "Files", the labels still read. A tab's head with every button, one of
+     them "Show hidden (88)", needs 599px: measure again when a button or a
+     label changes. In rem, as the labels grow with the browser's text size. */
+  @container files (width < 37.5rem) {
     .head-actions .label {
       position: absolute;
       width: 1px;
