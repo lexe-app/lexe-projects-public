@@ -84,7 +84,6 @@ import 'package:lexe_bot/widget/components.dart'
         copyText,
         hintStyle,
         isDesktop,
-        smallButton,
         smallOutlined,
         textWidths;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
@@ -111,7 +110,7 @@ import 'package:lexe_bot/widget/models.dart'
 import 'package:lexe_bot/widget/pick_menu.dart'
     show PickCaption, PickRow, PickWaits;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
-import 'package:lexe_bot/widget/shared_link.dart' show CopyLink;
+import 'package:lexe_bot/widget/shared_link.dart' show SharedLinksList;
 import 'package:lexe_bot/widget/sync.dart' show erasesEntries;
 
 part 'settings_overview.dart';
@@ -169,69 +168,6 @@ class _Version extends StatelessWidget {
           fontSize: Fonts.size200,
         ),
       ),
-    );
-  }
-}
-
-class _SharedLinks extends StatelessWidget {
-  const _SharedLinks({required this.store, required this.shares});
-
-  final ClientStore store;
-  final List<rs.ShareView> shares;
-
-  Future<void> stop(BuildContext context, rs.ShareView share) async {
-    final effect = share.stopNotice ?? "The link will stop working.";
-    final confirmed = await confirmForGood(
-      context,
-      scrollable: true,
-      title: "Stop sharing ${share.fileName}?",
-      body: "$effect Anyone who already saved a copy keeps it.",
-      action: "Stop sharing",
-    );
-    if (!confirmed || !context.mounted) return;
-    this.store.dispatch(
-      rs.StopShareIntent(id: share.id, revision: share.revision),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: Space.s400,
-        children: [
-          if (this.shares.isEmpty)
-            const Description("In Files, open a file’s menu and choose Share."),
-          for (final share in this.shares) this.row(context, share),
-        ],
-      ),
-    ],
-  );
-
-  Widget row(BuildContext context, rs.ShareView share) {
-    final home = this.store.home(share.home)?.name ?? _homeUnavailable;
-    final when = date_format.formatDayAndTime(share.publishedAt);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: Space.s100,
-      children: [
-        Text(share.fileName),
-        Description("$home · $when"),
-        Wrap(
-          spacing: Space.s200,
-          children: [
-            CopyLink(share),
-            if (!share.stopping)
-              OutlinedButton(
-                onPressed: () => this.stop(context, share),
-                style: smallButton,
-                child: const Text("Stop sharing"),
-              ),
-          ],
-        ),
-      ],
     );
   }
 }

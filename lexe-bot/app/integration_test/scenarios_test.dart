@@ -78,6 +78,8 @@ import 'harness.dart';
 
 /// Each scenario by name, and what to do and shoot in it.
 final Map<String, Future<void> Function(Tour t)> scenarios = {
+  "chat_snapshots": (t) => chatSnapshot(t, fails: false),
+  "chat_snapshot_fails": (t) => chatSnapshot(t, fails: true),
   "signed_out": (t) async {
     final h = t.h;
     await h.until(find.text("Create an account"));
@@ -1432,6 +1434,15 @@ void main() {
         final tour = scenarios[scenario];
         if (tour == null) fail("No scenario $scenario");
         sizeWindow(tester);
+        if (scenario == "chat_snapshots" || scenario == "chat_snapshot_fails") {
+          tester.platformDispatcher.textScaleFactorTestValue = double.parse(
+            const String.fromEnvironment(
+              "LEXE_BOT_SNAPSHOT_SCALE",
+              defaultValue: "1",
+            ),
+          );
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        }
         // The test's saver, in place of a save dialog or the share sheet.
         final store = ClientStore.client(
           AppClient.fake(scenario: scenario, pays: Pays.here),
@@ -1443,6 +1454,77 @@ void main() {
       });
     }
   }
+}
+
+Future<void> chatSnapshot(Tour t, {required bool fails}) async {
+  final h = t.h;
+  final tester = h.tester;
+  final name = fails ? "snapshot-fails" : "snapshot";
+  await h.until(find.text("Saturday river walk"));
+  await t.openChat("Saturday river walk");
+  await h.untilThat("snapshot publication is available", () {
+    final home = h.store.chat.value?.home;
+    return home != null && h.store.home(home)?.sharesSnapshots == true;
+  });
+  final menu = find.byTooltip("More for this reply").hitTestable();
+  await h.until(menu);
+  await h.tap(menu.last);
+  await h.tap(find.text("Share snapshot"));
+  await h.until(find.text("6 of 6 messages"));
+  await h.shoot("$name-review");
+
+  final selection = find.descendant(
+    of: find.byKey(const ValueKey("snapshot messages")),
+    matching: find.byType(Scrollable),
+  );
+  final lunch = find.widgetWithText(
+    CheckboxListTile,
+    "Where could we stop for lunch?",
+  );
+  await tester.scrollUntilVisible(lunch, 160, scrollable: selection);
+  await tester.pump();
+  await h.tap(lunch);
+  await h.untilThat(
+    "the lunch question is unticked",
+    () =>
+        h.store.chat.value?.snapshot?.messages.any(
+          (message) =>
+              message.excerpt == "Where could we stop for lunch?" &&
+              !message.included,
+        ) ??
+        false,
+  );
+  if (!h.wide) {
+    final preview = find.text("Markdown preview");
+    await tester.scrollUntilVisible(preview, 160, scrollable: selection);
+  }
+  await h.shoot("$name-preview");
+  await h.tap(find.widgetWithText(FilledButton, "Share"));
+  if (fails) {
+    await h.until(find.text("Couldn't share this snapshot. Try again."));
+    await h.shoot("$name-error");
+    await h.tap(find.widgetWithText(TextButton, "Cancel"));
+  } else {
+    await h.until(find.text("Snapshot shared"));
+    await h.until(find.text("Copy link"));
+    await h.shoot("$name-shared");
+    await h.tap(find.widgetWithText(TextButton, "Done"));
+  }
+
+  final title = fails
+      ? "Open a message’s menu and choose Share snapshot."
+      : "Chat snapshot";
+  await h.tap(find.byTooltip("Chat actions"));
+  await h.tap(find.text("Shared links"));
+  await h.until(find.text(title));
+  await h.shoot("$name-chat-links");
+  await h.tap(find.widgetWithText(TextButton, "Done"));
+
+  await t.back();
+  await t.openSettings();
+  await t.openSetting("Shared links");
+  await h.until(find.text(title));
+  await h.shoot("$name-settings-links");
 }
 
 /// Opens Debug from the version line at the foot of Settings.

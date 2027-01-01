@@ -129,6 +129,7 @@ import 'package:lexe_bot/widget/notices.dart' show noticeSender;
 import 'package:lexe_bot/widget/payment.dart' show Callout;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
 import 'package:lexe_bot/widget/shared_link.dart' show CopyLink;
+import 'package:lexe_bot/widget/snapshot.dart' show shareSnapshotLabel;
 
 const String _shareDocument = "share_document";
 
@@ -156,6 +157,7 @@ class BlockActions {
     required this.homes,
     required this.settings,
     this.shares,
+    this.sharesSnapshots = false,
     required this.modelName,
     required this.chat,
     this.chatModel,
@@ -218,6 +220,16 @@ class BlockActions {
 
   /// Shared copies, once this device has read the account log.
   final List<rs.ShareView>? shares;
+
+  /// Whether this chat's home publishes snapshots.
+  final bool sharesSnapshots;
+
+  MessageAction snapshotAction(String node) => MessageAction(
+    label: shareSnapshotLabel,
+    icon: LxIcons.link,
+    onPressed: () =>
+        this.dispatch(rs.ReviewSnapshotIntent(chat: this.chat, through: node)),
+  );
 
   /// A model's name for the user, or the default's for none.
   final String Function(String? model) modelName;
@@ -1111,6 +1123,9 @@ class UserMessage extends StatelessWidget {
   final BlockActions actions;
   final bool editing;
 
+  bool get shareable =>
+      this.actions.sharesSnapshots && this.user.text.trim().isNotEmpty;
+
   /// Copy, if it has text, and Edit.
   List<MessageAction> frequentActions(BuildContext context) => [
     if (this.user.text.isNotEmpty)
@@ -1127,7 +1142,7 @@ class UserMessage extends StatelessWidget {
       ),
   ];
 
-  /// Go back.
+  /// Go back and Share snapshot.
   List<MessageAction> rareActions(BuildContext context) => [
     if (!this.actions.held)
       MessageAction(
@@ -1142,6 +1157,7 @@ class UserMessage extends StatelessWidget {
           ),
         ),
       ),
+    if (this.shareable) this.actions.snapshotAction(this.user.node),
   ];
 
   @override
@@ -1188,14 +1204,20 @@ class UserMessage extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          GestureDetector(
-            onLongPress: messageActions.isEmpty
-                ? null
-                : () {
-                    HapticFeedback.mediumImpact();
-                    showMessageActions(context, messageActions);
-                  },
-            child: message(),
+          Focus(
+            skipTraversal: true,
+            child: Builder(
+              builder: (context) => GestureDetector(
+                onLongPress: messageActions.isEmpty
+                    ? null
+                    : () {
+                        if (this.shareable) Focus.of(context).requestFocus();
+                        HapticFeedback.mediumImpact();
+                        showMessageActions(context, messageActions);
+                      },
+                child: message(),
+              ),
+            ),
           ),
           if (hasBranches)
             BranchSwitcher(branches: branches, actions: this.actions),
@@ -1207,6 +1229,7 @@ class UserMessage extends StatelessWidget {
       alignment: CrossAxisAlignment.end,
       actions: frequent,
       more: (tooltip: "More for this message", actions: rare),
+      focusMenuOnOpen: this.shareable,
       alwaysVisible: hasBranches,
       leading: [
         if (hasBranches)
@@ -1688,9 +1711,9 @@ class _EditMessageState extends State<EditMessage> {
 }
 
 /// The agent's reply, with copy, regenerate, fork and report, the last two in
-/// its row's menu. The row is under its turn's last reply alone, and ends
-/// with what the turn's request cost if `request` has a figure and no steps
-/// show it.
+/// its row's menu. A completed reply can offer Share snapshot on its own.
+/// A turn's last reply shows its request cost if `request` has a figure and
+/// no steps show it.
 class AssistantMessage extends StatelessWidget {
   const AssistantMessage({
     super.key,
@@ -1779,8 +1802,15 @@ class AssistantMessage extends StatelessWidget {
     final streaming = this.reply.streaming;
     const none = <MessageAction>[];
     final frequent = streaming ? none : this.frequentActions(context);
-    final rare = streaming ? none : this.rareActions(context);
     final endsTurn = this.actions.blocks.endsTurn(this.blockKey);
+    final shareable =
+        !streaming &&
+        this.actions.sharesSnapshots &&
+        this.reply.markdown.isNotEmpty;
+    final rare = [
+      if (!streaming && endsTurn) ...this.rareActions(context),
+      if (shareable) this.actions.snapshotAction(this.reply.node),
+    ];
     final branches = this.reply.branches;
     // One shape, streaming or not, and with a figure or not, so that a
     // stream's end updates the reply's widgets rather than building them all
@@ -1789,7 +1819,8 @@ class AssistantMessage extends StatelessWidget {
       alignment: CrossAxisAlignment.start,
       actions: endsTurn ? frequent : none,
       actionStyle: isDesktop ? null : phoneIconTarget,
-      more: (tooltip: "More for this reply", actions: endsTurn ? rare : none),
+      more: (tooltip: "More for this reply", actions: rare),
+      focusMenuOnOpen: shareable,
       alwaysVisible:
           streaming ||
           opened ||
@@ -2115,6 +2146,7 @@ class HoverActions extends StatefulWidget {
     required this.actions,
     this.actionStyle,
     this.more,
+    this.focusMenuOnOpen = false,
     required this.alwaysVisible,
     this.leading = const [],
     this.trailing = const [],
@@ -2129,6 +2161,9 @@ class HoverActions extends StatefulWidget {
 
   /// The tooltip and actions of a menu after [actions], if it has any.
   final ({String tooltip, List<MessageAction> actions})? more;
+
+  /// Gives the more button focus when it opens its menu.
+  final bool focusMenuOnOpen;
   final bool alwaysVisible;
   final List<Widget> leading;
   final List<Widget> trailing;
@@ -2202,6 +2237,7 @@ class _HoverActionsState extends State<HoverActions> {
             iconSize: iconSize,
             visualDensity: VisualDensity.compact,
             style: this.widget.actionStyle,
+            focusOnOpen: this.widget.focusMenuOnOpen,
             onOpened: () => this.setMenuOpen(true),
             onClosed: () => this.setMenuOpen(false),
           ),

@@ -370,7 +370,7 @@ class _SettingsRoutes {
               ) ??
               false)
             _SettingsDetailCard(
-              child: _SharedLinks(store: store, shares: account.shares),
+              child: SharedLinksList(store: store, shares: account.shares),
             )
           else
             const Description("Shared links are unavailable."),

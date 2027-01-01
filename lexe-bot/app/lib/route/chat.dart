@@ -93,7 +93,9 @@ import 'package:lexe_bot/widget/homes.dart'
 import 'package:lexe_bot/widget/level.dart' show levelIcon, showWhoCanRead;
 import 'package:lexe_bot/widget/opening.dart'
     show ConnectLine, OpeningMessage, drawnOpening, openingOf;
-import 'package:lexe_bot/widget/shared_link.dart' show sharedLinks;
+import 'package:lexe_bot/widget/shared_link.dart'
+    show openChatLinks, sharedLinks;
+import 'package:lexe_bot/widget/snapshot.dart' show openSnapshot;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
 import 'package:lexe_bot/widget/verified.dart' show HostFailedLine, hostFailed;
@@ -137,11 +139,16 @@ class ChatPaneState extends State<ChatPane> {
   /// The chat this pane last told the client that the user can see.
   String? viewing;
 
+  /// The ID of the last snapshot review opened by this pane.
+  String? shownSnapshot;
+
   @override
   void initState() {
     super.initState();
     this.lifecycle = AppLifecycleListener(onStateChange: this.lifecycleChanged);
-    this.widget.store.chat.addListener(this.tellViewing);
+    this.widget.store.chat
+      ..addListener(this.tellViewing)
+      ..addListener(this.showSnapshot);
   }
 
   @override
@@ -158,7 +165,9 @@ class ChatPaneState extends State<ChatPane> {
   @override
   void dispose() {
     this.lifecycle.dispose();
-    this.widget.store.chat.removeListener(this.tellViewing);
+    this.widget.store.chat
+      ..removeListener(this.tellViewing)
+      ..removeListener(this.showSnapshot);
     if (this.viewing != null) {
       this.widget.store.viewing(this, null);
     }
@@ -169,6 +178,14 @@ class ChatPaneState extends State<ChatPane> {
   void focusComposer() => this.composer.currentState?.focusNode.requestFocus();
 
   void onEdit(String? key) => this.setState(() => this.editing = key);
+
+  void showSnapshot() {
+    final store = this.widget.store;
+    final review = store.chat.value?.snapshot;
+    if (review == null || review.id == this.shownSnapshot) return;
+    this.shownSnapshot = review.id;
+    unawaited(openSnapshot(this.context, store, review.id));
+  }
 
   void lifecycleChanged(AppLifecycleState state) {
     final foreground = switch (state) {
@@ -276,6 +293,8 @@ class ChatPaneState extends State<ChatPane> {
                           homes: store.homes,
                           settings: store.settings,
                           shares: sharedLinks(store.session.value),
+                          sharesSnapshots:
+                              store.home(chat.home)?.sharesSnapshots == true,
                           modelName: store.modelName,
                           chat: chat.id,
                           chatModel: chat.model,
@@ -1001,6 +1020,14 @@ class ChatHeader extends StatelessWidget {
                   sendFeedback: store.sendFeedback,
                   erases: erasesDeleted(store.session.value),
                   onDesktop: tight ? desktop : null,
+                  onSharedLinks:
+                      home?.sharesSnapshots == true ||
+                          (sharedLinks(store.session.value)?.any(
+                                (share) => share.snapshotChat == chat.id,
+                              ) ??
+                              false)
+                      ? () => unawaited(openChatLinks(context, store, chat.id))
+                      : null,
                 ),
               if (chat != null)
                 TabsButton(store: store, chat: chat.id, home: chat.home),
@@ -1220,6 +1247,7 @@ class _ChatMenu extends StatelessWidget {
     required this.sendFeedback,
     required this.erases,
     this.onDesktop,
+    this.onSharedLinks,
   });
 
   final ChatView chat;
@@ -1240,6 +1268,9 @@ class _ChatMenu extends StatelessWidget {
   /// Opens the home's desktop, where the header has no button for it.
   final VoidCallback? onDesktop;
 
+  /// Opens this chat's shared links, when the menu offers them.
+  final VoidCallback? onSharedLinks;
+
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
     tooltip: "Chat actions",
@@ -1255,6 +1286,8 @@ class _ChatMenu extends StatelessWidget {
           this.onFork(rs.ForkIntent(chat: id));
         case "export":
           chooseExport(context, this.exportChat, id);
+        case "links":
+          this.onSharedLinks?.call();
         case "feedback":
           shareFeedback(
             context,
@@ -1273,6 +1306,8 @@ class _ChatMenu extends StatelessWidget {
       // Export reads the log, which holds a new chat once its home writes it.
       if (this.chat.held)
         const PopupMenuItem(value: "export", child: Text("Export")),
+      if (this.onSharedLinks != null)
+        const PopupMenuItem(value: "links", child: Text("Shared links")),
       if (this.sendFeedback != null)
         PopupMenuItem(value: "feedback", child: Text(feedback.action)),
       const PopupMenuItem(value: "delete", child: Text("Delete")),

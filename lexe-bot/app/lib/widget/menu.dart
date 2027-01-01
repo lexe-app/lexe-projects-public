@@ -30,6 +30,7 @@ class MoreMenu extends StatelessWidget {
     this.iconSize,
     this.visualDensity,
     this.style,
+    this.focusOnOpen = false,
     this.onOpened,
     this.onClosed,
   });
@@ -42,11 +43,29 @@ class MoreMenu extends StatelessWidget {
 
   /// The trigger's style, which takes precedence over `visualDensity`.
   final ButtonStyle? style;
+
+  /// Gives the trigger focus before the menu opens.
+  final bool focusOnOpen;
   final VoidCallback? onOpened;
   final VoidCallback? onClosed;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => this.focusOnOpen
+      ? Focus(
+          canRequestFocus: false,
+          child: Builder(
+            builder: (context) => this.button(context, () {
+              // Remember the trigger in the route's focus history.
+              Focus.of(
+                context,
+              ).traversalDescendants.firstOrNull?.requestFocus();
+              this.onOpened?.call();
+            }),
+          ),
+        )
+      : this.button(context, this.onOpened);
+
+  Widget button(BuildContext context, VoidCallback? onOpened) {
     final p = LxPalette.of(context);
     return PopupMenuButton<VoidCallback>(
       tooltip: this.tooltip,
@@ -55,7 +74,7 @@ class MoreMenu extends StatelessWidget {
       style:
           this.style ?? IconButton.styleFrom(visualDensity: this.visualDensity),
       position: PopupMenuPosition.under,
-      onOpened: this.onOpened,
+      onOpened: onOpened,
       onCanceled: this.onClosed,
       onSelected: (selected) {
         this.onClosed?.call();
