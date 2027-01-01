@@ -1082,6 +1082,10 @@ class _RoutineEditorState extends State<_RoutineEditor> {
     final largeText = AppAlertDialog.usesLargeText(context);
     final compact = AppAlertDialog.shortAboveKeyboard(context);
     final lines = compact ? 1 : 2;
+    // A label on its field's outline reaches higher as it grows.
+    final overField = SizedBox(
+      height: MediaQuery.textScalerOf(context).scale(Space.s300),
+    );
     final repeating = [
       DropdownButton<Repeat>(
         value: this.repeat,
@@ -1135,7 +1139,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                   decoration: decoration,
                 ),
               ),
-              const SizedBox(height: Space.s300),
+              overField,
               WordedField(
                 label: "Name (optional)",
                 example: "Notes summary",
@@ -1150,11 +1154,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               const SizedBox(height: Space.s200),
               SegmentedButton<bool>(
                 segments: const [
-                  ButtonSegment(
-                    value: false,
-                    label: _SegmentWord("Repeatedly"),
-                  ),
-                  ButtonSegment(value: true, label: _SegmentWord("Once")),
+                  ButtonSegment(value: false, label: _SegmentWord(0)),
+                  ButtonSegment(value: true, label: _SegmentWord(1)),
                 ],
                 selected: {this.once},
                 showSelectedIcon: false,
@@ -1221,7 +1222,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                   ],
                 ],
                 if (this.repeat == Repeat.custom) ...[
-                  const SizedBox(height: Space.s300),
+                  overField,
                   WordedField(
                     label: "Cron expression",
                     example: "30 7 * * 1",
@@ -1234,7 +1235,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                     ),
                   ),
                 ],
-                const SizedBox(height: Space.s300),
+                overField,
                 WordedField(
                   label: "Time zone",
                   field: (decoration) => TextField(
@@ -1326,15 +1327,25 @@ class _RoutineEditorState extends State<_RoutineEditor> {
   }
 }
 
-/// A segment's one word, which shrinks to fit the segment.
+/// The word of segment `index`, which shrinks to fit the segment. Each is laid
+/// out as wide as the longest, so that they all shrink alike.
 class _SegmentWord extends StatelessWidget {
-  const _SegmentWord(this.word);
+  const _SegmentWord(this.index);
 
-  final String word;
+  final int index;
 
   @override
-  Widget build(BuildContext context) =>
-      FittedBox(fit: BoxFit.scaleDown, child: Text(this.word, softWrap: false));
+  Widget build(BuildContext context) => FittedBox(
+    fit: BoxFit.scaleDown,
+    child: IndexedStack(
+      index: this.index,
+      alignment: Alignment.center,
+      children: const [
+        Text("Repeatedly", softWrap: false),
+        Text("Once", softWrap: false),
+      ],
+    ),
+  );
 }
 
 /// A setting's words and its switch, which goes under the title where a column
