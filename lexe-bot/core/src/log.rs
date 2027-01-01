@@ -1132,8 +1132,15 @@ pub struct Routine {
     // compat: Routines from before names lack it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// The chat it posts to; `None` for a new chat each time.
+    /// The chat it posts to, which may have been deleted since.
+    /// [`Self::posts_to`] says what it and `own_chat` come to.
     pub chat: Option<ChatId>,
+    /// It posts to one chat of its own, which its next run makes while
+    /// `chat` names no live one. Boxed, as few routines have it.
+    // compat: Routines from before this lack it, and a home from before it
+    // posts to a new chat each time while `chat` is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_chat: Option<Box<OwnChat>>,
     pub enabled: bool,
     /// Its runs go ahead without asking, as in `auto` mode, whatever the
     /// account's mode. Only a device's request sets it, never the agent.
@@ -1149,6 +1156,47 @@ pub struct Routine {
 impl Routine {
     /// The most characters of a routine's name.
     pub const MAX_NAME_CHARS: usize = 60;
+
+    /// Where its runs post, as far as the reader knows which chats are
+    /// `live`. A chat named that isn't live was deleted, so the next run
+    /// makes another in its place.
+    pub fn posts_to(&self, live: impl FnOnce(&ChatId) -> bool) -> RoutineChat {
+        let name = || self.own_chat.as_ref().and_then(|own| own.name.clone());
+        match (self.chat, &self.own_chat) {
+            (Some(chat), _) if live(&chat) =>
+                RoutineChat::Same(SameChat::Existing(chat)),
+            (None, None) => RoutineChat::Fresh,
+            _ => RoutineChat::Same(SameChat::New(name())),
+        }
+    }
+}
+
+/// The chat that a routine is to have of its own.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct OwnChat {
+    /// The title it gets when a run makes it; the home's choice if `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// Where a routine's runs post.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RoutineChat {
+    /// Each in a new chat.
+    Fresh,
+    /// All in one chat.
+    Same(SameChat),
+}
+
+/// The one chat that a routine's runs post in.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SameChat {
+    Existing(ChatId),
+    /// There is none yet: the next run makes it, with this title if given.
+    New(Option<String>),
 }
 
 /// An occurrence of a routine, which a home's request runs. A run whose
@@ -1978,6 +2026,7 @@ mod test {
             prompt: "Summarize my inbox".to_owned(),
             name: None,
             chat: None,
+            own_chat: None,
             enabled: true,
             auto: true,
             deleted: false,
@@ -4216,6 +4265,100 @@ mod test {
         let older = serde_json::from_value::<Older>(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(&older).unwrap(), json);
         assert_eq!(serde_json::from_value::<Routine>(json).unwrap(), routine());
+    }
+
+    /// A routine's own chat passes both ways between readers from before it
+    /// and after: a reader from before keeps it with the fields it doesn't
+    /// know, and one after reads its absence as none, and keeps the fields
+    /// in it that a later version adds.
+    #[test]
+    fn a_routines_own_chat_passes_between_older_and_newer_readers() {
+        /// A routine as it was before own chats.
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Older {
+            id: RoutineId,
+            home: HomeId,
+            schedule: Lossless<Schedule>,
+            prompt: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            name: Option<String>,
+            chat: Option<ChatId>,
+            enabled: bool,
+            #[serde(default)]
+            auto: bool,
+            deleted: bool,
+            #[serde(flatten)]
+            rest: Map<String, Value>,
+        }
+        let later = json!({ "name": "Plants", "pinned": true });
+        let own = serde_json::from_value::<OwnChat>(later.clone()).unwrap();
+        assert_eq!(own.name.as_deref(), Some("Plants"));
+        let owning = Routine {
+            own_chat: Some(own.into()),
+            ..routine()
+        };
+
+        // An older device turns it off, and writes it back.
+        let json = serde_json::to_value(&owning).unwrap();
+        assert_eq!(json["own_chat"], later);
+        let mut read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read.rest["own_chat"], later);
+        read.enabled = false;
+        let back = serde_json::to_value(&read).unwrap();
+        let back = serde_json::from_value::<Routine>(back).unwrap();
+        let off = Routine {
+            enabled: false,
+            ..owning
+        };
+        assert_eq!(back, off);
+
+        // One with no name for it is an empty object, and one with no chat
+        // of its own is as before.
+        let unnamed = Routine {
+            own_chat: Some(Box::default()),
+            ..routine()
+        };
+        let json = serde_json::to_value(&unnamed).unwrap();
+        assert_eq!(json["own_chat"], json!({}));
+        assert_eq!(serde_json::from_value::<Routine>(json).unwrap(), unnamed);
+        let json = serde_json::to_value(routine()).unwrap();
+        assert!(json.get("own_chat").is_none());
+        assert_eq!(serde_json::from_value::<Routine>(json).unwrap(), routine());
+    }
+
+    /// A live chat is where a routine posts, whatever else it says. A
+    /// deleted one, or none, leaves the next run to make the routine's own
+    /// chat, unless the routine has neither a chat nor asks for its own.
+    #[test]
+    fn where_a_routine_posts() {
+        let own = |name: Option<&str>| {
+            Box::new(OwnChat {
+                name: name.map(str::to_owned),
+                rest: Map::new(),
+            })
+        };
+        let same = RoutineChat::Same;
+        let new =
+            |name: Option<&str>| same(SameChat::New(name.map(str::to_owned)));
+        let plants = Some("Plants");
+        let existing = same(SameChat::Existing(chat()));
+        let table = [
+            (Some(chat()), true, None, existing.clone()),
+            (Some(chat()), true, Some(own(plants)), existing),
+            (Some(chat()), false, None, new(None)),
+            (Some(chat()), false, Some(own(plants)), new(plants)),
+            (None, false, Some(own(plants)), new(plants)),
+            (None, false, Some(own(None)), new(None)),
+            (None, false, None, RoutineChat::Fresh),
+        ];
+        for (chat, live, own_chat, reads) in table {
+            let routine = Routine {
+                chat,
+                own_chat,
+                ..routine()
+            };
+            assert_eq!(routine.posts_to(|_| live), reads, "{routine:?}");
+        }
     }
 
     /// A message's time zone, which its request and its node gained, passes

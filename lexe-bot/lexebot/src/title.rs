@@ -1,5 +1,7 @@
 //! A new chat starts with its first line as the title. After the first
-//! turn, the home may ask a model for a better title.
+//! turn, the home may ask a model for a better title. A chat that a routine
+//! gave a name ([`OwnChat::name`](lexe_bot_core::log::OwnChat::name)) starts
+//! with that instead, and keeps it, unless it is the same as the first line.
 
 use std::{sync::Arc, time::Duration};
 

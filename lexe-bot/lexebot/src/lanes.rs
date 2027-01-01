@@ -107,14 +107,17 @@ pub async fn dispatch(home: Arc<Home>) {
             let id = home.id();
             let pending = model.pending(&id).map(|p| p.chat);
             // What is withheld is refused in the lane about no chat, which
-            // puts the memory in order too, and sweeps routines into bots.
+            // puts the memory in order too, sweeps routines into bots, and
+            // writes in a routine the chat that its run made.
             let withheld = model.withheld(&id).map(|_| None);
             let memory = home.log.memory_due(model).then_some(None);
             let sweep = home.bots && bots::sweep_due(model, id);
+            let made = schedule::made_chat_due(&home, model).is_some();
             pending
                 .chain(withheld)
                 .chain(memory)
                 .chain(sweep.then_some(None))
+                .chain(made.then_some(None))
                 .collect::<BTreeSet<_>>()
         });
         for key in keys {
@@ -167,7 +170,8 @@ pub async fn dispatch(home: Arc<Home>) {
 /// answers the requests about no chat, until there is none of these, once
 /// the log is checked. With bots on, it sweeps the home's routines into bots
 /// ([`bots::sweep`]) ahead of those requests, so that no answer races a
-/// move.
+/// move. It writes in a routine the chat that its run made
+/// ([`schedule::keep_made_chat`]) here too, for the same reason.
 pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
     const FIRST_STOP_RETRY: Duration = Duration::from_secs(1);
     const MAX_STOP_RETRY: Duration = Duration::from_secs(60);
@@ -193,6 +197,9 @@ pub(crate) async fn routine_lane(home: &Home) -> Result<(), AppendError> {
             continue;
         }
         if home.bots && bots::sweep(home).await? {
+            continue;
+        }
+        if schedule::keep_made_chat(home).await? {
             continue;
         }
         let (next, next_retry) = home.log.read(|model| {

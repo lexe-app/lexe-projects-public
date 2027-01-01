@@ -2179,6 +2179,7 @@ pub(crate) mod test {
                 prompt: "Water the plants".to_owned(),
                 name: name.map(str::to_owned),
                 chat: None,
+                own_chat: None,
                 enabled: true,
                 auto: false,
                 deleted: false,

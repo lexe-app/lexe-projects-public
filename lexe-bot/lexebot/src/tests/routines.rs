@@ -9,8 +9,8 @@ use lexe_bot_core::{
     browser::HandOver,
     ids::{RoutineId, WriterId},
     log::{
-        Body, HomeKind, Mode, Outcome, Routine, RoutineRun, Schedule, Settings,
-        model::Rejection,
+        Body, HomeKind, Mode, Outcome, OwnChat, Routine, RoutineRun, Schedule,
+        Settings, model::Rejection,
     },
 };
 use lexe_cloud_browser::fake::{Site, node};
@@ -41,6 +41,7 @@ pub(super) fn routine(
         prompt: prompt.to_owned(),
         name: None,
         chat: None,
+        own_chat: None,
         enabled: true,
         auto: false,
         deleted: false,
@@ -902,7 +903,8 @@ async fn a_run_refused_for_its_deleted_chat() {
 
 /// A try of a routine that is off, written in its chat before its home has
 /// read the chat's deletion, is refused for it, and its ask stays answered.
-/// The home writes it once more, still a try, in a new chat, where it runs.
+/// The home writes it once more, still a try, in a new chat, where it runs,
+/// and which the routine then names.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_try_refused_for_its_deleted_chat() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -940,6 +942,7 @@ async fn a_try_refused_for_its_deleted_chat() {
         .path_is(tried, &["user: Sum up the notes", "assistant: Done"])
         .await;
     ended(&world, tried).await;
+    posts_in(&world, &off, tried).await;
     running.stop().await;
 
     // The log refused the try in the deleted chat, and took the one in a
@@ -964,8 +967,283 @@ async fn a_try_refused_for_its_deleted_chat() {
         })
         .collect::<Vec<_>>();
     assert_eq!(tries, [(None, None)]);
-    assert_eq!(model.routine(&off.id), Some(&off));
+    let kept = Routine {
+        chat: Some(tried),
+        ..off.clone()
+    };
+    assert_eq!(model.routine(&off.id), Some(&kept));
     assert_eq!(model.last_run(&off.id), None);
+}
+
+/// A chat of its own, called `name`.
+fn own_chat(name: &str) -> Option<Box<OwnChat>> {
+    Some(Box::new(OwnChat {
+        name: Some(name.to_owned()),
+        rest: Map::new(),
+    }))
+}
+
+/// A routine whose chat was deleted, and one saved with no chat that is to
+/// have its own, named: the next run of each makes one chat, titled as the
+/// routine names it, if it does. The home writes that chat in the routine,
+/// whose next run posts there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_keeps_the_chat_its_run_made() {
+    for name in [None, Some("Plants")] {
+        let mut world = World::new(HomeKind::Cloud).await;
+        auto_settings(&mut world);
+        let replies = ["Noted", "Watered", "Watered again"];
+        let scripts = replies.map(|reply| vec![say(reply)]).into();
+        let (running, _) = world.start(scripts).await;
+        let gone = notes(&mut world).await;
+        let daily = Routine {
+            chat: name.is_none().then_some(gone),
+            own_chat: name.and_then(own_chat),
+            ..routine(world.home, daily_far_off(), "Water the plants")
+        };
+        let re = world.request(None, Request::Routine(daily.clone()));
+        world.answered(re).await;
+        world
+            .device
+            .write(&world.backend, Body::Delete { chat: gone });
+        world.read_by(&running).await;
+
+        let first = run_by_hand(&mut world, &daily).await;
+        posts_in(&world, &daily, first.chat).await;
+        let watered = ["user: Water the plants", "assistant: Watered"];
+        world.path_is(first.chat, &watered).await;
+        ended(&world, first.chat).await;
+        let second = run_by_hand(&mut world, &daily).await;
+        assert_eq!(second.chat, first.chat);
+        let again = ["user: Water the plants", "assistant: Watered again"];
+        world.path_is(first.chat, &[watered, again].concat()).await;
+        ended(&world, first.chat).await;
+        running.stop().await;
+
+        let model = world.model();
+        let kept = Routine {
+            chat: Some(first.chat),
+            own_chat: None,
+            ..daily
+        };
+        assert_eq!(model.routine(&kept.id), Some(&kept));
+        assert_eq!(routine_records(&world, kept.id), 2);
+        let chats = model.chats().map(|chat| chat.title.as_str());
+        let title = name.unwrap_or("Water the plants");
+        assert_eq!(chats.collect::<Vec<_>>(), [title]);
+        world.assert_clean().await;
+    }
+}
+
+/// A run asked for before the chat that the last run made exists posts to
+/// that chat too, in a turn of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_close_together_make_one_chat() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    auto_settings(&mut world);
+    let replies = ["Watered", "Watered again"];
+    let scripts = replies.map(|reply| vec![say(reply)]).into();
+    let (running, _) = world.start(scripts).await;
+    world.prompt_saved(&running).await;
+    let daily = Routine {
+        own_chat: own_chat("Plants"),
+        ..routine(world.home, daily_far_off(), "Water the plants")
+    };
+    let re = world.request(None, Request::Routine(daily.clone()));
+    world.answered(re).await;
+
+    // The run and its ack land, and the chat they make is held.
+    world.backend.hold_after(world.backend.appended() + 2);
+    let first = run_by_hand(&mut world, &daily).await;
+    world.backend.wait_held().await;
+    let run_now = Request::RunRoutine { routine: daily.id };
+    let asked = world.request(None, run_now);
+    world.read_by(&running).await;
+    assert!(world.model().chat(&first.chat).is_none());
+    world.backend.release();
+
+    world.answered(asked).await;
+    let path = [
+        "user: Water the plants",
+        "assistant: Watered",
+        "user: Water the plants",
+        "assistant: Watered again",
+    ];
+    world.path_is(first.chat, &path).await;
+    ended(&world, first.chat).await;
+    posts_in(&world, &daily, first.chat).await;
+    running.stop().await;
+    assert_eq!(runs(&world, daily.id), 2);
+    assert_eq!(world.model().chats().count(), 1);
+    assert_eq!(routine_records(&world, daily.id), 2);
+    world.assert_clean().await;
+}
+
+/// A person gives a routine another chat after its run asked for one of its
+/// own, and before the log has that one. The routine stays as they saved
+/// it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_during_a_run_keeps_its_chat() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    auto_settings(&mut world);
+    let scripts = ["Noted", "Watered"].map(|reply| vec![say(reply)]).into();
+    let (running, _) = world.start(scripts).await;
+    world.prompt_saved(&running).await;
+    let notes = notes(&mut world).await;
+    let daily = Routine {
+        own_chat: own_chat("Plants"),
+        ..routine(world.home, daily_far_off(), "Water the plants")
+    };
+    let re = world.request(None, Request::Routine(daily.clone()));
+    world.answered(re).await;
+
+    // The run and its ack land, and the chat they make is held.
+    world.backend.hold_after(world.backend.appended() + 2);
+    let ran = run_by_hand(&mut world, &daily).await;
+    world.backend.wait_held().await;
+    let edited = Routine {
+        chat: Some(notes),
+        own_chat: None,
+        ..daily.clone()
+    };
+    let edit = world.request(None, Request::Routine(edited.clone()));
+    world.read_by(&running).await;
+    assert!(world.model().chat(&ran.chat).is_none());
+    world.backend.release();
+
+    world.answered(edit).await;
+    world
+        .path_is(ran.chat, &["user: Water the plants", "assistant: Watered"])
+        .await;
+    ended(&world, ran.chat).await;
+    lane_done(&mut world).await;
+    running.stop().await;
+    assert_eq!(world.model().routine(&daily.id), Some(&edited));
+    world.assert_clean().await;
+}
+
+/// A home that stopped once its run asked for the routine's chat, and
+/// before it wrote the chat in the routine, makes the chat when it starts
+/// again. The next run makes another, which the routine then names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_stopped_before_it_kept_a_runs_chat() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    auto_settings(&mut world);
+    let daily = Routine {
+        own_chat: own_chat("Plants"),
+        ..routine(home, daily_far_off(), "Water the plants")
+    };
+    let left = chat_id();
+    world.write_as_home(vec![
+        Body::Routine {
+            routine: daily.clone(),
+            re: None,
+        },
+        Body::Request {
+            home,
+            chat: None,
+            request: Request::NewChat {
+                chat: left,
+                text: daily.prompt.clone(),
+                attachments: Vec::new(),
+                model: None,
+                effort: None,
+                names_effort: false,
+                tz: None,
+                opening: None,
+            },
+            run: Some(RoutineRun {
+                routine: daily.id,
+                at: time::now_ms(),
+            }),
+            trial: None,
+        },
+    ]);
+
+    let replies = ["Watered", "Watered again"];
+    let scripts = replies.map(|reply| vec![say(reply)]).into();
+    let (running, _) = world.start(scripts).await;
+    world
+        .path_is(left, &["user: Water the plants", "assistant: Watered"])
+        .await;
+    ended(&world, left).await;
+    lane_done(&mut world).await;
+    assert_eq!(world.model().routine(&daily.id), Some(&daily));
+
+    let ran = run_by_hand(&mut world, &daily).await;
+    assert_ne!(ran.chat, left);
+    posts_in(&world, &daily, ran.chat).await;
+    let again = ["user: Water the plants", "assistant: Watered again"];
+    world.path_is(ran.chat, &again).await;
+    ended(&world, ran.chat).await;
+    running.stop().await;
+    world.assert_clean().await;
+}
+
+/// A routine that runs once, saved as one that is to have its own chat,
+/// runs in a new chat titled by its prompt, and its record stays as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_off_keeps_no_chat() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    auto_settings(&mut world);
+    let (running, _) = world.start(vec![vec![say("Watered")]]).await;
+    let once = Routine {
+        own_chat: own_chat("Plants"),
+        ..routine(
+            world.home,
+            Schedule::At { at: time::now_ms() },
+            "Water the plants",
+        )
+    };
+    let re = world.request(None, Request::Routine(once.clone()));
+    world.answered(re).await;
+    let ran = world
+        .until("the run's chat", |model| chat_starting(model, &once.prompt))
+        .await;
+    world
+        .path_is(ran, &["user: Water the plants", "assistant: Watered"])
+        .await;
+    ended(&world, ran).await;
+    lane_done(&mut world).await;
+    running.stop().await;
+
+    let model = world.model();
+    assert_eq!(model.chat(&ran).unwrap().title, "Water the plants");
+    assert_eq!(model.routine(&once.id), Some(&once));
+    assert_eq!(routine_records(&world, once.id), 1);
+    world.assert_clean().await;
+}
+
+/// A routine saved with a live chat no longer asks for its own, which a
+/// device from before own chats leaves in the record it edits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_with_a_chat_ends_the_ask_for_one() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    auto_settings(&mut world);
+    let (running, _) = world.start(vec![vec![say("Noted")]]).await;
+    let notes = notes(&mut world).await;
+    let asks = Routine {
+        chat: Some(notes),
+        own_chat: own_chat("Plants"),
+        ..routine(world.home, daily_far_off(), "Water the plants")
+    };
+    let re = world.request(None, Request::Routine(asks.clone()));
+    world.answered(re).await;
+    running.stop().await;
+    let saved = Routine {
+        own_chat: None,
+        ..asks
+    };
+    assert_eq!(world.model().routine(&saved.id), Some(&saved));
+    world.assert_clean().await;
+}
+
+/// Waits until the home has answered a request about no chat that it gets
+/// now, and so has written all that was due in that lane before it.
+async fn lane_done(world: &mut World) {
+    let far_off = daily_far_off();
+    save(world, far_off, None, "Anything").await;
 }
 
 /// A routine run by hand runs at once, in its chat, as an occurrence now,
@@ -1789,6 +2067,16 @@ async fn try_by_hand(world: &mut World, routine: &Routine) -> ChatId {
         _ => None,
     });
     tried.expect("The try")
+}
+
+/// Waits until `routine`'s record names `chat`.
+async fn posts_in(world: &World, routine: &Routine, chat: ChatId) {
+    world
+        .until("the routine to name its chat", |model| {
+            let found = model.routine(&routine.id)?;
+            (found.chat == Some(chat)).then_some(())
+        })
+        .await;
 }
 
 /// How many runs of routine `id` the log has.

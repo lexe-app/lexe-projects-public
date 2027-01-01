@@ -6,9 +6,9 @@ use lexe_bot_agent::{harness::RunOf, test_utils::endpoint::Reply};
 use lexe_bot_core::{
     ghost::{Ghost, GhostColor, GhostShape},
     ids::{Effort, RoutineId, WriterId},
-    log::{Body, HomeKind, Outcome, Request, Routine, Schedule},
+    log::{Body, HomeKind, Outcome, OwnChat, Request, Routine, Schedule},
 };
-use serde_json::json;
+use serde_json::{Map, json};
 
 use super::{
     efforts::effort_setting,
@@ -365,6 +365,42 @@ async fn a_move_lands_in_one_append() {
         assert!(whole, "{moved:#?}");
         world.assert_clean().await;
     }
+}
+
+/// With bots on, a routine that is to have its own chat goes into a bot as
+/// any other that names no chat (rule C), called as the routine is. Its run
+/// posts there and makes no chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_that_asks_for_its_own_chat_gets_a_bot() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    auto_settings(&mut world);
+    let (running, _) = world.start(vec![vec![say("Watered")]]).await;
+    let daily = Routine {
+        name: Some("Gardener".to_owned()),
+        own_chat: Some(Box::new(OwnChat {
+            name: Some("Plants".to_owned()),
+            rest: Map::new(),
+        })),
+        ..routine(world.home, daily_far_off(), "Water the plants")
+    };
+    let re = world.request(None, Request::Routine(daily.clone()));
+    world.answered(re).await;
+    let bot = world.model().routine(&daily.id).unwrap().chat.unwrap();
+    let re = world.request(None, Request::RunRoutine { routine: daily.id });
+    world.answered(re).await;
+    world
+        .path_is(bot, &["user: Water the plants", "assistant: Watered"])
+        .await;
+    ended(&world, bot).await;
+    running.stop().await;
+
+    let model = world.model();
+    assert_eq!(model.chat(&bot).unwrap().title, "Gardener");
+    assert!(model.bot(&bot).is_some());
+    assert_eq!(model.chats().count(), 1);
+    assert_eq!(routine_records(&world, daily.id), 1);
+    world.assert_clean().await;
 }
 
 /// With bots on, a routine made in no chat gets a bot of its own in the

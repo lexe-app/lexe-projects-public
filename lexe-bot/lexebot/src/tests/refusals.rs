@@ -56,6 +56,7 @@ async fn another_homes_routine_id_is_refused() {
         prompt: "Theirs".to_owned(),
         name: None,
         chat: None,
+        own_chat: None,
         enabled: true,
         auto: false,
         deleted,

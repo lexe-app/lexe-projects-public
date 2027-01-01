@@ -147,6 +147,11 @@ The keys are test keys, for these logs alone.
   one of list 11 of a change no release knows. A husk of the last list
   there can be, 255, of such a change, read as its record; and the memory
   going on from its husks.
+- `own-chats`: a routine with no chat that is to have its own, by name:
+  its run makes the chat, and the home's `routine` record, which answers
+  nothing, names it in place of the ask. The next run posts there, and the
+  routine names the chat still once it is deleted. One that names a chat
+  and asks for its own too, with a field there no release knows, kept.
 
 ## Adding samples
 

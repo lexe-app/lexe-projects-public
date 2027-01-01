@@ -60,9 +60,10 @@ use lexe_bot_core::{
     ids::{ChatId, Effort, HomeId, ModelId, NodeId},
     log::{
         self, Body, Gate, MAX_ATTACHMENTS, MAX_ZONE_LEN, Node, Outcome,
-        Payload, Prompt, RecordRef, Request,
+        Payload, Prompt, RecordRef, Request, Routine, RoutineChat, SameChat,
         model::{Chat, Model, PendingRequest},
     },
+    text,
 };
 use lexe_crypto::{ed25519, rng::Crng};
 
@@ -758,7 +759,8 @@ fn turn(
             let record = Body::Chat {
                 chat,
                 home: rules.home,
-                title: title::first(text, attachments),
+                title: helpers::own_chat_name(model, opener)
+                    .unwrap_or_else(|| title::first(text, attachments)),
                 level: Some(level),
                 model: Some(chosen.clone()),
                 effort: effort.clone(),
@@ -976,6 +978,24 @@ mod helpers {
         match pending.routine() {
             Some(_) => sent.or_else(set),
             None => set().or(sent),
+        }
+    }
+
+    /// What the routine that `opener` runs or tries calls the one chat it
+    /// posts in, which `opener` makes, if it calls it anything. A routine
+    /// that runs once has no use for a chat of its own.
+    pub(super) fn own_chat_name(
+        model: &Model,
+        opener: &PendingRequest,
+    ) -> Option<String> {
+        let routine = model.routine(&opener.routine()?)?;
+        if !bots::repeats(routine) {
+            return None;
+        }
+        match routine.posts_to(|chat| model.chat(chat).is_some()) {
+            RoutineChat::Same(SameChat::New(name)) =>
+                text::label(&name?, Routine::MAX_NAME_CHARS),
+            _ => None,
         }
     }
 

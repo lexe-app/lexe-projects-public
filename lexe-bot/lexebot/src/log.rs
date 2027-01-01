@@ -4627,6 +4627,7 @@ mod test {
             prompt: "Water the plants".to_owned(),
             name: None,
             chat: None,
+            own_chat: None,
             enabled: true,
             auto: false,
             deleted: false,

@@ -2427,6 +2427,7 @@ impl Account {
                         prompt,
                         name,
                         chat,
+                        own_chat: None,
                         enabled,
                         auto,
                         deleted: false,

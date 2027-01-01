@@ -13,6 +13,11 @@
 //! also ask the home to run a routine at once. The home tries one that is
 //! off instead, with `trial` in place of `run`: the try goes as a run does
 //! and counts as none.
+//!
+//! A routine that repeats may post in one chat that it doesn't have yet, as
+//! after its chat was deleted ([`Routine::posts_to`]). Its next run or try
+//! makes that chat, and once the log has the chat, the home writes it in
+//! the routine ([`keep_made_chat`]), so that later runs post there.
 
 use std::{
     collections::BTreeMap, iter, str::FromStr, sync::Arc, time::Duration,
@@ -24,8 +29,8 @@ use lexe_bot_agent::tools::{self, Tool, ToolContext, ToolError, args};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, RoutineId},
     log::{
-        Body, Gate, Mode, Outcome, RecordRef, Request, Routine, RoutineRun,
-        Schedule,
+        Body, Gate, Mode, Outcome, RecordRef, Request, Routine, RoutineChat,
+        RoutineRun, SameChat, Schedule,
         model::{Model, PendingRequest, Rejection},
     },
     text,
@@ -66,6 +71,10 @@ pub fn answer(
     if let Err(why) = helpers::check(model, home, &routine) {
         return Answers::refused([pending.re], &why);
     }
+    if routine.chat.is_some() {
+        // It has its chat, so no run is to make it one.
+        routine.own_chat = None;
+    }
     let re = Some(pending.re);
     let rule = bots_on.then(|| bots::rule(model, &routine)).flatten();
     let bodies = match rule {
@@ -105,6 +114,62 @@ pub async fn run_now(
         bodies: Vec::new(),
         answered,
     })
+}
+
+/// A chat that a run made for its routine, to be written in the routine's
+/// record. The home holds it in memory alone: if it stops before the write,
+/// the routine's next run makes another.
+#[derive(Copy, Clone, Debug)]
+pub struct MadeChat {
+    chat: ChatId,
+    /// The chat the routine named when it ran: a deleted one, or none.
+    was: Option<ChatId>,
+}
+
+/// A routine whose run made it a chat that the log now has, so that any
+/// device can show it, and that chat.
+pub fn made_chat_due(
+    home: &Home,
+    model: &Model,
+) -> Option<(RoutineId, MadeChat)> {
+    let made = home.made_chats.lock().unwrap();
+    made.iter()
+        .find(|(_, made)| model.chat(&made.chat).is_some())
+        .map(|(id, made)| (*id, *made))
+}
+
+/// Writes in a routine the chat that its run made, if one is due, and
+/// returns whether one was. It changes the routine as the log then has it,
+/// and nothing else of it. A routine that no longer waits for the chat, as
+/// one a person has given another since, stays as it is. Only the lane that
+/// answers requests to save routines may call this, so that it can't undo
+/// one. An agent's `delete_routine` writes from outside that lane: one on
+/// its way to the log as this writes is undone, as by [`bots::sweep`].
+pub async fn keep_made_chat(home: &Home) -> Result<bool, AppendError> {
+    let due = home.log.read(|model| made_chat_due(home, model));
+    let Some((id, made)) = due else {
+        return Ok(false);
+    };
+    let written = home.log.append_if(|model| {
+        let routine = model.routine(&id).filter(|routine| {
+            let posts = routine
+                .posts_to(|chat| helpers::is_live_chat(model, home.id(), chat));
+            routine.chat == made.was
+                && matches!(posts, RoutineChat::Same(SameChat::New(_)))
+        });
+        let bodies = routine.map(|routine| Body::Routine {
+            routine: Routine {
+                chat: Some(made.chat),
+                own_chat: None,
+                ..routine.clone()
+            },
+            re: None,
+        });
+        bodies.into_iter().collect()
+    });
+    written.await?;
+    home.made_chats.lock().unwrap().remove(&id);
+    Ok(true)
 }
 
 /// The first occurrence of `routine` after `after`, in unix milliseconds,
@@ -503,6 +568,7 @@ impl CreateRoutine {
                 .name
                 .and_then(|name| text::label(&name, Routine::MAX_NAME_CHARS)),
             chat: input.chat,
+            own_chat: None,
             enabled: true,
             auto: false,
             deleted: false,
@@ -865,7 +931,11 @@ mod helpers {
     }
 
     /// Whether `chat` is one of `home`'s chats, and not deleted.
-    fn is_live_chat(model: &Model, home: HomeId, chat: &ChatId) -> bool {
+    pub(super) fn is_live_chat(
+        model: &Model,
+        home: HomeId,
+        chat: &ChatId,
+    ) -> bool {
         model.chat(chat).is_some_and(|chat| chat.home == home)
     }
 
@@ -973,10 +1043,11 @@ mod helpers {
 
     /// Writes the request that sends `routine`'s prompt, as the home's own,
     /// marked as `mark` says: in the routine's chat while that is live, and
-    /// otherwise in a new chat. With bots on, a routine that repeats, or was
-    /// made in a bot, runs only in its bot: one whose bot is gone runs
-    /// nowhere, and waits for the sweep. Returns the asks to run it that the
-    /// request answered.
+    /// otherwise in a new chat, which a routine that repeats and posts in
+    /// one chat then keeps ([`keep_made_chat`]). With bots on, a routine that
+    /// repeats, or was made in a bot, runs only in its bot: one whose bot
+    /// is gone runs nowhere, and waits for the sweep. Returns the asks to
+    /// run it that the request answered.
     ///
     /// A run or try by hand, of ask `asked`, acks in the same append every
     /// ask of the routine that waits, so that asks read together make one
@@ -1021,7 +1092,12 @@ mod helpers {
                 }
                 in_bot = home.bots && bots::runs_in_bot(model, routine);
                 let live = |chat: &ChatId| is_live_chat(model, home_id, chat);
-                let chat = routine.chat.filter(live);
+                let chat = match routine.posts_to(live) {
+                    RoutineChat::Same(SameChat::Existing(chat)) => Some(chat),
+                    RoutineChat::Same(SameChat::New(_)) =>
+                        made_chat(home, model, routine),
+                    RoutineChat::Fresh => None,
+                };
                 if in_bot && chat.is_none() {
                     return Vec::new();
                 }
@@ -1054,7 +1130,9 @@ mod helpers {
                     outcome: outcome.clone(),
                     cut: false,
                 });
-                iter::once(request(chat)).chain(acks).collect()
+                let request = request(chat);
+                note_made_chat(home, routine, &request);
+                iter::once(request).chain(acks).collect()
             })
             .await;
         // Each record applies on its own, so the acks stand whatever the
@@ -1065,7 +1143,9 @@ mod helpers {
             // hadn't read yet, so it is written once more, marked the same,
             // in a new chat, unless the routine runs only in its bot.
             Err(AppendError::Rejected(Rejection::ChatDeleted)) if !in_bot => {
-                home.log.append(vec![request(None)]).await?;
+                let request = request(None);
+                note_made_chat(home, routine, &request);
+                home.log.append(vec![request]).await?;
             }
             Err(AppendError::Rejected(rejection)) => {
                 let id = routine.id;
@@ -1074,6 +1154,43 @@ mod helpers {
             Err(error) => return Err(error),
         }
         Ok(answered)
+    }
+
+    /// The chat that an earlier run made for `routine`, which the routine
+    /// doesn't name yet, if the log has it or a request for it.
+    fn made_chat(
+        home: &Home,
+        model: &Model,
+        routine: &Routine,
+    ) -> Option<ChatId> {
+        let made = home.made_chats.lock().unwrap().get(&routine.id).copied();
+        let made = made.filter(|made| made.was == routine.chat)?;
+        let asked_for = || {
+            let mut pending = model.pending(&routine.home);
+            pending.any(|p| p.request.creates() == Some(made.chat))
+        };
+        let exists = model.chat(&made.chat).is_some() || asked_for();
+        exists.then_some(made.chat)
+    }
+
+    /// Notes the chat that `request`, which runs `routine`, makes, if it
+    /// makes one, for a routine that repeats and posts in one chat. If the
+    /// log refuses the request, the note stands for a chat that never
+    /// comes, and the next run's replaces it.
+    fn note_made_chat(home: &Home, routine: &Routine, request: &Body) {
+        let Body::Request { request, .. } = request else {
+            return;
+        };
+        // A run that makes a chat found none live.
+        let fresh = routine.posts_to(|_| false) == RoutineChat::Fresh;
+        if let Some(chat) = request.creates()
+            && bots::repeats(routine)
+            && !fresh
+        {
+            let was = routine.chat;
+            let made = MadeChat { chat, was };
+            home.made_chats.lock().unwrap().insert(routine.id, made);
+        }
     }
 
     /// The asks to run routine `id` that `home` hasn't answered. One that
@@ -1163,6 +1280,7 @@ mod test {
             prompt: String::new(),
             name: None,
             chat: None,
+            own_chat: None,
             enabled: true,
             auto: false,
             deleted: false,

@@ -11,7 +11,7 @@ use futures_util::FutureExt;
 use lexe_bot_agent::{computer::Computer, harness::Turn};
 use lexe_bot_core::{
     api::HomeConfig,
-    ids::{ChatId, HomeId, ModelId, NodeId},
+    ids::{ChatId, HomeId, ModelId, NodeId, RoutineId},
     keys::SessionPsk,
     log::{
         Body, Mode, Prompt, RecordRef, Request, SendMode, Usage,
@@ -42,6 +42,7 @@ use crate::{
     pairing::Pairing,
     plan::{self, Answers, Rules},
     proxy::Proxied,
+    schedule::MadeChat,
     secrets::Secrets,
     share::ShareStore,
     start::Place,
@@ -92,6 +93,10 @@ pub struct Home {
     pub folders: Option<Arc<Folders>>,
     /// Each lane at work, to stop its chat's run.
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
+    /// The chat that a run of each of these routines made for it, until the
+    /// routine's record names it
+    /// ([`keep_made_chat`](crate::schedule::keep_made_chat)).
+    pub made_chats: Mutex<BTreeMap<RoutineId, MadeChat>>,
     /// The chats with a prefill waiting for the log's check
     /// ([`Self::prefill`]).
     pub waiting_prefills: Mutex<BTreeSet<ChatId>>,

@@ -28,10 +28,10 @@ use crate::{
         ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
         DeviceSig, EntryId, EntryOp, Gate, GateReason, Grant, HeldDeposit,
         Home, HomeKind, KeyHost, MAX_MEMORY_LEN, Memory, Mode, ModelChoice,
-        ModelSelection, ModelTarget, Node, Outcome, Part, Payload, Privacy,
-        PrivacyChange, PrivacyRevision, Prompt, Record, Request, Routine,
-        Schedule, SecretUse, Settings, StopShare, ToolAllow, Usage, UserSecret,
-        WalletBudget,
+        ModelSelection, ModelTarget, Node, Outcome, OwnChat, Part, Payload,
+        Privacy, PrivacyChange, PrivacyRevision, Prompt, Record, Request,
+        Routine, Schedule, SecretUse, Settings, StopShare, ToolAllow, Usage,
+        UserSecret, WalletBudget,
         erase::{self, Owed},
         model::NotApplied,
     },
@@ -77,6 +77,7 @@ pub(super) fn logs() -> Vec<Log> {
         memory_entries(),
         erased_entries(),
         shares(),
+        own_chats(),
     ]
 }
 
@@ -1957,6 +1958,103 @@ fn titles() -> Log {
     let body = log.node(a2, a, Some(u2), assistant("In June."));
     log.write(cloud_home(), body, "The model's answer.");
     log.write(cloud_home(), ack(sent, Outcome::Done), "The turn ends.");
+    log
+}
+
+/// Routines that post in a chat of their own.
+fn own_chats() -> Log {
+    let mut log = Log::new(
+        "own-chats",
+        "Routines that post in one chat of their own, which a run makes and \
+         the home then writes in the routine.",
+        0x1b,
+    );
+    let cloud = log.cloud(cloud_home());
+    let (a, b) = (chat_id(0xb1), chat_id(0xb2));
+    let (r, other) = (routine_id(0xb1), routine_id(0xb2));
+    let cron = || Schedule::Cron {
+        expr: "0 9 * * *".to_owned(),
+        tz: "Europe/Berlin".to_owned(),
+    };
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let asks = Routine {
+        own_chat: Some(Box::new(OwnChat {
+            name: Some("Plants".to_owned()),
+            rest: Map::new(),
+        })),
+        ..routine(r, cloud_home(), cron(), "Water the plants", None, true)
+    };
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, Request::Routine(asks.clone())),
+        "A routine with no chat, which is to have its own, by name.",
+    );
+    let body = Body::Routine {
+        routine: asks.clone(),
+        re: Some(asked),
+    };
+    log.write(cloud_home(), body, "The home's record answers it.");
+    let new = new_chat(a, "Water the plants");
+    let ran = log.write(
+        cloud_home(),
+        run(cloud_home(), None, new, r, OCCURRENCE),
+        "Its first run makes the chat.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, cloud_home(), "Plants", None, None),
+        "The home creates it, called as the routine says.",
+    );
+    let kept = Routine {
+        chat: Some(a),
+        own_chat: None,
+        ..asks
+    };
+    let body = Body::Routine {
+        routine: kept,
+        re: None,
+    };
+    log.write(
+        cloud_home(),
+        body,
+        "The home writes the chat in the routine, which answers nothing.",
+    );
+    log.write(cloud_home(), ack(ran, Outcome::Done), "The run ends.");
+    log.write(
+        cloud_home(),
+        run(
+            cloud_home(),
+            Some(a),
+            send("Water the plants"),
+            r,
+            OCCURRENCE + DAY,
+        ),
+        "The next run posts there.",
+    );
+    log.write(
+        d1(),
+        Body::Delete { chat: a },
+        "The chat is deleted: the routine goes on naming it.",
+    );
+
+    let later = json!({ "name": "News", "unknown_field": 1 });
+    let asks = Routine {
+        chat: Some(b),
+        own_chat: Some(serde_json::from_value(later).unwrap()),
+        ..routine(other, cloud_home(), cron(), "Read the news", None, true)
+    };
+    let body = Body::Routine {
+        routine: asks,
+        re: None,
+    };
+    log.write(
+        cloud_home(),
+        body,
+        "A routine that names a chat and asks for its own too, with a field \
+         no release knows.",
+    );
     log
 }
 
@@ -4365,6 +4463,7 @@ fn routine(
         prompt: prompt.to_owned(),
         name: None,
         chat,
+        own_chat: None,
         enabled,
         auto: true,
         deleted: false,

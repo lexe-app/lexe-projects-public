@@ -1,0 +1,77 @@
+{
+  "epoch": 0,
+  "seq": 10,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "d22bf6fe9430a905868c63ab396daa58572339cfca1217f24f38c0c5aa97bc1d",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [],
+  "pending": [],
+  "routines": [
+    {
+      "routine": {
+        "id": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "schedule": {
+          "kind": "cron",
+          "expr": "0 9 * * *",
+          "tz": "Europe/Berlin"
+        },
+        "prompt": "Water the plants",
+        "chat": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "enabled": true,
+        "auto": true,
+        "deleted": false
+      },
+      "last_run": 1800090000000
+    },
+    {
+      "routine": {
+        "id": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "schedule": {
+          "kind": "cron",
+          "expr": "0 9 * * *",
+          "tz": "Europe/Berlin"
+        },
+        "prompt": "Read the news",
+        "chat": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "own_chat": {
+          "name": "News",
+          "unknown_field": 1
+        },
+        "enabled": true,
+        "auto": true,
+        "deleted": false
+      },
+      "last_run": null
+    }
+  ],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 7
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 3
+    }
+  ],
+  "skips": [],
+  "rejected": [],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

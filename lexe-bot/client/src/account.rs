@@ -7914,6 +7914,7 @@ mod test {
             prompt: "Check the prices".to_owned(),
             name: None,
             chat: Some(chat()),
+            own_chat: None,
             enabled: true,
             auto: false,
             deleted: false,

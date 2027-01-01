@@ -1068,6 +1068,7 @@ impl Running {
             sandbox_off,
             folders,
             lanes: Mutex::new(BTreeMap::new()),
+            made_chats: Mutex::new(BTreeMap::new()),
             waiting_prefills: Mutex::new(BTreeSet::new()),
             in_use: InUse::default(),
             clock,
