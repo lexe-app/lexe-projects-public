@@ -12516,7 +12516,7 @@ mod helpers {
     }
 
     /// A new chat's title, from its first message: the first few words of
-    /// its first line, without the marks of its quotes and emphasis
+    /// its first line, without the marks of its quotes, lists and emphasis
     /// ([`text::title_line`]).
     pub(super) fn title(text: &str) -> String {
         let plain = text::title_line(text.trim());
@@ -16919,8 +16919,8 @@ mod test {
         .await;
     }
 
-    /// A chat started with a quote and emphasis is titled without their marks
-    /// once the home has made it.
+    /// A chat started with a list in a quote and emphasis is titled without
+    /// their marks once the home has made it.
     #[tokio::test(start_paused = true)]
     async fn titles_a_chat_without_its_marks() {
         let client = client(Scenario::SignedIn);
@@ -16930,7 +16930,7 @@ mod test {
         client.dispatch(Intent::Focus { chat: None });
         client.dispatch(Intent::Send {
             chat: None,
-            text: "> Plan **three days** in Lisbon".to_owned(),
+            text: "> 1. Plan **three days** in Lisbon".to_owned(),
             model: None,
             effort: None,
             names_effort: false,

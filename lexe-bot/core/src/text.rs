@@ -4,11 +4,11 @@
 //! a few such labels; links that open the host they show; and names made
 //! clear of those taken.
 
-use std::{collections::HashSet, iter, ops::Range};
+use std::{collections::HashSet, ops::Range};
 
 use pulldown_cmark::{Event, Tag};
 
-use crate::message::{ContainerKind, Read, message_lines};
+use crate::message::{MessageLine, Read, message_lines};
 
 /// The most lines of a call's [`preview`] that its node keeps and a client
 /// shows.
@@ -115,19 +115,14 @@ pub fn without_emphasis(text: &str) -> String {
 }
 
 /// The first line of `text`, a message, as the title of a chat it starts:
-/// trimmed, without the markers of the quotes it is in ([`message_lines`])
-/// or the marks of its emphasis ([`without_emphasis`]). `> **Plan** three
-/// days` gives `Plan three days`, and `>:(` itself. Empty if nothing else is
-/// on the line.
+/// trimmed, without the markers of the quotes and list items it is in
+/// ([`message_lines`]) or the marks of its emphasis ([`without_emphasis`]).
+/// `> **Plan** three days` and `1. Plan three days` give `Plan three days`,
+/// and `>:(` itself. Empty if nothing else is on the line.
 pub fn title_line(text: &str) -> String {
     // Its end is trimmed last: a quote's `>` counts by the space after it.
     let line = text.lines().next().unwrap_or_default().trim_start();
-    let marks = message_lines(line).first().map_or(0, |line| {
-        iter::zip(&line.containers, &line.marks)
-            .take_while(|(c, _)| c.kind == ContainerKind::Quote)
-            .last()
-            .map_or(0, |(_, end)| *end)
-    });
+    let marks = message_lines(line).first().map_or(0, MessageLine::markers);
     without_emphasis(line[marks..].trim())
 }
 
@@ -343,8 +338,8 @@ mod test {
         }
     }
 
-    /// A title's line drops the markers of its quotes and emphasis, and
-    /// nothing else.
+    /// A title's line drops the markers of its quotes, list items and
+    /// emphasis, and nothing else.
     #[test]
     fn title_lines() {
         let cases = [
@@ -354,7 +349,15 @@ mod test {
             (">:(", ">:("),
             (">a\n> b", ">a"),
             ("a > b", "a > b"),
-            ("- > a", "- > a"),
+            ("- > a", "a"),
+            ("- **Plan** three days", "Plan three days"),
+            ("1. Plan three days\n2. Book", "Plan three days"),
+            ("> 12) - Plan", "Plan"),
+            ("* *Plan* it", "Plan it"),
+            ("- [ ] Plan", "[ ] Plan"),
+            ("-5 degrees", "-5 degrees"),
+            ("1.5 litres", "1.5 litres"),
+            ("- ", ""),
             ("Plan *three*\n> days", "Plan three"),
             ("> \n> a", ""),
             ("> > \r\na", ""),

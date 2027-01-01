@@ -75,8 +75,9 @@ impl Opening {
 }
 
 /// A new chat's title as the home creates it: its first message's first
-/// line without the marks of its quotes and emphasis ([`text::title_line`]),
-/// or for a message of files alone its first file's name, shortened.
+/// line without the marks of its quotes, lists and emphasis
+/// ([`text::title_line`]), or for a message of files alone its first file's
+/// name, shortened.
 pub fn first(text: &str, attachments: &[BlobRef]) -> String {
     let line = text::title_line(text);
     let file = attachments.first().and_then(|blob| blob.name.as_deref());
@@ -405,6 +406,16 @@ mod test {
         assert_eq!(first("> > deep", &[]), "deep");
         assert_eq!(first(">:(", &[]), ">:(");
         assert_eq!(first("> \n> a", &[]), "New chat");
+    }
+
+    /// A first title drops an item's bullet or number, and a line of nothing
+    /// else counts as an empty one.
+    #[test]
+    fn first_titles_drop_list_markers() {
+        assert_eq!(first("- **Plan** three days", &[]), "Plan three days");
+        assert_eq!(first("1. Plan three days", &[]), "Plan three days");
+        assert_eq!(first("1.5 litres", &[]), "1.5 litres");
+        assert_eq!(first("- \n- a", &[]), "New chat");
     }
 
     /// The model's answer is cleaned to a title, or to none.
