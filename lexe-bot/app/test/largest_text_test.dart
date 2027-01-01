@@ -6,14 +6,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
+import 'package:lexe_bot/route/files.dart' show FilesPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
+import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
 import 'package:lexe_bot/widget/credit_status.dart' show CreditLimit;
 import 'package:lexe_bot/widget/payment.dart' show CreditButton;
 
 import 'composer_test.dart' show models, settingsNaming;
 import 'credit_views.dart' show creditsView;
 import 'credits_simple_test.dart' show creditSummary;
+import 'files_test.dart' show withFiles;
 import 'fixtures.dart';
 import 'phone_width_test.dart' show phone;
 import 'simple_credit_screens_test.dart' show linesOf, refillAt, spentComputer;
@@ -43,6 +46,70 @@ Future<void> hold(
   tester.view.viewPadding = safe;
   tester.platformDispatcher.textScaleFactorTestValue = scale;
   addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+}
+
+const longName = "Quarterly figures for the board, second draft.csv";
+
+const entries = [
+  rs.FileEntryView(
+    name: "notes",
+    kind: rs.FileKind.dir,
+    hidden: false,
+    kept: false,
+  ),
+  rs.FileEntryView(
+    name: "Photographs from the summer",
+    kind: rs.FileKind.dir,
+    hidden: false,
+    kept: false,
+  ),
+  rs.FileEntryView(
+    name: "archive.zip",
+    kind: rs.FileKind.file,
+    size: 5242880,
+    hidden: false,
+    kept: false,
+  ),
+  rs.FileEntryView(
+    name: longName,
+    kind: rs.FileKind.file,
+    size: 1200,
+    hidden: false,
+    kept: false,
+  ),
+  rs.FileEntryView(
+    name: "a.md",
+    kind: rs.FileKind.file,
+    size: 12,
+    hidden: false,
+    kept: false,
+  ),
+  rs.FileEntryView(
+    name: "socket",
+    kind: rs.FileKind.other,
+    hidden: false,
+    kept: false,
+  ),
+];
+
+/// The Files page over `entries`, on one home of two.
+Future<void> openFiles(WidgetTester tester) async {
+  final t = TestStore()..signIn();
+  t.apply(
+    rs.HomesUpdate(
+      homes: [
+        withFiles(homes.first, hasTrash: true, entries: entries),
+        homes[1],
+      ],
+    ),
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: FilesPage(store: t.store),
+    ),
+  );
+  await tester.pumpAndSettle();
 }
 
 /// The paragraph that shows `text`, in `within` if given.
@@ -341,6 +408,48 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
 
+    for (final scale in const [1.0, largest]) {
+      testWidgets(
+        "each of a folder's rows shows its name at ${named(held)} and $scale "
+        "text",
+        (tester) async {
+          await hold(tester, held, scale: scale);
+          await openFiles(tester);
+          for (final entry in entries) {
+            final row = find.byKey(ValueKey(entry.name));
+            await tester.scrollUntilVisible(
+              row,
+              100,
+              scrollable: find.byType(Scrollable).first,
+            );
+            await tester.pumpAndSettle();
+            final name = paragraphOf(tester, entry.name, within: row);
+            final lines = linesOf(name);
+            expect(name.size.width, greaterThanOrEqualTo(60));
+            expect(lines.length, lessThanOrEqualTo(scale == 1 ? 1 : 2));
+            // Short names show whole.
+            if (entry.name.length <= 11) {
+              expect(name.didExceedMaxLines, isFalse, reason: entry.name);
+            }
+            final at = name.localToGlobal(Offset.zero) & name.size;
+            if (entry.size case final size?) {
+              final detail = paragraphOf(
+                tester,
+                formatBytes(size),
+                within: row,
+              );
+              final beside = detail.localToGlobal(Offset.zero) & detail.size;
+              expect(beside.overlaps(at), isFalse);
+              expect(detail.didExceedMaxLines, isFalse);
+              expectWithin(beside, tester.getRect(row));
+            }
+          }
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+
     testWidgets(
       "a first chat's opening ends the screen between lines at ${named(held)}",
       (tester) async {
@@ -475,6 +584,35 @@ void main() {
           ),
         ]);
 
+        await openFiles(tester);
+        final row = find.byKey(const ValueKey("archive.zip"));
+        if (!small) {
+          expectPlaces(tester, [(row, const Rect.fromLTRB(17, 264, 373, 320))]);
+        }
+        final at = tester.getTopLeft(row).dy;
+        for (final (part, rect) in [
+          (
+            find.text("archive.zip"),
+            small
+                ? const Rect.fromLTRB(73, 18.5, 184.5, 37.5)
+                : const Rect.fromLTRB(73, 18.5, 254.5, 37.5),
+          ),
+          (
+            find.text(formatBytes(5242880)),
+            small
+                ? const Rect.fromLTRB(200.5, 19, 251, 37)
+                : const Rect.fromLTRB(270.5, 19, 321, 37),
+          ),
+          (
+            find.text(longName),
+            small
+                ? const Rect.fromLTRB(73, 75.5, 187.8, 94.5)
+                : const Rect.fromLTRB(73, 75.5, 257.8, 94.5),
+          ),
+        ]) {
+          final found = tester.getRect(part).translate(0, -at);
+          expect(found, rectMoreOrLessEquals(rect, epsilon: 0.1));
+        }
         expect(tester.takeException(), isNull);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),

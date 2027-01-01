@@ -346,7 +346,7 @@ void main() {
             kept: false,
           ),
       ];
-      t.apply(HomesUpdate(homes: [_withFiles(homes.first, entries: entries)]));
+      t.apply(HomesUpdate(homes: [withFiles(homes.first, entries: entries)]));
       await show(tester, t.store);
       expect(find.text("1.txt"), findsOneWidget);
       expect(find.text("1000.txt"), findsNothing);
@@ -357,7 +357,7 @@ void main() {
       tester,
     ) async {
       final t = TestStore()..signIn();
-      t.apply(HomesUpdate(homes: [_withFiles(homes.first, changes: false)]));
+      t.apply(HomesUpdate(homes: [withFiles(homes.first, changes: false)]));
       await show(tester, t.store);
       expect(find.text("data.csv"), findsOneWidget);
       expect(
@@ -376,7 +376,7 @@ void main() {
       final read = TextFileState(size: csv.length, text: csv);
       t.apply(
         HomesUpdate(
-          homes: [_withFiles(homes.first, changes: false, file: read)],
+          homes: [withFiles(homes.first, changes: false, file: read)],
         ),
       );
       await tester.pumpAndSettle();
@@ -387,7 +387,7 @@ void main() {
       const large = TooLargeFileState(size: 3000000, limit: 2097152);
       t.apply(
         HomesUpdate(
-          homes: [_withFiles(homes.first, changes: false, file: large)],
+          homes: [withFiles(homes.first, changes: false, file: large)],
         ),
       );
       await tester.pumpAndSettle();
@@ -403,7 +403,7 @@ void main() {
 
     testWidgets("a home that's gone, with the way to another", (tester) async {
       final t = TestStore()..signIn();
-      final shown = [_withFiles(homes.first), _withFiles(homes.last)];
+      final shown = [withFiles(homes.first), withFiles(homes.last)];
       t.apply(HomesUpdate(homes: shown));
       await show(tester, t.store);
       await pickHome(tester, "Work laptop");
@@ -488,7 +488,7 @@ void main() {
       bool more = false,
     }) async {
       final t = TestStore()..signIn();
-      final home = _withFiles(
+      final home = withFiles(
         homes.first,
         hasTrash: true,
         entries: entries,
@@ -605,7 +605,7 @@ void main() {
       void listed(String folder, List<FileEntryView> entries) => t.apply(
         HomesUpdate(
           homes: [
-            _withFiles(
+            withFiles(
               homes.first,
               hasTrash: true,
               folder: folder,
@@ -883,7 +883,7 @@ void main() {
       t.apply(
         HomesUpdate(
           homes: [
-            _withFiles(
+            withFiles(
               homes.first,
               name: "Work laptop",
               hasTrash: true,
@@ -1119,7 +1119,7 @@ void main() {
       }) => t.apply(
         HomesUpdate(
           homes: [
-            _withFiles(
+            withFiles(
               homes.first,
               hasTrash: hasTrash,
               changes: changes,
@@ -1186,7 +1186,7 @@ void main() {
       );
       t.apply(
         HomesUpdate(
-          homes: [_withFiles(homes.first, hasTrash: true, trash: trash)],
+          homes: [withFiles(homes.first, hasTrash: true, trash: trash)],
         ),
       );
       await show(tester, t.store, width: 1000);
@@ -1259,7 +1259,7 @@ void main() {
     testWidgets("on a phone, refreshes by a button of its own, its header's "
         "one control", (tester) async {
       final t = TestStore()..signIn();
-      t.apply(HomesUpdate(homes: [_withFiles(homes.first, hasTrash: true)]));
+      t.apply(HomesUpdate(homes: [withFiles(homes.first, hasTrash: true)]));
       await show(tester, t.store);
       // In the folder, Refresh shares a menu with the Trash.
       expect(find.byTooltip("Refresh"), findsNothing);
@@ -1278,7 +1278,7 @@ void main() {
       final t = TestStore()..signIn();
       void trash(TrashState? state) => t.apply(
         HomesUpdate(
-          homes: [_withFiles(homes.first, hasTrash: true, trash: state)],
+          homes: [withFiles(homes.first, hasTrash: true, trash: state)],
         ),
       );
       final listed = ListedTrashState(
@@ -2035,7 +2035,7 @@ void main() {
 /// listed, of `data.csv` or else `entries`, holding `more` if so, and
 /// `data.csv` open as `file`, if given; changing files only if `changes`; and
 /// with a Trash if `hasTrash`, listed as `trash`; online unless in `state`.
-HomeView _withFiles(
+HomeView withFiles(
   HomeView home, {
   String? name,
   bool changes = true,

@@ -93,7 +93,8 @@ import 'package:lexe_bot/widget/components.dart'
         isDesktop,
         openPage,
         smallFilled,
-        smallOutlined;
+        smallOutlined,
+        textWidths;
 import 'package:lexe_bot/widget/composer.dart' show PickFiles;
 import 'package:lexe_bot/widget/drop.dart'
     show DashedOutline, Dropped, FileDrop;
@@ -2225,84 +2226,110 @@ class _Entries extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final detail = _detail(context);
+    final lines = _nameLines(context);
+    final nameStyle = Theme.of(context).listTileTheme.titleTextStyle;
     return SliverSemantics(
       label: this.label,
       container: true,
-      sliver: SliverList.builder(
-        itemCount: this.entries.length,
-        itemBuilder: (context, i) {
-          final entry = this.entries[i];
-          final unkept =
-              this.wake != null && !entry.kept && entry.kind != FileKind.other;
-          final nameColor = unkept || entry.kind == FileKind.other
-              ? p.fgSecondary
-              : p.foreground;
-          return _RowBox(
-            first: i == 0,
-            last: i == this.entries.length - 1,
-            child: ListTile(
-              key: ValueKey(entry.name),
-              onTap: entry.kind == FileKind.other || unkept
-                  ? null
-                  : () => this.onOpen(entry),
-              contentPadding: _rowPadding,
-              leading: Icon(
-                entry.kind == FileKind.dir ? LxIcons.folder : LxIcons.file,
-                size: 20,
-                color: unkept ? p.fgTertiary : p.fgSecondary,
-              ),
-              title: Text(
-                entry.name,
-                semanticsLabel: unkept
-                    ? "${entry.name}. Wake ${this.wake} to open the file."
-                    : null,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: nameColor),
-              ),
-              subtitle: entry.kind == FileKind.other
-                  ? Text("Can't be opened here", style: detail)
-                  : null,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (entry.size case final size?)
-                    Text(formatBytes(size), style: detail),
-                  if (this.changeable ||
-                      (entry.kind == FileKind.file &&
-                          (this.callable || this.share != null)))
-                    MoreMenu(
-                      tooltip: "More for ${entry.name}",
-                      color: p.fgSecondary,
-                      items: [
-                        if (entry.kind == FileKind.file && this.callable)
-                          MoreMenuItem(
-                            LxIcons.download,
-                            "Download",
-                            () => this.onDownload(entry),
-                          ),
-                        if (entry.kind == FileKind.file)
-                          ?this.share?.call(entry),
-                        if (this.changeable) ...[
-                          MoreMenuItem(
-                            LxIcons.edit,
-                            "Rename",
-                            () => this.onRename(entry),
-                          ),
-                          MoreMenuItem(
-                            LxIcons.delete,
-                            "Delete",
-                            () => this.onDelete(entry),
-                            destructive: true,
-                          ),
+      sliver: SliverLayoutBuilder(
+        builder: (context, room) => SliverList.builder(
+          itemCount: this.entries.length,
+          itemBuilder: (context, i) {
+            final entry = this.entries[i];
+            final unkept =
+                this.wake != null &&
+                !entry.kept &&
+                entry.kind != FileKind.other;
+            final nameColor = unkept || entry.kind == FileKind.other
+                ? p.fgSecondary
+                : p.foreground;
+            final hasMenu =
+                this.changeable ||
+                (entry.kind == FileKind.file &&
+                    (this.callable || this.share != null));
+            final size = switch (entry.size) {
+              final size? => formatBytes(size),
+              null => null,
+            };
+            // Large text puts the size under a name that it would cut.
+            final under =
+                size != null &&
+                lines > 1 &&
+                _nameStart +
+                        textWidths(context, entry.name, style: nameStyle).line +
+                        _nameGap +
+                        textWidths(context, size, style: detail).line +
+                        (hasMenu ? kMinInteractiveDimension : 0) +
+                        _rowPadding.right >
+                    room.crossAxisExtent;
+            final about = [
+              if (under) size,
+              if (entry.kind == FileKind.other) "Can't be opened here",
+            ];
+            return _RowBox(
+              first: i == 0,
+              last: i == this.entries.length - 1,
+              child: ListTile(
+                key: ValueKey(entry.name),
+                onTap: entry.kind == FileKind.other || unkept
+                    ? null
+                    : () => this.onOpen(entry),
+                contentPadding: _rowPadding,
+                leading: Icon(
+                  entry.kind == FileKind.dir ? LxIcons.folder : LxIcons.file,
+                  size: 20,
+                  color: unkept ? p.fgTertiary : p.fgSecondary,
+                ),
+                title: Text(
+                  entry.name,
+                  semanticsLabel: unkept
+                      ? "${entry.name}. Wake ${this.wake} to open the file."
+                      : null,
+                  maxLines: lines,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: nameColor),
+                ),
+                subtitle: about.isEmpty
+                    ? null
+                    : Text(about.join(" · "), style: detail),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (size != null && !under) Text(size, style: detail),
+                    if (hasMenu)
+                      MoreMenu(
+                        tooltip: "More for ${entry.name}",
+                        color: p.fgSecondary,
+                        items: [
+                          if (entry.kind == FileKind.file && this.callable)
+                            MoreMenuItem(
+                              LxIcons.download,
+                              "Download",
+                              () => this.onDownload(entry),
+                            ),
+                          if (entry.kind == FileKind.file)
+                            ?this.share?.call(entry),
+                          if (this.changeable) ...[
+                            MoreMenuItem(
+                              LxIcons.edit,
+                              "Rename",
+                              () => this.onRename(entry),
+                            ),
+                            MoreMenuItem(
+                              LxIcons.delete,
+                              "Delete",
+                              () => this.onDelete(entry),
+                              destructive: true,
+                            ),
+                          ],
                         ],
-                      ],
-                    ),
-                ],
+                      ),
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -2352,7 +2379,7 @@ class _TrashEntries extends StatelessWidget {
               ),
               title: Text(
                 entry.name,
-                maxLines: 1,
+                maxLines: _nameLines(context),
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: p.foreground),
               ),
@@ -2447,8 +2474,22 @@ TextStyle _detail(BuildContext context) => Fonts.fontUI.copyWith(
   fontFeatures: [Fonts.featTabularNumbers],
 );
 
+/// How many lines an entry's name may take: one, and two in large text, where
+/// a line holds only a few letters.
+int _nameLines(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(Fonts.size250) > Fonts.size250
+    ? 2
+    : 1;
+
 /// A list's row's padding, its menu's button at its end.
 const _rowPadding = EdgeInsets.only(left: Space.s400, right: Space.s100);
+
+/// What a list tile leaves between a name and what is beside it.
+const _nameGap = 16.0;
+
+/// How far in a name starts: past the row's border and padding, and the 24
+/// that a list tile keeps for an icon.
+final _nameStart = 1 + _rowPadding.left + 24 + _nameGap;
 
 /// How far in from a list's edges its rows' glyphs are drawn, for a pager to
 /// line up with. At the start, past the row's border and padding, a file's
