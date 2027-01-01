@@ -173,8 +173,16 @@ void main() {
     final (store, pictures) = started!;
     await pumpCard(tester, store.picture, pictures);
     expect(boxes, findsNWidgets(3));
-    await drawUntil(tester, () => boxes.evaluate().length == 2);
-    expect(find.byType(Image), findsNWidgets(2));
+    final goodCaptions = {pictures[0].caption!, pictures[1].caption!};
+    final goodImages = find.byWidgetPredicate(
+      (widget) =>
+          widget is Image && goodCaptions.contains(widget.semanticLabel),
+    );
+    await drawUntil(
+      tester,
+      () => boxes.evaluate().length == 2 && goodImages.evaluate().length == 2,
+      what: "both good pictures to load and the refused box to disappear",
+    );
     expect(find.bySemanticsLabel(pictures[2].caption!), findsOneWidget);
   });
 
