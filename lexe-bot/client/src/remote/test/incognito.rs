@@ -737,8 +737,83 @@ async fn a_lost_session_sends_nothing_again() {
     }
 }
 
-/// A client that starts again, one that locks and one that signs out each
-/// have no incognito chat, and nothing brings one back.
+/// A lock ends a chat, at rest or with its run going, and the unlock brings
+/// nothing of it back. Its home hears nothing of either from the client.
+#[tokio::test(start_paused = true)]
+async fn a_chat_goes_with_a_lock() {
+    for running in [false, true] {
+        let mut device = Device::open(true).await;
+        let chat = device.start().await;
+        let attach = |client: &Client, name: &str| {
+            let (name, data) = (name.to_owned(), png(0));
+            client
+                .attach_incognito(&chat, name, "image/png", data)
+                .unwrap()
+        };
+        let sent = attach(&device.client, "sent.png");
+        device.send(&chat, TEXT);
+        let run = device.run(0).await;
+        let said = device.commit(&run, run.turn, reply(REPLY));
+        let answered = |w: &Watch| {
+            let mut blocks = w.blocks.iter();
+            blocks.any(|block| block.key == said.to_string())
+        };
+        device.watch.until("the answer", answered).await;
+        if !running {
+            device.finish(&run, IncognitoOutcome::Done);
+            device.until_run(RunView::Idle).await;
+        }
+        device.write(&chat, DRAFT);
+        let drafted = attach(&device.client, "drafted.png");
+        for image in [&sent, &drafted] {
+            let shown = device.client.attached_picture(image.clone()).await;
+            assert_eq!(shown, Ok(png(0)));
+        }
+        device.settle().await;
+        let requests = device.requests().len();
+
+        device.client.dispatch(Intent::Lock);
+        let locked = |w: &Watch| {
+            matches!(w.session, Some(SessionView::Locked { error: None, .. }))
+        };
+        device.watch.until("locked", locked).await;
+        unlock(&device.client);
+        device.watch.until("unlocked", Watch::ready).await;
+        let id = device.home.to_string();
+        let offered = |w: &Watch| {
+            w.homes.iter().any(|home| home.id == id && home.incognito)
+        };
+        device.watch.until("the home's offer", offered).await;
+
+        assert!(device.watch.chats.iter().all(|c| !c.incognito));
+        let intents = [
+            Intent::SendIncognito { chat: chat.clone() },
+            Intent::EndIncognito { chat: chat.clone() },
+        ];
+        for intent in intents {
+            let what = format!("an error for {intent:?}");
+            let errors = device.watch.errors.len();
+            device.client.dispatch(intent);
+            device
+                .watch
+                .until(&what, |w| w.errors.len() == errors + 1)
+                .await;
+        }
+        for image in [&sent, &drafted] {
+            let client = &device.client;
+            assert!(client.attached_picture(image.clone()).await.is_err());
+            assert!(client.download(image.hash.clone()).await.is_err());
+        }
+
+        device.pass().await;
+        assert_eq!(device.requests().len(), requests);
+        let ids = [chat, run.turn.to_string(), said.to_string()];
+        device.holds_nothing(&ids).await;
+    }
+}
+
+/// A client that starts again and one that signs out each have no incognito
+/// chat, and nothing brings one back.
 #[tokio::test(start_paused = true)]
 async fn a_chat_goes_with_its_client() {
     let mut device = Device::open(true).await;
