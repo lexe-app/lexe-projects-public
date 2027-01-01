@@ -318,13 +318,16 @@ describe("the credit history on the fake", () => {
     await until(() => expect(views.credits).not.toBeNull());
     expect(views.credits).toMatchObject({
       balance: "−420 credits",
-      out_of_credit: true,
+      summary: { standing: { kind: "out", why: "below_zero" } },
     });
     dispatch({ kind: "open_credits" });
     await until(() =>
       expect(historyState(views.creditHistory)).toBe("entries"),
     );
-    expect(views.creditHistory?.credits?.out_of_credit).toBe(true);
+    expect(views.creditHistory?.credits?.summary?.standing).toEqual({
+      kind: "out",
+      why: "below_zero",
+    });
   });
 });
 

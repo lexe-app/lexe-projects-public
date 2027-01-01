@@ -1,7 +1,8 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
 import { newBot } from "../bots/newBot.svelte";
-import { freeLimitFor, needsPlan, standing } from "../credits/out";
+import { freeLimitReason, needsPlan, standing } from "../credits/out";
+import { now } from "../lib/clock.svelte";
 import { navigate } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 
@@ -32,7 +33,7 @@ const blocked = $derived.by(() => {
   ) {
     return "Waiting for your account…";
   }
-  return freeLimitFor(credits, home.kind)?.why ?? null;
+  return freeLimitReason(credits, home.kind, now());
 });
 
 /** Shows the opening on a new chat, in a free account's words if `free`. */

@@ -25,7 +25,10 @@ export function onStripe({ payment, portal }: CreditsView): boolean {
  * given elsewhere may have changed it.
  */
 export function checksOnReturn(credits: CreditsView): boolean {
-  return onStripe(credits) || (credits.out_of_credit && !credits.payment);
+  return (
+    onStripe(credits) ||
+    (credits.summary?.standing.kind === "out" && !credits.payment)
+  );
 }
 
 /** Whether what was asked for ended without a page to open. */

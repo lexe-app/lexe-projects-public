@@ -1,7 +1,5 @@
 /** Formatting for display. */
 
-import type { TimedWords } from "../../wasm/lexe_bot_wasm.js";
-
 /** This device's IANA time zone, e.g. `Europe/Lisbon`, as the page loaded. */
 export const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
@@ -43,11 +41,6 @@ export function waited(since: number, now: number): string | null {
 /** `at` (unix ms)'s time of day: `9:14 AM` in en-US, `09:14` in en-GB. */
 export function time(at: number): string {
   return formatter(TIME).format(at);
-}
-
-/** `words` whole, with their time of day as `time` writes it. */
-export function timed({ before, at, after }: TimedWords): string {
-  return `${before}${at === null ? "" : time(at)}${after}`;
 }
 
 /**

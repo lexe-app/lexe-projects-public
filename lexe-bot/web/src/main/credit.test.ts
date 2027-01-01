@@ -22,7 +22,9 @@ describe("out of credit on the fake", () => {
 
   it("shows the balance as out of credit", { timeout: 30_000 }, async () => {
     const { views } = await start();
-    await until(() => expect(views.credits?.out_of_credit).toBe(true));
+    await until(() =>
+      expect(views.credits?.summary?.standing.kind).toBe("out"),
+    );
     expect(views.credits?.balance).toBe("−420 credits");
   });
 

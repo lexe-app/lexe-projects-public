@@ -61,7 +61,11 @@ describe("the Debug page, on the fake", () => {
 
   for (const [scenario, reason] of [
     ["plan_lapsed", "Your plan has lapsed"],
-    ["free_day_spent", "You have used your free credits"],
+    ["free_day_spent", "Out of credits. More "],
+    [
+      "free_door",
+      "Add an email address in Settings to get 100 free credits each day, or start the plan to go on.",
+    ],
     ["home_halted", "Cloud stopped to keep your chats safe"],
   ] as const) {
     it(`keeps the bot and arms neither replay on ${scenario}`, {

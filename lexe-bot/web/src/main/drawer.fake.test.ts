@@ -119,7 +119,9 @@ describe("the sidebar's drawer, in a narrow window", () => {
     const target = document.body.appendChild(document.createElement("div"));
     const app = mount(App, { target });
     unmountApp = () => unmount(app);
-    await until(() => expect(views.credits?.out_of_credit).toBe(true));
+    await until(() =>
+      expect(views.credits?.summary?.standing.kind).toBe("out"),
+    );
     await until(() => expect(button("Chats and homes", target)).toBeDefined());
 
     button("Chats and homes", target)!.click();
@@ -154,7 +156,9 @@ describe("the sidebar's drawer, in a narrow window", () => {
     const target = document.body.appendChild(document.createElement("div"));
     const app = mount(App, { target });
     unmountApp = () => unmount(app);
-    await until(() => expect(views.credits?.out_of_credit).toBe(true));
+    await until(() =>
+      expect(views.credits?.summary?.standing.kind).toBe("out"),
+    );
     await until(() => expect(button("Chats and homes", target)).toBeDefined());
 
     button("Chats and homes", target)!.click();

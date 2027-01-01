@@ -244,7 +244,7 @@ export function wakeRefused(
   home: HomeView,
   credits: CreditsView | null,
 ): boolean {
-  return home.kind === "cloud" && !!credits?.out_of_credit;
+  return home.kind === "cloud" && credits?.summary?.standing.kind === "out";
 }
 
 /**

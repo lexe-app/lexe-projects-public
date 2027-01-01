@@ -1,7 +1,7 @@
 /** Why the account can spend nothing, where the user looks for it. */
 
 import type { CreditsView, HomeKind } from "../../wasm/lexe_bot_wasm.js";
-import { timed } from "../lib/format";
+import { composerLimit } from "./simple";
 
 /**
  * Whether the account can run:
@@ -25,9 +25,10 @@ export type Standing =
 
 export function standing(credits: CreditsView | null): Standing {
   // The core shows no credit until its first read.
-  if (!credits) return "unread";
-  if (!credits.out_of_credit) return "ready";
-  switch (credits.why_out) {
+  const at = credits?.summary?.standing;
+  if (!at) return "unread";
+  if (at.kind !== "out") return "ready";
+  switch (at.why) {
     case "no_plan":
     case "broken":
       return "start";
@@ -42,7 +43,7 @@ export function standing(credits: CreditsView | null): Standing {
       return "free_out";
     // On the free tier, by a debt the day's credits don't pay.
     case "below_zero":
-      return credits.free ? "free_out" : "out";
+      return credits?.free ? "free_out" : "out";
     default:
       return "out";
   }
@@ -53,43 +54,28 @@ export function needsPlan(at: Standing): at is "start" | "come_back" {
   return at === "start" || at === "come_back";
 }
 
-/**
- * On the free tier, what stands in the chat box's place while the day's free
- * credits are spent or paused, or the account is below zero: why, and the
- * controls for what those words offer, an email address and the plan.
- */
-export interface FreeOut {
-  why: string;
-  email: boolean;
-  plan: boolean;
-}
-
-/**
- * What replaces the composer. With no words the box stays and the core
- * refuses the send. Cloud's spent computer stops no other home.
- */
-export function freeLimitFor(
+/** What keeps Debug from replaying a chat on the free tier. */
+export function freeLimitReason(
   credits: CreditsView | null,
-  home: HomeKind | undefined,
-): FreeOut | null {
-  if (!credits || standing(credits) !== "free_out") return null;
-  if (credits.why_out === "computer_spent" && home !== "cloud") {
+  home: HomeKind,
+  now: number,
+): string | null {
+  const summary = credits?.summary;
+  if (summary?.standing.kind !== "out" || standing(credits) !== "free_out") {
     return null;
   }
-  const lead = credits.free?.lead;
-  const why = lead ? timed(lead) : credits.why_out_message;
-  if (!why) return null;
-  return {
-    why,
-    email: credits.why_out === "door",
-    plan: credits.free?.offers_plan ?? false,
-  };
+  const { why } = summary.standing;
+  if (why === "computer_spent" && home !== "cloud") return null;
+  if (why === "door" && credits?.why_out_message)
+    return credits.why_out_message;
+  return composerLimit(summary, now);
 }
 
 /** Why the account is out of credit, in a few words, while it is. */
-export function outWords({ out_of_credit, why_out }: CreditsView) {
-  if (!out_of_credit) return null;
-  switch (why_out) {
+function outWords(credits: CreditsView) {
+  const at = credits.summary?.standing;
+  if (at?.kind !== "out") return null;
+  switch (at.why) {
     case "no_plan":
     case "broken":
       return "No plan";
