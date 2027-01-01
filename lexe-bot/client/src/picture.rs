@@ -119,6 +119,16 @@ impl Kind {
         }
     }
 
+    /// Its media type, as a home names it.
+    pub(crate) fn media_type(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+
     /// Checks `data`, a card's picture declared of this kind, by its
     /// header.
     pub(crate) fn check(self, data: &[u8]) -> Result<(), Refusal> {

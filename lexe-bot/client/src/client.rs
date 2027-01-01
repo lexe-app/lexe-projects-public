@@ -34,8 +34,8 @@ use lexe_bot_core::{
     },
     keys::AttachSecret,
     log::{
-        Body, Gate, HomeKind as LogHomeKind, Mode, OwnChat, Payload, Record,
-        Request, Routine, Schedule, SendMode as LogSendMode,
+        Body, HomeKind as LogHomeKind, Mode, OwnChat, Payload, Record, Request,
+        Routine, Schedule, SendMode as LogSendMode,
     },
     seal::MAX_BLOB_DATA_LEN,
     session::{MAX_FILE_CHUNK_LEN, ToHome},
@@ -58,6 +58,7 @@ use crate::{
     desktop_view::{DesktopAnswer, DesktopHost, DesktopStream, DesktopView},
     feedback::Draft,
     files::{Call, FileRangeView, FileWrittenView, TrashEntryView},
+    incognito::Image,
     intent::{ConnectHow, Intent, Secret},
     keys::Keys,
     live_view::LiveView,
@@ -133,6 +134,9 @@ pub(crate) enum Effect {
         review: NodeId,
         document: Document,
     },
+    /// Has `home`'s session take what the incognito chats have for it. It
+    /// goes only on a session open now.
+    Incognito(HomeId),
     /// Sends the stop held for `chat` on `home`'s session, naming its
     /// request ([`AccountState::stop_due`]), if the session is open and the
     /// log has the request. Each session sends it once, as the home's
@@ -912,8 +916,35 @@ impl Client {
         self.ask(|answer| Effect::Attach { file, answer }).await
     }
 
+    /// Adds the image `name`, of `media_type` such as `image/png`, to the
+    /// draft of incognito chat `chat`, in memory alone. It is a JPEG, PNG,
+    /// GIF or WebP within a camera's bounds, as its header says.
+    pub fn attach_incognito(
+        &self,
+        chat: &str,
+        name: String,
+        media_type: &str,
+        data: Vec<u8>,
+    ) -> Result<AttachmentView, ErrorView> {
+        self.inner.update(|state| {
+            let account =
+                state.session.account_mut().ok_or_else(ErrorView::locked)?;
+            account.state.attach_incognito(chat, name, media_type, data)
+        })
+    }
+
     /// The bytes of the file attached as blob `hash`, downloaded and opened.
+    /// An incognito chat's file comes from memory alone.
     pub async fn download(&self, hash: String) -> Result<Vec<u8>, ErrorView> {
+        if Image::names(&hash) {
+            let data = self.inner.read(|state| {
+                let account = state.session.account()?;
+                account.state.incognito.file(&hash)
+            });
+            return data.map(|data| data.to_vec()).ok_or_else(|| {
+                ErrorView::new(ErrorKind::Other, "That file doesn't exist")
+            });
+        }
         let hash = hash.parse::<BlobHash>().map_err(|_| {
             ErrorView::new(ErrorKind::Other, "That file doesn't exist")
         })?;
@@ -1386,7 +1417,14 @@ impl State {
                 let Session::Ready(account) = &mut self.session else {
                     return Vec::new();
                 };
+                let incognito = |chat: &Option<String>| {
+                    chat.as_deref().is_some_and(|chat| {
+                        account.state.incognito_chat(chat).is_ok()
+                    })
+                };
                 let unsent = match &intent {
+                    // A UI may keep what comes back as the chat's draft.
+                    Intent::Send { chat, .. } if incognito(chat) => None,
                     Intent::Send {
                         chat,
                         text,
@@ -1668,7 +1706,10 @@ impl State {
         };
         let state = &mut account.state;
         state.note_waits(now);
-        let chats = state.chat_summaries();
+        let mut chats = state.chat_summaries();
+        // The search reads the saved chats alone.
+        let search = state.search_view(&chats);
+        state.add_incognito(&mut chats);
         let chat = state.chat_view();
         let blocks = match (state.open, &chat) {
             (Some(open), Some(_)) if blocks => state.blocks(open, now),
@@ -1676,7 +1717,7 @@ impl State {
         };
         let mut views = Views {
             session: Some(session),
-            search: state.search_view(&chats),
+            search,
             chats,
             chat,
             blocks,
@@ -1770,6 +1811,11 @@ impl Account {
         once: &mut Vec<Update>,
     ) -> Result<Vec<Effect>, ErrorView> {
         let state = &mut self.state;
+        if let Some(done) =
+            state.dispatch_incognito(&intent, &self.keys, now, tz)
+        {
+            return done;
+        }
         if matches!(
             intent,
             Intent::Focus { .. }
@@ -2100,25 +2146,10 @@ impl Account {
             Intent::Approve { chat, call, allow } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let node = state.node(&call)?;
-                let Payload::ToolCall {
-                    name, input, gate, ..
-                } = &node.payload
-                else {
-                    let error = ErrorView::new(
-                        ErrorKind::Other,
-                        "That isn't a tool call",
-                    );
-                    return Err(error);
-                };
-                let sig = (*gate == Some(Gate::SignedApproval)).then(|| {
-                    let message =
-                        Request::approval_message(&node.id, allow, name, input);
-                    self.keys.account.sign_raw(&message)
-                });
                 let request = Request::Approve {
                     call: node.id,
                     allow,
-                    sig,
+                    sig: self.keys.sign_approval(node, allow)?,
                 };
                 (home, Some(chat), request)
             }
@@ -2660,6 +2691,12 @@ impl Account {
             | Intent::RemoveEmail { .. }
             | Intent::SetTimeZone { .. }
             | Intent::Viewing { .. } => unreachable!("The session's intents"),
+            Intent::StartIncognito
+            | Intent::EndIncognito { .. }
+            | Intent::SetIncognitoDraft { .. }
+            | Intent::RemoveIncognitoImage { .. }
+            | Intent::SendIncognito { .. } =>
+                unreachable!("The incognito chats' intents"),
         };
         // A machine home takes no request from a device that isn't paired
         // with it.
@@ -3193,7 +3230,7 @@ mod test {
     use lexe_bot_core::{
         api::ModelPrice,
         ids::{ConnectionId, NodeId},
-        log::{Outcome, Part, RecordRef, Usage, model::Model},
+        log::{Gate, Outcome, Part, RecordRef, Usage, model::Model},
         session::{ConnectOutcome, DeltaField, Run, RunState, ToClient},
     };
     use lexe_byte_array::ByteArray;

@@ -574,6 +574,10 @@ impl Backend for Remote {
                 }
                 return;
             }
+            Effect::Incognito(home) => {
+                ctx.command(home, Command::Incognito);
+                return;
+            }
             // The outbox keeps the stop while it is held.
             Effect::Stop { home, chat } => {
                 ctx.outbox_changed();

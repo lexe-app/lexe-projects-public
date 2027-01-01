@@ -636,7 +636,7 @@ impl AccountState {
         &self,
         chat: &ChatId,
     ) -> Option<log::ConnectionProvider> {
-        let home = self.chat_home(chat)?;
+        let home = self.shown_home(chat)?;
         let mut providers = self
             .model
             .connections()

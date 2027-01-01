@@ -19,6 +19,8 @@ use futures_channel::mpsc;
 use futures_util::{SinkExt, StreamExt, future};
 use lexe_bot_core::ids::CopyId;
 use lexe_byte_array::ByteArray;
+#[cfg(test)]
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, config::DbConfig, params};
 use tokio::runtime::Handle;
 use tokio_tungstenite::{
@@ -319,6 +321,40 @@ impl NativePlatform {
             return Box::pin(future::ready(Err(unsupported)));
         };
         copies.run(move |db| query(db).map_err(storage))
+    }
+}
+
+#[cfg(test)]
+impl NativePlatform {
+    /// Every row that its databases keep, each with its table's name.
+    pub(crate) async fn rows(&self) -> Vec<(String, Vec<Value>)> {
+        let read = |db: &mut Connection| {
+            let mut query = db.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table'
+                 ORDER BY name",
+            )?;
+            let tables = query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            let mut rows = Vec::new();
+            for table in tables {
+                let select = format!("SELECT * FROM {table} ORDER BY 1");
+                let mut query = db.prepare(&select)?;
+                let columns = query.column_count();
+                let read = query.query_map([], |row| {
+                    let values = (0..columns).map(|n| row.get(n));
+                    let values = values.collect::<rusqlite::Result<_>>()?;
+                    Ok((table.clone(), values))
+                })?;
+                for row in read {
+                    rows.push(row?);
+                }
+            }
+            Ok(rows)
+        };
+        let mut rows = self.db(read).await.unwrap();
+        rows.extend(self.copies(read).await.unwrap());
+        rows
     }
 }
 

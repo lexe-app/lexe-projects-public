@@ -81,6 +81,9 @@ pub(super) enum Command {
     },
     /// Pairs with the code the home shows, as typed.
     Pair(Secret),
+    /// Sends what the incognito chats have for the home, which stays with
+    /// them until the session takes it ([`AccountState::take_incognito`]).
+    Incognito,
 }
 
 /// What a session's task waits on.
@@ -891,7 +894,7 @@ impl Ctx {
             sends_seen: self.sends_seen(home),
             shows_connectors: self.config.shows_connectors,
             shows_another_connector: self.config.shows_another_connector,
-            reads_incognito: false,
+            reads_incognito: true,
         };
         let mut session = self.with_keys(|keys| {
             let psk = keys.agent.derive_session_psk(&home);
@@ -1099,6 +1102,14 @@ impl Ctx {
                                 ShareOutcome::Unknown,
                             )
                         });
+                    }
+                }
+                Input::Command(Command::Incognito) => {
+                    let requests = self.update_account(|account| {
+                        account.state.take_incognito(home)
+                    });
+                    for request in requests.into_iter().flatten() {
+                        let _ = session.send(&ToHome::Incognito { request });
                     }
                 }
                 // A message the session doesn't take now is dropped: it

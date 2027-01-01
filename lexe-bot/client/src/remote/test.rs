@@ -174,6 +174,7 @@ mod first_sync;
 mod free;
 mod halted;
 mod home_keys;
+mod incognito;
 mod live_view;
 mod methods;
 mod opened;
@@ -3497,12 +3498,17 @@ async fn lexebot(
             let client = ("auth".to_owned(), client.clone());
             servers.lock().unwrap().clients.push(client);
         }
-        match event {
+        let message = match event {
+            Some(HomeEvent::Message(message)) => Some(message),
+            Some(HomeEvent::Incognito { request, .. }) =>
+                Some(ToHome::Incognito { request }),
             Some(HomeEvent::Authenticated { admitted: true, .. })
-            | Some(HomeEvent::Paired { .. }) =>
+            | Some(HomeEvent::Paired { .. }) => {
                 for message in &greeting {
                     session.send(message).unwrap();
-                },
+                }
+                None
+            }
             Some(HomeEvent::PairRequested) => {
                 let mut servers = servers.lock().unwrap();
                 let lexebot = servers.lexebots.get_mut(&home).unwrap();
@@ -3515,20 +3521,16 @@ async fn lexebot(
                     lexebot.code.as_mut(),
                     now,
                 );
+                None
             }
-            Some(HomeEvent::Message(message)) => {
-                if let Some(answer) = answer.as_ref().and_then(|a| a(&message))
-                {
-                    session.send(&answer).unwrap();
-                }
-                received.lock().unwrap().push(message);
+            Some(HomeEvent::Authenticated { .. } | HomeEvent::PairFailed)
+            | None => None,
+        };
+        if let Some(message) = message {
+            if let Some(answer) = answer.as_ref().and_then(|a| a(&message)) {
+                session.send(&answer).unwrap();
             }
-            Some(
-                HomeEvent::Authenticated { .. }
-                | HomeEvent::PairFailed
-                | HomeEvent::Incognito { .. },
-            )
-            | None => (),
+            received.lock().unwrap().push(message);
         }
         for message in session.outgoing() {
             if to_client.try_send(SocketMessage::Binary(message)).is_err() {

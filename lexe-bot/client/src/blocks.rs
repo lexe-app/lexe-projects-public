@@ -31,6 +31,7 @@ use crate::{
     account::{AccountState, LiveItem, MarkdownField, TurnEnd},
     connections, connectors,
     folders::{self, Asked},
+    incognito::{Image, IncognitoChat},
     live_view::LiveView,
     markdown::{self, MdBlock},
     preview,
@@ -282,7 +283,7 @@ struct PendingSend {
 
 impl Renderer<'_> {
     fn render(mut self) -> Vec<Block> {
-        let path = self.state.model.path(&self.chat);
+        let path = self.state.shown_path(&self.chat);
         self.turn_end(None, &path);
         for (i, node) in path.iter().enumerate() {
             let rest = &path[i + 1..];
@@ -327,7 +328,20 @@ impl Renderer<'_> {
             state.show_live_output(chat, call);
         }
         self.carry_versions();
+
+        // A file that an incognito chat's tool gave is in no blob store.
+        if self.incognito().is_some() {
+            let blocks = self.blocks.iter_mut();
+            for file in blocks.flat_map(|block| given(&mut block.content)) {
+                file.hash = Image::name(&file.hash);
+            }
+        }
         self.blocks
+    }
+
+    /// The chat, if it is an incognito one.
+    fn incognito(&self) -> Option<&IncognitoChat> {
+        self.state.incognito.chat(&self.chat)
     }
 
     /// Gives each turn's versions to the one block of the turn that shows
@@ -392,17 +406,21 @@ impl Renderer<'_> {
                 node: node.id.to_string(),
                 text: text.clone(),
                 shown: self.parsed(node.id, MarkdownField::Message, text),
-                attachments: attachments
-                    .iter()
-                    .map(AttachmentView::of)
-                    .collect(),
-                mine: self.state.is_mine(node),
+                attachments: match self.incognito() {
+                    Some(chat) => chat.attachments(&node.id),
+                    None =>
+                        attachments.iter().map(AttachmentView::of).collect(),
+                },
+                mine: self.incognito().is_some() || self.state.is_mine(node),
                 routine: self.state.run_of(node),
                 branches: self.branches(node),
-                cost: self
-                    .state
-                    .request_cost(self.chat, node.id, rest)
-                    .and_then(|cost| cost.view()),
+                cost: match self.incognito() {
+                    Some(_) => None,
+                    None => self
+                        .state
+                        .request_cost(self.chat, node.id, rest)
+                        .and_then(|cost| cost.view()),
+                },
                 continues: self.state.continues(node),
             },
             Payload::Assistant {
@@ -670,6 +688,7 @@ impl Renderer<'_> {
             .unwrap_or_else(|| self.title(node.id, name, input, titled));
         let always_asks = connectors::helpers::always_asks(node);
         let always = matches!(state, ApprovalState::Asked { .. })
+            && self.incognito().is_none()
             && !always_asks
             && connectors::helpers::bound_tool(node).is_some();
         self.push(
@@ -971,7 +990,7 @@ impl Renderer<'_> {
             _ if !rest.is_empty() => return,
             TurnOutcome::Failed { .. } => end.outcome.clone(),
             TurnOutcome::NoCredit { .. } => {
-                let home = self.state.chat_home(&self.chat);
+                let home = self.state.shown_home(&self.chat);
                 match self.state.turn_no_credit(home) {
                     Some(message) => TurnOutcome::NoCredit { message },
                     None => end.outcome.clone(),
@@ -1410,6 +1429,26 @@ fn output_part(part: &Part) -> Option<OutputPart> {
             file: AttachmentView::of(blob),
         }),
         Part::Unknown => None,
+    }
+}
+
+/// The files that the tool call shown as `content` gave.
+fn given(content: &mut BlockContent) -> Vec<&mut AttachmentView> {
+    match content {
+        BlockContent::ToolCall { output, .. } => output
+            .iter_mut()
+            .filter_map(|part| match part {
+                OutputPart::File { file } => Some(file),
+                OutputPart::Text { .. } => None,
+            })
+            .collect(),
+        BlockContent::Pictures { pictures, .. } =>
+            pictures.iter_mut().map(|p| &mut p.file).collect(),
+        BlockContent::Products { products, .. } =>
+            products.iter_mut().flat_map(|p| &mut p.picture).collect(),
+        BlockContent::Places { places, .. } =>
+            places.iter_mut().flat_map(|p| &mut p.picture).collect(),
+        _ => Vec::new(),
     }
 }
 

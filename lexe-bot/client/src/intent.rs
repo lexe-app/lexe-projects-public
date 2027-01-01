@@ -313,6 +313,33 @@ pub enum Intent {
     Delete {
         chat: String,
     },
+    // --- Incognito chats --- //
+    // `open_chat`, `stop`, `approve`, `choose_model`, `set_effort`, `focus`,
+    // `typing` and `tap` take one too. Every other intent refuses it.
+    /// Starts a chat that is never saved, on the home a new chat goes to, and
+    /// opens it. Refused unless that home's `incognito` is set.
+    StartIncognito,
+    /// Ends an incognito chat: drops all there is of it and stops its turn.
+    EndIncognito {
+        chat: String,
+    },
+    /// Sets what the composer of an incognito chat holds.
+    SetIncognitoDraft {
+        chat: String,
+        text: String,
+    },
+    /// Takes an image, by its `hash`, from an incognito chat's draft, which
+    /// `attach_incognito` adds to.
+    RemoveIncognitoImage {
+        chat: String,
+        image: String,
+    },
+    /// Sends an incognito chat's draft, and wakes its home if it sleeps. The
+    /// draft stays if the send is refused, and a message that its home
+    /// refuses before answering comes back to it.
+    SendIncognito {
+        chat: String,
+    },
     /// Answers the tool call `call` that an approval block asks about.
     Approve {
         chat: String,

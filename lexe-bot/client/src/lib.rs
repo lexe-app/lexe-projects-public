@@ -69,6 +69,7 @@ mod export;
 pub mod fake;
 mod feedback;
 mod folders;
+mod incognito;
 mod keys;
 mod live_output;
 mod new_chat;

@@ -1567,6 +1567,10 @@ pub struct ChatSummary {
     /// level, the least private of its home's and its model's. `None` while
     /// that level isn't known.
     pub level: Option<PrivacyLevelView>,
+    /// The chat is in this client's memory alone, and ends with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub incognito: bool,
 }
 
 /// The open chat. Its blocks come in `blocks` updates.
@@ -1643,6 +1647,38 @@ pub struct ChatView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub snapshot: Option<SnapshotReviewView>,
+    /// Set for an incognito chat, which is in this client's memory alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub incognito: Option<IncognitoView>,
+}
+
+/// What an open incognito chat shows besides what every chat does.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct IncognitoView {
+    /// What the composer holds.
+    pub text: String,
+    /// The composer's images, whose bytes `attached_picture` gives.
+    pub images: Vec<AttachmentView>,
+    /// The warning to confirm before the chat sends, if its next turn would
+    /// leave a TEE in a way not confirmed in it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub confirm: Option<ConfirmModelView>,
+}
+
+/// A model outside a TEE that the user confirms with `choose_model`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConfirmModelView {
+    pub model: String,
+    /// Who could read the next message.
+    pub level: PrivacyLevelView,
+    /// Pass this snapshot unchanged to `choose_model`.
+    pub seen: String,
 }
 
 /// A `set_effort` not yet answered, and what it asks for.
@@ -2156,7 +2192,8 @@ pub enum BlockContent {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct AttachmentView {
-    /// The sealed blob's hash.
+    /// The sealed blob's hash. An incognito chat's file has a name of its
+    /// own here, which `download` and `attached_picture` take as well.
     pub hash: String,
     pub name: Option<String>,
     /// e.g. `image/png`.
@@ -2957,6 +2994,10 @@ pub struct HomeView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub file_share: Option<FileShareView>,
+    /// An incognito chat can start on this home now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub incognito: bool,
 }
 
 /// The part of an opening the page drew that a first chat quotes.

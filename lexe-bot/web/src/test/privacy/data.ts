@@ -138,6 +138,7 @@ export function conversation(summary: ChatSummary, model: string): ChatView {
     cost: null,
     waiting_since: null,
     browser: false,
+    incognito: null,
   };
 }
 

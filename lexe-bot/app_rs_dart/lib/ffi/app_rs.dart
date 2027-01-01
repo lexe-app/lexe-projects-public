@@ -643,6 +643,12 @@ abstract class AppClientInterface {
     required String mediaType,
     required Uint8List data,
   });
+  Future<Attached> attachIncognito({
+    required String chat,
+    required String name,
+    required String mediaType,
+    required Uint8List data,
+  });
   Future<Uint8List> attachedPicture({required AttachmentView file});
   String? backendUrl();
   void cancelUpload({required String home, required String upload});
@@ -848,6 +854,28 @@ class AppClient implements AppClientInterface {
     return uniffiRustCallAsync(
       () => uniffi_lexe_bot_app_rs_fn_method_appclient_attach(
         uniffiClonePointer(),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(mediaType),
+        FfiConverterUint8List.lower(data),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
+      FfiConverterAttached.lift,
+      callExceptionErrorHandler,
+    );
+  }
+
+  Future<Attached> attachIncognito({
+    required String chat,
+    required String name,
+    required String mediaType,
+    required Uint8List data,
+  }) {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appclient_attach_incognito(
+        uniffiClonePointer(),
+        FfiConverterString.lower(chat),
         FfiConverterString.lower(name),
         FfiConverterString.lower(mediaType),
         FfiConverterUint8List.lower(data),
@@ -2689,6 +2717,24 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_attach(
   RustBuffer data,
 );
 
+@Native<
+  Pointer<Void> Function(
+    Pointer<Void>,
+    RustBuffer,
+    RustBuffer,
+    RustBuffer,
+    RustBuffer,
+  )
+>(assetId: _uniffiAssetId)
+external Pointer<Void>
+uniffi_lexe_bot_app_rs_fn_method_appclient_attach_incognito(
+  Pointer<Void> ptr,
+  RustBuffer chat,
+  RustBuffer name,
+  RustBuffer media_type,
+  RustBuffer data,
+);
+
 @Native<Pointer<Void> Function(Pointer<Void>, lexe_bot_client.RustBuffer)>(
   assetId: _uniffiAssetId,
 )
@@ -3515,6 +3561,10 @@ external int uniffi_lexe_bot_app_rs_checksum_method_appclient_attach();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int
+uniffi_lexe_bot_app_rs_checksum_method_appclient_attach_incognito();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int
 uniffi_lexe_bot_app_rs_checksum_method_appclient_attached_picture();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
@@ -3690,6 +3740,10 @@ void _checkApiChecksums() {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_attach() != 31011) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_attach_incognito() !=
+      40203) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_attached_picture() !=

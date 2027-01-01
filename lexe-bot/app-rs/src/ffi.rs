@@ -132,7 +132,8 @@ pub struct Trashed {
     pub entry: TrashEntryView,
 }
 
-/// A file that [`AppClient::attach`] uploaded.
+/// A file that [`AppClient::attach`] uploaded, or an image that
+/// [`AppClient::attach_incognito`] added.
 #[derive(uniffi::Record)]
 pub struct Attached {
     pub attachment: AttachmentView,
@@ -453,6 +454,21 @@ impl AppClient {
     ) -> Result<Attached, CallError> {
         let attached = self.client.attach(name, media_type, data);
         let attachment = attached.await.map_err(call_failed)?;
+        Ok(Attached { attachment })
+    }
+
+    /// Adds image `name` to the draft of incognito chat `chat`, in memory
+    /// alone. See `Client::attach_incognito`.
+    pub async fn attach_incognito(
+        &self,
+        chat: String,
+        name: String,
+        media_type: String,
+        data: Vec<u8>,
+    ) -> Result<Attached, CallError> {
+        let attached =
+            self.client.attach_incognito(&chat, name, &media_type, data);
+        let attachment = attached.map_err(call_failed)?;
         Ok(Attached { attachment })
     }
 

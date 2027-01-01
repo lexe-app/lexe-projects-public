@@ -245,7 +245,8 @@ export type AttachState = { "kind": "opening" } | { "kind": "asking", name: stri
  */
 export type AttachmentView = { 
 /**
- * The sealed blob's hash.
+ * The sealed blob's hash. An incognito chat's file has a name of its
+ * own here, which `download` and `attached_picture` take as well.
  */
 hash: string, name: string | null, 
 /**
@@ -709,7 +710,11 @@ bot: BotView | null,
  * level, the least private of its home's and its model's. `None` while
  * that level isn't known.
  */
-level: PrivacyLevelView | null, };
+level: PrivacyLevelView | null, 
+/**
+ * The chat is in this client's memory alone, and ends with it.
+ */
+incognito?: boolean, };
 
 /**
  * The open chat. Its blocks come in `blocks` updates.
@@ -796,7 +801,11 @@ level: PrivacyLevelView | null,
 /**
  * This device's open snapshot review, if any.
  */
-snapshot?: SnapshotReviewView | null, };
+snapshot?: SnapshotReviewView | null, 
+/**
+ * Set for an incognito chat, which is in this client's memory alone.
+ */
+incognito?: IncognitoView | null, };
 
 /**
  * What a mailed code is for, while the session is `awaiting_code`.
@@ -900,6 +909,19 @@ shows_another_connector: boolean,
  * Whether the embedding UI shows links from the account's share records.
  */
 shows_shared_links: boolean, };
+
+/**
+ * A model outside a TEE that the user confirms with `choose_model`.
+ */
+export type ConfirmModelView = { model: string, 
+/**
+ * Who could read the next message.
+ */
+level: PrivacyLevelView, 
+/**
+ * Pass this snapshot unchanged to `choose_model`.
+ */
+seen: string, };
 
 /**
  * What a UI asks before an act that can't be undone.
@@ -2098,7 +2120,11 @@ shares_files?: boolean,
 /**
  * This home offers publication of chat snapshots.
  */
-shares_snapshots?: boolean, file_share?: FileShareView | null, };
+shares_snapshots?: boolean, file_share?: FileShareView | null, 
+/**
+ * An incognito chat can start on this home now.
+ */
+incognito?: boolean, };
 
 /**
  * This device's checks of a host.
@@ -2112,6 +2138,24 @@ passed: PassedCheckView | null,
  * The last, if it failed after `passed`.
  */
 failed: FailedCheckView | null, };
+
+/**
+ * What an open incognito chat shows besides what every chat does.
+ */
+export type IncognitoView = { 
+/**
+ * What the composer holds.
+ */
+text: string, 
+/**
+ * The composer's images, whose bytes `attached_picture` gives.
+ */
+images: Array<AttachmentView>, 
+/**
+ * The warning to confirm before the chat sends, if its next turn would
+ * leave a TEE in a way not confirmed in it yet.
+ */
+confirm?: ConfirmModelView | null, };
 
 /**
  * A span of text, tagged by its `kind`.
@@ -2199,7 +2243,7 @@ bot?: NewBotView | null, } | { "kind": "continue", chat: string, } | { "kind": "
 /**
  * As `send`'s `names_effort`.
  */
-names_effort?: boolean, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "fix_new_chat_effort", effort: string | null, } | { "kind": "unfix_new_chat_effort" } | { "kind": "clear_memory", home: string, } | { "kind": "add_memory_entry", home: string, text: string, } | { "kind": "change_memory_entry", home: string, id: string, text: string, } | { "kind": "remove_memory_entry", home: string, id: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, 
+names_effort?: boolean, attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_effort", chat: string, effort: string | null, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "start_incognito" } | { "kind": "end_incognito", chat: string, } | { "kind": "set_incognito_draft", chat: string, text: string, } | { "kind": "remove_incognito_image", chat: string, image: string, } | { "kind": "send_incognito", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_new_chat_effort", effort: string | null, } | { "kind": "fix_new_chat_effort", effort: string | null, } | { "kind": "unfix_new_chat_effort" } | { "kind": "clear_memory", home: string, } | { "kind": "add_memory_entry", home: string, text: string, } | { "kind": "change_memory_entry", home: string, id: string, text: string, } | { "kind": "remove_memory_entry", home: string, id: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, 
 /**
  * Where its runs post. None keeps where a routine posts as the
  * client has it now, which its home may have changed since a form

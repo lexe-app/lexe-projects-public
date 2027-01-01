@@ -1751,6 +1751,8 @@ impl Backend for FakeBackend {
             // The fake's account follows the log from the start, so it never
             // holds a link.
             Effect::AttachDeadline { .. } => return,
+            // The fake's homes offer no incognito chats.
+            Effect::Incognito(_) => return,
             // The fake's homes answer every request.
             Effect::FilesDeadline { .. } | Effect::SecretDeadline { .. } =>
                 return,

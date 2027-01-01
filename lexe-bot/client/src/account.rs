@@ -65,6 +65,7 @@ use crate::{
     copies::Copies,
     credit,
     files::Files,
+    incognito::Incognito,
     intent::{AboutField, Secret},
     keys::{Device, Keys},
     live_output::LiveOutput,
@@ -102,6 +103,7 @@ use crate::{
 };
 
 mod credits_summary;
+mod incognito;
 mod privacy;
 mod selection;
 mod shares;
@@ -278,6 +280,8 @@ pub(crate) struct AccountState {
     pub aside: BTreeSet<u64>,
     /// The turns that ended early, by chat.
     pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
+    /// The chats that are never saved. They go with this state.
+    pub incognito: Incognito,
     /// When each chat last changed, by its records' times.
     updated: BTreeMap<ChatId, u64>,
     /// Where each chat's records are in the log, which says whether it has
@@ -1006,6 +1010,7 @@ impl AccountState {
             unfetched: BTreeSet::new(),
             aside: BTreeSet::new(),
             turn_ends: BTreeMap::new(),
+            incognito: Incognito::default(),
             updated: BTreeMap::new(),
             seqs: BTreeMap::new(),
             live: Vec::new(),
@@ -1564,9 +1569,10 @@ impl AccountState {
     }
 
     /// Takes a message from `home`'s session, at `now` in unix milliseconds,
-    /// returning the tasks of the counts of quiet it begins. A session speaks
-    /// only for the chats whose home, by the log, is its own, and what it
-    /// streams stays streaming until the log has it.
+    /// returning the tasks of the counts of quiet it begins, and of what its
+    /// incognito chats have for it. A session speaks only for the chats whose
+    /// home, by the log, is its own, and what it streams stays streaming until
+    /// the log has it.
     pub fn on_message(
         &mut self,
         home: HomeId,
@@ -1603,7 +1609,9 @@ impl AccountState {
         for chat in told {
             self.hear(chat, now);
         }
-        let counts = if let Some(chat) = heard.filter(|chat| ours(self, chat)) {
+        let mut counts = if let Some(chat) =
+            heard.filter(|chat| ours(self, chat))
+        {
             // A run, an item or a delta is a sign of life of its chat's run.
             self.count_quiet(chat, now, true).into_iter().collect()
         } else if status {
@@ -1628,6 +1636,7 @@ impl AccountState {
         let elsewhere = changed == Changed::Elsewhere;
         let alone = !unheard && (counts.is_empty() || elsewhere);
         self.mark_changed(if alone { changed } else { Changed::All });
+        counts.extend(self.incognito_sends(home, now));
         counts
     }
 
@@ -1670,8 +1679,9 @@ impl AccountState {
                 no_computer,
                 enclaves,
                 enforces_tee_only,
-                incognito: _,
+                incognito,
             } => {
+                self.incognito.status(home, incognito);
                 // The session keeps a cloud home's report, which Settings
                 // shows too.
                 let models = enclaves.as_ref().map(|e| e.models.clone());
@@ -1869,8 +1879,9 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
-            | ToClient::Incognito { .. }
             | ToClient::Unknown => (),
+            ToClient::Incognito { event } =>
+                return self.take_incognito_event(home, event, now),
             // A live view's answer changes no view.
             ToClient::BrowserFrame { request, outcome } => {
                 self.live_calls.frame(home, request, outcome);
@@ -2075,6 +2086,7 @@ impl AccountState {
             self.quiet.remove(&chat);
             self.forget_live(chat);
         }
+        self.incognito_session_ended(home, now);
     }
 
     /// Notes `state`, which `chat`'s home just reported of its run. A run
@@ -2433,7 +2445,21 @@ impl AccountState {
         self.model.continues(from)
     }
 
-    /// The home of a chat that exists or that a request asks for.
+    /// The home of a chat that shows: a saved one, or an incognito one.
+    pub(crate) fn shown_home(&self, chat: &ChatId) -> Option<HomeId> {
+        let incognito = self.incognito.chat(chat).map(|chat| chat.home);
+        incognito.or_else(|| self.chat_home(chat))
+    }
+
+    /// The path of a chat that shows: a saved one, or an incognito one.
+    pub(crate) fn shown_path(&self, chat: &ChatId) -> Vec<&Node> {
+        match self.incognito.chat(chat) {
+            Some(chat) => chat.nodes.iter().collect(),
+            None => self.model.path(chat),
+        }
+    }
+
+    /// The home of a saved chat, which exists or which a request asks for.
     pub fn chat_home(&self, chat: &ChatId) -> Option<HomeId> {
         if let Some(chat) = self.model.chat(chat) {
             return Some(chat.home);
@@ -2556,6 +2582,9 @@ impl AccountState {
     /// while its home sleeps. A held Stop stays visible until replay
     /// shows that its target ended.
     pub(crate) fn run(&self, chat: &ChatId) -> RunView {
+        if let Some(chat) = self.incognito.chat(chat) {
+            return self.incognito_run_view(chat);
+        }
         let reported = self.reported_run(chat);
         // What a reported run took is answered by the time the run ends,
         // though the log may not have the answers yet.
@@ -2609,6 +2638,7 @@ impl AccountState {
             .keys()
             .copied()
             .chain(turns)
+            .chain(self.incognito.chats().map(|chat| chat.id))
             .filter(|chat| {
                 !matches!(self.run(chat), RunView::Idle | RunView::Halted)
             })
@@ -2634,7 +2664,7 @@ impl AccountState {
         self.working_since.retain(|chat, _| running.contains(chat));
         for chat in running {
             let woke =
-                self.chat_home(&chat).is_some_and(|h| woken.contains(&h));
+                self.shown_home(&chat).is_some_and(|h| woken.contains(&h));
             let heard_at = self.heard_at.entry(chat).or_insert(now);
             if woke {
                 *heard_at = now;
@@ -2733,6 +2763,9 @@ impl AccountState {
     /// How a pending `approve` of `chat`'s tool call `call` answers it, if
     /// one does.
     pub fn answering(&self, chat: &ChatId, call: NodeId) -> Option<bool> {
+        if let Some(chat) = self.incognito.chat(chat) {
+            return chat.answering(call);
+        }
         self.unanswered().find_map(|asked| match asked.request {
             Request::Approve { call: n, allow, .. }
                 if asked.chat == Some(*chat) && *n == call =>
@@ -2749,6 +2782,9 @@ impl AccountState {
     /// `chat`, if the list of chats shows it, as it must to open.
     pub fn listed_chat(&self, chat: &str) -> Result<ChatId, ErrorView> {
         let id = helpers::parse_id::<ChatId>(chat)?;
+        if self.incognito.chat(&id).is_some() {
+            return Ok(id);
+        }
         if !self.listed(&id) {
             let error = "This chat shows once your chats have loaded";
             return Err(ErrorView::new(ErrorKind::Other, error));
@@ -2765,9 +2801,7 @@ impl AccountState {
     /// `chat`, if the log has it.
     pub fn held_chat(&self, chat: &str) -> Result<&Chat, ErrorView> {
         let id = helpers::parse_id::<ChatId>(chat)?;
-        self.model.chat(&id).ok_or_else(|| {
-            ErrorView::new(ErrorKind::Other, "That chat doesn't exist")
-        })
+        self.model.chat(&id).ok_or_else(|| self.no_chat(&id))
     }
 
     /// `chat`, if it exists or is asked for, and its home.
@@ -2778,11 +2812,17 @@ impl AccountState {
         let id = helpers::parse_id::<ChatId>(chat)?;
         match self.chat_home(&id) {
             Some(home) => Ok((id, home)),
-            None => {
-                let message = "That chat doesn't exist";
-                Err(ErrorView::new(ErrorKind::Other, message))
-            }
+            None => Err(self.no_chat(&id)),
         }
+    }
+
+    /// Why what takes a saved chat refuses `chat`.
+    fn no_chat(&self, chat: &ChatId) -> ErrorView {
+        let message = match self.incognito.chat(chat) {
+            Some(_) => "That isn't available in an incognito chat.",
+            None => "That chat doesn't exist",
+        };
+        ErrorView::new(ErrorKind::Other, message)
     }
 
     /// Whether `home` is a cloud home.
@@ -2892,7 +2932,11 @@ impl AccountState {
         let id = helpers::parse_id::<NodeId>(node)?;
         let entry = self.model.node(&id);
         entry.map(|entry| &entry.node).ok_or_else(|| {
-            ErrorView::new(ErrorKind::Other, "That message doesn't exist")
+            let message = match self.incognito.has_node(&id) {
+                true => "That isn't available in an incognito chat.",
+                false => "That message doesn't exist",
+            };
+            ErrorView::new(ErrorKind::Other, message)
         })
     }
 
@@ -3007,7 +3051,7 @@ impl AccountState {
 
     // --- Views --- //
 
-    /// Every chat [`listed`](Self::listed): those created, and those
+    /// Every saved chat [`listed`](Self::listed): those created, and those
     /// requested. Pinned bots come first, in the person's order
     /// ([`Self::bot_order`]), and those it doesn't name after, the earliest
     /// pinned first. The rest follow, newest first.
@@ -3035,6 +3079,7 @@ impl AccountState {
                     unread: self.unread(&chat.id),
                     bot,
                     level: self.chat_level(chat).map(PrivacyLevelView::of),
+                    incognito: false,
                 }
             })
             .collect::<Vec<_>>();
@@ -3075,6 +3120,7 @@ impl AccountState {
                 unread: false,
                 bot,
                 level: level.map(PrivacyLevelView::of),
+                incognito: false,
             })
         });
         chats.extend(requested);
@@ -3103,6 +3149,9 @@ impl AccountState {
     /// The open chat's header.
     pub fn chat_view(&self) -> Option<ChatView> {
         let id = self.open?;
+        if let Some(chat) = self.incognito.chat(&id) {
+            return Some(self.incognito_view(chat));
+        }
         let run = self.run(&id);
         // A halted home's run shows halted, never quiet.
         let model_quiet = run == RunView::Thinking
@@ -3144,6 +3193,7 @@ impl AccountState {
                     .as_ref()
                     .filter(|review| review.chat == id)
                     .map(SnapshotReview::view),
+                incognito: None,
             });
         }
         let settings = self.settings();
@@ -3200,6 +3250,7 @@ impl AccountState {
             bot,
             level: level.map(PrivacyLevelView::of),
             snapshot: None,
+            incognito: None,
         })
     }
 
@@ -5051,6 +5102,7 @@ impl AccountState {
                     shares_files: self.can_share_files(&home.home),
                     shares_snapshots: self.can_share_snapshots(&home.home),
                     file_share: self.file_share_view(&home.home),
+                    incognito: self.can_start_incognito(&home.home),
                 })
             })
             .collect()

@@ -5,6 +5,7 @@ use lexe_bot_core::{
     copy::CopyKey,
     ids::WriterId,
     keys::{AgentSecret, BotSeed},
+    log::{Gate, Node, Payload, Request},
     seal::LogKey,
 };
 use lexe_cloud_core::keys::RootSecret;
@@ -14,6 +15,8 @@ use lexe_crypto::{
 };
 use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Serialize};
+
+use crate::view::{ErrorKind, ErrorView};
 
 /// The account's keys, while it is unlocked.
 pub(crate) struct Keys {
@@ -28,6 +31,29 @@ pub(crate) struct Keys {
     pub log: LogKey,
     /// Seals this device's copies of the homes' files.
     pub copies: CopyKey,
+}
+
+impl Keys {
+    /// Signs the answer `allow` to tool call `node`, if its gate asks for a
+    /// signature.
+    pub fn sign_approval(
+        &self,
+        node: &Node,
+        allow: bool,
+    ) -> Result<Option<ed25519::Signature>, ErrorView> {
+        let Payload::ToolCall {
+            name, input, gate, ..
+        } = &node.payload
+        else {
+            let error = "That isn't a tool call";
+            return Err(ErrorView::new(ErrorKind::Other, error));
+        };
+        Ok((*gate == Some(Gate::SignedApproval)).then(|| {
+            let message =
+                Request::approval_message(&node.id, allow, name, input);
+            self.account.sign_raw(&message)
+        }))
+    }
 }
 
 /// This install of the client: the writer it is in the log, and the key it

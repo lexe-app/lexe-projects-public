@@ -553,6 +553,25 @@ impl Client {
         promise(async move { client.attach(name, media_type, data).await })
     }
 
+    /// Adds image `name` to the draft of incognito chat `chat`, in memory
+    /// alone. See `Client::attach_incognito`.
+    #[wasm_bindgen(
+        js_name = attachIncognito,
+        unchecked_return_type = "Promise<AttachmentView>"
+    )]
+    pub fn attach_incognito(
+        &self,
+        chat: String,
+        name: String,
+        #[wasm_bindgen(js_name = mediaType)] media_type: String,
+        data: Vec<u8>,
+    ) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move {
+            client.attach_incognito(&chat, name, &media_type, data)
+        })
+    }
+
     /// The bytes of the file attached as blob `hash`. See
     /// `Client::download`.
     #[wasm_bindgen(unchecked_return_type = "Promise<Uint8Array>")]
