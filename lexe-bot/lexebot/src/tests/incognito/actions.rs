@@ -581,8 +581,7 @@ async fn an_interrupted_action_ends_its_request() {
         world
             .until("the run to end", |_| {
                 let free = !home.in_use.working(Instant::now());
-                let private = home.incognito.as_ref().unwrap();
-                (free && private.reserve(run.chat).is_some()).then_some(())
+                (free && is_free(home, &run)).then_some(())
             })
             .await;
         assert_eq!(Saved::read(world, home), before);

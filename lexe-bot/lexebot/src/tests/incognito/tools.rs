@@ -26,6 +26,18 @@ use crate::{
     },
 };
 
+/// The browser's tools, on a cloud home's computer.
+const BROWSER: [&str; 9] = [
+    "browser_open",
+    "browser_read",
+    "browser_tabs",
+    "browser_click",
+    "browser_type",
+    "browser_choose",
+    "browser_key",
+    "browser_back",
+    "browser_upload",
+];
 /// The tools of an incognito chat on a computer.
 const ON_COMPUTER: [&str; 5] = ["read", "list", "search", "write", "edit"];
 /// Those of every incognito chat.
@@ -64,7 +76,7 @@ pub(super) const CONNECTED: [&str; 17] = [
 /// The tools of an ordinary chat that an incognito one goes without, some
 /// of which a home lacks: each would keep or publish something, or isn't yet
 /// audited.
-const NOT_OFFERED: [&str; 30] = [
+const NOT_OFFERED: [&str; 21] = [
     // Memory, settings, routines and grants.
     "remember",
     "change_memory",
@@ -83,17 +95,8 @@ const NOT_OFFERED: [&str; 30] = [
     "offer_connection",
     "disconnect_account",
     "offer_connector",
-    // Programs and the browser.
+    // Programs, and the browser's wait for the user.
     "shell",
-    "browser_open",
-    "browser_read",
-    "browser_tabs",
-    "browser_click",
-    "browser_type",
-    "browser_choose",
-    "browser_key",
-    "browser_back",
-    "browser_upload",
     "browser_hand_over",
     // Names that no home has.
     "delete_routines",
@@ -233,8 +236,8 @@ async fn each_tool_reads_and_keeps_nothing() {
     // The question ended the turn, so the model wasn't asked again.
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
-    let offered = ON_COMPUTER.into_iter().chain(ANYWHERE).chain(["probe"]);
-    let offered = offered.collect();
+    let offered = ON_COMPUTER.into_iter().chain(BROWSER).chain(ANYWHERE);
+    let offered = offered.chain(["probe"]).collect();
     assert_eq!(declared(&requests[0]), offered);
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("This chat is incognito"));
@@ -413,8 +416,13 @@ async fn tools_not_offered_are_refused_by_name() {
         let mut world = World::new(kind).await;
         let computer = world.computer.clone();
         let search = FakeSearch::start().await;
-        // Nothing is connected here.
-        let refused = || NOT_OFFERED.into_iter().chain(CONNECTED);
+        // Nothing is connected here, and a machine has no browser.
+        let browser = BROWSER.into_iter();
+        let browser = browser.filter(|_| kind == HomeKind::Machine);
+        let refused = || {
+            let refused = NOT_OFFERED.into_iter().chain(CONNECTED);
+            refused.chain(browser.clone())
+        };
         let calls = refused().map(|name| (name, name, "{}"));
         let calls = calls.collect::<Vec<_>>();
         let (provider, running) = start(
@@ -513,8 +521,7 @@ async fn an_interrupted_tool_leaves_no_program() {
         world
             .until("the run to end", |_| {
                 let free = !home.in_use.working(Instant::now());
-                let private = home.incognito.as_ref().unwrap();
-                (free && private.reserve(run.chat).is_some()).then_some(())
+                (free && is_free(home, &run)).then_some(())
             })
             .await;
         assert_eq!(Saved::read(&world, home), before);
@@ -571,7 +578,7 @@ async fn a_tool_panics_in_a_process_of_its_own() {
     let why = IncognitoRefusal::Turn;
     finished(&mut device, IncognitoOutcome::Failed { why }).await;
     assert_eq!(Saved::read(&world, home), before);
-    assert!(private.reserve(run.chat).is_some());
+    assert!(is_free(home, &run));
     running.stop().await;
 }
 

@@ -144,8 +144,7 @@ async fn a_title_never_holds_up_the_turn() {
         .await;
     // The turn itself holds nothing any more.
     assert!(!home.in_use.working(Instant::now()));
-    let private = home.incognito.as_ref().unwrap();
-    assert!(private.reserve(run.chat).is_some());
+    assert!(is_free(home, &run));
 
     tokio::time::pause();
     tokio::time::advance(Incognito::TITLE_BOUND).await;

@@ -25,6 +25,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::{
+    browser::private::Folders,
     log::{Gate, Reader},
     start::Limits,
     test_utils::{Account, backend::FakeBackend},
@@ -329,12 +330,20 @@ impl Answer {
         }
     }
 
-    /// A computer whose curl answers each address as `answer` says.
+    /// A computer whose curl answers each address as `answer` says, and
+    /// which has nothing for a home that starts to remove.
     pub(crate) fn computer(
         answer: impl Fn(&str) -> Answer + Send + 'static,
     ) -> MemoryComputer {
         let computer = MemoryComputer::new(ComputerState::Ready);
         computer.on_exec(move |exec| {
+            if Folders::removes_left(exec) {
+                return ExecOutput {
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    status: ExitStatus::Code(0),
+                };
+            }
             let url = url(exec);
             let Answer {
                 exit,

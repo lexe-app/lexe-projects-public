@@ -37,7 +37,7 @@ mod test;
 
 /// A browser tool that acts on the page.
 pub(super) struct BrowserAct {
-    driver: Arc<Driver>,
+    driven: Driven,
     kind: Kind,
     /// The user's secrets, which `browser_type` types by name, and where
     /// their sites are.
@@ -242,7 +242,7 @@ impl BrowserAct {
     /// Each act's tool, with the user's `secrets`, whose sites are where
     /// `reach` says.
     pub(super) fn all(
-        driver: &Arc<Driver>,
+        driven: &Driven,
         secrets: &Arc<dyn SecretSource>,
         reach: &Reach,
     ) -> Vec<Self> {
@@ -255,7 +255,7 @@ impl BrowserAct {
             Kind::Upload,
         ];
         let tool = |kind| Self {
-            driver: driver.clone(),
+            driven: driven.clone(),
             kind,
             secrets: secrets.clone(),
             reach: reach.clone(),
@@ -284,10 +284,11 @@ impl BrowserAct {
 
         let card = paid.as_ref().map(|(_, card)| card);
         let check = |now: Option<&Pressed>| self.check(card, now);
-        let computer = &AsMachine(computer);
+        let computer = &self.driven.machine(computer).await?;
         let mut say = |text: &str| cx.output(text);
         let outcome = self
-            .driver
+            .driven
+            .driver()
             .act_checked(computer, chat, act, &check, &mut say);
         let outcome = outcome.await.map_err(helpers::tool_error)?;
         // All we know is that it was pressed on that host, as its card named
@@ -370,7 +371,7 @@ impl BrowserAct {
                 let input = args::read::<UploadInput>(self, input)?;
                 Act::Upload {
                     reference: reference(input.reference),
-                    path: input.path,
+                    path: self.driven.resolve(input.path),
                 }
             }
         };
@@ -555,8 +556,7 @@ impl BrowserAct {
                  may have changed. Read it again and ask again."
             )));
         }
-        let tab = self.tab(computer, session).await;
-        let tab = tab.map_err(helpers::tool_error)?;
+        let tab = self.tab(computer, session).await?;
         let tab = tab.ok_or_else(|| failed(Self::GONE))?;
         match Self::host(&tab).is_some_and(|host| host == card.host) {
             true => Ok(card),
@@ -592,9 +592,11 @@ impl BrowserAct {
         &self,
         computer: &dyn Computer,
         session: Option<Session>,
-    ) -> Result<Option<Listed>, DriverError> {
-        let computer = &AsMachine(computer);
-        let tabs = self.driver.tabs(computer, session, &mut |_| ()).await?;
+    ) -> Result<Option<Listed>, ToolError> {
+        let computer = &self.driven.machine(computer).await?;
+        let driver = self.driven.driver();
+        let tabs = driver.tabs(computer, session, &mut |_| ()).await;
+        let tabs = tabs.map_err(helpers::tool_error)?;
         Ok(tabs.into_iter().find(|tab| tab.in_use == Some(InUse::Here)))
     }
 
@@ -856,9 +858,10 @@ impl Tool for BrowserAct {
         // press must press as approved. A press that pays types no secret
         // (`Self::press`), so this reads none.
         let (act, _) = self.input(input).await.map_err(ToolError::Failed)?;
-        let machine = &AsMachine(computer);
+        let machine = &self.driven.machine(computer).await?;
         let pressed = self
-            .driver
+            .driven
+            .driver()
             .pressed(machine, session, &act, &mut |_| ())
             .await
             .map_err(helpers::tool_error)?;

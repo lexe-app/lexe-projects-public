@@ -48,7 +48,8 @@ fn tools_reading(
         max_read,
         ..helpers::config("test-browser".to_owned(), ":7".to_owned())
     }));
-    let (open, read) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    let driven = Driven::Home(driver);
+    let (open, read) = (BrowserOpen(driven.clone()), BrowserRead(driven));
     (open, read, browser, computer)
 }
 
@@ -511,7 +512,7 @@ async fn a_forget_that_keeps_failing_holds_up_no_other() {
     browser.serve(URL, page(&[]));
     let config = helpers::config("test-browser".to_owned(), ":7".to_owned());
     let driver = Driver::new(config);
-    let machine = AsMachine(computer);
+    let machine = AsMachine::new(computer);
     let url = Url::parse(URL).unwrap();
     let stuck = Session::new(&[1]).unwrap();
     let freed = Session::new(&[2]).unwrap();
@@ -610,7 +611,7 @@ async fn opened(
     browser.serve(URL, page(&[]));
     let config = helpers::config("test-browser".to_owned(), ":7".to_owned());
     let driver = Driver::new(config);
-    let machine = AsMachine(computer);
+    let machine = AsMachine::new(computer);
     let url = Url::parse(URL).unwrap();
     let say = &mut |_: &str| ();
     driver
@@ -654,7 +655,8 @@ async fn a_real_browser_opens_and_reads() {
     tokio::spawn(server::serve(listener, Arc::new(local)));
     let computer = RemoteComputer::new(addr, ComputerState::Ready);
     let Browser { driver, .. } = Browser::from_env();
-    let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    let driven = Driven::Home(driver);
+    let (opener, reader) = (BrowserOpen(driven.clone()), BrowserRead(driven));
     let open = |path: &str| {
         let input = json!({ "url": format!("{site}{path}") });
         run(&opener, &computer, input)
@@ -728,7 +730,8 @@ async fn a_real_browser_opens_and_reads() {
     // `lexebot` died with it, and a new driver gives the chat its tab back.
     drop((opener, reader));
     let Browser { driver, .. } = Browser::from_env();
-    let (opener, reader) = (BrowserOpen(driver.clone()), BrowserRead(driver));
+    let driven = Driven::Home(driver);
+    let (opener, reader) = (BrowserOpen(driven.clone()), BrowserRead(driven));
     let open = |path: &str| {
         let input = json!({ "url": format!("{site}{path}") });
         run(&opener, &computer, input)

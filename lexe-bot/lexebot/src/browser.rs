@@ -11,7 +11,8 @@
 //! take its mouse and keys ([`view`]), as [`frame`], [`control`] and
 //! [`input`] answer their device. A deleted chat's tab closes for good
 //! ([`forget_deleted`]), and the browser stays open while a press that
-//! pays waits for its answer ([`keep_for_cards`]).
+//! pays waits for its answer ([`keep_for_cards`]). An incognito chat's runs
+//! each have a browser of their own ([`private`]).
 //!
 //! [`driver`]: lexe_cloud_browser::driver
 //! [`page`]: lexe_cloud_browser::page
@@ -29,7 +30,11 @@ use futures_util::{
     FutureExt,
     future::{self, BoxFuture},
 };
-use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, args, truncate};
+use lexe_bot_agent::{
+    computer::Computer,
+    incognito,
+    tools::{Tool, ToolContext, ToolError, args, truncate},
+};
 use lexe_bot_core::{
     browser::{HandOver, WAITING},
     ids::{ChatId, HomeId, NodeId},
@@ -44,6 +49,7 @@ use lexe_cloud_browser::{
         Config, Downloads, Driver, DriverError, Forgotten, Happened, InUse,
         Listed, Loaded, Named, Outcome, Saved, Session, Shown,
     },
+    machine::Machine,
     page::View,
 };
 use reqwest::Url;
@@ -53,7 +59,7 @@ use tokio::time::Instant;
 
 use self::{
     act::BrowserAct, computer::AsMachine, desktop::DesktopControl,
-    view::Controls,
+    private::PrivateBrowser, view::Controls,
 };
 use crate::{
     backend::Backoff,
@@ -68,6 +74,7 @@ use crate::{
 mod act;
 pub(crate) mod computer;
 mod desktop;
+pub(crate) mod private;
 #[cfg(test)]
 mod test;
 mod view;
@@ -80,6 +87,24 @@ pub struct Browser {
     desktop: DesktopControl,
 }
 
+/// The browser a tool drives.
+#[derive(Clone)]
+enum Driven {
+    Home(Arc<Driver>),
+    Private(Arc<PrivateBrowser>),
+}
+
+/// A chat's tab, as a device watches it.
+struct Watched {
+    driver: Arc<Driver>,
+    controls: Controls,
+    computer: Arc<dyn Machine>,
+    /// The chat's; `None` for a chat that has no tab.
+    session: Option<Session>,
+    /// Whether it is an incognito chat's.
+    private: bool,
+}
+
 impl Browser {
     /// Each names another browser's command, or display, than a cloud
     /// home's, as for a test.
@@ -88,12 +113,7 @@ impl Browser {
 
     /// A cloud home's, unless the environment names another.
     pub fn from_env() -> Self {
-        let var = |name: &str, default: &str| {
-            let var = env::var(name).ok().filter(|var| !var.is_empty());
-            var.unwrap_or_else(|| default.to_owned())
-        };
-        let command = var(Self::COMMAND_VAR, helpers::COMMAND);
-        let display = var(Self::DISPLAY_VAR, helpers::DISPLAY);
+        let (command, display) = helpers::from_env();
         Self::new(Driver::new(helpers::config(command, display)))
     }
 
@@ -113,7 +133,8 @@ impl Browser {
         secrets: Arc<dyn SecretSource>,
         reach: Reach,
     ) -> Vec<Arc<dyn Tool>> {
-        helpers::tools(&self.driver, &secrets, &reach)
+        let driven = Driven::Home(self.driver.clone());
+        helpers::tools(&driven, &secrets, &reach)
     }
 
     /// Whether a panic poisoned the state its views share.
@@ -121,6 +142,57 @@ impl Browser {
         self.driver.is_poisoned()
             || self.controls.is_poisoned()
             || self.desktop.is_poisoned()
+    }
+}
+
+impl Driven {
+    fn driver(&self) -> &Driver {
+        match self {
+            Self::Home(driver) => driver,
+            Self::Private(browser) => browser.driver(),
+        }
+    }
+
+    /// `computer`, as the driver reaches it.
+    async fn machine<'c>(
+        &self,
+        computer: &'c dyn Computer,
+    ) -> Result<AsMachine<&'c dyn Computer>, ToolError> {
+        let scratch = match self {
+            Self::Home(_) => None,
+            Self::Private(browser) => Some(browser.scratch(computer).await?),
+        };
+        Ok(AsMachine { computer, scratch })
+    }
+
+    /// The `path` of a file of the home directory, as the driver takes it.
+    fn resolve(&self, path: String) -> String {
+        match self {
+            Self::Home(_) => path,
+            Self::Private(browser) => browser.resolve(path),
+        }
+    }
+}
+
+impl Watched {
+    /// `chat`'s tab as `client` may watch it: an incognito chat's is for
+    /// the device that runs it alone. `None` on a home without a browser.
+    fn of(home: &Home, client: ClientId, chat: ChatId) -> Option<Self> {
+        let incognito = home.incognito.as_ref();
+        if let Some(private) = incognito.and_then(|i| i.browser(client, &chat))
+        {
+            return Some(private.watched(home.computer.clone()));
+        }
+        let Browser {
+            driver, controls, ..
+        } = home.browser.as_ref()?;
+        Some(Self {
+            driver: driver.clone(),
+            controls: controls.clone(),
+            computer: Arc::new(AsMachine::new(home.computer.clone())),
+            session: helpers::root(home, chat),
+            private: false,
+        })
     }
 }
 
@@ -135,23 +207,23 @@ pub fn frame(
     max_width: u32,
 ) {
     let answer = move |outcome| ToClient::BrowserFrame { request, outcome };
-    let Some(Browser {
-        driver, controls, ..
-    }) = &home.browser
-    else {
+    let Some(watched) = Watched::of(home, client, chat) else {
         let why = helpers::NO_BROWSER.to_owned();
         home.hub
             .send_to(client, answer(BrowserFrameOutcome::Closed { why }));
         return;
     };
-    let (driver, controls) = (driver.clone(), controls.clone());
-    let root = helpers::root(home, chat);
+    let Watched {
+        driver,
+        controls,
+        computer,
+        session,
+        private,
+    } = watched;
     let home = home.clone();
-    // Off the task that reads the session, as the answer may wait.
-    tokio::spawn(async move {
-        let computer = Arc::new(AsMachine(home.computer.clone()));
-        let frame =
-            controls.frame(&driver, computer, client, root, after, max_width);
+    let framing = async move {
+        let frame = controls
+            .frame(&driver, computer, client, session, after, max_width);
         let frame = AssertUnwindSafe(frame).catch_unwind();
         let outcome = tokio::select! {
             framed = frame => framed.unwrap_or_else(|_| {
@@ -162,7 +234,12 @@ pub fn frame(
             () = home.stopped() => return,
         };
         home.hub.send_to(client, answer(outcome));
-    });
+    };
+    // Off the task that reads the session, as the answer may wait.
+    match private {
+        true => tokio::spawn(incognito::scope(framing)),
+        false => tokio::spawn(framing),
+    };
 }
 
 /// Answers `client`'s `browser_control` `request`, which takes control of
@@ -174,10 +251,13 @@ pub fn control(
     chat: ChatId,
     take: bool,
 ) {
-    let outcome = match &home.browser {
-        Some(Browser {
-            driver, controls, ..
-        }) => controls.control(driver, client, helpers::root(home, chat), take),
+    let outcome = match Watched::of(home, client, chat) {
+        Some(Watched {
+            driver,
+            controls,
+            session,
+            ..
+        }) => controls.control(&driver, client, session, take),
         None => BrowserControlOutcome::Refused {
             why: helpers::NO_BROWSER.to_owned(),
         },
@@ -193,10 +273,13 @@ pub fn input(
     chat: ChatId,
     events: Vec<BrowserInput>,
 ) {
-    if let Some(Browser { controls, .. }) = &home.browser
-        && let Some(root) = helpers::root(home, chat)
+    if let Some(Watched {
+        controls,
+        session: Some(session),
+        ..
+    }) = Watched::of(home, client, chat)
     {
-        controls.input(client, root, events);
+        controls.input(client, session, events);
     }
 }
 
@@ -233,7 +316,7 @@ pub async fn forget_deleted(home: Arc<Home>) {
     if home.log.checked().await.is_err() {
         return;
     }
-    let computer = AsMachine(home.computer.clone());
+    let computer = AsMachine::new(home.computer.clone());
     let forget =
         |session| browser.driver.forget(&computer, Some(session)).boxed();
     let mut changes = home.log.subscribe();
@@ -341,7 +424,7 @@ pub async fn keep_for_cards(home: Arc<Home>) {
     if home.log.checked().await.is_err() {
         return;
     }
-    let computer = AsMachine(home.computer.clone());
+    let computer = AsMachine::new(home.computer.clone());
     let mut changes = home.log.subscribe();
     let mut keeping = Keeping::default();
     let mut held = None;
@@ -462,10 +545,7 @@ impl Keeping {
 /// it once.
 const GUIDELINES: &[&str] = &[
     untrusted::GUIDELINE,
-    "In the browser, read a page with browser_read before you act on it: \
-     the references, as [e3], come from it. An act answers what it changed \
-     on the page, so read again only for what it didn't show. For reading \
-     alone, read_page and web_search are quicker.",
+    READING,
     "Hand a page to the user with browser_hand_over only for the one step \
      you are stuck on, and name that step alone: a sign-in that none of \
      their secrets is for, a prompt for a code, a puzzle that tests whether \
@@ -482,14 +562,9 @@ const GUIDELINES: &[&str] = &[
      chat, and never guess one. After the user answers \"Done\", read the \
      page and go on with what they asked: don't hand them the steps that \
      follow.",
-    "When a site blocks you, with a test still there after one press, a \
-     page that refuses automated reading or Too Many Requests, don't go \
-     back to it in this turn. Try at most two other sites for the same \
-     thing. Then stop, and say what you found, which site showed each \
-     figure, and which sites blocked you, naming only sites you tried.",
+    BLOCKED,
     NO_CONNECTION,
-    "The user may be watching your browser, and may take its mouse and \
-     keys, so a page can change between your calls.",
+    WATCHED,
     "On a page, the step that can't be taken back is the click that \
      completes the order, the booking, the payment or the sending, whatever \
      its button is called. Open results without asking. Once the choice is \
@@ -499,6 +574,20 @@ const GUIDELINES: &[&str] = &[
     "Before a press that pays, read the page again, so that what you say it \
      settles is what the page shows now.",
 ];
+
+const READING: &str = "In the browser, read a page with browser_read before \
+    you act on it: the references, as [e3], come from it. An act answers what \
+    it changed on the page, so read again only for what it didn't show. For \
+    reading alone, read_page and web_search are quicker.";
+
+const BLOCKED: &str = "When a site blocks you, with a test still there after \
+    one press, a page that refuses automated reading or Too Many Requests, \
+    don't go back to it in this turn. Try at most two other sites for the \
+    same thing. Then stop, and say what you found, which site showed each \
+    figure, and which sites blocked you, naming only sites you tried.";
+
+const WATCHED: &str = "The user may be watching your browser, and may take \
+    its mouse and keys, so a page can change between your calls.";
 
 /// The guideline for a service that no tool connects, such as a mail
 /// provider other than those `offer_connection` names: a listed service is
@@ -519,17 +608,17 @@ pub const NO_CONNECTION: &str = "A service with no connection here, such as \
     request said to.";
 
 /// Goes to a page in the chat's tab, and answers its top.
-struct BrowserOpen(Arc<Driver>);
+struct BrowserOpen(Driven);
 
 /// Reads the page in the chat's tab, as it is now.
-struct BrowserRead(Arc<Driver>);
+struct BrowserRead(Driven);
 
 /// Lists the browser's tabs, or makes one the chat's, or closes one.
-struct BrowserTabs(Arc<Driver>);
+struct BrowserTabs(Driven);
 
 /// Hands the page in the chat's tab to the user, for a step only they can
 /// take, and ends the turn, as `ask_user` does.
-struct BrowserHandOver(Arc<Driver>);
+struct BrowserHandOver(Driven);
 
 #[derive(Deserialize)]
 struct OpenInput {
@@ -569,10 +658,11 @@ impl BrowserOpen {
             })?;
 
         let chat = helpers::session(cx.chat())?;
-        let computer = &AsMachine(cx.computer().await?);
+        let computer = &self.0.machine(cx.computer().await?).await?;
         cx.output(&format!("Opening {url}\n"));
         let mut say = |text: &str| cx.output(text);
-        let outcome = self.0.open(computer, chat, &url, &mut say).await;
+        let outcome =
+            self.0.driver().open(computer, chat, &url, &mut say).await;
         let outcome = outcome.map_err(helpers::tool_error)?;
         Ok(helpers::outcome(&outcome)?.to_string())
     }
@@ -654,9 +744,9 @@ impl BrowserRead {
         let find = input.find.filter(|find| !find.trim().is_empty());
 
         let chat = helpers::session(cx.chat())?;
-        let computer = &AsMachine(cx.computer().await?);
+        let computer = &self.0.machine(cx.computer().await?).await?;
         let mut say = |text: &str| cx.output(text);
-        let read = self.0.read(computer, chat, &mut say).await;
+        let read = self.0.driver().read(computer, chat, &mut say).await;
         let (loaded, happened) = read.map_err(helpers::tool_error)?;
         let mut answer = helpers::answer(&loaded);
         helpers::add_happened(&mut answer, &happened);
@@ -758,7 +848,7 @@ impl BrowserTabs {
         let input =
             args::read::<TabsInput>(self, &input).map_err(ToolError::Failed)?;
         let chat = helpers::session(cx.chat())?;
-        let computer = &AsMachine(cx.computer().await?);
+        let computer = &self.0.machine(cx.computer().await?).await?;
         let mut say = |text: &str| cx.output(text);
         // A tab's number is whole.
         let number = |number: f64| number as u32;
@@ -767,7 +857,8 @@ impl BrowserTabs {
                 "Give switch or close, not both".to_owned(),
             )),
             (Some(switch), None) => {
-                let switched = self.0.switch(computer, chat, switch, &mut say);
+                let switched =
+                    self.0.driver().switch(computer, chat, switch, &mut say);
                 let (loaded, happened) =
                     switched.await.map_err(helpers::tool_error)?;
                 let mut answer = helpers::top(&loaded)?;
@@ -777,14 +868,15 @@ impl BrowserTabs {
                 Ok(answer.to_string())
             }
             (None, Some(close)) => {
-                let tabs = self.0.close(computer, chat, close, &mut say);
+                let tabs =
+                    self.0.driver().close(computer, chat, close, &mut say);
                 let tabs = tabs.await.map_err(helpers::tool_error)?;
                 let mut answer = helpers::tabs(&tabs);
                 answer["closed"] = json!(format!("Closed tab {close}."));
                 Ok(answer.to_string())
             }
             (None, None) => {
-                let tabs = self.0.tabs(computer, chat, &mut say).await;
+                let tabs = self.0.driver().tabs(computer, chat, &mut say).await;
                 let tabs = tabs.map_err(helpers::tool_error)?;
                 Ok(helpers::tabs(&tabs).to_string())
             }
@@ -918,9 +1010,9 @@ impl Tool for BrowserHandOver {
             ToolError::Failed(args::refusal(self, &input, why))
         })?;
         let chat = helpers::session(cx.chat())?;
-        let computer = &AsMachine(cx.computer().await?);
+        let computer = &self.0.machine(cx.computer().await?).await?;
         let mut say = |text: &str| cx.output(text);
-        let has_tab = self.0.has_tab(computer, chat, &mut say).await;
+        let has_tab = self.0.driver().has_tab(computer, chat, &mut say).await;
         match has_tab.map_err(helpers::tool_error)? {
             true => Ok(Self::HANDED_OVER.to_owned()),
             false => Err(ToolError::Failed(Self::NO_PAGE.to_owned())),
@@ -948,6 +1040,17 @@ mod helpers {
     /// How long the browser stays open once no call uses it.
     pub(super) const IDLE: Duration = Duration::from_secs(10 * 60);
 
+    /// The command and the display the environment names, or else a cloud
+    /// home's.
+    pub(super) fn from_env() -> (String, String) {
+        let var = |name: &str, default: &str| {
+            let var = env::var(name).ok().filter(|var| !var.is_empty());
+            var.unwrap_or_else(|| default.to_owned())
+        };
+        let command = var(Browser::COMMAND_VAR, COMMAND);
+        (command, var(Browser::DISPLAY_VAR, DISPLAY))
+    }
+
     /// The driver's config on a cloud home, to start `command` on
     /// `display`.
     pub(super) fn config(command: String, display: String) -> Config {
@@ -974,20 +1077,20 @@ mod helpers {
         session.transpose().map_err(tool_error)
     }
 
-    /// The browser tools, which share `driver`, and type the user's
+    /// The browser tools, which share `driven`, and type the user's
     /// `secrets` into pages of their sites, which are where `reach` says.
     pub(super) fn tools(
-        driver: &Arc<Driver>,
+        driven: &Driven,
         secrets: &Arc<dyn SecretSource>,
         reach: &Reach,
     ) -> Vec<Arc<dyn Tool>> {
         let mut tools = vec![
-            Arc::new(BrowserOpen(driver.clone())) as Arc<dyn Tool>,
-            Arc::new(BrowserRead(driver.clone())),
-            Arc::new(BrowserTabs(driver.clone())),
-            Arc::new(BrowserHandOver(driver.clone())),
+            Arc::new(BrowserOpen(driven.clone())) as Arc<dyn Tool>,
+            Arc::new(BrowserRead(driven.clone())),
+            Arc::new(BrowserTabs(driven.clone())),
+            Arc::new(BrowserHandOver(driven.clone())),
         ];
-        let acts = BrowserAct::all(driver, secrets, reach).into_iter();
+        let acts = BrowserAct::all(driven, secrets, reach).into_iter();
         tools.extend(acts.map(|act| Arc::new(act) as Arc<dyn Tool>));
         tools
     }

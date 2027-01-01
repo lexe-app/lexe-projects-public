@@ -1,4 +1,5 @@
 mod actions;
+mod browser;
 mod cards;
 mod title;
 mod tools;
@@ -36,7 +37,12 @@ use lexe_crypto::ed25519;
 use serde_json::{Value, json};
 
 use super::{sessions::RelayClient, *};
-use crate::{home::Home, incognito::Output, run::ReleaseGates};
+use crate::{
+    browser::private::Folders,
+    home::Home,
+    incognito::{Output, Permit},
+    run::ReleaseGates,
+};
 
 #[tokio::test]
 async fn a_private_turn_has_no_saved_chat_or_tool_output() {
@@ -96,11 +102,13 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     let model = home.tap.default_model().clone();
     let (turn, user) = open_turn(home, world.device.writer);
     let chat = turn.chat;
+    let permit = reserve(home, &turn).unwrap();
     let mut output = TestOutput::default();
     let mut ctl = TurnControl::new().0;
     let end = tokio::time::timeout(
         PATIENCE,
         private.run(
+            &permit,
             turn.clone(),
             text_path(vec![user.clone()]),
             &mut ctl,
@@ -136,7 +144,7 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     };
     let end = tokio::time::timeout(
         PATIENCE,
-        private.run(turn, text_path(path), &mut ctl, &mut output),
+        private.run(&permit, turn, text_path(path), &mut ctl, &mut output),
     )
     .await
     .unwrap();
@@ -169,7 +177,13 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     let mut output = TestOutput::default();
     assert_eq!(
         private
-            .run(image_turn, text_path(vec![user]), &mut ctl, &mut output)
+            .run(
+                &permit,
+                image_turn,
+                text_path(vec![user]),
+                &mut ctl,
+                &mut output,
+            )
             .await,
         Err(IncognitoRefusal::Attachment)
     );
@@ -257,6 +271,16 @@ pub(super) fn open_turn(home: &Home, author: WriterId) -> (IncognitoRun, Node) {
         },
     };
     (turn, user)
+}
+
+/// Holds `run`'s chat for it, unless it has a run.
+fn reserve(home: &Home, run: &IncognitoRun) -> Option<Permit> {
+    let private = home.incognito.as_ref().unwrap();
+    private.reserve(0, run.chat, run.turn)
+}
+
+fn is_free(home: &Home, run: &IncognitoRun) -> bool {
+    reserve(home, run).is_some()
 }
 
 #[derive(Default)]
@@ -1269,6 +1293,9 @@ pub(super) struct Saved {
 
 impl Saved {
     pub(super) fn read(world: &World, home: &Home) -> Self {
+        // The start's own command may come at any time.
+        let execs = world.computer.execs();
+        let execs = execs.iter();
         Self {
             log: world.backend.log(),
             blobs: world.backend.blobs(),
@@ -1278,7 +1305,7 @@ impl Saved {
             chats: home.log.read(|model| model.chats().cloned().collect()),
             memory: home.log.read(|model| home.log.memory(model)),
             writes: world.computer.writes(),
-            execs: world.computer.execs().len(),
+            execs: execs.filter(|exec| !Folders::removes_left(exec)).count(),
         }
     }
 }

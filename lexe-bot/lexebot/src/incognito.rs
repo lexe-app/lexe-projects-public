@@ -1,7 +1,7 @@
 //! A private turn whose output belongs to one device.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
     time::Duration,
@@ -24,7 +24,7 @@ use lexe_bot_agent::{
 };
 use lexe_bot_core::{
     enclave::PrivacyLevel,
-    ids::{BlobHash, ChatId, NodeId},
+    ids::{BlobHash, ChatId, HomeId, NodeId},
     log::{BlobRef, Node, Part, Payload, Prompt},
     session::{
         DeltaField, IncognitoCache, IncognitoPath, IncognitoPrivacy,
@@ -35,10 +35,13 @@ use lexe_crypto::rng::SysRng;
 
 use crate::{
     agent::{self, Site},
-    agent_memory, cards,
+    agent_memory,
+    browser::private::{Folders, PrivateBrowser},
+    cards,
     connections::{self, ConnectionSource},
     connectors::{self, Connectors},
     home::Home,
+    hub::ClientId,
     log::HomeLog,
     pictures::{self, Album, Keeper},
     plan, privacy,
@@ -59,12 +62,11 @@ const PROMPT_SECTION: (&str, &str) = (
      stays done: a file you write, a mail you send and an event you make are \
      kept where they are. So write, send or change only what the user asks \
      for, and make no notes or files for yourself. Whatever the rest of this \
-     prompt says, here you can't run programs, use the browser, make \
-     routines, share documents, change memory or settings, ask for a folder, \
-     or connect, repair or disconnect an account. A skill's step that needs \
-     one of these is left out. When the user asks for one, say plainly that \
-     an incognito chat can't do it and that an ordinary chat can, and do the \
-     rest.",
+     prompt says, here you can't run programs, make routines, share \
+     documents, change memory or settings, ask for a folder, or connect, \
+     repair or disconnect an account. A skill's step that needs one of these \
+     is left out. When the user asks for one, say plainly that an incognito \
+     chat can't do it and that an ordinary chat can, and do the rest.",
 );
 
 pub(crate) struct Incognito {
@@ -72,7 +74,9 @@ pub(crate) struct Incognito {
     secrets: Arc<Secrets>,
     tap: Arc<Tap>,
     tools: Tools,
-    active: Arc<Mutex<HashSet<ChatId>>>,
+    /// Where its runs' browsers keep their files.
+    folders: Folders,
+    active: Arc<Mutex<Active>>,
     #[cfg(test)]
     test_tools: Mutex<Vec<Arc<dyn Tool>>>,
 }
@@ -91,8 +95,18 @@ pub(crate) struct Tools {
     pub sites: Reach,
 }
 
+/// The chats that have a run.
+type Active = HashMap<ChatId, ActiveRun>;
+
+struct ActiveRun {
+    client: ClientId,
+    /// `None` on a home without a browser.
+    browser: Option<Arc<PrivateBrowser>>,
+}
+
+/// Holds a chat for one run, and ends the run's browser when dropped.
 pub(crate) struct Permit {
-    active: Arc<Mutex<HashSet<ChatId>>>,
+    active: Arc<Mutex<Active>>,
     chat: ChatId,
 }
 
@@ -114,6 +128,7 @@ impl Incognito {
     pub(crate) const TITLE_BOUND: Duration = Duration::from_secs(10);
 
     pub(crate) fn new(
+        home: HomeId,
         log: Arc<HomeLog>,
         secrets: Arc<Secrets>,
         tap: Arc<Tap>,
@@ -124,17 +139,52 @@ impl Incognito {
             secrets,
             tap,
             tools,
+            folders: Folders::of(home),
             active: Arc::default(),
             #[cfg(test)]
             test_tools: Mutex::default(),
         }
     }
 
-    pub(crate) fn reserve(&self, chat: ChatId) -> Option<Permit> {
-        self.active.lock().unwrap().insert(chat).then(|| Permit {
-            active: self.active.clone(),
-            chat,
-        })
+    /// Holds `chat` for a run of `client`'s whose path starts at `root`,
+    /// or `None` while it has another.
+    pub(crate) fn reserve(
+        &self,
+        client: ClientId,
+        chat: ChatId,
+        root: NodeId,
+    ) -> Option<Permit> {
+        let mut active = self.active.lock().unwrap();
+        let Entry::Vacant(entry) = active.entry(chat) else {
+            return None;
+        };
+        let browser = match self.tools.site {
+            Site::Cloud(Some(_)) =>
+                Some(Arc::new(PrivateBrowser::from_env(root, &self.folders))),
+            Site::Cloud(None) | Site::Machine(_) => None,
+        };
+        entry.insert(ActiveRun { client, browser });
+        let active = self.active.clone();
+        Some(Permit { active, chat })
+    }
+
+    /// Removes the browsers' files that an earlier process of the home's,
+    /// killed with its computer's tool server, left in memory.
+    pub(crate) async fn remove_left(&self) {
+        if let Site::Cloud(Some(_)) = self.tools.site {
+            self.folders.remove_left(&*self.tools.computer).await;
+        }
+    }
+
+    /// The browser of `chat`'s run, if `client` has one there.
+    pub(crate) fn browser(
+        &self,
+        client: ClientId,
+        chat: &ChatId,
+    ) -> Option<Arc<PrivateBrowser>> {
+        let active = self.active.lock().unwrap();
+        let run = active.get(chat).filter(|run| run.client == client)?;
+        run.browser.clone()
     }
 
     #[cfg(test)]
@@ -144,13 +194,15 @@ impl Incognito {
 
     pub(crate) async fn run(
         &self,
+        permit: &Permit,
         request: IncognitoRun,
         path: IncognitoPath,
         ctl: &mut TurnControl,
         emit: &mut dyn Output,
     ) -> Result<TurnEnd, IncognitoRefusal> {
-        let run = AssertUnwindSafe(self.run_inner(request, path, ctl, emit))
-            .catch_unwind();
+        let run =
+            AssertUnwindSafe(self.run_inner(permit, request, path, ctl, emit))
+                .catch_unwind();
         match incognito::scope(run).await {
             Ok(result) => result,
             Err(_) => {
@@ -202,6 +254,7 @@ impl Incognito {
 
     async fn run_inner(
         &self,
+        permit: &Permit,
         request: IncognitoRun,
         path: IncognitoPath,
         ctl: &mut TurnControl,
@@ -231,7 +284,7 @@ impl Incognito {
         let models =
             agent::models(self.tap.models(), self.tap.sees_images(), false);
         let album = Album::new(&turn, &path);
-        let tools = self.tools.of_run(&album);
+        let tools = self.tools.of_run(&album, permit.browser());
         #[cfg(test)]
         let tools = tools
             .into_iter()
@@ -303,7 +356,11 @@ impl Tools {
     /// keeps a record of what it is given or finds, and one that writes or
     /// sends does so only where the call says. Those that remember a chat,
     /// such as which sites refused `read_page`, are made anew.
-    fn of_run(&self, album: &Arc<Album>) -> Vec<Arc<dyn Tool>> {
+    fn of_run(
+        &self,
+        album: &Arc<Album>,
+        browser: Option<Arc<PrivateBrowser>>,
+    ) -> Vec<Arc<dyn Tool>> {
         let fetcher = match self.site.has_computer() {
             true => Fetcher::Computer,
             false => Fetcher::Host(HostFetcher::incognito(self.sites.clone())),
@@ -311,7 +368,7 @@ impl Tools {
         let search = self.search.clone().map(|search| search as Arc<dyn Tool>);
         let keeper = self.keeper.incognito(fetcher.clone(), album.clone());
         let tools: [Arc<dyn Tool>; 7] = [
-            Arc::new(ReadPage::new(false, fetcher)),
+            Arc::new(ReadPage::new(browser.is_some(), fetcher)),
             Arc::new(ReadTool),
             Arc::new(WriteTool),
             Arc::new(EditTool),
@@ -330,6 +387,7 @@ impl Tools {
             .chain(cards::tools(keeper))
             // No kits, which a skill writes to the computer.
             .chain(skills::tools(None))
+            .chain(browser.iter().flat_map(PrivateBrowser::tools))
             .chain(tools);
         self.site.guarded(tools)
     }
@@ -363,9 +421,18 @@ impl Tools {
     }
 }
 
+impl Permit {
+    fn browser(&self) -> Option<Arc<PrivateBrowser>> {
+        self.active.lock().unwrap().get(&self.chat)?.browser.clone()
+    }
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.active.lock().unwrap().remove(&self.chat);
+        let run = self.active.lock().unwrap().remove(&self.chat);
+        if let Some(browser) = run.and_then(|run| run.browser) {
+            browser.close();
+        }
     }
 }
 

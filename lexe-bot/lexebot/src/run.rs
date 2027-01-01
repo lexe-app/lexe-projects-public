@@ -1058,6 +1058,7 @@ impl Running {
         let prompt = site.prompt(&*harness);
         let incognito = gates.incognito.then(|| {
             Incognito::new(
+                id,
                 log.clone(),
                 secrets.clone(),
                 tap.clone(),
@@ -1129,6 +1130,14 @@ impl Running {
         if home.browser.is_some() {
             serving.push(tasks.spawn(browser::forget_deleted(home.clone())));
             serving.push(tasks.spawn(browser::keep_for_cards(home.clone())));
+        }
+        if home.incognito.is_some() {
+            let home = home.clone();
+            serving.push(tasks.spawn(async move {
+                if let Some(incognito) = &home.incognito {
+                    incognito.remove_left().await;
+                }
+            }));
         }
         serving.extend(proxy_task);
         serving.extend(search_task);

@@ -461,9 +461,10 @@ impl Session {
     /// it lasts if it shows connectors.
     fn admit(&mut self) {
         self.showing = self.home.connectors.hello(self.abilities);
-        self.private = self.abilities.reads_incognito.then(PrivateSession::new);
         let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         let client = self.home.hub.connect(tx);
+        let incognito = self.abilities.reads_incognito;
+        self.private = incognito.then(|| PrivateSession::new(client));
         self.client = Some((client, rx));
     }
 

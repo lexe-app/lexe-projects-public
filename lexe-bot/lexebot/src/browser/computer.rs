@@ -1,10 +1,10 @@
 //! A home's computer, as the browser's driver reaches it ([`Machine`]).
 
-#[cfg(test)]
-use std::sync::Arc;
 use std::{
+    borrow::Cow,
     ops::{Deref, Range},
     path::Path,
+    sync::Arc,
 };
 
 use async_trait::async_trait;
@@ -19,8 +19,31 @@ use lexe_cloud_browser::machine::{
     Connection, Exec, ExecOutput, ExitStatus, FileRead, Machine, MachineError,
 };
 
+use super::private::Scratch;
+
 /// A computer, `C`, as the driver's machine.
-pub(super) struct AsMachine<C>(pub(super) C);
+pub(super) struct AsMachine<C> {
+    pub computer: C,
+    /// Where a private browser keeps its files, in place of the home
+    /// directory.
+    pub scratch: Option<Arc<Scratch>>,
+}
+
+impl<C> AsMachine<C> {
+    /// `computer`, for a browser of the home directory's.
+    pub(super) fn new(computer: C) -> Self {
+        let scratch = None;
+        Self { computer, scratch }
+    }
+
+    /// The driver's `path`, as the computer takes it.
+    fn path<'p>(&self, path: &'p Path) -> Cow<'p, Path> {
+        match &self.scratch {
+            Some(scratch) => scratch.folder.join(path).into(),
+            None => path.into(),
+        }
+    }
+}
 
 #[async_trait]
 impl<C, T> Machine for AsMachine<C>
@@ -29,18 +52,21 @@ where
     T: Computer + ?Sized,
 {
     async fn ready(&self) -> Result<(), MachineError> {
-        self.0.ready().await.map_err(machine_error)
+        self.computer.ready().await.map_err(machine_error)
     }
 
     async fn exec(&self, exec: Exec) -> Result<ExecOutput, MachineError> {
-        let exec = computer::Exec {
+        let mut exec = computer::Exec {
             argv: exec.argv,
             cwd: None,
             env: exec.env,
             stdin: exec.stdin,
             timeout: exec.timeout,
         };
-        let running = self.0.exec(exec).await.map_err(machine_error)?;
+        if let Some(scratch) = &self.scratch {
+            scratch.confine(&mut exec);
+        }
+        let running = self.computer.exec(exec).await.map_err(machine_error)?;
         let (stdout, stderr, status) = running.output().await;
         let status = status.map(|status| match status {
             computer::ExitStatus::Code(code) => ExitStatus::Code(code),
@@ -58,7 +84,11 @@ where
         path: &Path,
         range: Option<Range<u64>>,
     ) -> Result<FileRead, MachineError> {
-        let read = self.0.read(path, range).await.map_err(machine_error)?;
+        let read = self
+            .computer
+            .read(&self.path(path), range)
+            .await
+            .map_err(machine_error)?;
         Ok(FileRead {
             data: read.data,
             size: read.size,
@@ -70,16 +100,21 @@ where
         path: &Path,
         data: &[u8],
     ) -> Result<(), MachineError> {
-        self.0.write(path, data).await.map_err(machine_error)
+        self.computer
+            .write(&self.path(path), data)
+            .await
+            .map_err(machine_error)
     }
 
     async fn rename(&self, from: &Path, to: &Path) -> Result<(), MachineError> {
-        let renamed = self.0.rename(from, to, true).await;
+        let (from, to) = (self.path(from), self.path(to));
+        let renamed = self.computer.rename(&from, &to, true).await;
         renamed.map_err(machine_error)
     }
 
     async fn connect(&self, port: u16) -> Result<Connection, MachineError> {
-        let connection = self.0.connect(port).await.map_err(machine_error)?;
+        let connection =
+            self.computer.connect(port).await.map_err(machine_error)?;
         Ok(Box::new(connection))
     }
 }

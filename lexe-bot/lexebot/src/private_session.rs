@@ -24,10 +24,13 @@ use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 
-use crate::{home::Home, incognito::Output, plan, title::Opening};
+use crate::{
+    home::Home, hub::ClientId, incognito::Output, plan, title::Opening,
+};
 
 /// All private state drops with the owning session.
 pub(super) struct PrivateSession {
+    client: ClientId,
     transfer: Option<Transfer>,
     running: HashMap<ChatId, Running>,
     /// First turns that are done, whose tasks may still offer a title.
@@ -95,9 +98,10 @@ impl PrivateSession {
     const TRANSFER_IDLE: Duration = Duration::from_secs(30);
     const APPROVAL_TIME: Duration = Duration::from_secs(15 * 60);
 
-    pub(super) fn new() -> Self {
+    pub(super) fn new(client: ClientId) -> Self {
         let (tx, rx) = mpsc::channel(Self::QUEUE);
         Self {
+            client,
             transfer: None,
             running: HashMap::new(),
             titling: HashMap::new(),
@@ -320,7 +324,10 @@ impl PrivateSession {
         drop(transfer);
         let call = decision.as_ref().map(|decision| decision.call);
         let hash = Self::check_path(&run, &path, call)?;
-        let permit = private.reserve(chat).ok_or(IncognitoRefusal::Busy)?;
+        let root = path.nodes.first().expect("A checked path").id;
+        let permit = private
+            .reserve(self.client, chat, root)
+            .ok_or(IncognitoRefusal::Busy)?;
 
         let (mut control, handle) = TurnControl::new();
         if let Some(decision) = decision {
@@ -370,9 +377,11 @@ impl PrivateSession {
         let task = tokio::spawn(async move {
             let private = home.incognito.as_ref().expect("Private runner");
             let result = {
-                let _permit = permit;
+                let permit = permit;
                 let _busy = home.in_use.private_turn();
-                private.run(run, path, &mut control, &mut output).await
+                private
+                    .run(&permit, run, path, &mut control, &mut output)
+                    .await
             };
             let Delivery {
                 path, opening, tx, ..
