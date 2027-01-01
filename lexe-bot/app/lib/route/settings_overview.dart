@@ -55,7 +55,11 @@ class SettingsButton extends StatelessWidget {
 
 /// The projected cards, attention rows and version at the foot.
 class _SettingsOverviewPage extends StatefulWidget {
-  const _SettingsOverviewPage({required this.routes, required this.about});
+  const _SettingsOverviewPage({
+    super.key,
+    required this.routes,
+    required this.about,
+  });
 
   final _SettingsRoutes routes;
   final bool about;
@@ -65,10 +69,22 @@ class _SettingsOverviewPage extends StatefulWidget {
 }
 
 class _SettingsOverviewPageState extends State<_SettingsOverviewPage> {
+  final titlePlace = GlobalKey<_PlaceState>();
   final GlobalKey you = GlobalKey();
   bool revealed = false;
+  String? removalNote;
 
   ClientStore get store => this.widget.routes.store;
+
+  /// Focuses the heading and announces the removed home.
+  Future<void> homeRemoved(String name) async {
+    if (ModalRoute.isCurrentOf(this.context) != true) return;
+    await this.titlePlace.currentState?.go(animate: false);
+    if (!this.mounted || ModalRoute.isCurrentOf(this.context) != true) return;
+    final note = "$name removed.";
+    this.setState(() => this.removalNote = note);
+    announce(this.context, note);
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -80,6 +96,7 @@ class _SettingsOverviewPageState extends State<_SettingsOverviewPage> {
       return _SettingsFrame(
         back: "Back to chats",
         title: "Settings",
+        titlePlace: this.titlePlace,
         maxWidth: 1400,
         body: !ready
             ? const []
@@ -124,6 +141,7 @@ class _SettingsOverviewPageState extends State<_SettingsOverviewPage> {
       });
     }
     return [
+      if (this.removalNote case final note?) DoneNote(note),
       for (final warning in _settingsAttention(settings))
         _SettingsLine(
           key: ValueKey(warning.target),
@@ -514,15 +532,27 @@ class _SettingsFrame extends StatelessWidget {
     required this.title,
     required this.body,
     this.maxWidth = 720,
+    this.titlePlace,
   });
 
   final String back;
   final String title;
   final List<Widget> body;
   final double maxWidth;
+  final GlobalKey<_PlaceState>? titlePlace;
 
   @override
   Widget build(BuildContext context) {
+    final title = Semantics(
+      header: true,
+      child: WholeWords(
+        this.title,
+        style: Fonts.fontHeadline.copyWith(
+          fontSize: 24,
+          fontVariations: [Fonts.weightSemiBold],
+        ),
+      ),
+    );
     final content = SafeArea(
       child: FocusTraversalGroup(
         policy: WidgetOrderTraversalPolicy(),
@@ -568,16 +598,10 @@ class _SettingsFrame extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         spacing: Space.s300,
                         children: [
-                          Semantics(
-                            header: true,
-                            child: WholeWords(
-                              this.title,
-                              style: Fonts.fontHeadline.copyWith(
-                                fontSize: 24,
-                                fontVariations: [Fonts.weightSemiBold],
-                              ),
-                            ),
-                          ),
+                          if (this.titlePlace case final key?)
+                            _Place(key: key, reveal: false, child: title)
+                          else
+                            title,
                           ...this.body,
                         ],
                       ),

@@ -2,10 +2,13 @@ part of 'settings.dart';
 
 /// Opens the overview and its row and attention destinations.
 class _SettingsRoutes {
-  const _SettingsRoutes(this.store, this.onChat);
+  _SettingsRoutes(this.store, this.onChat);
 
   final ClientStore store;
   final ValueChanged<String?> onChat;
+
+  /// The overview to focus after a home is removed.
+  final overviewPage = GlobalKey<_SettingsOverviewPageState>();
 
   /// Opens Settings with the You card or a detail already selected.
   Future<void> overview(
@@ -20,7 +23,11 @@ class _SettingsRoutes {
   }) {
     final closed = this.push(
       context,
-      (_) => _SettingsOverviewPage(routes: this, about: about),
+      (_) => _SettingsOverviewPage(
+        key: this.overviewPage,
+        routes: this,
+        about: about,
+      ),
     );
     final (label, item) = switch ((homeOf, memoryOf)) {
       (_, _?) => ("Memory", const rs.MemorySettingsItem()),
@@ -49,6 +56,22 @@ class _SettingsRoutes {
   /// Pushes a Settings page on the caller's navigator.
   Future<void> push(BuildContext context, WidgetBuilder build) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: build));
+
+  /// Closes the home detail after its removal succeeds.
+  Future<void> removeHome(BuildContext context, String home) async {
+    final route = ModalRoute.of(context);
+    final removed = await showRemoveHomeDialog(context, this.store, home);
+    if (removed == null ||
+        !context.mounted ||
+        route == null ||
+        !route.isCurrent) {
+      return;
+    }
+
+    Navigator.of(context).pop();
+    await route.completed;
+    await this.overviewPage.currentState?.homeRemoved(removed);
+  }
 
   /// Rebuilds the detail from live account, home and settings data.
   Future<void> detail(
@@ -321,7 +344,12 @@ class _SettingsRoutes {
         ],
         rs.HomeSettingsItem(:final home) => [
           if (store.home(home) case final view?)
-            _SettingsHomeDetail(routes: this, home: view, focus: homeFocus)
+            _SettingsHomeDetail(
+              routes: this,
+              home: view,
+              focus: homeFocus,
+              onRemove: () => this.removeHome(context, home),
+            )
           else
             const Description(_homeUnavailable),
         ],
@@ -584,11 +612,13 @@ class _SettingsHomeDetail extends StatelessWidget {
   const _SettingsHomeDetail({
     required this.routes,
     required this.home,
+    required this.onRemove,
     this.focus,
   });
 
   final _SettingsRoutes routes;
   final HomeView home;
+  final VoidCallback onRemove;
   final _HomeDetailFocus? focus;
 
   @override
@@ -660,8 +690,7 @@ class _SettingsHomeDetail extends StatelessWidget {
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TextButton(
-                  onPressed: () =>
-                      showRemoveHomeDialog(context, store, home.id),
+                  onPressed: this.onRemove,
                   style: TextButton.styleFrom(
                     foregroundColor: LxPalette.of(context).error,
                     padding: EdgeInsets.zero,

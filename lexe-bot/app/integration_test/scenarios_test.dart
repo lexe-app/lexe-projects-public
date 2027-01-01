@@ -171,9 +171,10 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await openRemoval(t);
     await confirmRemoval(t);
     await h.untilGone(find.byType(AlertDialog));
-    await h.untilGone(find.widgetWithText(HomeTile, "Work laptop"));
-    await t.backToSettings();
+    await h.untilGone(t.settingsDetail);
+    await h.until(t.settingsHome);
     await h.untilGone(find.widgetWithText(InkWell, "Work laptop"));
+    await h.until(find.text("Work laptop removed.").hitTestable());
     await h.shoot("96-home-removed");
 
     // Signing out clears the device, which the fake takes a moment over.

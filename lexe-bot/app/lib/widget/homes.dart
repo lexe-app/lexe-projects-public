@@ -968,15 +968,12 @@ class _PairDialogState extends State<_PairDialog> {
   }
 }
 
-/// Removes machine home `home` for good, once its name is typed: what that
-/// does, in the core's words, and the field. While the core works, it says
-/// so and stays; a failure says why and leaves it open to try again. Once
-/// the home is gone, it closes.
-Future<void> showRemoveHomeDialog(
+/// Confirms removal by name and returns the name once that removal finishes.
+Future<String?> showRemoveHomeDialog(
   BuildContext context,
   ClientStore store,
   String home,
-) => showDialog<void>(
+) => showDialog<String>(
   context: context,
   builder: (context) => _RemoveHomeDialog(store: store, home: home),
 );
@@ -998,14 +995,37 @@ class _RemoveHomeDialogState extends State<_RemoveHomeDialog> {
   /// The home is gone and the dialog is closing, which it does once.
   bool closing = false;
 
+  /// The name and last deletion state of a removal confirmed here.
+  ({String name, rs.DeletionState? state})? submitted;
+
+  @override
+  void initState() {
+    super.initState();
+    this.widget.store.homes.addListener(this.followRemoval);
+  }
+
   @override
   void dispose() {
+    this.widget.store.homes.removeListener(this.followRemoval);
     this.typed.dispose();
     super.dispose();
   }
 
+  /// Clears the submitted removal when the client reports a new failure.
+  void followRemoval() {
+    final submitted = this.submitted;
+    final deletion = this.widget.store.home(this.widget.home)?.deletion;
+    if (submitted == null || deletion == null) return;
+    // On retry the old failure can still be in the view before work starts.
+    if (deletion.state == submitted.state) return;
+    this.submitted = deletion.state is FailedDeletionState
+        ? null
+        : (name: submitted.name, state: deletion.state);
+  }
+
   void remove(HomeView home) {
     if (removing(home) || !confirmsName(this.typed.text, home)) return;
+    this.submitted = (name: home.name, state: home.deletion?.state);
     this.widget.store.dispatch(
       rs.DeleteHomeIntent(home: home.id, name: this.typed.text),
     );
@@ -1024,7 +1044,10 @@ class _RemoveHomeDialogState extends State<_RemoveHomeDialog> {
           if (!this.closing) {
             this.closing = true;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (context.mounted) Navigator.of(context).pop();
+              if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+                final removed = home == null ? this.submitted?.name : null;
+                Navigator.of(context).pop(removed);
+              }
             });
           }
           return const SizedBox.shrink();

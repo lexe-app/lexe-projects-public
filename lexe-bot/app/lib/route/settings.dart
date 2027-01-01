@@ -241,9 +241,9 @@ const EdgeInsets _partPadding = EdgeInsets.fromLTRB(
   Space.s300,
 );
 
-/// Scrolls and focuses a control when a warning opens its detail.
+/// Reveals and focuses a Settings control or heading.
 class _Place extends StatefulWidget {
-  const _Place({required this.reveal, required this.child});
+  const _Place({super.key, required this.reveal, required this.child});
 
   /// Goes here once built, as Settings opened at it.
   final bool reveal;
@@ -276,9 +276,9 @@ class _PlaceState extends State<_Place> {
   /// Scrolls the page until this is at its top, or as far as the page
   /// goes, smoothly unless the device asks for less motion, and moves the
   /// focus here, for the keyboard and a screen reader to go on from here.
-  Future<void> go() async {
+  Future<void> go({bool animate = true}) async {
     this.focus.requestFocus();
-    final still = MediaQuery.disableAnimationsOf(this.context);
+    final still = !animate || MediaQuery.disableAnimationsOf(this.context);
     await Scrollable.ensureVisible(
       this.context,
       duration: still ? Duration.zero : const Duration(milliseconds: 300),
