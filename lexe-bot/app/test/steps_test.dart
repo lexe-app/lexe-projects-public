@@ -476,6 +476,33 @@ void main() {
       }),
     );
 
+    testWidgets(
+      "each tappable file call is at least 44 points high",
+      (tester) async {
+        await phone(tester, size: const Size(390, 844));
+        await pumpList(
+          tester,
+          blocks: [
+            userBlock("u", "Summarize these files"),
+            read("a", "garden.md"),
+            read("b", "notes.md"),
+            replyBlock("r", "Both files mention plants."),
+          ],
+        );
+        await tester.tap(find.text("2 steps"));
+        await tester.pumpAndSettle();
+        final calls = find.descendant(
+          of: find.byType(ToolCallCard),
+          matching: find.byType(InkWell),
+        );
+        expect(calls, findsNWidgets(2));
+        for (var i = 0; i < 2; i++) {
+          expect(tester.getSize(calls.at(i)).height, greaterThanOrEqualTo(44));
+        }
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+    );
+
     testWidgets("show as one closed line above the reply, the effect out", (
       tester,
     ) async {

@@ -734,34 +734,60 @@ class _RenameDialogState extends State<_RenameDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text("Rename chat"),
-    scrollable: true,
-    content: SizedBox(
-      width: 380,
-      child: TextField(
-        controller: this.controller,
-        autofocus: true,
-        minLines: 1,
-        maxLines: 3,
-        keyboardType: TextInputType.text,
-        inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
-        textInputAction: TextInputAction.done,
-        onSubmitted: (title) => Navigator.of(context).pop(title),
+  Widget build(BuildContext context) {
+    final largeText =
+        MediaQuery.textScalerOf(context).scale(Fonts.size500) > 40;
+    return AlertDialog(
+      title: const Text("Rename chat"),
+      titleTextStyle: largeText
+          ? DialogTheme.of(
+              context,
+            ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
+          : null,
+      titlePadding: largeText ? const EdgeInsets.fromLTRB(24, 16, 24, 0) : null,
+      contentPadding: largeText
+          ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
+          : null,
+      scrollable: true,
+      content: SizedBox(
+        width: 380,
+        child: TextField(
+          controller: this.controller,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 3,
+          keyboardType: TextInputType.text,
+          inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
+          textInputAction: TextInputAction.done,
+          onSubmitted: (title) => Navigator.of(context).pop(title),
+        ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: const Text("Cancel"),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.of(context).pop(this.controller.text),
-        style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
-        child: const Text("Rename"),
-      ),
-    ],
-  );
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.standard,
+          ),
+          child: const Text("Cancel"),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(this.controller.text),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(96, 44),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s500,
+              vertical: 14,
+            ),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.standard,
+          ),
+          child: const Text("Rename"),
+        ),
+      ],
+    );
+  }
 }
 
 /// Asks what the file of chat `chat` holds besides its messages, and has

@@ -392,9 +392,13 @@ class _NarrowHome extends StatelessWidget {
                       onPressed: commands.newChat,
                       style: FilledButton.styleFrom(
                         minimumSize: const Size(0, 48),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Space.s500,
+                          vertical: Space.s400,
+                        ),
                         shape: const StadiumBorder(),
                       ),
-                      icon: const Icon(LxIcons.newChat, size: 20),
+                      icon: const Icon(LxIcons.newChat, size: Fonts.size300),
                       label: const Text("New chat"),
                     ),
                   ],

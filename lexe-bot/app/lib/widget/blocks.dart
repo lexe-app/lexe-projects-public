@@ -2728,9 +2728,7 @@ class ToolCallCard extends StatelessWidget {
     final shares = sharing ? this.actions.shares : null;
     final card = _CallBox(
       child: _Disclosure(
-        minHeight: sharing || (!isDesktop && call.name == "web_search")
-            ? 44
-            : 0,
+        minHeight: sharing || !isDesktop ? 44 : 0,
         header: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

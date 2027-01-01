@@ -11,6 +11,16 @@ import 'fixtures.dart';
 import 'phone_width_test.dart' show phone;
 import 'privacy_composer_test.dart' show showChat;
 
+double buttonPadding(WidgetTester tester, Finder button, String label) {
+  final bounds = tester.getRect(button);
+  final words = tester.getRect(
+    find.descendant(of: button, matching: find.text(label)),
+  );
+  expect(bounds.height, greaterThanOrEqualTo(44));
+  expect(words.top - bounds.top, closeTo(bounds.bottom - words.bottom, 0.1));
+  return words.top - bounds.top;
+}
+
 void main() {
   testWidgets("the pencil beside the title renames the chat", (tester) async {
     tester.view.physicalSize =
@@ -52,7 +62,6 @@ void main() {
     (tester) async {
       const size = Size(402, 874);
       await phone(tester, size: size);
-      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final t = TestStore()..signIn();
       t.openChat(const []);
@@ -72,6 +81,21 @@ void main() {
       );
       await showChat(tester, t.store, size);
       await tester.tap(find.byTooltip("Rename chat"));
+      await tester.pumpAndSettle();
+      final actions = [
+        (find.widgetWithText(TextButton, "Cancel"), "Cancel"),
+        (find.widgetWithText(FilledButton, "Rename"), "Rename"),
+      ];
+      final standard = [
+        for (final (button, label) in actions)
+          buttonPadding(tester, button, label),
+      ];
+      await tester.tap(find.text("Cancel"));
+      await tester.pumpAndSettle();
+
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip("Rename chat"));
       tester.view.viewInsets = FakeViewPadding(
         bottom: 318 * tester.view.devicePixelRatio,
       );
@@ -88,9 +112,37 @@ void main() {
         const TextPosition(offset: 0),
       );
       final end = editable.getLocalRectForCaret(const TextPosition(offset: 13));
-      expect(editable.paintBounds.contains(start.center), isTrue);
-      expect(editable.paintBounds.contains(end.center), isTrue);
+      final scroll = find.descendant(
+        of: dialog,
+        matching: find.byType(SingleChildScrollView),
+      );
+      void expectVisible() {
+        final viewport = tester.getRect(scroll);
+        final heading = tester.getRect(find.text("Rename chat"));
+        expect(heading.top, greaterThanOrEqualTo(viewport.top));
+        expect(heading.bottom, lessThanOrEqualTo(viewport.bottom));
+        for (final caret in [start, end]) {
+          expect(
+            editable.localToGlobal(caret.topLeft).dy,
+            greaterThanOrEqualTo(viewport.top),
+          );
+          expect(
+            editable.localToGlobal(caret.bottomLeft).dy,
+            lessThanOrEqualTo(viewport.bottom),
+          );
+          expect(editable.paintBounds.contains(caret.center), isTrue);
+        }
+      }
+
+      expectVisible();
       expect(end.top, greaterThan(start.top));
+      tester.state<EditableTextState>(field).widget.controller.selection =
+          const TextSelection.collapsed(offset: 13);
+      await tester.pumpAndSettle();
+      expectVisible();
+      for (final (i, (button, label)) in actions.indexed) {
+        expect(buttonPadding(tester, button, label), closeTo(standard[i], 0.1));
+      }
       await tester.enterText(field, "Garden notes");
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
@@ -104,5 +156,22 @@ void main() {
       TargetPlatform.iOS,
       TargetPlatform.android,
     }),
+  );
+
+  testWidgets(
+    "New chat keeps its padding at the largest text",
+    (tester) async {
+      await phone(tester);
+      final t = TestStore()..signIn();
+      await tester.pumpWidget(LexeBotApp(store: t.store));
+      await tester.pumpAndSettle();
+      final button = find.widgetWithText(FilledButton, "New chat");
+      final standard = buttonPadding(tester, button, "New chat");
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expect(buttonPadding(tester, button, "New chat"), closeTo(standard, 0.1));
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.iOS}),
   );
 }
