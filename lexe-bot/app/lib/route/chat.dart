@@ -91,6 +91,7 @@ import 'package:lexe_bot/widget/homes.dart'
         waitedFor,
         wakeNote;
 import 'package:lexe_bot/widget/level.dart' show levelIcon, showWhoCanRead;
+import 'package:lexe_bot/widget/notices.dart' show NoticeFloorScaffold;
 import 'package:lexe_bot/widget/opening.dart'
     show ConnectLine, OpeningMessage, drawnOpening, openingOf;
 import 'package:lexe_bot/widget/shared_link.dart'
@@ -232,7 +233,9 @@ class ChatPaneState extends State<ChatPane> {
           ],
         ),
         child: CustomMultiChildLayout(
-          delegate: _ChatPaneLayout(),
+          delegate: _ChatPaneLayout(
+            onControls: NoticeFloorScaffold.floorOf(context),
+          ),
           children: [
             LayoutId(
               id: _ChatPart.header,
@@ -571,6 +574,11 @@ enum _ChatPart { header, banner, body, controls }
 
 /// Caps the controls during keyboard motion without rebuilding the chat.
 class _ChatPaneLayout extends MultiChildLayoutDelegate {
+  _ChatPaneLayout({required this.onControls});
+
+  /// Takes the controls' height, which notices keep clear of.
+  final ValueChanged<double>? onControls;
+
   @override
   void performLayout(Size size) {
     final width = BoxConstraints.tightFor(width: size.width);
@@ -589,6 +597,7 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
       _ChatPart.banner,
       width.copyWith(maxHeight: aboveControls / 2),
     );
+    this.onControls?.call(controls.height);
     this.layoutChild(
       _ChatPart.body,
       width.tighten(height: aboveControls - banner.height),
@@ -606,7 +615,8 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
   }
 
   @override
-  bool shouldRelayout(_ChatPaneLayout oldDelegate) => false;
+  bool shouldRelayout(_ChatPaneLayout oldDelegate) =>
+      this.onControls != oldDelegate.onControls;
 }
 
 /// The line that says Cloud's server failed a check, at the head of a chat on

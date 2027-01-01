@@ -24,6 +24,7 @@ import 'package:lexe_bot/widget/chats.dart' show ChatsList, CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, Spinner, isApple, isDesktop;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
+import 'package:lexe_bot/widget/notices.dart' show NoticeFloorScaffold;
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncNote, SyncOfflineLine, SyncRefusedBanner;
@@ -203,7 +204,7 @@ class _WideHome extends StatelessWidget {
     return AppMenus(
       store: store,
       commands: commands,
-      child: Scaffold(
+      child: NoticeFloorScaffold(
         body: Row(
           children: [
             if (this.sidebar) ...[
@@ -550,7 +551,7 @@ class _ChatPageState extends State<_ChatPage> {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop && !wide) store.dispatch(const rs.OpenChatIntent());
       },
-      child: Scaffold(
+      child: NoticeFloorScaffold(
         body: SafeArea(
           bottom: false,
           child: ValueListenableBuilder(

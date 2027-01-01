@@ -1,4 +1,7 @@
+import 'dart:math' show max, min;
+
 import 'package:flutter/material.dart';
+import 'package:lexe_bot/style.dart' show Fonts;
 
 /// Captures a sender that can be used after awaiting or closing a dialog.
 typedef NoticeSender = void Function(SnackBar notice, {bool replace});
@@ -97,4 +100,62 @@ class AppNotices extends NavigatorObserver {
       ..addPostFrameCallback((_) => deliver())
       ..ensureVisualUpdate();
   }
+}
+
+/// A page's Scaffold, which shows notices above its floor: what the foot of
+/// its `body` keeps them off, as a chat does its message box.
+class NoticeFloorScaffold extends StatefulWidget {
+  const NoticeFloorScaffold({super.key, required this.body});
+
+  final Widget body;
+
+  /// Takes the floor's height, from the bottom of the body, as it is laid
+  /// out; null outside a [NoticeFloorScaffold].
+  static ValueChanged<double>? floorOf(BuildContext context) =>
+      context.findAncestorStateOfType<_NoticeFloorScaffoldState>()?.setFloor;
+
+  @override
+  State<NoticeFloorScaffold> createState() => _NoticeFloorScaffoldState();
+}
+
+class _NoticeFloorScaffoldState extends State<NoticeFloorScaffold> {
+  double floor = 0.0;
+
+  void setFloor(double floor) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (this.mounted && floor != this.floor) {
+        this.setState(() => this.floor = floor);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Where little height is left, as over a phone's keyboard at the largest
+    // text, a notice of four lines stays whole and covers part of the floor.
+    final text = MediaQuery.textScalerOf(context).scale(Fonts.size200);
+    final notice = 4.0 * text * Fonts.fontUI.height! + 48.0;
+    final height =
+        MediaQuery.heightOf(context) - MediaQuery.viewInsetsOf(context).bottom;
+    return Scaffold(
+      body: this.widget.body,
+      // A Scaffold shows its notices above its floating button. This one is
+      // empty: a margin on the notice would take the floor's place for a
+      // screen reader.
+      floatingActionButtonLocation: const _FloorLocation(),
+      floatingActionButton: SizedBox(
+        height: min(this.floor, max(0.0, height - notice)),
+      ),
+    );
+  }
+}
+
+class _FloorLocation extends FloatingActionButtonLocation {
+  const _FloorLocation();
+
+  @override
+  Offset getOffset(ScaffoldPrelayoutGeometry geometry) => Offset(
+    0,
+    geometry.contentBottom - geometry.floatingActionButtonSize.height,
+  );
 }
