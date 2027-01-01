@@ -2,6 +2,7 @@
 import { tick, untrack } from "svelte";
 import type {
   AccountView,
+  DeletionState,
   FileCache,
   SettingsRow,
   SettingsView,
@@ -10,6 +11,7 @@ import EffortPicker from "../chat/EffortPicker.svelte";
 import ModelPicker from "../chat/ModelPicker.svelte";
 import { providerName } from "../connections/connections";
 import HomeConnections from "../connections/HomeConnections.svelte";
+import { announce } from "../lib/announce.svelte";
 import { device } from "../lib/device.svelte";
 import { router } from "../lib/router.svelte";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
@@ -37,7 +39,13 @@ import HomeMemory from "./HomeMemory.svelte";
 import NotifySetting from "./NotifySetting.svelte";
 import OptionList from "./OptionList.svelte";
 import { sendKeys, THEMES } from "./overview";
-import { detailPath, enterDetail, fragmentId, settingsBack } from "./places";
+import {
+  detailPath,
+  enterDetail,
+  fragmentId,
+  returnFromDetail,
+  settingsBack,
+} from "./places";
 import SettingsBack from "./SettingsBack.svelte";
 import SharedLinks from "./SharedLinks.svelte";
 import { stillAsking } from "./sandbox";
@@ -97,6 +105,9 @@ const title = $derived.by(() => {
   return row?.label ?? "Setting unavailable";
 });
 const back = $derived(settingsBack() ?? "/settings");
+let removal = $state.raw<{ name: string; state: DeletionState | null } | null>(
+  null,
+);
 const headingId = $derived.by(() => {
   switch (kind) {
     case "name":
@@ -108,6 +119,31 @@ const headingId = $derived.by(() => {
   }
 });
 let heading = $state<HTMLHeadingElement>();
+
+$effect(() => {
+  if (!removal) return;
+  if (home) {
+    const state = home.deletion?.state;
+    // On retry the previous error can still be in the view.
+    if (state?.kind === "failed" && state !== removal.state) removal = null;
+    return;
+  }
+  // The list and the detail get separate updates from the client.
+  const listed = settings.overview?.cards.some(({ rows }) =>
+    rows.some(({ item }) => item.kind === "home" && item.home === id),
+  );
+  if (listed) return;
+
+  const { name } = removal;
+  removal = null;
+  untrack(() => {
+    const fromDetail = new URL(back, location.origin).searchParams.has(
+      "detail",
+    );
+    returnFromDetail(fromDetail ? "/settings" : back);
+    announce(`${name} removed.`);
+  });
+});
 
 // A saved link can name the control within a detail page.
 $effect(() => {
@@ -179,7 +215,15 @@ function pickDefault(
 
     <div class="card">
       {#if openHome && home}
-        <HomeDetails {home} updateHelp={kind === "home_update"} />
+        <HomeDetails
+          {home}
+          onremoval={(home) => {
+            removal = home
+              ? { name: home.name, state: home.deletion?.state ?? null }
+              : null;
+          }}
+          updateHelp={kind === "home_update"}
+        />
       {:else if home && (connection || connector)}
         <p class="hint">On {home.name}</p>
         <HomeConnections

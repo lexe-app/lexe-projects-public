@@ -63,10 +63,15 @@ export function settingsBack() {
   return back && /^\/settings(?:\/[^/?#]+)?(?:\?|#)/.test(back) ? back : null;
 }
 
-/** Goes back to the opener, or replaces the entry with Settings on a direct visit. */
+/** Follows a plain click on a detail's return link. */
 export function leaveDetail(event: MouseEvent, back: string) {
   if (!plainClick(event)) return;
   event.preventDefault();
+  returnFromDetail(back);
+}
+
+/** Returns to the opener, or replaces the entry after a direct visit. */
+export function returnFromDetail(back: string) {
   if (router.back === back) {
     history.back();
   } else {

@@ -6,18 +6,18 @@ import { confirmsName, removing } from "../main/homes";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 
-/**
- * A modal dialog that removes machine home `home` for good, once its name is
- * typed: what that does, in the core's words, and the field. While the core
- * works, it says so and stays; a failure says why and leaves it open to try
- * again. It calls `onclose` when dismissed; once the home is gone, the page
- * that shows it closes it.
- */
+/** Confirms removal by name and shows any error so removal can be retried. */
 let {
   home,
   deletion,
   onclose,
-}: { home: HomeView; deletion: DeletionView; onclose: () => void } = $props();
+  onremove,
+}: {
+  home: HomeView;
+  deletion: DeletionView;
+  onclose: () => void;
+  onremove: () => void;
+} = $props();
 
 const id = $props.id();
 let dialog: HTMLDialogElement;
@@ -32,6 +32,7 @@ onMount(() => dialog.showModal());
 function remove(e: SubmitEvent) {
   e.preventDefault();
   if (working || !confirmsName(typed, home)) return;
+  onremove();
   dispatch({ kind: "delete_home", home: home.id, name: typed });
 }
 

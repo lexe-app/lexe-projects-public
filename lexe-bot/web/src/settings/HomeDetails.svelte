@@ -25,9 +25,12 @@ import { homeTitle } from "./sections";
 /** A Settings detail for a home's status, storage, and controls. */
 let {
   home,
+  onremoval,
   updateHelp = false,
 }: {
   home: HomeView;
+  /** Gets the home when its removal is sent, and null when the dialog closes. */
+  onremoval: (home: HomeView | null) => void;
   /** Show update instructions for a warning without an update offer. */
   updateHelp?: boolean;
 } = $props();
@@ -164,7 +167,15 @@ const computer = $derived(computerDeleted(home) ?? newComputer(home));
 </div>
 
 {#if removal && home.deletion}
-  <RemoveHome {home} deletion={home.deletion} onclose={() => (removal = false)} />
+  <RemoveHome
+    {home}
+    deletion={home.deletion}
+    onremove={() => onremoval(home)}
+    onclose={() => {
+      removal = false;
+      onremoval(null);
+    }}
+  />
 {/if}
 
 <style>
