@@ -48,6 +48,7 @@ import {
   sidebarStatus,
 } from "./homes";
 import PairForm from "./PairForm.svelte";
+import type { NavLink } from "./sidebar";
 import UpdateNotice from "./UpdateNotice.svelte";
 
 /**
@@ -83,6 +84,7 @@ let {
   onclose?: () => void;
 } = $props();
 
+const id = $props.id();
 let root: HTMLElement;
 /** How this device's copy of the log stands; a refusal shows elsewhere. */
 const sync = $derived(account.sync.state);
@@ -114,10 +116,30 @@ const attention = $derived(settingsAttention(
   views.settings?.overview,
   device.notify && notificationPermission() === "denied",
 ));
-const attentionDescription = $derived(attention.length ? "settings-attention" : undefined);
 const routinesLink = $derived(
   !views.bots ? "/routines" : !bots.length && views.routines.length ? "/bots" : null,
 );
+/** The links to the account's pages, above the chats. */
+const links = $derived<NavLink[]>([
+  ...(routinesLink
+    ? [
+        {
+          href: routinesLink,
+          icon: "clock" as const,
+          label: "Routines",
+          current: page === "routines" || page === "bots",
+        },
+      ]
+    : []),
+  {
+    href: "/files",
+    icon: "folder",
+    label: "Files",
+    current: page === "files",
+  },
+]);
+/** Whether a new chat shows, or a new bot's, which starts as one. */
+const newOpen = $derived(current === null && page === "chat");
 /** The pinned bot being dragged to another place among them. */
 let dragged = $state<string | null>(null);
 /** The chat open, which "Share feedback" offers. */
@@ -151,6 +173,12 @@ function go(path: string, back?: string) {
 
 function follow(e: MouseEvent, path: string) {
   if (followLink(e, path)) onnavigate();
+}
+
+/** Opens a new chat, and drops a new bot that waits for its first message. */
+function newChat(e: MouseEvent) {
+  newBot.bot = null;
+  follow(e, "/");
 }
 
 /** Ends renaming a chat, and focuses its row again. */
@@ -267,214 +295,119 @@ function wake(home: HomeView, button: HTMLElement) {
   {/if}
 {/snippet}
 
+<!-- The account's button and its menu. -->
+{#snippet accountMenu()}
+  {@const needsAttention = attention.length ? `${id}-attention` : undefined}
+  {#if needsAttention}
+    <span id={needsAttention} hidden>Needs your attention</span>
+  {/if}
+  <Menu
+    label="Account"
+    triggerDescriptionId={needsAttention}
+    triggerClass="ghost account{page === 'settings' ? ' current' : ''}"
+  >
+    {#snippet trigger()}
+      <span class="avatar"><Icon name="key" size={14} /></span>
+      <span class="account-text">
+        <span class="account-label">
+          Account
+          {#if attention.length}
+            <span class="settings-dot" aria-hidden="true" title="Settings needs your attention"></span>
+          {/if}
+        </span>
+        <span class="mono"><AccountNumber number={account.number} /></span>
+      </span>
+      <Icon name="more" size={18} />
+    {/snippet}
+    <button
+      type="button"
+      role="menuitem"
+      aria-describedby={needsAttention}
+      onclick={() => go(settingsPath(), page === "chat" ? router.path + router.hash : undefined)}
+    >
+      <Icon name="settings" size={16} /> Settings
+      {#if attention.length}
+        <span class="settings-dot" aria-hidden="true"></span>
+      {/if}
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => dispatch({ kind: "lock" })}
+    >
+      <Icon name="lock" size={16} /> Lock
+    </button>
+    <hr />
+    <button type="button" role="menuitem" onclick={() => signOut(account.email)}>
+      <Icon name="log-out" size={16} /> Sign out
+    </button>
+  </Menu>
+{/snippet}
+
 <!-- The drawer, which has a Close, lies over a dimmed page: no glow. -->
 <nav
   class={["sidebar", !onclose && "glow"]}
   aria-label="Chats and homes"
   bind:this={root}
 >
-  <div class="head">
-    <a class="wordmark" href="/" onclick={(e) => follow(e, "/")}>
-      <Ghost />lexe.bot<DeploymentTag />
-    </a>
-    {#if onclose}
-      <button
-        type="button"
-        class="ghost icon"
-        aria-label="Close"
-        onclick={onclose}
-      >
-        <Icon name="x" size={20} />
-      </button>
-    {/if}
-  </div>
-
-  {#if routinesLink}
-    {@const link = routinesLink}
-    <a
-      class="nav"
-      href={link}
-      aria-current={page === "routines" || page === "bots" ? "page" : undefined}
-      onclick={(e) => follow(e, link)}
-    >
-      <Icon name="clock" size={16} /> Routines
-    </a>
-  {/if}
-  <a
-    class="nav"
-    href="/files"
-    aria-current={page === "files" ? "page" : undefined}
-    onclick={(e) => follow(e, "/files")}
-  >
-    <Icon name="folder" size={16} /> Files
-  </a>
-
-  {#if bots.length}
-    <h2 class="label" id="bots-label">
-      <a
-        href="/bots"
-        aria-current={page === "bots" && rows.length === bots.length
-          ? "page"
-          : undefined}
-        onclick={(e) => follow(e, "/bots")}
-      >
-        Bots
+  <div class="open">
+    <div class="head">
+      <a class="wordmark" href="/" onclick={(e) => follow(e, "/")}>
+        <Ghost />lexe.bot<DeploymentTag />
       </a>
-    </h2>
-    <ul class="chats bots" aria-labelledby="bots-label">
-      {#each rows as chat (chat.id)}
-        {@const open =
-          chat.id === current && (page === "chat" || page === "bot")}
-        {@const restart = storyPath(chat.id)}
-        {@const place = pinned.indexOf(chat.id)}
-        <!-- A bot pinned in the log moves: one whose pin waits for its home
-             isn't in the order yet, which would undo the move. -->
-        {@const moves = place >= 0 && !chat.bot.pending}
-        <!-- A pinned bot drags to another pinned bot's place. -->
-        <li
-          class={["chat", open && "current", dragged === chat.id && "dragged"]}
-          draggable={moves && renaming !== chat.id}
-          ondragstart={(e) => ondragstart(e, chat.id, moves)}
-          ondragover={(e) => ondragover(e, moves)}
-          ondrop={(e) => ondrop(e, chat.id, moves)}
-          ondragend={() => (dragged = null)}
+      {#if onclose}
+        <button
+          type="button"
+          class="ghost icon"
+          aria-label="Close"
+          onclick={onclose}
         >
-          {#if renaming === chat.id}
-            <RenameField {chat} ondone={() => renamed(chat.id)} />
-          {:else}
-            <a
-              href={restart ?? chatPath(chat.id)}
-              data-chat={chat.id}
-              aria-current={open ? "page" : undefined}
-              title={restart ? "Play from the start" : undefined}
-              onclick={restart ? undefined : (e) => follow(e, chatPath(chat.id))}
-            >
-              <BotGhost color={chat.bot.color} shape={chat.bot.shape} size={18} />
-              <span class="title">{chat.title}</span>
-              {@render restartHint(restart)}
-              {@render markers(chat)}
-              {#if place >= 0}
-                <span class="marker pin" title="Pinned">
-                  <Icon name="pin" size={14} />
-                  <span class="sr-only">(pinned)</span>
-                </span>
-              {/if}
-            </a>
-            <Menu label="More for {chat.title}">
-              <button
-                type="button"
-                role="menuitem"
-                onclick={() => go(botPath(chat.id))}
-              >
-                <Icon name="settings" size={16} /> Bot settings
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onclick={() => pin(chat.id, place < 0)}
-              >
-                <Icon name="pin" size={16} />
-                {place < 0 ? "Pin to top" : "Unpin"}
-              </button>
-              {#if moves && place > 0}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onclick={() => reorder(chat.id, place - 1)}
-                >
-                  <Icon name="arrow-up" size={16} /> Move up
-                </button>
-              {/if}
-              {#if moves && place < pinned.length - 1}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onclick={() => reorder(chat.id, place + 1)}
-                >
-                  <Icon name="arrow-down" size={16} /> Move down
-                </button>
-              {/if}
-              <button
-                type="button"
-                role="menuitem"
-                onclick={() => (renaming = chat.id)}
-              >
-                <Icon name="pencil" size={16} /> Rename
-              </button>
-              {#if chat.held}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onclick={() => exportChat(chat.id)}
-                >
-                  <Icon name="download" size={16} /> Export
-                </button>
-              {/if}
-              <button
-                type="button"
-                role="menuitem"
-                class="danger"
-                onclick={() => deleteChat(chat)}
-              >
-                <Icon name="trash" size={16} /> Delete
-              </button>
-            </Menu>
-          {/if}
-        </li>
-      {/each}
-      {#if rows.length < bots.length}
-        <li class={["chat", "all", page === "bots" && "current"]}>
-          <a
-            href="/bots"
-            aria-current={page === "bots" ? "page" : undefined}
-            onclick={(e) => follow(e, "/bots")}
-          >
-            All {bots.length} bots
-          </a>
-        </li>
-      {/if}
-    </ul>
-  {/if}
-
-  <h2 class="label" id="chats-label">Chats</h2>
-  <ChatSearch current={page === "chat" ? current : null} {onnavigate} />
-  <!-- While the search has words, the chats it found show in its place. -->
-  {#if views.search.kind === "off"}
-    {@const open = current === null && page === "chat"}
-    {@const chatOpen = open && !newBot.bot}
-    <!-- Over the list, not in it, so that it stays as the list scrolls. -->
-    <div class="new">
-      <div class={["chat", chatOpen && "current"]}>
-        <a
-          href="/"
-          aria-current={chatOpen ? "page" : undefined}
-          onclick={(e) => {
-            newBot.bot = null;
-            follow(e, "/");
-          }}
-        >
-          <Icon name="plus" size={16} /> New chat
-        </a>
-      </div>
-      {#if views.bots}
-        {@const botOpen = open && !!newBot.bot}
-        <div class={["chat", botOpen && "current"]}>
-          <button
-            type="button"
-            aria-current={botOpen ? "page" : undefined}
-            onclick={() => startBot(onnavigate)}
-          >
-            <Icon name="bot" size={16} /> New bot
-          </button>
-        </div>
+          <Icon name="x" size={20} />
+        </button>
       {/if}
     </div>
-    {#if chats.length}
-      <ul class="chats" aria-labelledby="chats-label">
-        {#each chats as chat (chat.id)}
-          {@const open = chat.id === current && page === "chat"}
+
+    {#each links as link (link.href)}
+      <a
+        class="nav"
+        href={link.href}
+        aria-current={link.current ? "page" : undefined}
+        onclick={(e) => follow(e, link.href)}
+      >
+        <Icon name={link.icon} size={16} /> {link.label}
+      </a>
+    {/each}
+
+    {#if bots.length}
+      <h2 class="label" id="bots-label">
+        <a
+          href="/bots"
+          aria-current={page === "bots" && rows.length === bots.length
+            ? "page"
+            : undefined}
+          onclick={(e) => follow(e, "/bots")}
+        >
+          Bots
+        </a>
+      </h2>
+      <ul class="chats bots" aria-labelledby="bots-label">
+        {#each rows as chat (chat.id)}
+          {@const open =
+            chat.id === current && (page === "chat" || page === "bot")}
           {@const restart = storyPath(chat.id)}
-          <li class={["chat", open && "current"]}>
+          {@const place = pinned.indexOf(chat.id)}
+          <!-- A bot pinned in the log moves: one whose pin waits for its home
+               isn't in the order yet, which would undo the move. -->
+          {@const moves = place >= 0 && !chat.bot.pending}
+          <!-- A pinned bot drags to another pinned bot's place. -->
+          <li
+            class={["chat", open && "current", dragged === chat.id && "dragged"]}
+            draggable={moves && renaming !== chat.id}
+            ondragstart={(e) => ondragstart(e, chat.id, moves)}
+            ondragover={(e) => ondragover(e, moves)}
+            ondrop={(e) => ondrop(e, chat.id, moves)}
+            ondragend={() => (dragged = null)}
+          >
             {#if renaming === chat.id}
               <RenameField {chat} ondone={() => renamed(chat.id)} />
             {:else}
@@ -485,11 +418,51 @@ function wake(home: HomeView, button: HTMLElement) {
                 title={restart ? "Play from the start" : undefined}
                 onclick={restart ? undefined : (e) => follow(e, chatPath(chat.id))}
               >
+                <BotGhost color={chat.bot.color} shape={chat.bot.shape} size={18} />
                 <span class="title">{chat.title}</span>
                 {@render restartHint(restart)}
                 {@render markers(chat)}
+                {#if place >= 0}
+                  <span class="marker pin" title="Pinned">
+                    <Icon name="pin" size={14} />
+                    <span class="sr-only">(pinned)</span>
+                  </span>
+                {/if}
               </a>
               <Menu label="More for {chat.title}">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onclick={() => go(botPath(chat.id))}
+                >
+                  <Icon name="settings" size={16} /> Bot settings
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onclick={() => pin(chat.id, place < 0)}
+                >
+                  <Icon name="pin" size={16} />
+                  {place < 0 ? "Pin to top" : "Unpin"}
+                </button>
+                {#if moves && place > 0}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => reorder(chat.id, place - 1)}
+                  >
+                    <Icon name="arrow-up" size={16} /> Move up
+                  </button>
+                {/if}
+                {#if moves && place < pinned.length - 1}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => reorder(chat.id, place + 1)}
+                  >
+                    <Icon name="arrow-down" size={16} /> Move down
+                  </button>
+                {/if}
                 <button
                   type="button"
                   role="menuitem"
@@ -497,15 +470,6 @@ function wake(home: HomeView, button: HTMLElement) {
                 >
                   <Icon name="pencil" size={16} /> Rename
                 </button>
-                {#if views.bots}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onclick={() => makeBotOf(chat)}
-                  >
-                    <Icon name="bot" size={16} /> Make this a bot
-                  </button>
-                {/if}
                 {#if chat.held}
                   <button
                     type="button"
@@ -513,16 +477,6 @@ function wake(home: HomeView, button: HTMLElement) {
                     onclick={() => exportChat(chat.id)}
                   >
                     <Icon name="download" size={16} /> Export
-                  </button>
-                {/if}
-                {#if account.sends_feedback}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onclick={() => shareFeedback(chat)}
-                  >
-                    <Icon name="send" size={16} />
-                    {FEEDBACK.action}
                   </button>
                 {/if}
                 <button
@@ -537,230 +491,299 @@ function wake(home: HomeView, button: HTMLElement) {
             {/if}
           </li>
         {/each}
+        {#if rows.length < bots.length}
+          <li class={["chat", "all", page === "bots" && "current"]}>
+            <a
+              href="/bots"
+              aria-current={page === "bots" ? "page" : undefined}
+              onclick={(e) => follow(e, "/bots")}
+            >
+              All {bots.length} bots
+            </a>
+          </li>
+        {/if}
       </ul>
     {/if}
-    <!-- A first sync lists only the chats made here until it ends. -->
-    {#if account.sync.first_sync}
-      <p class="none">Loading chats…</p>
-    {:else if !chats.length}
-      <p class="none">Your chats will show here.</p>
-    {/if}
-  {/if}
 
-  <h2 class="label" id="homes-label">Homes</h2>
-  <ul class="homes" aria-labelledby="homes-label">
-    {#each views.homes as home (home.id)}
-      {#if onclose}
-        {@const asks = homeAsks(home, views.credits)}
-        <li class="home line">
+    <h2 class="label" id="chats-label">Chats</h2>
+    <ChatSearch current={page === "chat" ? current : null} {onnavigate} />
+    <!-- While the search has words, the chats it found show in its place. -->
+    {#if views.search.kind === "off"}
+      {@const chatOpen = newOpen && !newBot.bot}
+      <!-- Over the list, not in it, so that it stays as the list scrolls. -->
+      <div class="new">
+        <div class={["chat", chatOpen && "current"]}>
           <a
-            class="button home-row"
-            href={settingsDestination("homes", homeTitle(home))}
-            onclick={(e) => showHome(e, homeTitle(home))}
+            href="/"
+            aria-current={chatOpen ? "page" : undefined}
+            onclick={newChat}
           >
-            <Icon name={homeIcon(home)} size={18} />
-            <span class="home-text">
-              <span class="home-name">{home.name}</span>
-              {#if asks}
-                <span class={["pill", asks.tone]}>{asks.label}</span>
-              {/if}
-            </span>
+            <Icon name="plus" size={16} /> New chat
           </a>
-          {#if home.kind === "cloud"}
+        </div>
+        {#if views.bots}
+          {@const botOpen = newOpen && !!newBot.bot}
+          <div class={["chat", botOpen && "current"]}>
             <button
               type="button"
-              class="ghost icon sm"
-              aria-label="Desktop"
-              title="Desktop"
-              onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
+              aria-current={botOpen ? "page" : undefined}
+              onclick={() => startBot(onnavigate)}
             >
-              <Icon name="monitor" size={16} />
+              <Icon name="bot" size={16} /> New bot
             </button>
-          {/if}
-        </li>
-      {:else}
-        {@const status = sidebarStatus(home, views.credits)}
-        {@const failed = hostFailed(views.settings, home)}
-        <li class={["home", home.selected && "selected"]}>
-          <button
-            type="button"
-            class={["home-row", home.selected && "selected"]}
-            aria-pressed={home.selected}
-            title={home.selected ? "New chats go here" : "Send new chats here"}
-            onclick={() => dispatch({ kind: "select_home", home: home.id })}
-          >
-            <Icon name={homeIcon(home)} size={18} />
-            <span class="home-text">
-              <span class="home-name">{home.name}</span>
-              {#if status.detail}
-                <span class="home-detail">{status.detail}</span>
+          </div>
+        {/if}
+      </div>
+      {#if chats.length}
+        <ul class="chats" aria-labelledby="chats-label">
+          {#each chats as chat (chat.id)}
+            {@const open = chat.id === current && page === "chat"}
+            {@const restart = storyPath(chat.id)}
+            <li class={["chat", open && "current"]}>
+              {#if renaming === chat.id}
+                <RenameField {chat} ondone={() => renamed(chat.id)} />
+              {:else}
+                <a
+                  href={restart ?? chatPath(chat.id)}
+                  data-chat={chat.id}
+                  aria-current={open ? "page" : undefined}
+                  title={restart ? "Play from the start" : undefined}
+                  onclick={restart ? undefined : (e) => follow(e, chatPath(chat.id))}
+                >
+                  <span class="title">{chat.title}</span>
+                  {@render restartHint(restart)}
+                  {@render markers(chat)}
+                </a>
+                <Menu label="More for {chat.title}">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => (renaming = chat.id)}
+                  >
+                    <Icon name="pencil" size={16} /> Rename
+                  </button>
+                  {#if views.bots}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => makeBotOf(chat)}
+                    >
+                      <Icon name="bot" size={16} /> Make this a bot
+                    </button>
+                  {/if}
+                  {#if chat.held}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => exportChat(chat.id)}
+                    >
+                      <Icon name="download" size={16} /> Export
+                    </button>
+                  {/if}
+                  {#if account.sends_feedback}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => shareFeedback(chat)}
+                    >
+                      <Icon name="send" size={16} />
+                      {FEEDBACK.action}
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="danger"
+                    onclick={() => deleteChat(chat)}
+                  >
+                    <Icon name="trash" size={16} /> Delete
+                  </button>
+                </Menu>
               {/if}
-            </span>
-            <span class={["pill", status.tone]}>{status.label}</span>
-          </button>
-          {#if status.progress !== undefined}
-            {@const progress = status.progress}
-            <div
-              class={["wake", progress === null && "unknown"]}
-              role="progressbar"
-              aria-label="Waking {home.name}"
-              aria-valuemin={0}
-              aria-valuemax={1}
-              aria-valuenow={progress ?? undefined}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <!-- A first sync lists only the chats made here until it ends. -->
+      {#if account.sync.first_sync}
+        <p class="none">Loading chats…</p>
+      {:else if !chats.length}
+        <p class="none">Your chats will show here.</p>
+      {/if}
+    {/if}
+
+    <h2 class="label" id="homes-label">Homes</h2>
+    <ul class="homes" aria-labelledby="homes-label">
+      {#each views.homes as home (home.id)}
+        {#if onclose}
+          {@const asks = homeAsks(home, views.credits)}
+          <li class="home line">
+            <a
+              class="button home-row"
+              href={settingsDestination("homes", homeTitle(home))}
+              onclick={(e) => showHome(e, homeTitle(home))}
             >
-              {#if progress !== null}
-                <span style:width="{progress * 100}%"></span>
-              {/if}
-            </div>
-          {/if}
-          <!-- While the home wakes, its row says the wake's step instead. -->
-          {#if failed && home.state.kind !== "waking"}
-            <div class="under check">
-              <HostFailedLine {onnavigate} />
-            </div>
-          {/if}
-          {#if status.action || home.kind === "cloud"}
-            <div class="under actions">
-              {#if status.action?.kind === "wake"}
+              <Icon name={homeIcon(home)} size={18} />
+              <span class="home-text">
+                <span class="home-name">{home.name}</span>
+                {#if asks}
+                  <span class={["pill", asks.tone]}>{asks.label}</span>
+                {/if}
+              </span>
+            </a>
+            {#if home.kind === "cloud"}
+              <button
+                type="button"
+                class="ghost icon sm"
+                aria-label="Desktop"
+                title="Desktop"
+                onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
+              >
+                <Icon name="monitor" size={16} />
+              </button>
+            {/if}
+          </li>
+        {:else}
+          {@const status = sidebarStatus(home, views.credits)}
+          {@const failed = hostFailed(views.settings, home)}
+          <li class={["home", home.selected && "selected"]}>
+            <button
+              type="button"
+              class={["home-row", home.selected && "selected"]}
+              aria-pressed={home.selected}
+              title={home.selected ? "New chats go here" : "Send new chats here"}
+              onclick={() => dispatch({ kind: "select_home", home: home.id })}
+            >
+              <Icon name={homeIcon(home)} size={18} />
+              <span class="home-text">
+                <span class="home-name">{home.name}</span>
+                {#if status.detail}
+                  <span class="home-detail">{status.detail}</span>
+                {/if}
+              </span>
+              <span class={["pill", status.tone]}>{status.label}</span>
+            </button>
+            {#if status.progress !== undefined}
+              {@const progress = status.progress}
+              <div
+                class={["wake", progress === null && "unknown"]}
+                role="progressbar"
+                aria-label="Waking {home.name}"
+                aria-valuemin={0}
+                aria-valuemax={1}
+                aria-valuenow={progress ?? undefined}
+              >
+                {#if progress !== null}
+                  <span style:width="{progress * 100}%"></span>
+                {/if}
+              </div>
+            {/if}
+            <!-- While the home wakes, its row says the wake's step instead. -->
+            {#if failed && home.state.kind !== "waking"}
+              <div class="under check">
+                <HostFailedLine {onnavigate} />
+              </div>
+            {/if}
+            {#if status.action || home.kind === "cloud"}
+              <div class="under actions">
+                {#if status.action?.kind === "wake"}
+                  <button
+                    type="button"
+                    class="ghost sm action"
+                    onclick={(e) => wake(home, e.currentTarget)}
+                  >
+                    {status.action.label}
+                  </button>
+                {:else if status.action?.kind === "credits"}
+                  <a
+                    class="action"
+                    href="/credits"
+                    onclick={(e) => follow(e, "/credits")}
+                  >
+                    See your credit
+                  </a>
+                {/if}
+                {#if home.kind === "cloud"}
+                  <button
+                    type="button"
+                    class="ghost sm desktop"
+                    onclick={(e) =>
+                      void openDesktopView(home.id, e.currentTarget)}
+                  >
+                    <Icon name="monitor" size={14} /> Desktop
+                  </button>
+                {/if}
+              </div>
+            {:else if pairShown(home, pairing === home.id)}
+              <div class="under pair"><PairForm {home} /></div>
+            {:else if home.state.kind === "unpaired"}
+              <div class="under">
                 <button
                   type="button"
                   class="ghost sm action"
-                  onclick={(e) => wake(home, e.currentTarget)}
+                  onclick={() => (pairing = home.id)}
                 >
-                  {status.action.label}
+                  Pair this device
                 </button>
-              {:else if status.action?.kind === "credits"}
-                <a
-                  class="action"
-                  href="/credits"
-                  onclick={(e) => follow(e, "/credits")}
-                >
-                  See your credit
-                </a>
-              {/if}
-              {#if home.kind === "cloud"}
-                <button
-                  type="button"
-                  class="ghost sm desktop"
-                  onclick={(e) =>
-                    void openDesktopView(home.id, e.currentTarget)}
-                >
-                  <Icon name="monitor" size={14} /> Desktop
-                </button>
-              {/if}
-            </div>
-          {:else if pairShown(home, pairing === home.id)}
-            <div class="under pair"><PairForm {home} /></div>
-          {:else if home.state.kind === "unpaired"}
-            <div class="under">
-              <button
-                type="button"
-                class="ghost sm action"
-                onclick={() => (pairing = home.id)}
-              >
-                Pair this device
-              </button>
-            </div>
-          {/if}
-          {#if home.state.kind === "halted"}
-            <div class="under notice">
-              <HaltNotice home={home.id} halt={home.state.halt} compact />
-            </div>
-          {:else if home.disk?.warning}
-            <div class="under notice">
-              <a
-                class="callout warn disk"
-                href={settingsDestination("homes", diskRow(home))}
-                onclick={(e) => showHome(e, diskRow(home))}
-              >
-                {home.disk.warning.title}
-              </a>
-            </div>
-          {/if}
-          {#if home.update}
-            <div class="under notice">
-              <UpdateNotice home={home.id} update={home.update} compact />
-            </div>
-          {/if}
-        </li>
-      {/if}
-    {/each}
-  </ul>
-
-  <div class="foot">
-    <ClientBadge />
-    {#if sync.kind === "connecting"}
-      <p class="sync"><span class="dot connecting"></span> Connecting</p>
-    {:else if sync.kind === "offline"}
-      <div title={sync.error.message}>
-        <p class="sync"><span class="dot offline"></span> Offline, retrying</p>
-        <p class="sync-words">{sync.error.message}</p>
-      </div>
-    {/if}
-    {#if views.credits}
-      <a
-        class="nav credits"
-        href="/credits"
-        aria-current={page === "credits" ? "page" : undefined}
-        onclick={(e) => follow(e, "/credits")}
-      >
-        <Icon name="coins" size={16} />
-        Credits
-      </a>
-    {/if}
-    {#if account.sends_feedback}
-      <button
-        type="button"
-        class="ghost feedback"
-        onclick={() => shareFeedback(openChat)}
-      >
-        {FEEDBACK.action}
-      </button>
-    {/if}
-    {#if attentionDescription}
-      <span id={attentionDescription} hidden>Needs your attention</span>
-    {/if}
-    <Menu
-      label="Account"
-      triggerDescriptionId={attentionDescription}
-      triggerClass="ghost account{page === 'settings' ? ' current' : ''}"
-    >
-      {#snippet trigger()}
-        <span class="avatar"><Icon name="key" size={14} /></span>
-        <span class="account-text">
-          <span class="account-label">
-            Account
-            {#if attention.length}
-              <span class="settings-dot" aria-hidden="true" title="Settings needs your attention"></span>
+              </div>
             {/if}
-          </span>
-          <span class="mono"><AccountNumber number={account.number} /></span>
-        </span>
-        <Icon name="more" size={18} />
-      {/snippet}
-      <button
-        type="button"
-        role="menuitem"
-        aria-describedby={attentionDescription}
-        onclick={() => go(settingsPath(), page === "chat" ? router.path + router.hash : undefined)}
-      >
-        <Icon name="settings" size={16} /> Settings
-        {#if attention.length}
-          <span class="settings-dot" aria-hidden="true"></span>
+            {#if home.state.kind === "halted"}
+              <div class="under notice">
+                <HaltNotice home={home.id} halt={home.state.halt} compact />
+              </div>
+            {:else if home.disk?.warning}
+              <div class="under notice">
+                <a
+                  class="callout warn disk"
+                  href={settingsDestination("homes", diskRow(home))}
+                  onclick={(e) => showHome(e, diskRow(home))}
+                >
+                  {home.disk.warning.title}
+                </a>
+              </div>
+            {/if}
+            {#if home.update}
+              <div class="under notice">
+                <UpdateNotice home={home.id} update={home.update} compact />
+              </div>
+            {/if}
+          </li>
         {/if}
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => dispatch({ kind: "lock" })}
-      >
-        <Icon name="lock" size={16} /> Lock
-      </button>
-      <hr />
-      <button type="button" role="menuitem" onclick={() => signOut(account.email)}>
-        <Icon name="log-out" size={16} /> Sign out
-      </button>
-    </Menu>
+      {/each}
+    </ul>
+
+    <div class="foot">
+      <ClientBadge />
+      {#if sync.kind === "connecting"}
+        <p class="sync"><span class="dot connecting"></span> Connecting</p>
+      {:else if sync.kind === "offline"}
+        <div title={sync.error.message}>
+          <p class="sync"><span class="dot offline"></span> Offline, retrying</p>
+          <p class="sync-words">{sync.error.message}</p>
+        </div>
+      {/if}
+      {#if views.credits}
+        <a
+          class="nav credits"
+          href="/credits"
+          aria-current={page === "credits" ? "page" : undefined}
+          onclick={(e) => follow(e, "/credits")}
+        >
+          <Icon name="coins" size={16} />
+          Credits
+        </a>
+      {/if}
+      {#if account.sends_feedback}
+        <button
+          type="button"
+          class="ghost feedback"
+          onclick={() => shareFeedback(openChat)}
+        >
+          {FEEDBACK.action}
+        </button>
+      {/if}
+      {@render accountMenu()}
+    </div>
   </div>
 </nav>
 
@@ -778,13 +801,18 @@ function wake(home: HomeView, button: HTMLElement) {
   .sidebar {
     --glow: var(--sidebar-glow);
     --glow-at: 64% 36% at 100% 46%;
+    height: 100%;
+    min-height: 0;
+    background-color: var(--bg-sidebar);
+  }
+
+  .open {
     display: flex;
     flex-direction: column;
     height: 100%;
     min-height: 0;
     padding: var(--space-3) var(--space-3) var(--space-2);
     overflow-y: auto;
-    background-color: var(--bg-sidebar);
     overscroll-behavior: contain;
   }
 
