@@ -307,6 +307,10 @@ pub enum HarnessError {
     /// A message's attachment couldn't be placed or prepared.
     #[error("{0}")]
     Attachment(String),
+    /// An incognito path's images are more, or larger together, than one
+    /// request shows.
+    #[error("This chat has too many images.")]
+    TooManyImages,
     /// The path can't be run from, such as one with another harness's
     /// entries.
     #[error("Invalid turn: {0}")]

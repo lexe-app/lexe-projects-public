@@ -78,9 +78,9 @@ use serde_json::{Map, Value, json};
 use crate::{
     agent::{
         history::{Batch, Call, Entry, Item, NOT_RUN},
-        images::{Seen, Shown, Store},
+        images::{NotShown, Seen, Shown, Store},
     },
-    computer::{Computer, ComputerError, NoComputer},
+    computer::{Computer, ComputerError},
     harness::{
         Ask, Control, Harness, HarnessError, Turn, TurnControl, TurnEnd,
         TurnSink,
@@ -471,18 +471,20 @@ impl AgentHarness {
         &self,
         turn: Turn,
         images: Vec<IncognitoImage>,
+        computer: &dyn Computer,
         out: &mut dyn TurnSink,
         ctl: &mut TurnControl,
     ) -> Result<TurnEnd, HarnessError> {
-        let mut run = self.start(turn, &NoComputer, out, ctl)?;
+        let mut run = self.start(turn, computer, out, ctl)?;
         let prepare =
             images::inline(&run.items, images, run.config.sees_images);
         let Some(shown) = run.ctl.until_stopped(prepare).await else {
             return Ok(TurnEnd::Stopped);
         };
-        run.inline = Some(
-            shown.map_err(|why| HarnessError::Attachment(why.to_string()))?,
-        );
+        run.inline = Some(shown.map_err(|why| match why {
+            NotShown::Older => HarnessError::TooManyImages,
+            why => HarnessError::Attachment(why.to_string()),
+        })?);
         run.run().await
     }
 

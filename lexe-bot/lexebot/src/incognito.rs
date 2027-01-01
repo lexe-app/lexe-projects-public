@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_agent::{
     agent::AgentHarness,
+    computer::NoComputer,
     harness::{
         AttachError, HarnessError, SinkError, Turn, TurnControl, TurnEnd,
         TurnSink,
@@ -185,11 +186,12 @@ impl Incognito {
             sections: Vec::new(),
         };
         harness
-            .run_incognito(turn, images, &mut sink, ctl)
+            .run_incognito(turn, images, &NoComputer, &mut sink, ctl)
             .await
             .map_err(|error| match error {
                 HarnessError::NoCredit => IncognitoRefusal::NoCredit,
                 HarnessError::Attachment(_) => IncognitoRefusal::Attachment,
+                HarnessError::TooManyImages => IncognitoRefusal::TooLarge,
                 _ => IncognitoRefusal::Turn,
             })
     }
