@@ -4,6 +4,7 @@ import 'package:lexe_bot/level.dart' show modelExposure;
 import 'package:lexe_bot/models.dart' show hasPrices;
 import 'package:lexe_bot/privacy.dart' show modelChoiceUnavailable;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/widget/components.dart' show WholeWords;
 import 'package:lexe_bot/widget/models.dart'
     show ModelChoice, openModelPrices, pricesItem;
 import 'package:lexe_bot/widget/pick_menu.dart'
@@ -201,7 +202,7 @@ class _ModelSwitchWarningState extends State<ModelSwitchWarning> {
                   ),
                 ),
                 Text(route),
-                const Text(
+                const WholeWords(
                   "Your next message can include this chat’s history, "
                   "attachments, summaries and tool results, including "
                   "memories quoted in them.",

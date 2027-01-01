@@ -25,6 +25,7 @@ import 'package:lexe_bot/widget/components.dart'
         FieldDialog,
         SectionLabel,
         Spinner,
+        WholeWords,
         confirmForGood,
         isApple,
         isDesktop,
@@ -945,7 +946,7 @@ class _ExportPart extends StatelessWidget {
                   ),
                   const SizedBox(width: gap),
                   Expanded(
-                    child: Text(
+                    child: WholeWords(
                       this.name,
                       style: tile.titleTextStyle ?? theme.textTheme.bodyLarge,
                     ),
@@ -954,7 +955,7 @@ class _ExportPart extends StatelessWidget {
               ),
               Padding(
                 padding: const EdgeInsets.only(left: Checkbox.width + gap),
-                child: Text(
+                child: WholeWords(
                   this.line,
                   style: tile.subtitleTextStyle ?? theme.textTheme.bodyMedium,
                 ),

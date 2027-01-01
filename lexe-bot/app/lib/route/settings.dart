@@ -856,7 +856,7 @@ class _RemoveEmailDialogState extends State<_RemoveEmailDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
+                  WholeWords(
                     "You'll sign in with your account number, $number, and "
                     "your password. Make sure you have the account number "
                     "saved.",

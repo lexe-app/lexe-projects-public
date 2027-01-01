@@ -473,7 +473,7 @@ void main() {
     });
   }
 
-  everywhere("switch model keeps its buttons' words whole, with room", (
+  everywhere("switch model keeps its words whole, with room", (
     tester,
     screen,
     scale,
@@ -493,7 +493,26 @@ void main() {
       ),
     );
     checkButtons(tester, find.byType(ModelSwitchWarning));
+    checkWords(tester, find.byType(ModelSwitchWarning), "opened");
   });
+
+  for (final (name, _, hasField) in alerts) {
+    everywhere("$name keeps its words whole", (tester, screen, scale) async {
+      await show(tester, name, screen, scale);
+      checkWords(tester, dialog, "opened");
+      if (!hasField) return;
+
+      // Too little room for this dialog's field, which is left as it is.
+      if (name == "rename chat" && screen == notched) return;
+      for (var i = 0; i < names[name]!.length; i++) {
+        await type(tester, i, screen);
+        checkWords(tester, dialog, "keyboard up in field $i");
+        raise(tester, screen, 0);
+        await tester.pumpAndSettle();
+        checkWords(tester, dialog, "keyboard down from field $i");
+      }
+    });
+  }
 
   for (final name in names.keys) {
     everywhere("$name holds as the keyboard moves", (

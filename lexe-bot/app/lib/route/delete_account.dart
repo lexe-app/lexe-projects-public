@@ -25,7 +25,7 @@ import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxColors, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show AppAlertDialog, PasswordField, Spinner;
+    show AppAlertDialog, PasswordField, Spinner, WholeWords;
 import 'package:lexe_bot/widget/payment.dart' show Callout, CreditButton;
 
 /// Opens the confirm screen that deletes the account.
@@ -219,7 +219,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
                         children: [
                           Text("•", style: body.copyWith(color: p.fgSecondary)),
                           const SizedBox(width: Space.s200),
-                          Expanded(child: Text(line, style: body)),
+                          Expanded(child: WholeWords(line, style: body)),
                         ],
                       ),
                     ),
