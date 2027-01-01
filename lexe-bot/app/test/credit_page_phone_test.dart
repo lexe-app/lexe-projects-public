@@ -41,19 +41,19 @@ void main() {
       tester.widget<TextField>(find.byType(TextField));
 
   /// The page on a phone of `size` with text at `scale`, its form opened
-  /// by tapping `label` and its keyboard up, `keyboard` high.
+  /// and its keyboard up, `keyboard` high.
   Future<TestStore> openForm(
     WidgetTester tester, {
     required Size size,
     required double scale,
     required double keyboard,
     required CreditsView credits,
-    required String label,
   }) async {
     await phone(tester, size: size);
     tester.platformDispatcher.textScaleFactorTestValue = scale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final t = await openPage(tester, credits, size: size);
+    const label = "Buy extra credits";
     if (credits.summary != null && find.text(label).evaluate().isEmpty) {
       final manage = find.text("Manage plan");
       await tester.ensureVisible(manage);
@@ -79,7 +79,7 @@ void main() {
     paused: false,
     failedPrice: r"$25",
   );
-  for (final (name, credits, label) in [
+  for (final (name, credits) in [
     (
       "the overview",
       creditsView(
@@ -92,7 +92,6 @@ void main() {
         planWith: const WalletPayWith(id: 1),
         summary: creditSummary(plan: paid, action: CreditsAction.buyCredits),
       ),
-      "Buy extra credits",
     ),
     (
       "Manage plan",
@@ -109,9 +108,8 @@ void main() {
           action: CreditsAction.reviewPayment,
         ),
       ),
-      "Buy credits",
     ),
-    ("the plan's panel", credits(), "Buy credits"),
+    ("the plan's panel", credits()),
   ]) {
     for (final (size, keyboard) in const [
       (Size(411, 914), 292.0),
@@ -128,7 +126,6 @@ void main() {
               scale: scale,
               keyboard: keyboard,
               credits: credits,
-              label: label,
             );
             final field = find.widgetWithText(TextField, "Amount");
             final typed = find.descendant(
@@ -194,7 +191,6 @@ void main() {
         scale: 1,
         keyboard: 346,
         credits: credits(),
-        label: "Buy credits",
       );
       await tester.enterText(find.byType(TextField), "5");
       await tester.testTextInput.receiveAction(TextInputAction.done);

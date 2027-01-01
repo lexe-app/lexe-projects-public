@@ -1111,7 +1111,7 @@ void main() {
       final t = await openPage(tester, credits());
       expect(within(ExtraCredits, "12,345 credits"), findsOneWidget);
       expect(find.text(extraAbout(credits())!), findsOneWidget);
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       expect(amount(tester).controller!.text, "25");
       expect(find.text(r"From $10 to $1,000"), findsOneWidget);
       expect(find.text(topUpCreditWords(cents: 2500)), findsOneWidget);
@@ -1132,7 +1132,7 @@ void main() {
     testWidgets("names each way's button, and asks for Stripe's page for "
         "the card", (tester) async {
       final t = await openPage(tester, credits());
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       await pick(tester, "Pay an invoice");
       expect(find.text("Show the invoice"), findsOneWidget);
       await pick(tester, "Visa ending in 4242");
@@ -1144,7 +1144,7 @@ void main() {
 
     testWidgets("buys nothing out of the offer's range", (tester) async {
       final t = await openPage(tester, credits());
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       await tester.enterText(find.byType(TextField), "5");
       await tester.pump();
       expect(enabled(tester, "Pay with Alby Hub"), isFalse);
@@ -1155,7 +1155,7 @@ void main() {
 
     testWidgets("starts from the method picked for them last", (tester) async {
       await openPage(tester, credits(topUpWith: const CardPayWith()));
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       expect(picked(tester), "card");
     });
 
@@ -1181,11 +1181,11 @@ void main() {
 
     testWidgets("closes, forgetting the amount", (tester) async {
       final t = await openPage(tester, credits());
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       await tester.enterText(find.byType(TextField), "70");
       await tap(tester, "Cancel");
       expect(find.byType(TextField), findsNothing);
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       expect(amount(tester).controller!.text, "25");
       expect(t.dispatched, isEmpty);
     });
@@ -1194,8 +1194,8 @@ void main() {
       tester,
     ) async {
       final t = await openPage(tester, credits(), size: const Size(390, 500));
-      await tester.scrollUntilVisible(find.text("Buy credits"), 100);
-      await press(tester, "Buy credits");
+      await tester.scrollUntilVisible(find.text("Buy extra credits"), 100);
+      await press(tester, "Buy extra credits");
       await tester.pump();
       expect(find.byType(TextField), findsOneWidget);
       // Below the fold, unbuilt until scrolled to.
@@ -1218,7 +1218,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final open = find.text("Buy credits");
+      final open = find.text("Buy extra credits");
       expect(focused(tester, open), isTrue);
       expect(open.hitTestable(), findsOneWidget);
     });
@@ -1227,7 +1227,7 @@ void main() {
       "Enter in the amount pays on a computer",
       (tester) async {
         final t = await openPage(tester, credits());
-        await tap(tester, "Buy credits");
+        await tap(tester, "Buy extra credits");
         await tester.testTextInput.receiveAction(TextInputAction.done);
         await tester.pump();
         expect(t.dispatched, const [
@@ -1245,7 +1245,7 @@ void main() {
           FreeView(balance: balance, routines: "", routineWait: "");
 
       final t = await openPage(tester, credits());
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       expect(chooser, findsOneWidget);
 
       final lapsed = duePlan(day(-3), paused: true);
@@ -1253,7 +1253,7 @@ void main() {
         await show(tester, t, creditsView(null, plan: plan, free: free(runs)));
         expect(within(ExtraCredits, "12,345 credits"), findsOneWidget);
         expect(within(ExtraCredits, runs), findsOneWidget);
-        expect(find.text("Buy credits"), findsNothing);
+        expect(find.text("Buy extra credits"), findsNothing);
         expect(chooser, findsNothing);
       }
 
@@ -1278,7 +1278,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text("Buy credits"), findsNothing);
+      expect(find.text("Buy extra credits"), findsNothing);
     });
 
     testWidgets("shows nothing with none left and none to buy", (tester) async {
@@ -1735,7 +1735,7 @@ void main() {
         tester,
         subscribed(activePlan(until), wallets: [walletView(1)], invoice: true),
       );
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       await pick(tester, "Pay an invoice");
       await tap(tester, "Show the invoice");
       const byInvoice = BuyCreditsIntent(cents: 2500, by: InvoicePayWith());
@@ -2111,7 +2111,7 @@ void main() {
         tester,
         subscribed(activePlan(until), wallets: [walletView(1)], invoice: true),
       );
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       await tester.enterText(find.byType(TextField), "30");
       await pick(tester, "Pay an invoice");
       await tap(tester, "Show the invoice");

@@ -1841,7 +1841,7 @@ void main() {
       );
       expect(
         line(PaymentPurpose.topUp, linked: true),
-        "Buy credits on the web.",
+        "Buy extra credits on the web.",
       );
       expect(
         line(PaymentPurpose.plan, linked: false),

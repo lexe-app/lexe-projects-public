@@ -1016,7 +1016,7 @@ class _ExtraCreditsState extends State<ExtraCredits>
             !open &&
             (takesPayment || (overview && apple != null && !this.appleOpen))
         ? CreditButton(
-            label: overview ? "Buy extra credits" : "Buy credits",
+            label: "Buy extra credits",
             onPressed: takesPayment
                 ? this.open
                 : () => this.setState(() => this.appleOpen = true),

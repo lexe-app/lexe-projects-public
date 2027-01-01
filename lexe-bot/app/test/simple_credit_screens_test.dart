@@ -813,7 +813,7 @@ void main() {
           await tester.ensureVisible(manage);
           await tester.tap(manage);
           await tester.pump();
-          expect(find.text("Buy credits"), findsOne);
+          expect(find.text("Buy extra credits"), findsOne);
         }
       },
       variant: TargetPlatformVariant.only(TargetPlatform.android),

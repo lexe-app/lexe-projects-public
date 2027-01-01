@@ -1506,7 +1506,7 @@ String? onWebLine(
     planPrice == null
         ? "Pay on the web."
         : "The plan is $planPrice a month on the web.",
-  (PaymentPurpose.topUp, true) => "Buy credits on the web.",
+  (PaymentPurpose.topUp, true) => "Buy extra credits on the web.",
   (PaymentPurpose.plan || PaymentPurpose.card, false) =>
     "The plan can't be bought in this app.",
   (PaymentPurpose.topUp, false) => "Credits can't be bought in this app.",

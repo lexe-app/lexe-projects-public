@@ -92,7 +92,7 @@ final others = TargetPlatformVariant({
 
 const planOnWeb = r"The plan is $25 a month on the web.";
 const planElsewhere = "The plan can't be bought in this app.";
-const creditsOnWeb = "Buy credits on the web.";
+const creditsOnWeb = "Buy extra credits on the web.";
 const creditsElsewhere = "Credits can't be bought in this app.";
 
 /// The link to the web's credit page.
@@ -835,7 +835,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(CreditsPage), findsOneWidget);
       await tap(tester, "Plan details");
-      expect(find.text("Buy credits"), findsNothing);
+      expect(find.text("Buy extra credits"), findsNothing);
     }, variant: ios);
   });
 
@@ -998,7 +998,7 @@ void main() {
       final asked = inStore(tester, "USA");
       final t = await openPage(tester, active());
       expect(buttons(tester), [
-        "Buy credits",
+        "Buy extra credits",
         "Change",
         "Disconnect",
         "Connect again",
@@ -1006,7 +1006,7 @@ void main() {
         "Manage on Stripe",
         "Add a payment method",
       ]);
-      await tap(tester, "Buy credits");
+      await tap(tester, "Buy extra credits");
       await tap(tester, "Continue to Stripe");
       expect(t.dispatched, [
         const BuyCreditsIntent(cents: 2500, by: CardPayWith()),
