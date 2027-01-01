@@ -1585,19 +1585,15 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           builder: (context, room) {
             final large = _compacts(context, room.maxWidth, chat: null);
             if (opening != null) {
-              return Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(Space.s600),
-                  // The opening supplies its own ghost or tagged logo.
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 520),
-                    child: _WelcomeColumn(
-                      fold: large
-                          ? room.maxHeight - Space.s600
-                          : double.infinity,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: content,
-                    ),
+              return _WelcomeScroll(
+                padding: const EdgeInsets.all(Space.s600),
+                // The opening supplies its own ghost or tagged logo.
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: _WelcomeColumn(
+                    fold: large ? room.maxHeight - Space.s600 : double.infinity,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: content,
                   ),
                 ),
               );
@@ -1632,50 +1628,46 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                 : fitted == null
                 ? height
                 : height - gap - fitted.height;
-            return Center(
-              child: SingleChildScrollView(
-                padding: padding,
-                child: _WelcomeColumn(
-                  fold: compact
-                      ? room.maxHeight - padding.top
-                      : double.infinity,
-                  children: [
-                    if (logoHeight >= Fonts.size800) ...[
-                      ConstrainedBox(
-                        constraints: BoxConstraints(maxHeight: logoHeight),
-                        child: const FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: LxLogo(size: Fonts.size800),
-                        ),
+            return _WelcomeScroll(
+              padding: padding,
+              child: _WelcomeColumn(
+                fold: compact ? room.maxHeight - padding.top : double.infinity,
+                children: [
+                  if (logoHeight >= Fonts.size800) ...[
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: logoHeight),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: LxLogo(size: Fonts.size800),
                       ),
-                      const SizedBox(height: gap),
-                    ],
-                    if (blocked == null && (!compact || fitted != null))
-                      Semantics(
-                        header: true,
-                        liveRegion: announced,
-                        child: Text(
-                          heading,
-                          textAlign: TextAlign.center,
-                          style: fitted?.style ?? headingStyle,
-                        ),
-                      ),
-                    ...content,
-                    if (blocked != null)
-                      this.limit(
-                        context,
-                        blocked,
-                        home: home,
-                        credits: credits,
-                        height: large
-                            ? height -
-                                  MediaQuery.paddingOf(context).bottom -
-                                  logoHeight -
-                                  gap
-                            : null,
-                      ),
+                    ),
+                    const SizedBox(height: gap),
                   ],
-                ),
+                  if (blocked == null && (!compact || fitted != null))
+                    Semantics(
+                      header: true,
+                      liveRegion: announced,
+                      child: Text(
+                        heading,
+                        textAlign: TextAlign.center,
+                        style: fitted?.style ?? headingStyle,
+                      ),
+                    ),
+                  ...content,
+                  if (blocked != null)
+                    this.limit(
+                      context,
+                      blocked,
+                      home: home,
+                      credits: credits,
+                      height: large
+                          ? height -
+                                MediaQuery.paddingOf(context).bottom -
+                                logoHeight -
+                                gap
+                          : null,
+                    ),
+                ],
               ),
             );
           },
@@ -1737,6 +1729,45 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
     }
     return null;
   }
+}
+
+/// Centers a new chat's welcome, and scrolls what the screen can't hold. A
+/// scrollbar then shows at rest, since the part on screen may read as complete.
+class _WelcomeScroll extends StatefulWidget {
+  const _WelcomeScroll({required this.padding, required this.child});
+
+  final EdgeInsets padding;
+  final Widget child;
+
+  @override
+  State<_WelcomeScroll> createState() => _WelcomeScrollState();
+}
+
+class _WelcomeScrollState extends State<_WelcomeScroll> {
+  final ScrollController controller = ScrollController();
+
+  @override
+  void dispose() {
+    this.controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ScrollConfiguration(
+    // Desktops would add a second scrollbar.
+    behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+    child: Scrollbar(
+      controller: this.controller,
+      thumbVisibility: true,
+      child: Center(
+        child: SingleChildScrollView(
+          controller: this.controller,
+          padding: this.widget.padding,
+          child: this.widget.child,
+        ),
+      ),
+    ),
+  );
 }
 
 /// A column whose child across the `fold`, where the screen ends before any

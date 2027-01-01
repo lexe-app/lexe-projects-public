@@ -266,6 +266,23 @@ Future<int> restingLine(WidgetTester tester, Finder text) async {
   return first;
 }
 
+/// Whether the new chat's page, which scrolls as a whole, paints the thumb of
+/// a scrollbar.
+bool showsThumb(WidgetTester tester) {
+  final bars = find.descendant(
+    of: find.byType(NewChatWelcome),
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is CustomPaint && widget.foregroundPainter is ScrollbarPainter,
+    ),
+  );
+  if (bars.evaluate().isEmpty) return false;
+  final bar = tester.widget<CustomPaint>(bars.first).foregroundPainter!;
+  final size = tester.getSize(bars.first);
+  final thumb = (paints..rrect()) as Matcher;
+  return thumb.matches((Canvas canvas) => bar.paint(canvas, size), {});
+}
+
 double messagesHeight(WidgetTester tester) =>
     tester.getSize(find.byType(BlockListView)).height;
 
@@ -659,11 +676,26 @@ void main() {
           greaterThan(welcome.top),
         );
 
-        // Its last line is a scroll away.
+        // Its last line is a scroll away, which a scrollbar says.
+        expect(showsThumb(tester), isTrue);
         await tester.drag(find.byType(NewChatWelcome), const Offset(0, -10000));
         await tester.pumpAndSettle();
         final end = tester.renderObjectList<RenderParagraph>(texts).last;
         expectWithin(linesOf(end).last, welcome);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      "a new chat's welcome shows a scrollbar at ${named(held)}",
+      (tester) async {
+        await hold(tester, held);
+        final t = TestStore()..signIn();
+        t.store.credits.value = creditsView(null, summary: creditSummary());
+        await tester.pumpWidget(page(t));
+        await tester.pumpAndSettle();
+        expect(showsThumb(tester), isTrue);
         expect(tester.takeException(), isNull);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
@@ -705,6 +737,52 @@ void main() {
         }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
       }
     }
+  }
+
+  // A new chat in standard text, where all of it fits.
+  for (final (platform, held, places) in const [
+    (
+      TargetPlatform.iOS,
+      (Size(390, 844), FakeViewPadding(top: 47, bottom: 34)),
+      (
+        Rect.fromLTRB(84.3, 224.4, 305.7, 252.4),
+        Rect.fromLTRB(32, 239.5, 238.9, 262.5),
+        Rect.fromLTRB(32, 517.5, 213.6, 561.5),
+      ),
+    ),
+    (
+      TargetPlatform.macOS,
+      (Size(1200, 800), FakeViewPadding.zero),
+      (
+        Rect.fromLTRB(489.3, 227, 710.7, 255),
+        Rect.fromLTRB(340, 223, 546.9, 246),
+        Rect.fromLTRB(340, 469, 521.6, 505),
+      ),
+    ),
+  ]) {
+    testWidgets(
+      "a new chat that fits shows no scrollbar at ${named(held)}",
+      (tester) async {
+        await hold(tester, held, scale: 1);
+        final (heading, words, chooser) = places;
+        final t = TestStore()..signIn();
+        t.store.credits.value = creditsView(null, summary: creditSummary());
+        await tester.pumpWidget(page(t));
+        await tester.pumpAndSettle();
+        expectPlaces(tester, [(find.text("What should we do?"), heading)]);
+        expect(showsThumb(tester), isFalse);
+
+        t.apply(rs.HomesUpdate(homes: openingIn()));
+        await tester.pumpAndSettle();
+        expectPlaces(tester, [
+          (find.text(opening.paragraphs.first), words),
+          (find.byTooltip("Where new chats run"), chooser),
+        ]);
+        expect(showsThumb(tester), isFalse);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
   }
 
   // Where standard text puts these.
