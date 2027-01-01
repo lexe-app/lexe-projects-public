@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { RoutineChatView } from "../../wasm/lexe_bot_wasm.js";
+import Select from "../ui/Select.svelte";
 
 /**
  * A routine's "Posting to" choice: the same chat each time, or a new one, in
@@ -83,19 +84,16 @@ function pickOwn() {
 {#snippet chatField(chat: string)}
   <div class="field">
     <label for="{id}-chat">Chat</label>
-    <select
+    <!-- While the home has no other chat listed, there is none to pick. -->
+    <Select
       id="{id}-chat"
+      label="Chat"
       value={chat}
-      onchange={(e) => pick({ kind: "chat", id: e.currentTarget.value })}
-    >
-      {#each chats as option (option.id)}
-        <option value={option.id}>{option.label}</option>
-      {/each}
-      <!-- It shows, but can't be chosen again. -->
-      {#if chat === loading}
-        <option value={chat} disabled>A chat still loading</option>
-      {/if}
-    </select>
+      options={chats.map(({ id, label }) => ({ value: id, name: label }))}
+      placeholder="A chat still loading"
+      disabled={!chats.length}
+      onpick={(id) => pick({ kind: "chat", id })}
+    />
   </div>
 {/snippet}
 
@@ -176,7 +174,6 @@ function pickOwn() {
     font-weight: var(--fw-label);
   }
 
-  select,
   input,
   input::placeholder {
     text-overflow: ellipsis;

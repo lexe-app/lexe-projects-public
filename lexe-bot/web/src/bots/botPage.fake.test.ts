@@ -137,8 +137,13 @@ describe("a bot's page, on the fake", () => {
     control("Add a routine")?.click();
     flushSync();
     // The bot's home and chat are the routine's, so the form asks neither.
-    expect(target.querySelector("select[id$='-home']")).toBeNull();
-    expect(target.querySelector("select[id$='-chat']")).toBeNull();
+    const labels = [...target.querySelectorAll("form .field > label")];
+    expect(labels.map((label) => label.textContent?.trim())).toEqual([
+      "Message to the agent",
+      "Name (optional)",
+      "When",
+      "Time",
+    ]);
     expect(text()).not.toContain("Posting to");
     expect(text()).toContain("It runs on Cloud, and posts in Shopper.");
 

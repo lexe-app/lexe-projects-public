@@ -5,6 +5,7 @@ import { LOCAL_TZ } from "../lib/format";
 import { startApp, until } from "../test/app";
 import { BOX, fillBox } from "../test/box";
 import { sizeMessageList } from "../test/list";
+import { selects } from "../test/select";
 import { city } from "./about";
 
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -67,46 +68,13 @@ async function start(path = NAME) {
     [...section()!.querySelectorAll("label.option")]
       .find((l) => words(l)?.startsWith(label))!
       .querySelector("input")!;
-  /** The button that the label `label` of the time zone's box names. */
-  const box = (label: string) => {
-    const found = [
-      ...section()!.querySelectorAll<HTMLLabelElement>(".zone label"),
-    ].find((l) => words(l) === label)!;
-    return section()!.querySelector<HTMLElement>(`[id="${found.htmlFor}"]`)!;
-  };
+  const { shows, offers, pick } = selects(() => section()!, flushSync);
   /** The time zone's boxes, by their labels, and what each shows. */
   const boxes = () =>
     [...section()!.querySelectorAll(".zone label")].map((label) => [
       words(label),
-      words(box(words(label)!)),
+      shows(words(label)!),
     ]);
-  const rows = () => [
-    ...section()!.querySelectorAll<HTMLElement>("[role=menuitemradio]"),
-  ];
-  /** Opens the box `label` names, or closes it. */
-  const press = (label: string) => {
-    box(label).click();
-    flushSync();
-  };
-  /** What the box `label` names offers: its first rows, and the one checked. */
-  const offers = (label: string, first: number) => {
-    press(label);
-    const names = rows().slice(0, first).map(words);
-    const checked = rows()
-      .filter((row) => row.getAttribute("aria-checked") === "true")
-      .map(words);
-    const groups = [...section()!.querySelectorAll("[role=menu] legend")];
-    press(label);
-    return { names, checked, groups: groups.map(words) };
-  };
-  /** Picks `option`, by its words, in the box `label` names. */
-  const pick = (label: string, option: string) => {
-    press(label);
-    rows()
-      .find((row) => words(row) === option)!
-      .click();
-    flushSync();
-  };
   const lines = () => [...section()!.querySelectorAll("p")].map(words);
   return {
     ...app,

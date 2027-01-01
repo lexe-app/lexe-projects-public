@@ -14,6 +14,8 @@ import { dispatch, views } from "../lib/views.svelte";
 import { city } from "../settings/about";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
+import Select from "../ui/Select.svelte";
+import type { Option } from "../ui/select";
 import { holdPage } from "./holdPage";
 import PostingTo from "./PostingTo.svelte";
 import {
@@ -130,6 +132,19 @@ const schedule = $derived.by(() => {
   const loaded = editing?.shown && makeSchedule(editing.shown);
   const untouched = loaded && JSON.stringify(loaded) === JSON.stringify(made);
   return untouched ? own : made;
+});
+/** The choices of when, first to keep a schedule the form can't show. */
+const repeats = $derived.by(() => {
+  const repeats: Option<Repeat | "kept">[] = [
+    { value: "daily", name: "Every day" },
+    { value: "weekdays", name: "Weekdays" },
+    { value: "weekly", name: "Weekly" },
+    { value: "once", name: "Once" },
+    { value: "cron", name: "On a cron schedule" },
+  ];
+  if (!editing || editing.shown) return repeats;
+  const own = scheduleLine(describeSchedule(editing.routine.schedule));
+  return [{ value: "kept", name: `As it is: ${own}` } as const, ...repeats];
 });
 /** What the form lacks before it can save, in words; null if nothing. */
 const lacking = $derived(
@@ -524,22 +539,13 @@ function run(routine: RoutineView) {
     <div class="row">
       <div class="field">
         <label for="{id}-repeat">When</label>
-        <select
+        <Select
           id="{id}-repeat"
+          label="When"
           value={repeat}
-          onchange={(e) => (repeat = e.currentTarget.value as typeof repeat)}
-        >
-          {#if editing && !editing.shown}
-            <option value="kept">
-              As it is: {scheduleLine(describeSchedule(editing.routine.schedule))}
-            </option>
-          {/if}
-          <option value="daily">Every day</option>
-          <option value="weekdays">Weekdays</option>
-          <option value="weekly">Weekly</option>
-          <option value="once">Once</option>
-          <option value="cron">On a cron schedule</option>
-        </select>
+          options={repeats}
+          onpick={(next) => (repeat = next)}
+        />
       </div>
       {#if repeat === "once"}
         <div class="field">
@@ -600,20 +606,18 @@ function run(routine: RoutineView) {
         <div class="field">
           <label for="{id}-home">On</label>
           <!-- A routine stays on its home, and posts only to its chats. -->
-          <select
+          <Select
             id="{id}-home"
+            label="On"
             value={homeId}
+            options={views.homes.map(({ id, name }) => ({ value: id, name }))}
             disabled={!!editing}
-            onchange={(e) => {
-              home = e.currentTarget.value;
+            onpick={(next) => {
+              home = next;
               // A chat is its home's alone.
               if (picked?.kind === "chat") picked = null;
             }}
-          >
-            {#each views.homes as option (option.id)}
-              <option value={option.id}>{option.name}</option>
-            {/each}
-          </select>
+          />
         </div>
       </div>
       {#key filled}

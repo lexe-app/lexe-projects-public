@@ -12,6 +12,7 @@ import * as client from "../lib/client";
 import { LOCAL_TZ } from "../lib/format";
 import { connect, views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
+import { selects } from "../test/select";
 import { turns } from "../test/turns";
 import RoutinesPage from "./RoutinesPage.svelte";
 
@@ -124,13 +125,7 @@ function form(...routines: RoutineView[]) {
   const { target } = page;
   const field = <T extends HTMLElement>(label: string) =>
     target.querySelector<T>(`[id='${labelFor(target, label)}']`)!;
-  /** Chooses `value` in the select labelled `label`. */
-  const choose = (label: string, value: string) => {
-    const select = field<HTMLSelectElement>(label);
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    flushSync();
-  };
+  const { pick: choose, ...select } = selects(() => target, flushSync);
   /** Chooses the radio labelled `label`, in "Posting to". */
   const pick = (label: string) => {
     const radios = [
@@ -143,17 +138,17 @@ function form(...routines: RoutineView[]) {
     flushSync();
   };
   /**
-   * What "Posting to" shows: the radios chosen, then the value of the field
-   * under them, if any.
+   * What "Posting to" shows: the radios chosen, then the chat chosen or the
+   * name typed under them, if any.
    */
   const posting = () => {
     const group = target.querySelector(".segments")?.closest("fieldset");
     const radios = group?.querySelectorAll("input:checked") ?? [];
     const words = [...radios].map((radio) => text(radio.closest("label")));
-    const under = group?.querySelector<HTMLInputElement | HTMLSelectElement>(
-      ".field select, .field input",
-    );
-    return under ? [...words, under.value] : words;
+    const under = group?.querySelector(".field button, .field input");
+    if (!under) return words;
+    const typed = under instanceof HTMLInputElement ? under.value : null;
+    return [...words, typed ?? text(under)];
   };
   const heading = () => target.querySelector("form h2")?.textContent;
   /** Turns the weekly routine's `day`, by its full name, on or off. */
@@ -168,6 +163,7 @@ function form(...routines: RoutineView[]) {
       .sort();
   return {
     ...page,
+    ...select,
     field,
     choose,
     pick,
@@ -187,11 +183,6 @@ function editing(...routines: RoutineView[]) {
   editButton.click();
   flushSync();
   return { ...page, editButton };
-}
-
-/** The words of each of `select`'s options. */
-function labels(select: HTMLSelectElement): (string | undefined)[] {
-  return [...select.options].map(text);
 }
 
 /** The id of the field labelled `label`. */
@@ -219,11 +210,11 @@ describe("the chat a routine posts to", () => {
       chat("d", "Notes", at(12, 15)),
       chat("plan", "Plan", at(12)),
     ];
-    const { field, pick } = form();
+    const { offers, pick } = form();
     pick(SAME);
     pick(EXISTING);
     // Where the day repeats too, the time tells them apart.
-    expect(labels(field<HTMLSelectElement>("Chat"))).toEqual([
+    expect(offers("Chat").names).toEqual([
       "Daily summary · Nov 14",
       "Daily summary · Nov 13",
       "Notes · Nov 12, 9:14 AM",
@@ -240,20 +231,26 @@ describe("the chat a routine posts to", () => {
       // Nor one that it doesn't save.
       { id: "d", home: "cloud", title: "Tide", incognito: true },
     ] as ChatSummary[];
-    const { field, choose, pick, posting } = form();
-    const offered = () => labels(field<HTMLSelectElement>("Chat"));
+    const { fill, submit, choose, offers, pick, posting } = form();
+    const offered = () => offers("Chat").names;
     pick(SAME);
     pick(EXISTING);
     // Another home's chat of the same title takes no day.
     expect(offered()).toEqual(["Notes"]);
-    expect(posting()).toEqual([SAME, EXISTING, "a"]);
+    expect(posting()).toEqual([SAME, EXISTING, "Notes"]);
     // The chat chosen was the other home's, so it goes with it.
-    choose("On", "laptop");
+    choose("On", "Work laptop");
     expect(posting()).toEqual([EACH]);
     pick(SAME);
     pick(EXISTING);
     expect(offered()).toEqual(["Notes", "Plan"]);
-    expect(posting()).toEqual([SAME, EXISTING, "b"]);
+    expect(posting()).toEqual([SAME, EXISTING, "Notes"]);
+    // Of the two chats of that title, the new home's.
+    fill("textarea", "Water the plants");
+    submit();
+    expect(sent).toMatchObject([
+      { home: "laptop", posts: { kind: "chat", id: "b" } },
+    ]);
   });
 
   const note =
@@ -261,7 +258,7 @@ describe("the chat a routine posts to", () => {
 
   it("is the routine's own, which a save leaves, until another is picked", () => {
     const own = { posts: { kind: "own", name: null } } as const;
-    const { field, pick, posting, submit, lines } = editing(
+    const { field, offers, pick, posting, submit, lines } = editing(
       routine({ ...own, chat_deleted: true }),
     );
     expect(posting()).toEqual([SAME, CREATE, ""]);
@@ -272,8 +269,8 @@ describe("the chat a routine posts to", () => {
     expect(text(document.getElementById(described!))).toBe(note);
 
     pick(EXISTING);
-    expect(posting()).toEqual([SAME, EXISTING, "notes"]);
-    expect(labels(field<HTMLSelectElement>("Chat"))).toEqual(["Notes"]);
+    expect(posting()).toEqual([SAME, EXISTING, "Notes"]);
+    expect(offers("Chat").names).toEqual(["Notes"]);
     expect(lines()).not.toContain(note);
     submit();
     const notes = { kind: "chat", id: "notes" };
@@ -292,15 +289,15 @@ describe("the chat a routine posts to", () => {
 
   it("is the one a run made while the form is open", () => {
     const own = routine({ posts: { kind: "own", name: null } });
-    const { field, posting, submit, lines } = editing({
+    const { offers, posting, submit, lines } = editing({
       ...own,
       chat_deleted: true,
     });
     expect(posting()).toEqual([SAME, CREATE, ""]);
     views.routines = [routine()];
     flushSync();
-    expect(posting()).toEqual([SAME, EXISTING, "notes"]);
-    expect(labels(field<HTMLSelectElement>("Chat"))).toEqual(["Notes"]);
+    expect(posting()).toEqual([SAME, EXISTING, "Notes"]);
+    expect(offers("Chat").names).toEqual(["Notes"]);
     expect(lines()).not.toContain(note);
     submit();
     expect(sent).toMatchObject([{ id: "r", posts: null }]);
@@ -312,7 +309,7 @@ describe("the chat a routine posts to", () => {
     );
     pick(SAME);
     pick(EXISTING);
-    expect(posting()).toEqual([SAME, EXISTING, "notes"]);
+    expect(posting()).toEqual([SAME, EXISTING, "Notes"]);
     views.chats = [];
     flushSync();
     expect(posting()).toEqual([EACH]);
@@ -330,20 +327,34 @@ describe("the chat a routine posts to", () => {
 
   it("is kept while a first sync hasn't listed it", () => {
     views.chats = [];
-    const { field, pick, posting, submit, lines } = editing(routine());
-    expect(posting()).toEqual([SAME, EXISTING, "notes"]);
-    const [option] = field<HTMLSelectElement>("Chat").selectedOptions;
-    expect([text(option), option?.disabled]).toEqual([
-      "A chat still loading",
-      true,
-    ]);
+    const { box, pick, posting, submit, lines } = editing(routine());
+    const waiting = [SAME, EXISTING, "A chat still loading"];
+    expect(posting()).toEqual(waiting);
+    // With no other listed either, there is none to pick.
+    expect(box("Chat").disabled).toBe(true);
     expect(lines()).not.toContain(note);
     // It can still be gone back to.
     pick(CREATE);
     pick(EXISTING);
-    expect(posting()).toEqual([SAME, EXISTING, "notes"]);
+    expect(posting()).toEqual(waiting);
     submit();
     expect(sent).toMatchObject([{ id: "r", posts: null }]);
+  });
+
+  it("is named as loading, with no row of its own, beside those listed", () => {
+    views.chats = [
+      { id: "plan", home: "laptop", title: "Plan" },
+    ] as ChatSummary[];
+    const { box, offers, choose, posting, submit } = editing(routine());
+    expect(posting()).toEqual([SAME, EXISTING, "A chat still loading"]);
+    expect(box("Chat").disabled).toBe(false);
+    expect(offers("Chat")).toMatchObject({ names: ["Plan"], checked: [] });
+    choose("Chat", "Plan");
+    expect(posting()).toEqual([SAME, EXISTING, "Plan"]);
+    submit();
+    expect(sent).toMatchObject([
+      { id: "r", posts: { kind: "chat", id: "plan" } },
+    ]);
   });
 
   it.each([
@@ -373,7 +384,7 @@ describe("the chat a routine posts to", () => {
     pick(SAME);
     views.routines = [routine()];
     flushSync();
-    expect(posting()).toEqual([SAME, EXISTING, "notes"]);
+    expect(posting()).toEqual([SAME, EXISTING, "Notes"]);
     submit();
     expect(sent).toMatchObject([{ id: "r", posts: null }]);
   });
@@ -418,10 +429,10 @@ describe("the chat a routine posts to", () => {
     pick(SAME);
     fill(`[id='${field("Chat name (optional)").id}']`, "Garden");
     pick(EXISTING);
-    choose("Chat", "plan");
+    choose("Chat", "Plan");
     pick(EACH);
     pick(SAME);
-    expect(posting()).toEqual([SAME, EXISTING, "plan"]);
+    expect(posting()).toEqual([SAME, EXISTING, "Plan"]);
     pick(CREATE);
     expect(posting()).toEqual([SAME, CREATE, "Garden"]);
   });
@@ -486,7 +497,7 @@ describe("the chat a routine posts to", () => {
     const { field, fill, choose, pick, posting } = form();
     pick(SAME);
     fill(`[id='${field("Chat name (optional)").id}']`, "Garden");
-    choose("On", "laptop");
+    choose("On", "Work laptop");
     expect(posting()).toEqual([SAME, CREATE, "Garden"]);
   });
 
@@ -511,20 +522,22 @@ describe("the chat a routine posts to", () => {
 describe("editing a routine", () => {
   it("loads it into the form, and saves what changed", async () => {
     const before = routine();
-    const { field, fill, submit, posting, heading, editButton } =
-      editing(before);
+    const page = editing(before);
+    const { box, field, fill, submit, posting, heading, editButton } = page;
     await turns();
     expect(heading()).toBe("Edit routine");
     const prompt = field<HTMLTextAreaElement>("Message to the agent");
     expect(prompt.value).toBe("Water the plants");
     expect(document.activeElement).toBe(prompt);
     expect(field<HTMLInputElement>("Name (optional)").value).toBe("");
-    expect(field<HTMLSelectElement>("When").value).toBe("weekdays");
+    expect(page.shows("When")).toBe("Weekdays");
     expect(field<HTMLInputElement>("Time").value).toBe("07:30");
-    expect(posting()).toEqual([SAME, EXISTING, "notes"]);
+    expect(posting()).toEqual([SAME, EXISTING, "Notes"]);
     // A routine stays on its home.
-    const home = field<HTMLSelectElement>("On");
-    expect([home.value, home.disabled]).toEqual(["laptop", true]);
+    expect(page.shows("On")).toBe("Work laptop");
+    expect(box("On").disabled).toBe(true);
+    page.press("On");
+    expect(page.rows()).toEqual([]);
 
     fill("textarea", "Water the plants and the herbs");
     submit();
@@ -549,12 +562,20 @@ describe("editing a routine", () => {
   it("keeps a schedule in another zone that it leaves alone", () => {
     const elsewhere = { kind: "cron", expr: "0 9 * * *", tz: "Etc/GMT+12" };
     const before = routine({ schedule: elsewhere as RoutineView["schedule"] });
-    const { field, fill, submit, choose, click, target } = editing(before);
-    const when = field<HTMLSelectElement>("When");
-    expect(when.value).toBe("kept");
-    expect(when.selectedOptions[0].textContent?.trim()).toMatch(
-      /^As it is: Every day at 9:00\sAM \(Etc\/GMT\+12\)$/,
-    );
+    const page = editing(before);
+    const { fill, submit, choose, click, target } = page;
+    const kept = /^As it is: Every day at 9:00\sAM \(Etc\/GMT\+12\)$/;
+    expect(page.shows("When")).toMatch(kept);
+    const { names, checked } = page.offers("When");
+    expect(names).toEqual([
+      expect.stringMatching(kept),
+      "Every day",
+      "Weekdays",
+      "Weekly",
+      "Once",
+      "On a cron schedule",
+    ]);
+    expect(checked).toEqual([names[0]]);
     fill("textarea", "Water the plants and the herbs");
     submit();
     expect(sent[0]?.schedule).toEqual(elsewhere);
@@ -562,7 +583,7 @@ describe("editing a routine", () => {
     // Given a new one, it takes it, in this zone.
     target.querySelector<HTMLElement>("[aria-label='Edit routine']")!.click();
     flushSync();
-    choose("When", "daily");
+    choose("When", "Every day");
     click("Save");
     expect(sent[1]?.schedule).toEqual({
       kind: "cron",
@@ -579,8 +600,8 @@ describe("editing a routine", () => {
       last_run: at + 1000,
       enabled: true,
     });
-    const { field, fill, submit, target } = editing(before);
-    expect(field<HTMLSelectElement>("When").value).toBe("once");
+    const { field, fill, shows, submit, target } = editing(before);
+    expect(shows("When")).toBe("Once");
     expect(field<HTMLInputElement>("Date").value).toBe("2026-11-14");
     expect(field<HTMLInputElement>("Time").value).toBe("08:00");
     fill("textarea", "Water the plants and the herbs");
@@ -601,14 +622,12 @@ describe("editing a routine", () => {
 
   it("asks for a schedule in place of one it can't read", () => {
     const before = routine({ schedule: { kind: "unknown" } });
-    const { field, submit, choose, lines } = editing(before);
-    expect(
-      field<HTMLSelectElement>("When").selectedOptions[0].textContent?.trim(),
-    ).toBe("As it is: On a schedule this app can't show");
+    const { shows, submit, choose, lines } = editing(before);
+    expect(shows("When")).toBe("As it is: On a schedule this app can't show");
     submit();
     expect(sent).toEqual([]);
     expect(lines()).toContain("Say when.");
-    choose("When", "daily");
+    choose("When", "Every day");
     submit();
     expect(sent[0]?.schedule).toMatchObject({
       kind: "cron",
@@ -784,7 +803,7 @@ describe("a weekly routine", () => {
   it("is a choice for a new one, which needs a day at least", () => {
     const { target, fill, submit, choose, toggle, daysOn, lines } = form();
     fill("textarea", "Water the plants");
-    choose("When", "weekly");
+    choose("When", "Weekly");
     expect(target.querySelectorAll(".days input")).toHaveLength(7);
     expect(daysOn()).toEqual([]);
     submit();
@@ -804,10 +823,10 @@ describe("a weekly routine", () => {
 
   it("loads its days and time to edit, and saves the days changed", () => {
     const schedule = { kind: "cron", expr: "30 7 * * 4,1", tz: LOCAL_TZ };
-    const { field, submit, toggle, daysOn } = editing(
+    const { field, shows, submit, toggle, daysOn } = editing(
       routine({ schedule: schedule as RoutineView["schedule"] }),
     );
-    expect(field<HTMLSelectElement>("When").value).toBe("weekly");
+    expect(shows("When")).toBe("Weekly");
     expect(field<HTMLInputElement>("Time").value).toBe("07:30");
     expect(daysOn()).toEqual(["Monday", "Thursday"]);
     toggle("Thursday");
@@ -925,26 +944,26 @@ describe("a new routine", () => {
     const page = form();
     const { target, fill, submit, choose, pick, field, toggle, daysOn } = page;
     const fields = () => ({
-      when: field<HTMLSelectElement>("When").value,
+      when: page.shows("When"),
       time: field<HTMLInputElement>("Time").value,
-      home: field<HTMLSelectElement>("On").value,
+      home: page.shows("On"),
       posting: page.posting(),
     });
     const fresh = fields();
     expect(fresh).toEqual({
-      when: "daily",
+      when: "Every day",
       time: "09:00",
-      home: "cloud",
+      home: "Cloud",
       posting: [EACH],
     });
 
     fill("textarea", "Water the plants");
     fill(`[id='${labelFor(target, "Time")}']`, "10:00");
-    choose("When", "weekly");
+    choose("When", "Weekly");
     toggle("Monday");
-    choose("When", "cron");
+    choose("When", "On a cron schedule");
     fill(`[id='${labelFor(target, "Cron expression")}']`, "0 9 * * 1");
-    choose("On", "laptop");
+    choose("On", "Work laptop");
     pick(SAME);
     pick(EXISTING);
     submit();
@@ -957,10 +976,70 @@ describe("a new routine", () => {
     expect(fields()).toEqual(fresh);
     const prompt = field<HTMLTextAreaElement>("Message to the agent");
     expect(prompt.value).toBe("");
-    choose("When", "weekly");
+    choose("When", "Weekly");
     expect(daysOn()).toEqual([]);
-    choose("When", "cron");
+    choose("When", "On a cron schedule");
     expect(field<HTMLInputElement>("Cron expression").value).toBe("");
+  });
+
+  it("takes when, its home and its chat from their menus", () => {
+    const { fill, submit, choose, offers, pick, shows } = form();
+    views.chats = [
+      { id: "notes", home: "laptop", title: "Notes" },
+      { id: "plan", home: "laptop", title: "Plan" },
+    ] as ChatSummary[];
+    flushSync();
+    fill("textarea", "Water the plants");
+    expect(offers("When")).toMatchObject({
+      names: ["Every day", "Weekdays", "Weekly", "Once", "On a cron schedule"],
+      checked: ["Every day"],
+    });
+    choose("When", "Weekdays");
+    expect(offers("On")).toMatchObject({
+      names: ["Cloud", "Work laptop"],
+      checked: ["Cloud"],
+    });
+    choose("On", "Work laptop");
+    pick(SAME);
+    pick(EXISTING);
+    expect(offers("Chat")).toMatchObject({
+      names: ["Notes", "Plan"],
+      checked: ["Notes"],
+    });
+    choose("Chat", "Plan");
+    expect(["When", "On", "Chat"].map(shows)).toEqual([
+      "Weekdays",
+      "Work laptop",
+      "Plan",
+    ]);
+    submit();
+    expect(sent).toMatchObject([
+      {
+        home: "laptop",
+        posts: { kind: "chat", id: "plan" },
+        schedule: { kind: "cron", expr: "0 9 * * 1-5", tz: LOCAL_TZ },
+      },
+    ]);
+  });
+
+  it("drops a picked chat with its home, and nothing else", () => {
+    views.chats.push({ id: "b", home: "cloud", title: "B" } as ChatSummary);
+    const { field, fill, choose, pick, posting, shows } = form();
+    fill("textarea", "Water the plants");
+    choose("When", "Weekdays");
+    pick(SAME);
+    pick(EXISTING);
+    // The home it is on already changes nothing.
+    choose("On", "Cloud");
+    expect(posting()).toEqual([SAME, EXISTING, "B"]);
+    choose("On", "Work laptop");
+    expect(posting()).toEqual([EACH]);
+    expect(shows("When")).toBe("Weekdays");
+    const prompt = field<HTMLTextAreaElement>("Message to the agent");
+    expect(prompt.value).toBe("Water the plants");
+    // Nor does it come back with its home.
+    choose("On", "Cloud");
+    expect(posting()).toEqual([EACH]);
   });
 
   it("says which zone its times are in, unless it keeps another's", () => {
