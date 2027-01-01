@@ -419,8 +419,9 @@ class ClientStore {
   /// The updates applied in a row with the session ready and its sync live.
   int _liveUpdates = 0;
 
-  /// What keeps a copy of the drafts, and forgets it with them.
-  final Set<VoidCallback> _forgetters = {};
+  /// What keeps something of each chat, as a copy of its draft, and forgets
+  /// it with the store.
+  final Set<ValueChanged<Set<String>?>> _forgetters = {};
 
   final StreamController<ComposerText> _composer = StreamController.broadcast(
     sync: true,
@@ -1043,9 +1044,10 @@ class ClientStore {
     if (this._listComplete) this._forgetUnlisted();
   }
 
-  /// Calls `forget` each time the store forgets drafts, a deleted chat's or
-  /// a gone account's, for what keeps a copy of them. Gives what stops it.
-  VoidCallback onForget(VoidCallback forget) {
+  /// Calls `forget` each time the store forgets chats, for what keeps
+  /// something of them: with those deleted, or null once the account is gone
+  /// and every chat with it. Gives what stops it.
+  VoidCallback onForget(ValueChanged<Set<String>?> forget) {
     this._forgetters.add(forget);
     return () => this._forgetters.remove(forget);
   }
@@ -1169,7 +1171,7 @@ class ClientStore {
     }
     this._clearPictures(endSession: endSession);
     for (final forget in this._forgetters) {
-      forget();
+      forget(endSession ? null : keys.toSet());
     }
   }
 

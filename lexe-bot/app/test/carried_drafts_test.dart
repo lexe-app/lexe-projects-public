@@ -125,7 +125,7 @@ void main() {
         "goes, and a new chat's stays", () {
       final t = carrying(mine);
       var forgot = 0;
-      t.store.onForget(() => forgot++);
+      t.store.onForget((_) => forgot++);
 
       // The list comes after the session that went live.
       t.apply(ready(mine));

@@ -374,7 +374,7 @@ class _UpdateGateState extends State<UpdateGate> {
   void initState() {
     super.initState();
     this.stopForgetting = this.widget.store.onForget(
-      this.widget.updater.forgetDrafts,
+      (_) => this.widget.updater.forgetDrafts(),
     );
     this.quiet = Timer(UpdateGate.quietTime, this.onChange);
     this.changes.addListener(this.onChange);

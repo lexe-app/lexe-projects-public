@@ -1,5 +1,5 @@
 // A link in a chat to a file or a folder on its home's computer, which opens
-// Files at it.
+// Files at it, in a tab beside the chat.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/files.dart' show FilesPage;
+import 'package:lexe_bot/route/tabs.dart' show ChatWithTabs;
 import 'package:lexe_bot/style.dart' show LxTheme;
 
 import 'fixtures.dart';
@@ -61,12 +62,18 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: LxTheme.light(),
-        home: Scaffold(body: ChatPane(store: t.store)),
+        home: Scaffold(
+          body: ChatWithTabs(
+            store: t.store,
+            onComposer: () {},
+            child: ChatPane(store: t.store),
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
     await tester.tapOnText(find.textRange.ofSubstring(label));
-    await tester.pumpAndSettle();
+    await tester.pump();
     return (tester.widget<FilesPage>(find.byType(FilesPage)), t);
   }
 

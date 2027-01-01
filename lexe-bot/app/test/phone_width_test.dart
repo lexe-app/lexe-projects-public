@@ -223,11 +223,16 @@ void main() {
       );
       expect(lines(tester, title), 2);
       expect(paragraph(tester, title).didExceedMaxLines, isFalse);
-      for (final label in ["Rename chat", "Desktop", "Chat actions"]) {
+      for (final label in ["Rename chat", "Chat actions", "Show tabs"]) {
         final action = find.byTooltip(label);
         expect(tester.getSize(action).width, greaterThanOrEqualTo(44));
         expect(action.hitTestable(), findsOne);
       }
+      // Desktop is in the menu, to leave the title its room.
+      expect(find.byTooltip("Desktop"), findsNothing);
+      await tester.tap(find.byTooltip("Chat actions"));
+      await tester.pumpAndSettle();
+      expect(find.text("Desktop").hitTestable(), findsOne);
       expect(tester.takeException(), isNull);
     },
     variant: const TargetPlatformVariant({

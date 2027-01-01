@@ -77,6 +77,7 @@ import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/tabs.dart' show tabPanelsOf;
 import 'package:lexe_bot/transfers.dart' show FileCalls, openPdf;
 import 'package:lexe_bot/widget/blocks.dart' show MessageSelection, formatBytes;
 import 'package:lexe_bot/widget/components.dart'
@@ -322,6 +323,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
   @override
   void initState() {
     super.initState();
+    if (!this.widget.inside) tabPanelsOf(this.store).filesOpened();
     this.edit = FileEdit(store: this.store, host: this)
       ..addListener(this.editTold);
     this.picked = this.widget.home;
@@ -369,6 +371,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     this.scope.dispose();
     this.headFocus.dispose();
     this.editButton.dispose();
+    if (!this.widget.inside) tabPanelsOf(this.store).filesClosed();
     super.dispose();
   }
 

@@ -140,6 +140,7 @@ const SendWait onItsWay = (label: "Sending", busy: true);
 class BlockActions {
   const BlockActions({
     required this.dispatch,
+    this.onFork,
     this.connections,
     required this.send,
     required this.goOn,
@@ -167,6 +168,9 @@ class BlockActions {
 
   /// Sends the client an intent.
   final ValueChanged<rs.Intent> dispatch;
+
+  /// Forks the chat, which opens the new one; none to just [dispatch] it.
+  final ValueChanged<rs.ForkIntent>? onFork;
 
   /// The live flow behind an offer's controls.
   final ClientStore? connections;
@@ -1715,7 +1719,7 @@ class AssistantMessage extends StatelessWidget {
         this.blockKey,
         verb: "Start a new chat",
         sends: false,
-        act: () => this.actions.dispatch(
+        act: () => (this.actions.onFork ?? this.actions.dispatch)(
           rs.ForkIntent(chat: this.actions.chat, node: this.reply.node),
         ),
       ),

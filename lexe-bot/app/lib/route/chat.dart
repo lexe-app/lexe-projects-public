@@ -36,14 +36,16 @@ import 'package:flutter/rendering.dart'
     show BoxHitTestResult, BoxParentData, RenderShiftedBox;
 import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/credits.dart' show freeTimeLine;
+import 'package:lexe_bot/file_edit.dart' show editsOf;
+import 'package:lexe_bot/files.dart' show parentPath;
 import 'package:lexe_bot/level.dart' show readers;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/desktop_view.dart' show openDesktopView;
-import 'package:lexe_bot/route/files.dart' show openFilesPage;
 import 'package:lexe_bot/route/live_view.dart' show openLiveView;
 import 'package:lexe_bot/route/settings.dart'
     show openSettings, openVerification;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
+import 'package:lexe_bot/route/tabs.dart' show TabsButton, openTab;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
@@ -109,11 +111,11 @@ class ChatPane extends StatefulWidget {
   final Widget? leading;
 
   @override
-  State<ChatPane> createState() => _ChatPaneState();
+  State<ChatPane> createState() => ChatPaneState();
 }
 
 /// Keeps the pane's editing, scrolling and visibility state.
-class _ChatPaneState extends State<ChatPane> {
+class ChatPaneState extends State<ChatPane> {
   /// The user message being edited.
   String? editing;
 
@@ -162,6 +164,9 @@ class _ChatPaneState extends State<ChatPane> {
     }
     super.dispose();
   }
+
+  /// Gives the message box the focus, if there is one.
+  void focusComposer() => this.composer.currentState?.focusNode.requestFocus();
 
   void onEdit(String? key) => this.setState(() => this.editing = key);
 
@@ -248,6 +253,7 @@ class _ChatPaneState extends State<ChatPane> {
                         head: _HostFailedHead(store: store, home: chat.home),
                         actions: BlockActions(
                           dispatch: store.dispatch,
+                          onFork: (fork) => unawaited(_fork(store, fork)),
                           connections: store,
                           sendHeld: () =>
                               store.chat.value?.id != chat.id ||
@@ -294,12 +300,16 @@ class _ChatPaneState extends State<ChatPane> {
                             onChat: this.widget.onChat ?? store.openChat,
                             about: true,
                           ),
-                          onFile: (path, {folder = false}) => openFilesPage(
+                          onFile: (path, {folder = false}) => openTab(
                             context,
                             store,
-                            home: chat.home,
-                            file: folder ? null : path,
-                            folder: folder ? path : null,
+                            chat: chat.id,
+                            place: (
+                              home: chat.home,
+                              folder: folder ? path : parentPath(path),
+                              file: folder ? null : path,
+                              trash: false,
+                            ),
                           ),
                           onBrowser: ({required control}) => openLiveView(
                             context,
@@ -771,8 +781,14 @@ int? waitSince(ChatView chat, HomeView? home) =>
       _ => chat.waitingSince,
     };
 
-/// The open chat's title, what its agent is doing, its browser, and its
-/// menu.
+/// Does `fork`, which opens the new chat, once an edit of a file in the panel
+/// beside the one it leaves may go.
+Future<void> _fork(ClientStore store, rs.ForkIntent fork) async {
+  if (await editsOf(store).mayLeave()) store.dispatch(fork);
+}
+
+/// The open chat's title, what its agent is doing, its browser, its menu,
+/// and while its panel is hidden, the button that shows its tabs.
 class ChatHeader extends StatelessWidget {
   const ChatHeader({
     super.key,
@@ -785,8 +801,30 @@ class ChatHeader extends StatelessWidget {
   final ChatView? chat;
   final Widget? leading;
 
+  /// The room from which the buttons have labels, in a wide window. A panel
+  /// beside the chat can leave the header less.
+  static const double labelled = 560;
+
+  /// The room under which Desktop is in the menu, as on a small phone, where
+  /// the title would else have too little.
+  static const double tight = 390;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, room) => this.header(
+      context,
+      labelled:
+          room.maxWidth >= ChatHeader.labelled &&
+          MediaQuery.sizeOf(context).width >= LxBreakpoints.wide,
+      tight: room.maxWidth < ChatHeader.tight,
+    ),
+  );
+
+  Widget header(
+    BuildContext context, {
+    required bool labelled,
+    required bool tight,
+  }) {
     final store = this.store;
     final p = LxPalette.of(context);
     final chat = this.chat;
@@ -812,6 +850,9 @@ class ChatHeader extends StatelessWidget {
         // A run that waits for its halted home to start over has no
         // spinner, nor has a request this device can't send.
         final waits = unsynced?.stuck ?? chat?.run == RunView.halted;
+        final desktop = chat != null && home?.kind == HomeKind.cloud
+            ? () => openDesktopView(context, store, home: chat.home)
+            : null;
         return Container(
           constraints: const BoxConstraints(minHeight: 56),
           padding: EdgeInsets.only(
@@ -916,6 +957,7 @@ class ChatHeader extends StatelessWidget {
               ),
               if (chat != null && chat.browser)
                 _BrowserButton(
+                  labelled: labelled,
                   onPressed: () => openLiveView(
                     context,
                     store,
@@ -924,19 +966,20 @@ class ChatHeader extends StatelessWidget {
                     control: false,
                   ),
                 ),
-              if (chat != null && home?.kind == HomeKind.cloud)
-                _DesktopButton(
-                  onPressed: () =>
-                      openDesktopView(context, store, home: chat.home),
-                ),
+              if (desktop != null && !tight)
+                _DesktopButton(labelled: labelled, onPressed: desktop),
               if (chat != null)
                 _ChatMenu(
                   chat: chat,
                   dispatch: store.dispatch,
+                  onFork: (fork) => unawaited(_fork(store, fork)),
                   exportChat: store.exportChat,
                   sendFeedback: store.sendFeedback,
                   erases: erasesDeleted(store.session.value),
+                  onDesktop: tight ? desktop : null,
                 ),
+              if (chat != null)
+                TabsButton(store: store, chat: chat.id, home: chat.home),
             ],
           ),
         );
@@ -1073,8 +1116,9 @@ class _RenameButton extends StatelessWidget {
 
 /// "Browser", which opens the live view of the chat's tab, watching.
 class _BrowserButton extends StatelessWidget {
-  const _BrowserButton({required this.onPressed});
+  const _BrowserButton({required this.labelled, required this.onPressed});
 
+  final bool labelled;
   final VoidCallback onPressed;
 
   @override
@@ -1087,6 +1131,7 @@ class _BrowserButton extends StatelessWidget {
     child: _HeaderButton(
       icon: LxIcons.visibility,
       label: "Browser",
+      labelled: this.labelled,
       onPressed: this.onPressed,
     ),
   );
@@ -1094,35 +1139,39 @@ class _BrowserButton extends StatelessWidget {
 
 /// "Desktop", which opens the view of the chat's cloud home's desktop.
 class _DesktopButton extends StatelessWidget {
-  const _DesktopButton({required this.onPressed});
+  const _DesktopButton({required this.labelled, required this.onPressed});
 
+  final bool labelled;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) => _HeaderButton(
     icon: LxIcons.monitor,
     label: "Desktop",
+    labelled: this.labelled,
     onPressed: this.onPressed,
   );
 }
 
-/// A header button. A wide screen shows `icon` and `label`. A phone's header
-/// needs the room for the chat's title, so a phone shows `icon` alone, with
-/// `label` as the tooltip and the screen reader's name.
+/// A header button: `icon` and `label` if `labelled`. A narrow header needs
+/// the room for the chat's title, so it shows `icon` alone, with `label` as
+/// the tooltip and the screen reader's name.
 class _HeaderButton extends StatelessWidget {
   const _HeaderButton({
     required this.icon,
     required this.label,
+    required this.labelled,
     required this.onPressed,
   });
 
   final IconData icon;
   final String label;
+  final bool labelled;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.sizeOf(context).width < LxBreakpoints.wide) {
+    if (!this.labelled) {
       return IconButton(
         tooltip: this.label,
         style: isDesktop ? null : phoneIconTarget,
@@ -1142,13 +1191,18 @@ class _ChatMenu extends StatelessWidget {
   const _ChatMenu({
     required this.chat,
     required this.dispatch,
+    required this.onFork,
     required this.exportChat,
     required this.sendFeedback,
     required this.erases,
+    this.onDesktop,
   });
 
   final ChatView chat;
   final ValueChanged<rs.Intent> dispatch;
+
+  /// Forks the chat, which opens the new one.
+  final ValueChanged<rs.ForkIntent> onFork;
 
   /// Saves a chat as a Markdown file that holds `parts`.
   final Future<void> Function(String chat, ExportParts parts) exportChat;
@@ -1159,6 +1213,9 @@ class _ChatMenu extends StatelessWidget {
   /// Deleting it erases it, as its dialog then says.
   final bool erases;
 
+  /// Opens the home's desktop, where the header has no button for it.
+  final VoidCallback? onDesktop;
+
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
     tooltip: "Chat actions",
@@ -1168,8 +1225,10 @@ class _ChatMenu extends StatelessWidget {
     onSelected: (choice) {
       final ChatView(:id, :title, :held) = this.chat;
       switch (choice) {
+        case "desktop":
+          this.onDesktop?.call();
         case "new":
-          this.dispatch(rs.ForkIntent(chat: id));
+          this.onFork(rs.ForkIntent(chat: id));
         case "export":
           chooseExport(context, this.exportChat, id);
         case "feedback":
@@ -1183,6 +1242,8 @@ class _ChatMenu extends StatelessWidget {
       }
     },
     itemBuilder: (context) => [
+      if (this.onDesktop != null)
+        const PopupMenuItem(value: "desktop", child: Text("Desktop")),
       // A fork of none of the chat's history.
       const PopupMenuItem(value: "new", child: Text("New chat on this home")),
       // Export reads the log, which holds a new chat once its home writes it.

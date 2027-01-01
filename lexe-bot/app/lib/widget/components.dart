@@ -1564,11 +1564,15 @@ class FadedEdges extends StatefulWidget {
   const FadedEdges({
     super.key,
     required this.axis,
+    this.shaded = true,
     this.onCut,
     required this.child,
   });
 
   final Axis axis;
+
+  /// Whether a sideways fade has its shadow, as over text or a table.
+  final bool shaded;
 
   /// Told whether the content is cut, being longer than the space there is,
   /// each time either is laid out anew, and as the content scrolls.
@@ -1659,7 +1663,7 @@ class FadedEdgesState extends State<FadedEdges> {
       onNotification: (n) => this.onMetrics(n.metrics, n.depth),
       child: NotificationListener<ScrollUpdateNotification>(
         onNotification: (n) => this.onMetrics(n.metrics, n.depth),
-        child: !this.sideways
+        child: !this.sideways || !this.widget.shaded
             ? faded
             : CustomPaint(
                 painter: _EdgeShadows(

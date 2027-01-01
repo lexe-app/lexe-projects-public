@@ -7,16 +7,19 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/credits.dart' show checksOnReturn;
 import 'package:lexe_bot/file_edit.dart' show editsOf;
-import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/route/chat.dart' show ChatPane, ChatPaneState;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/files.dart' show openFilesPage;
 import 'package:lexe_bot/route/menus.dart' show AppMenus, HomeCommands;
 import 'package:lexe_bot/route/routines.dart' show openRoutines;
 import 'package:lexe_bot/route/settings.dart' show SettingsButton, openSettings;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
+import 'package:lexe_bot/route/tabs.dart'
+    show ChatWithTabs, PanelForm, editsInPanel, panelForm, pushTabsPage;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/tabs.dart' show tabPanelsOf;
 import 'package:lexe_bot/widget/chats.dart' show ChatsList, CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, Spinner, isApple, isDesktop;
@@ -28,10 +31,12 @@ import 'package:lexe_bot/widget/sync.dart'
 typedef _OpenChat = void Function(String? chat, {String? at});
 
 /// Opens Files, as the app's menu and its own buttons do. It opens nothing
-/// while an edit has text that isn't saved or a save under way: the Files
-/// that holds the edit is open, and its user asked for no other file.
+/// while an edit in a page over the app has text that isn't saved or a save
+/// under way: its user asked for no other file. An edit in the panel beside
+/// the chat is asked about first.
 void _openFiles(BuildContext context, ClientStore store) {
-  if (editsOf(store).atStake) return;
+  final covered = !(ModalRoute.of(context)?.isCurrent ?? true);
+  if (covered && editsOf(store).atStake) return;
   unawaited(openFilesPage(context, store));
 }
 
@@ -48,6 +53,15 @@ class _HomeShellState extends State<HomeShell> {
   ClientStore get store => this.widget.store;
 
   late final AppLifecycleListener lifecycle;
+
+  /// Whether the chats sit beside the open chat, as last built.
+  bool wide = false;
+
+  /// Whether they do so in a window too narrow for it, for an edit's sake.
+  bool held = false;
+
+  /// The pane beside the chats, which takes the focus to its message box.
+  final GlobalKey<ChatPaneState> pane = GlobalKey();
 
   @override
   void initState() {
@@ -70,12 +84,40 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  /// Opens `chat`, or a new chat, once an edit of a file in the panel of the
+  /// chat it leaves may go.
+  void openChat(String? chat, {String? at}) {
+    final stays =
+        chat != null &&
+        chat == this.store.chat.value?.id &&
+        panelForm(this.context) == PanelForm.beside;
+    if (stays || !editsInPanel(this.store)) {
+      return this.showChat(chat, at: at);
+    }
+    unawaited(
+      editsOf(this.store).mayLeave().then((leaves) {
+        if (leaves && this.mounted) this.showChat(chat, at: at);
+      }),
+    );
+  }
+
   /// Settings can outlive either layout. Decide whether to push a chat
   /// when the user chooses it, from the shell that survives a resize.
-  void openChat(String? chat, {String? at}) {
+  void showChat(String? chat, {String? at}) {
+    this.store.openChat(chat, at: at);
+    switch (panelForm(this.context)) {
+      case PanelForm.page:
+        this.pushChat(chat);
+      case PanelForm.cover:
+        // Its user chose the chat, not the panel over it.
+        if (chat != null) tabPanelsOf(this.store).of(chat).hide();
+      case PanelForm.beside:
+        break;
+    }
+  }
+
+  void pushChat(String? chat) {
     final store = this.store;
-    store.openChat(chat, at: at);
-    if (MediaQuery.sizeOf(this.context).width >= LxBreakpoints.wide) return;
     Navigator.of(this.context).push(
       MaterialPageRoute(
         builder: (_) => _ChatPage(
@@ -88,20 +130,63 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
+  /// Shows the panel again, as a phone does, once the window got too narrow
+  /// for one beside the chats. Where an edit had `held` the panel until now,
+  /// its chat shows even if the panel went with the edit.
+  void narrowed({required bool held}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!this.mounted || this.wide) return;
+      final chat = this.store.chat.value?.id;
+      if (chat == null) return;
+      final shown = tabPanelsOf(this.store).of(chat).shown;
+      if (!shown && !held) return;
+      if (!(ModalRoute.of(this.context)?.isCurrent ?? true)) return;
+      this.pushChat(chat);
+      if (shown) pushTabsPage(this.context, this.store, chat);
+    });
+  }
+
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) =>
-        constraints.maxWidth >= LxBreakpoints.wide
-        ? _WideHome(store: this.store, openChat: this.openChat)
-        : _NarrowHome(store: this.store, openChat: this.openChat),
-  );
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: editsOf(this.store),
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          final roomy = constraints.maxWidth >= LxBreakpoints.wide;
+          // A narrower window keeps the panel where it is while a file is
+          // edited in it, for the edit to live on.
+          final wide = roomy || (this.wide && editsInPanel(this.store));
+          if (this.wide && !wide) this.narrowed(held: this.held);
+          this.wide = wide;
+          this.held = wide && !roomy;
+          return wide
+              ? _WideHome(
+                  store: this.store,
+                  openChat: this.openChat,
+                  pane: this.pane,
+                  sidebar: roomy,
+                )
+              : _NarrowHome(store: this.store, openChat: this.openChat);
+        },
+      ),
+    );
+  }
 }
 
 class _WideHome extends StatelessWidget {
-  const _WideHome({required this.store, required this.openChat});
+  const _WideHome({
+    required this.store,
+    required this.openChat,
+    required this.pane,
+    required this.sidebar,
+  });
 
   final ClientStore store;
   final _OpenChat openChat;
+  final GlobalKey<ChatPaneState> pane;
+
+  /// Whether the chats show, as where they have the room.
+  final bool sidebar;
 
   @override
   Widget build(BuildContext context) {
@@ -121,45 +206,48 @@ class _WideHome extends StatelessWidget {
       child: Scaffold(
         body: Row(
           children: [
-            SizedBox(
-              width: 300,
-              child: ColoredBox(
-                color: p.sidebar,
-                child: Column(
-                  children: [
-                    SafeArea(
-                      bottom: false,
-                      child: _SidebarHeader(onFiles: commands.files),
-                    ),
-                    Expanded(
-                      child: ValueListenableBuilder(
-                        valueListenable: store.chat,
-                        builder: (context, chat, _) => ChatsList(
-                          store: store,
-                          selected: chat?.id,
-                          padding: const EdgeInsets.only(bottom: Space.s400),
-                          onOpen: openChat,
-                          onNewChat: commands.newChat,
-                          onHome: (home) => openSettings(
-                            context,
-                            store,
-                            onChat: openChat,
-                            homeOf: home,
+            if (this.sidebar) ...[
+              SizedBox(
+                width: 300,
+                child: ColoredBox(
+                  color: p.sidebar,
+                  child: Column(
+                    children: [
+                      SafeArea(
+                        bottom: false,
+                        child: _SidebarHeader(onFiles: commands.files),
+                      ),
+                      Expanded(
+                        child: ValueListenableBuilder(
+                          valueListenable: store.chat,
+                          builder: (context, chat, _) => ChatsList(
+                            store: store,
+                            selected: chat?.id,
+                            padding: const EdgeInsets.only(bottom: Space.s400),
+                            onOpen: openChat,
+                            onNewChat: commands.newChat,
+                            onHome: (home) => openSettings(
+                              context,
+                              store,
+                              onChat: openChat,
+                              homeOf: home,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    _SidebarFooter(store: store, commands: commands),
-                  ],
+                      _SidebarFooter(store: store, commands: commands),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            VerticalDivider(width: 1, color: p.border),
+              VerticalDivider(width: 1, color: p.border),
+            ],
             Expanded(
-              child: SafeArea(
-                bottom: false,
-                left: false,
-                child: ChatPane(store: store, onChat: openChat),
+              key: const ValueKey("chat"),
+              child: ChatWithTabs(
+                store: store,
+                onComposer: () => this.pane.currentState?.focusComposer(),
+                child: ChatPane(key: this.pane, store: store, onChat: openChat),
               ),
             ),
           ],

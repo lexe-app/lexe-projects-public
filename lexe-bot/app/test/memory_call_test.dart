@@ -21,6 +21,7 @@ import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/memory.dart' show memoryTools;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/files.dart' show FilesPage;
+import 'package:lexe_bot/route/tabs.dart' show ChatWithTabs;
 import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show BlockActions, ToolCallCard;
 import 'package:lexe_bot/widget/markdown.dart' show OpenFile;
@@ -275,7 +276,13 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: LxTheme.light(),
-        home: Scaffold(body: ChatPane(store: t.store)),
+        home: Scaffold(
+          body: ChatWithTabs(
+            store: t.store,
+            onComposer: () {},
+            child: ChatPane(store: t.store),
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -284,7 +291,7 @@ void main() {
     await tester.tap(find.text("1 step"));
     await tester.pumpAndSettle();
     await tester.tap(find.text(fileLink));
-    await tester.pumpAndSettle();
+    await tester.pump();
     final files = tester.widget<FilesPage>(find.byType(FilesPage));
     expect((files.home, files.file), (chatView.home, "~/notes/summary.md"));
     expect(

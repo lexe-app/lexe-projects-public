@@ -475,6 +475,9 @@ final class LxIcons {
   static const IconData offline = Symbols.cloud_off_rounded;
   static const IconData routines = Symbols.event_repeat_rounded;
   static const IconData openElsewhere = Symbols.select_window_rounded;
+
+  /// A window with a panel at its right.
+  static const IconData panel = Symbols.dock_to_left_rounded;
   static const IconData pending = Symbols.schedule_rounded;
   static const IconData person = Symbols.person_rounded;
   static const IconData plug = Symbols.power_rounded;
@@ -517,6 +520,9 @@ final class LxBreakpoints {
 
   /// From here on, the chats sit in a sidebar beside the open chat.
   static const double wide = 760.0;
+
+  /// From here on, a chat's tabs sit in a panel beside the chat.
+  static const double beside = 1100.0;
 }
 
 /// The app's themes.
