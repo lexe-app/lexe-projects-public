@@ -24,7 +24,7 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/store.dart'
     show ClientStore, FakeServer, RemoteServer, Server;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show AccountNumber, Spinner, copyText;
 
@@ -117,10 +117,13 @@ class _AddComputerPageState extends State<AddComputerPage> {
       AskingAttachState(:final name) => [
         Text(
           "Add this computer to your account?",
-          style: Fonts.fontHeadline.copyWith(fontSize: Fonts.size500),
+          style: context.fonts.fontHeadline.copyWith(fontSize: Fonts.size500),
         ),
         gap,
-        Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+        Text(
+          name,
+          style: TextStyle(fontVariations: [context.fonts.weightSemiBold]),
+        ),
         Wrap(
           spacing: Space.s100,
           children: [const Text("Account"), AccountNumber(account.number)],
@@ -230,15 +233,15 @@ class _About extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const strong = TextStyle(fontWeight: FontWeight.w600);
+    final strong = TextStyle(fontVariations: [context.fonts.weightSemiBold]);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text.rich(
+        Text.rich(
           TextSpan(
             children: [
               TextSpan(text: "Adding", style: strong),
-              TextSpan(
+              const TextSpan(
                 text:
                     " a computer links the computer to your account, so that "
                     "your agent can work there. You add each computer once.",
@@ -250,7 +253,7 @@ class _About extends StatelessWidget {
         Text.rich(
           TextSpan(
             children: [
-              const TextSpan(text: "Pairing", style: strong),
+              TextSpan(text: "Pairing", style: strong),
               const TextSpan(
                 text:
                     " lets one of your devices use that computer. Signing in "

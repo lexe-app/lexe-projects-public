@@ -23,7 +23,7 @@ import 'package:lexe_bot/apple.dart' show manageAtApple;
 import 'package:lexe_bot/credits.dart' show appleRenews, planPayer, renews;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
+import 'package:lexe_bot/style.dart' show Fonts, FontsOf, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show AppAlertDialog, PasswordField, Spinner, WholeWords, forGoodFilled;
 import 'package:lexe_bot/widget/payment.dart' show Callout, CreditButton;
@@ -136,7 +136,10 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
   Widget build(BuildContext context) {
     final store = this.widget.store;
     final p = LxPalette.of(context);
-    final body = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    final body = context.fonts.fontUI.copyWith(
+      color: p.foreground,
+      height: 1.4,
+    );
     return ListenableBuilder(
       listenable: Listenable.merge([
         store.session,
@@ -199,7 +202,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
                   Text(
                     "What is deleted",
                     style: body.copyWith(
-                      fontVariations: [Fonts.weightSemiBold],
+                      fontVariations: [context.fonts.weightSemiBold],
                     ),
                   ),
                   for (final line in lines)

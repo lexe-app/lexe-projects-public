@@ -94,7 +94,7 @@ import 'package:lexe_bot/connectors.dart'
         updateLine;
 import 'package:lexe_bot/store.dart' show ClientStore, NewChatPicks;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         AddressText,
@@ -219,7 +219,7 @@ class _ConnectFlowStatusState extends State<ConnectFlowStatus> {
       return const SizedBox.shrink();
     }
 
-    final style = _lineStyle(p);
+    final style = _lineStyle(context);
     final said = switch (flow.state) {
       StartingConnectState() || CompletingConnectState() => Row(
         children: [
@@ -233,7 +233,7 @@ class _ConnectFlowStatusState extends State<ConnectFlowStatus> {
         line,
         style: style.copyWith(
           color: p.foreground,
-          fontVariations: [Fonts.weightMedium],
+          fontVariations: [context.fonts.weightMedium],
         ),
       ),
       _ => Text(line, style: style),
@@ -380,10 +380,10 @@ class ConnectSteps extends StatelessWidget {
           header: true,
           child: AddressText(
             title,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
-              fontVariations: [Fonts.weightMedium],
+              fontVariations: [context.fonts.weightMedium],
               height: 1.25,
             ),
           ),
@@ -391,7 +391,7 @@ class ConnectSteps extends StatelessWidget {
         const SizedBox(height: Space.s200),
         switch (step) {
           null => this.list(),
-          final ProviderStep provider => this.providerStep(p, provider),
+          final ProviderStep provider => this.providerStep(context, provider),
           final ServiceStep service => this.serviceStep(service),
           final AddressStep address => this.serviceStep(address),
         },
@@ -436,7 +436,7 @@ class ConnectSteps extends StatelessWidget {
 
   /// A provider's step: a row per grant, ticked as asked where the user
   /// chooses.
-  Widget providerStep(LxPalette p, ProviderStep step) {
+  Widget providerStep(BuildContext context, ProviderStep step) {
     final tick = chooses(step) ? this.tick : null;
     final asking = chooses(step) ? this.asked(step) : step.grants;
     return _Step(
@@ -444,7 +444,7 @@ class ConnectSteps extends StatelessWidget {
       box: _Box(
         rows: [
           if (grantsPrompt(step) case final prompt?)
-            Text(prompt, style: _lineStyle(p)),
+            Text(prompt, style: _lineStyle(context)),
           for (final grant in step.grants)
             _GrantRow(
               provider: step.provider,
@@ -562,7 +562,6 @@ class _ListRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
     return OverflowBar(
       alignment: MainAxisAlignment.spaceBetween,
       spacing: Space.s300,
@@ -571,8 +570,8 @@ class _ListRow extends StatelessWidget {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(this.name, style: _nameStyle(p)),
-            Text(this.line, style: _lineStyle(p)),
+            Text(this.name, style: _nameStyle(context)),
+            Text(this.line, style: _lineStyle(context)),
           ],
         ),
         OutlinedButton(
@@ -677,7 +676,7 @@ class _StepState extends State<_Step> {
               value: this.anotherBrowser,
               onChanged: (on) =>
                   this.setState(() => this.anotherBrowser = on ?? false),
-              title: Text("Use another browser", style: _lineStyle(p)),
+              title: Text("Use another browser", style: _lineStyle(context)),
               controlAffinity: ListTileControlAffinity.leading,
               contentPadding: EdgeInsets.zero,
               dense: true,
@@ -723,9 +722,8 @@ class _DisclosedLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    final style = _lineStyle(p);
-    final bold = _boldStyle(p);
+    final style = _lineStyle(context);
+    final bold = _boldStyle(context);
     final line = this.line;
     const bullet = "•";
     Widget words({String before = ""}) => Text.rich(
@@ -819,10 +817,10 @@ class _GrantRow extends StatelessWidget {
     final row = LayoutBuilder(
       builder: (context, room) {
         final beside = fitsWords(context, room.maxWidth - marksWidth, [
-          (name, _nameStyle(p)),
-          if (line != null) (line, _lineStyle(p)),
+          (name, _nameStyle(context)),
+          if (line != null) (line, _lineStyle(context)),
         ]);
-        final said = WholeWords(name, style: _nameStyle(p));
+        final said = WholeWords(name, style: _nameStyle(context));
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -837,7 +835,7 @@ class _GrantRow extends StatelessWidget {
             if (line != null)
               Padding(
                 padding: EdgeInsets.only(left: beside ? marksWidth : 0),
-                child: WholeWords(line, style: _lineStyle(p)),
+                child: WholeWords(line, style: _lineStyle(context)),
               ),
           ],
         );
@@ -1020,7 +1018,6 @@ class _ServiceFormState extends State<_ServiceForm> {
 
   @override
   Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
     final tokenAt = this.widget.tokenAt;
     final step = this.widget.step;
     final namesAccount = step is ServiceStep && step.asksAccountName;
@@ -1063,7 +1060,7 @@ class _ServiceFormState extends State<_ServiceForm> {
                 ),
               ),
               const SizedBox(height: Space.s300),
-              Text(this.widget.does, style: _lineStyle(p)),
+              Text(this.widget.does, style: _lineStyle(context)),
             ],
           ),
         if (namesAccount)
@@ -1077,7 +1074,7 @@ class _ServiceFormState extends State<_ServiceForm> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: Space.s100,
                   children: [
-                    Text("Account name", style: _lineStyle(p)),
+                    Text("Account name", style: _lineStyle(context)),
                     TextField(
                       controller: this.name,
                       textInputAction: TextInputAction.go,
@@ -1168,16 +1165,19 @@ class _ServiceRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(this.about.name, style: _nameStyle(p)),
+        Text(this.about.name, style: _nameStyle(context)),
         if (serverLine(this.about) case final server?)
-          AddressText(server, host: this.about.host, style: _lineStyle(p)),
+          AddressText(
+            server,
+            host: this.about.host,
+            style: _lineStyle(context),
+          ),
         Padding(
           padding: const EdgeInsets.only(top: Space.s100),
-          child: Text(this.does, style: _lineStyle(p)),
+          child: Text(this.does, style: _lineStyle(context)),
         ),
       ],
     );
@@ -1185,23 +1185,25 @@ class _ServiceRow extends StatelessWidget {
 }
 
 /// A name in the steps' box: a provider's, a service's or a grant's.
-TextStyle _nameStyle(LxPalette p) => Fonts.fontUI.copyWith(
-  color: p.foreground,
+TextStyle _nameStyle(BuildContext context) => context.fonts.fontUI.copyWith(
+  color: LxPalette.of(context).foreground,
   fontSize: Fonts.size200,
-  fontVariations: [Fonts.weightMedium],
+  fontVariations: [context.fonts.weightMedium],
   height: 1.35,
 );
 
 /// A quiet line in the steps' box, and under it.
-TextStyle _lineStyle(LxPalette p) => Fonts.fontUI.copyWith(
-  color: p.fgSecondary,
+TextStyle _lineStyle(BuildContext context) => context.fonts.fontUI.copyWith(
+  color: LxPalette.of(context).fgSecondary,
   fontSize: Fonts.size200,
   height: 1.35,
 );
 
 /// The words that matter in a line under the step's box.
-TextStyle _boldStyle(LxPalette p) =>
-    TextStyle(color: p.foreground, fontVariations: [Fonts.weightSemiBold]);
+TextStyle _boldStyle(BuildContext context) => TextStyle(
+  color: LxPalette.of(context).foreground,
+  fontVariations: [context.fonts.weightSemiBold],
+);
 
 /// A home's connections and connectors, under it in Settings: each with
 /// what its state lets the user do, the home's flow, and the steps that
@@ -1292,7 +1294,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
     final p = LxPalette.of(context);
     final home = this.widget.home;
     final flow = home.connect.flow;
-    final secondary = Fonts.fontUI.copyWith(
+    final secondary = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.35,
@@ -1460,7 +1462,7 @@ class _Connection extends StatelessWidget {
     final p = LxPalette.of(context);
     final connection = this.connection;
     final provider = connection.provider;
-    final secondary = Fonts.fontUI.copyWith(
+    final secondary = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.35,
@@ -1530,9 +1532,9 @@ class _Connection extends StatelessWidget {
       children: [
         AddressText(
           connection.address,
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             fontSize: Fonts.size200,
-            fontVariations: [Fonts.weightMedium],
+            fontVariations: [context.fonts.weightMedium],
           ),
         ),
         Text(
@@ -1585,7 +1587,7 @@ class _Connector extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final connector = this.connector;
-    final secondary = Fonts.fontUI.copyWith(
+    final secondary = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.35,
@@ -1635,9 +1637,9 @@ class _Connector extends StatelessWidget {
         AddressText(
           name,
           host: connector.host,
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             fontSize: Fonts.size200,
-            fontVariations: [Fonts.weightMedium],
+            fontVariations: [context.fonts.weightMedium],
           ),
         ),
         AddressText(
@@ -1795,7 +1797,7 @@ Future<bool> _confirm(
                 child: AddressText(
                   line,
                   host: host,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     height: 1.4,
                   ),

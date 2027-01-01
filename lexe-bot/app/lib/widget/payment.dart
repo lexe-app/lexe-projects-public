@@ -35,7 +35,7 @@ import 'package:lexe_bot/credits.dart'
         timeLeft,
         unconfirmedLines;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         Balanced,
@@ -89,9 +89,10 @@ class CreditButton extends StatelessWidget {
   /// the height.
   static double _room({required bool small}) => small ? Space.s200 : Space.s300;
 
-  static TextStyle _text({required bool small}) => Fonts.fontButton.copyWith(
-    fontSize: small ? Fonts.size200 : Fonts.size250,
-  );
+  static TextStyle _text(BuildContext context, {required bool small}) => context
+      .fonts
+      .fontButton
+      .copyWith(fontSize: small ? Fonts.size200 : Fonts.size250);
 
   double get _sides => this.small ? Space.s300 : Space.s400;
 
@@ -99,7 +100,7 @@ class CreditButton extends StatelessWidget {
   bool fits(BuildContext context, double width) => fitsWords(
     context,
     width - this._sides * 2,
-    [(this.label, CreditButton._text(small: this.small))],
+    [(this.label, CreditButton._text(context, small: this.small))],
   );
 
   /// The height of a button with no icon in a column `width` points wide, with
@@ -109,7 +110,7 @@ class CreditButton extends StatelessWidget {
     textHeight(
           context,
           this.label,
-          style: CreditButton._text(small: this.small),
+          style: CreditButton._text(context, small: this.small),
           maxWidth: math.max(0, width - this._sides * 2),
         ) +
         CreditButton._room(small: this.small) * 2,
@@ -122,7 +123,7 @@ class CreditButton extends StatelessWidget {
     if (theme.materialTapTargetSize == MaterialTapTargetSize.shrinkWrap) {
       return 0;
     }
-    final text = CreditButton._text(small: small);
+    final text = CreditButton._text(context, small: small);
     final drawn = math.max(
       CreditButton._height(small: small),
       MediaQuery.textScalerOf(context).scale(text.fontSize!) * text.height! +
@@ -142,7 +143,7 @@ class CreditButton extends StatelessWidget {
       horizontal: this._sides,
       vertical: CreditButton._room(small: this.small),
     );
-    final text = CreditButton._text(small: this.small);
+    final text = CreditButton._text(context, small: this.small);
     final child = Row(
       mainAxisSize: this.wide ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -381,12 +382,14 @@ class Callout extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final color = this.color ?? (this.bad ? p.error : p.warning);
-    final text = Fonts.fontUI.copyWith(
+    final text = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
       height: 1.4,
     );
-    final titleStyle = text.copyWith(fontVariations: [Fonts.weightSemiBold]);
+    final titleStyle = text.copyWith(
+      fontVariations: [context.fonts.weightSemiBold],
+    );
     final edge = color.withValues(alpha: 0.4);
     final button = this.button;
     // A button's outline shows on the tint in its color.
@@ -495,7 +498,7 @@ class BusyLine extends StatelessWidget {
         Flexible(
           child: Text(
             this.text,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: this.small ? Fonts.size200 : null,
             ),
@@ -516,7 +519,10 @@ class Checks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final line = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    final line = context.fonts.fontUI.copyWith(
+      color: p.foreground,
+      height: 1.4,
+    );
     // A check mark is centered on its line's first row, should it wrap.
     final row =
         MediaQuery.textScalerOf(context).scale(line.fontSize!) * line.height!;
@@ -752,7 +758,10 @@ class PaymentPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final payment = this.payment;
-    final text = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    final text = context.fonts.fontUI.copyWith(
+      color: p.foreground,
+      height: 1.4,
+    );
     final hint = text.copyWith(color: p.fgSecondary, fontSize: Fonts.size200);
     Widget button(String label, VoidCallback onPressed, [Look? look]) =>
         CreditButton(

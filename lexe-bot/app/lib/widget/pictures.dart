@@ -7,7 +7,8 @@ import 'dart:typed_data' show Uint8List;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show AttachmentView, PictureView, PicturesBlockContent;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
 
 /// Picture `file`'s bytes: [ClientStore.picture].
@@ -111,7 +112,7 @@ class _PictureState extends State<_Picture> {
                 excluding: box != null,
                 child: Text(
                   caption,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     fontSize: Fonts.size100,
                   ),

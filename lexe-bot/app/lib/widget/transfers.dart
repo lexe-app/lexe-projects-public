@@ -4,7 +4,7 @@ import 'dart:async' show unawaited;
 
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/transfers.dart'
     show
         AskingTransfer,
@@ -79,7 +79,7 @@ class _TransferRow extends StatelessWidget {
     final transfer = this.transfer;
     final name = transfer.name;
     final id = transfer.id;
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       fontFeatures: [Fonts.featTabularNumbers],
@@ -90,7 +90,7 @@ class _TransferRow extends StatelessWidget {
         main
         ? OutlinedButton(
             onPressed: onPressed,
-            style: smallOutlined(),
+            style: smallOutlined(context),
             child: Text(label),
           )
         : TextButton(onPressed: onPressed, child: Text(label));
@@ -179,7 +179,7 @@ class _TransferRow extends StatelessWidget {
                   name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Fonts.fontUI.copyWith(color: p.foreground),
+                  style: context.fonts.fontUI.copyWith(color: p.foreground),
                 ),
                 detail,
               ],

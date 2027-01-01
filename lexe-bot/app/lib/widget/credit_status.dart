@@ -17,7 +17,7 @@ import 'package:lexe_bot/credits_simple.dart'
 import 'package:lexe_bot/route/credits.dart' show openCreditEmail, openCredits;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show isDesktop, seconds, textHeight;
 import 'package:lexe_bot/widget/payment.dart' show CreditButton, Look;
@@ -65,26 +65,39 @@ class CreditStatus extends StatelessWidget {
 
   static const _padding = EdgeInsets.symmetric(horizontal: Space.s200);
   static const _target = 44.0;
-  static final _text = Fonts.fontUI.copyWith(fontSize: Fonts.size200);
+  static TextStyle _text(BuildContext context) =>
+      context.fonts.fontUI.copyWith(fontSize: Fonts.size200);
 
   /// The height of a balance on two lines, over its composer.
   static double twoLines(BuildContext context) =>
-      2 * textHeight(context, " ", style: _text, maxWidth: double.infinity);
+      2 *
+      textHeight(
+        context,
+        " ",
+        style: _text(context),
+        maxWidth: double.infinity,
+      );
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final p = LxPalette.of(context);
+      final fonts = context.fonts;
       final amount = balanceLine(this.summary);
       final low = this.summary.standing is rs.LowCreditsStanding;
       final amountSpan = TextSpan(
         text: amount,
         style: TextStyle(
           color: low ? p.fgWarning : p.foreground,
-          fontVariations: [Fonts.weightSemiBold],
+          // A step lighter on a Mac, where semibold still looks heavy here.
+          fontVariations: [
+            Fonts.thickened ? fonts.weightMedium : fonts.weightSemiBold,
+          ],
         ),
       );
-      final style = _text.copyWith(inherit: false, color: p.fgSecondary);
+      final style = _text(
+        context,
+      ).copyWith(inherit: false, color: p.fgSecondary);
       final width = max(0.0, constraints.maxWidth - _padding.horizontal);
       TextPainter paint(TextSpan span, {int? maxLines}) => TextPainter(
         text: TextSpan(style: style, children: [span]),
@@ -382,7 +395,9 @@ class CreditLimit extends StatelessWidget {
                     reason(
                       (words) => _ScrollingLines(
                         words,
-                        style: CreditStatus._text.copyWith(color: p.foreground),
+                        style: CreditStatus._text(
+                          context,
+                        ).copyWith(color: p.foreground),
                         maxHeight: height - 2 * (Space.s300 + _border) - below,
                       ),
                     ),
@@ -400,7 +415,7 @@ class CreditLimit extends StatelessWidget {
                 reason(
                   (words) => Text(
                     words,
-                    style: Fonts.fontUI.copyWith(color: p.foreground),
+                    style: context.fonts.fontUI.copyWith(color: p.foreground),
                   ),
                 ),
                 if (buttons.isNotEmpty)
@@ -585,7 +600,7 @@ class CloudComputerNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final align = this.welcomeAlign;
-    final style = Fonts.fontUI.copyWith(
+    final style = context.fonts.fontUI.copyWith(
       color: LxPalette.of(context).fgSecondary,
       fontSize: align == null ? Fonts.size200 : Fonts.size300,
       height: align == null ? null : 1.4,

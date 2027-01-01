@@ -8,7 +8,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show AttachmentView;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, Space;
+import 'package:lexe_bot/style.dart' show Fonts, FontsOf, LxIcons, Space;
 import 'package:lexe_bot/widget/attached.dart'
     show AttachedImage, AttachedPictures;
 import 'package:lexe_bot/widget/components.dart' show Spinner, isDesktop;
@@ -220,10 +220,10 @@ class _PictureViewerState extends State<PictureViewer> {
                 name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Fonts.fontUI.copyWith(
+                style: context.fonts.fontUI.copyWith(
                   color: Colors.white,
                   fontSize: Fonts.size300,
-                  fontVariations: [Fonts.weightMedium],
+                  fontVariations: [context.fonts.weightMedium],
                 ),
               ),
             ),
@@ -238,7 +238,7 @@ class _PictureViewerState extends State<PictureViewer> {
                 fit: BoxFit.scaleDown,
                 child: Text(
                   "${at + 1} of ${files.length}",
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: Colors.white70,
                     fontSize: Fonts.size200,
                     fontFeatures: [Fonts.featTabularNumbers],
@@ -447,7 +447,7 @@ class _PageState extends State<_Page> {
                     : child,
                 errorBuilder: (_, _, _) => Text(
                   "This picture can't be shown.",
-                  style: Fonts.fontUI.copyWith(color: Colors.white70),
+                  style: context.fonts.fontUI.copyWith(color: Colors.white70),
                 ),
               ),
             ),

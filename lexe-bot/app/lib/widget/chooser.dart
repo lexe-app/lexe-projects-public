@@ -22,7 +22,7 @@ import 'package:lexe_bot/credits.dart'
         paymentKey;
 import 'package:lexe_bot/places.dart' show Places;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show Balanced, Marked, WholeWords, fitsWords;
 import 'package:lexe_bot/widget/payment.dart'
@@ -209,7 +209,7 @@ class ChooserState extends State<Chooser> {
     final choice = selected == null ? null : choiceOf(credits, selected);
     final locked = this.locked;
     final busy = this.widget.busy;
-    final hint = Fonts.fontUI.copyWith(
+    final hint = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -219,9 +219,9 @@ class ChooserState extends State<Chooser> {
       final enabled = !row.off && !(locked && selected != row.key);
       final picked = selected == row.key;
       final radio = this.radios.putIfAbsent(row.key, FocusNode.new);
-      final name = Fonts.fontUI.copyWith(
+      final name = context.fonts.fontUI.copyWith(
         color: row.off ? p.fgSecondary : p.foreground,
-        fontVariations: [Fonts.weightMedium],
+        fontVariations: [context.fonts.weightMedium],
       );
       final line = hint.copyWith(
         color: row.off ? p.warning : p.fgSecondary,
@@ -319,14 +319,14 @@ class ChooserState extends State<Chooser> {
     final legend = Text(
       this.widget.legend,
       style: switch (this.widget.legendAs) {
-        LegendAs.label => Fonts.fontUI.copyWith(
+        LegendAs.label => context.fonts.fontUI.copyWith(
           color: p.foreground,
           fontSize: Fonts.size200,
-          fontVariations: [Fonts.weightMedium],
+          fontVariations: [context.fonts.weightMedium],
         ),
-        _ => Fonts.fontUI.copyWith(
+        _ => context.fonts.fontUI.copyWith(
           color: p.foreground,
-          fontVariations: [Fonts.weightSemiBold],
+          fontVariations: [context.fonts.weightSemiBold],
         ),
       },
     );

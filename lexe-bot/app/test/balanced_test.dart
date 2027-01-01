@@ -17,7 +17,9 @@ Future<List<String>> lines(
 }) async {
   final shown = Text(
     text,
-    style: Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4),
+    style: Fonts.of(
+      Brightness.light,
+    ).fontUI.copyWith(fontSize: Fonts.size200, height: 1.4),
   );
   await tester.pumpWidget(
     Directionality(

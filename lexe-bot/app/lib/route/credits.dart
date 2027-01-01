@@ -41,7 +41,7 @@ import 'package:lexe_bot/places.dart' show Place, placesOf;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         SectionLabel,
@@ -441,7 +441,10 @@ class _CreditsPageState extends State<CreditsPage> {
             key: key,
             minTileHeight: 48,
             title: Text(label),
-            trailing: Icon(open ? Icons.expand_less : Icons.expand_more),
+            // [Icons] has no weights, so a Mac thickens its chevrons.
+            trailing: Fonts.thickened
+                ? Icon(open ? LxIcons.chevronUp : LxIcons.chevronDown)
+                : Icon(open ? Icons.expand_less : Icons.expand_more),
             onTap: active
                 ? null
                 : () => this.setState(() {
@@ -483,7 +486,7 @@ class _Overview extends StatelessWidget {
       rs.OutCreditsStanding() => outReason(summary),
       _ => null,
     };
-    final soft = Fonts.fontUI.copyWith(color: p.fgSecondary);
+    final soft = context.fonts.fontUI.copyWith(color: p.fgSecondary);
     return Padding(
       padding: const EdgeInsets.all(Space.s400),
       child: Column(
@@ -494,12 +497,12 @@ class _Overview extends StatelessWidget {
             header: true,
             child: WholeWords(
               balanceLine(summary),
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 color: summary.standing is rs.LowCreditsStanding
                     ? p.fgWarning
                     : p.foreground,
                 fontSize: Fonts.size700,
-                fontVariations: [Fonts.weightSemiBold],
+                fontVariations: [context.fonts.weightSemiBold],
                 fontFeatures: [Fonts.featTabularNumbers],
               ),
             ),
@@ -545,7 +548,7 @@ class _PlanTop extends StatelessWidget {
         this.summary;
     final free = plan is rs.FreeCreditsPlan;
     final offers = free && next == CreditsAction.seePlan;
-    final soft = Fonts.fontUI.copyWith(color: p.fgSecondary);
+    final soft = context.fonts.fontUI.copyWith(color: p.fgSecondary);
     final warning = soft.copyWith(color: p.fgWarning);
     String date(int at) => formatDay(at * 1000);
     final files = switch (plan) {
@@ -571,8 +574,8 @@ class _PlanTop extends StatelessWidget {
             if (this.monthlyPrice case final price?)
               Text(
                 price,
-                style: Fonts.fontUI.copyWith(
-                  fontVariations: [Fonts.weightSemiBold],
+                style: context.fonts.fontUI.copyWith(
+                  fontVariations: [context.fonts.weightSemiBold],
                   fontFeatures: [Fonts.featTabularNumbers],
                 ),
               ),
@@ -654,7 +657,9 @@ class _PlanPrice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final style = Fonts.fontUI.copyWith(fontVariations: [Fonts.weightSemiBold]);
+    final style = context.fonts.fontUI.copyWith(
+      fontVariations: [context.fonts.weightSemiBold],
+    );
     final warn =
         this.plan is rs.PaymentDueCreditsPlan ||
         this.plan is rs.AppleRetryingCreditsPlan;
@@ -734,8 +739,8 @@ class _CreditPart extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final radius = BorderRadius.circular(LxRadius.r300);
-    final style = Fonts.fontUI.copyWith(
-      fontVariations: [Fonts.weightSemiBold],
+    final style = context.fonts.fontUI.copyWith(
+      fontVariations: [context.fonts.weightSemiBold],
       fontSize: Fonts.size300,
     );
     return Container(
@@ -781,7 +786,7 @@ class _CreditPart extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.all(Space.s300),
               child: DefaultTextStyle.merge(
-                style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                style: context.fonts.fontUI.copyWith(color: p.fgSecondary),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: Space.s200,
@@ -809,7 +814,7 @@ class _Note extends StatelessWidget {
     ),
     child: Text(
       this.text,
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: LxPalette.of(context).fgSecondary,
         fontSize: Fonts.size200,
         height: 1.4,
@@ -835,18 +840,18 @@ class _EntryRow extends StatelessWidget {
     final label = entryLabel(entry);
     final when = entryWhen(entry);
     final tabular = [Fonts.featTabularNumbers];
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size100,
     );
     final noteStyle = small.copyWith(fontSize: Fonts.size200);
-    final amountStyle = Fonts.fontUI.copyWith(fontFeatures: tabular);
+    final amountStyle = context.fonts.fontUI.copyWith(fontFeatures: tabular);
     final underStyle = small.copyWith(fontFeatures: tabular);
 
     final what = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        WholeWords(label, style: Fonts.fontUI),
+        WholeWords(label, style: context.fonts.fontUI),
         if (entry.note case final note?) WholeWords(note, style: noteStyle),
         Text(when, style: small),
       ],
@@ -891,7 +896,7 @@ class _EntryRow extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, room) {
           final beside = fitsWords(context, (room.maxWidth - Space.s300) / 2, [
-            (label, Fonts.fontUI),
+            (label, context.fonts.fontUI),
             if (entry.note case final note?) (note, noteStyle),
             (when, small),
             (amount, amountStyle),
@@ -990,7 +995,9 @@ class _Quiet extends StatelessWidget {
     padding: const EdgeInsets.all(Space.s400),
     child: Text(
       this.text,
-      style: Fonts.fontUI.copyWith(color: LxPalette.of(context).fgSecondary),
+      style: context.fonts.fontUI.copyWith(
+        color: LxPalette.of(context).fgSecondary,
+      ),
     ),
   );
 }

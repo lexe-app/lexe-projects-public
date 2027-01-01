@@ -330,10 +330,10 @@ class _SettingsHeading extends StatelessWidget {
       header: true,
       child: WholeWords(
         this.text,
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: this.subdued ? LxPalette.of(context).fgSecondary : null,
           fontSize: this.subdued ? Fonts.size100 : Fonts.size300,
-          fontVariations: [Fonts.weightSemiBold],
+          fontVariations: [context.fonts.weightSemiBold],
         ),
       ),
     ),
@@ -551,9 +551,9 @@ class _SettingsFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final titleStyle = Fonts.fontHeadline.copyWith(
+    final titleStyle = context.fonts.fontHeadline.copyWith(
       fontSize: 24,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
     );
     final title = Semantics(
       header: true,

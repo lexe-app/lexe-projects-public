@@ -60,7 +60,7 @@ import 'package:lexe_bot/route/verification.dart'
 import 'package:lexe_bot/send_key.dart' show SendKey, SendWith;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/about.dart' show AboutFields, AboutYou;
 import 'package:lexe_bot/widget/components.dart'
     show
@@ -163,7 +163,7 @@ class _Version extends StatelessWidget {
       onFive: this.onFive,
       child: WholeWords(
         settings.version,
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: LxPalette.of(context).fgSecondary,
           fontSize: Fonts.size200,
         ),
@@ -316,7 +316,7 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
               this.setState(() => this.taken = null);
               openReplaceRecoveryCode(context, this.widget.store);
             },
-            style: smallOutlined(touchTarget: true),
+            style: smallOutlined(context, touchTarget: true),
             child: Text(
               first ? "Make a recovery code" : "Replace recovery code",
             ),
@@ -563,13 +563,13 @@ class _EmailSettingState extends State<EmailSetting> {
         children: [
           OutlinedButton(
             onPressed: this.open,
-            style: smallOutlined(touchTarget: true),
+            style: smallOutlined(context, touchTarget: true),
             child: Text(current == null ? "Add" : "Change"),
           ),
           if (current != null)
             OutlinedButton(
               onPressed: this.remove,
-              style: smallOutlined(touchTarget: true),
+              style: smallOutlined(context, touchTarget: true),
               child: const Text("Remove"),
             ),
         ],
@@ -640,7 +640,7 @@ class _EmailSettingState extends State<EmailSetting> {
           this.widget.account.email == null
               ? "Add an email"
               : "Change your email",
-          style: Fonts.fontUI.copyWith(
+          style: this.context.fonts.fontUI.copyWith(
             fontVariations: [InCard.labelWeight(this.context)],
           ),
         ),
@@ -649,7 +649,7 @@ class _EmailSettingState extends State<EmailSetting> {
           Text(
             "Enter the code we sent to ${sent.email}. The code works for 10 "
             "minutes.",
-            style: Fonts.fontUI.copyWith(
+            style: this.context.fonts.fontUI.copyWith(
               color: LxPalette.of(this.context).foreground,
               height: 1.35,
             ),
@@ -860,7 +860,7 @@ class _RemoveEmailDialogState extends State<_RemoveEmailDialog> {
                     "You'll sign in with your account number, $number, and "
                     "your password. Make sure you have the account number "
                     "saved.",
-                    style: Fonts.fontUI.copyWith(
+                    style: context.fonts.fontUI.copyWith(
                       color: p.fgSecondary,
                       height: 1.4,
                     ),
@@ -1489,13 +1489,14 @@ class _MemorySwitch extends StatelessWidget {
         "When this setting is off, new chats start without the "
         "memory, and your agent adds nothing to the memory. The "
         "memory stays until you clear it.";
-    const label = Text(title, style: Fonts.fontUI);
+    final style = context.fonts.fontUI;
+    final label = Text(title, style: style);
     const detail = Description(description);
     final value = this.settings.memory;
     void change(bool memory) => this.store.setSettings(memory: memory);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final titleWidth = textWidths(context, title, style: Fonts.fontUI).word;
+        final titleWidth = textWidths(context, title, style: style).word;
         final detailWidth = textWidths(
           context,
           description,
@@ -1717,7 +1718,7 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
               this.open = true;
               this.outcome = null;
             }),
-            style: smallOutlined(touchTarget: true),
+            style: smallOutlined(context, touchTarget: true),
             child: const Text("Change password"),
           ),
           if (this.outcome case PasswordChangedUpdate(error: null))
@@ -1821,7 +1822,7 @@ class _PasswordChanged extends StatelessWidget {
         const SizedBox(width: Space.s200),
         Text(
           "Password changed",
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: p.success,
             fontSize: Fonts.size200,
           ),

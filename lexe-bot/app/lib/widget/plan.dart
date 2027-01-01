@@ -88,7 +88,7 @@ import 'package:lexe_bot/places.dart' show Place, Places, placesOf;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/storefront.dart' as storefront;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/chooser.dart'
     show Chooser, ChooserState, LegendAs;
 import 'package:lexe_bot/widget/components.dart'
@@ -262,7 +262,10 @@ class _PlanPanelState extends State<PlanPanel> {
     final canPay = chooserRows(credits).isNotEmpty;
     final retrying = places.paymentIn(Place.retry, credits);
 
-    final text = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    final text = context.fonts.fontUI.copyWith(
+      color: p.foreground,
+      height: 1.4,
+    );
     final soft = text.copyWith(color: p.fgSecondary);
 
     Widget payChooser(String? hint, String price) => Chooser(
@@ -420,7 +423,10 @@ class _PlanPanelState extends State<PlanPanel> {
     required bool canPay,
   }) {
     final p = LxPalette.of(context);
-    final soft = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
+    final soft = context.fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      height: 1.4,
+    );
     final due = switch (credits.plan?.standing) {
       DuePlanStanding(:final due) => due,
       _ => null,
@@ -509,11 +515,11 @@ class _PlanPanelState extends State<PlanPanel> {
     final change = credits.changing;
     final renewal = renewalLine(credits);
     final ends = renewalEnds(credits);
-    final name = Fonts.fontUI.copyWith(
+    final name = context.fonts.fontUI.copyWith(
       color: p.foreground,
-      fontVariations: [Fonts.weightMedium],
+      fontVariations: [context.fonts.weightMedium],
     );
-    final hint = Fonts.fontUI.copyWith(
+    final hint = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -523,7 +529,7 @@ class _PlanPanelState extends State<PlanPanel> {
     final apple = this.apple;
 
     const methodTitle = "Payment method";
-    final plain = Fonts.fontUI.copyWith(color: p.fgSecondary);
+    final plain = context.fonts.fontUI.copyWith(color: p.fgSecondary);
     final warns = hint.copyWith(color: p.fgWarning);
     final methodSetting = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -729,12 +735,12 @@ class _Headline extends StatelessWidget {
     header: true,
     child: WholeWords(
       this.text,
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: LxPalette.of(context).foreground,
         fontSize: 22,
         height: 1.25,
         letterSpacing: -0.3,
-        fontVariations: [Fonts.weightSemiBold],
+        fontVariations: [context.fonts.weightSemiBold],
       ),
     ),
   );
@@ -756,7 +762,7 @@ class _Offer extends StatelessWidget {
       this.offer,
       apple: this.apple,
     );
-    final style = Fonts.fontUI.copyWith(
+    final style = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size400,
     );
@@ -764,7 +770,7 @@ class _Offer extends StatelessWidget {
       fontSize: Fonts.size800,
       height: 1.15,
       letterSpacing: -1.0,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -792,7 +798,7 @@ class _Offer extends StatelessWidget {
         if (after != null)
           Text(
             after,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
             ),
@@ -834,7 +840,7 @@ class _Allowance extends StatelessWidget {
           ),
           Text(
             allowanceLine(allowance),
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
               height: 1.4,
@@ -1039,17 +1045,17 @@ class _ExtraCreditsState extends State<ExtraCredits>
     final cents = places.dollars == null ? null : centsOf(this.dollars.text);
     final ok = allowed(cents, offer);
     final price = ok ? dollarWords(cents: cents!) : null;
-    final hint = Fonts.fontUI.copyWith(
+    final hint = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,
     );
 
-    final title = Fonts.fontUI.copyWith(
+    final title = context.fonts.fontUI.copyWith(
       color: p.foreground,
-      fontVariations: [Fonts.weightMedium],
+      fontVariations: [context.fonts.weightMedium],
     );
-    final balance = Fonts.fontUI.copyWith(
+    final balance = context.fonts.fontUI.copyWith(
       color: lacking(credits) ? p.error : p.fgSecondary,
       fontFeatures: [Fonts.featTabularNumbers],
     );
@@ -1157,9 +1163,9 @@ class _ExtraCreditsState extends State<ExtraCredits>
                       child: Text(
                         ok ? topUpCreditWords(cents: cents!) : "",
                         key: this.buys,
-                        style: Fonts.fontUI.copyWith(
+                        style: context.fonts.fontUI.copyWith(
                           color: p.foreground,
-                          fontVariations: [Fonts.weightMedium],
+                          fontVariations: [context.fonts.weightMedium],
                         ),
                       ),
                     ),
@@ -1245,7 +1251,7 @@ class _OnTheWebState extends State<OnTheWeb> {
         children: [
           Text(
             line,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: LxPalette.of(context).fgSecondary,
               fontSize: Fonts.size200,
               height: 1.4,
@@ -1294,7 +1300,10 @@ class AppleStart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final soft = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
+    final soft = context.fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      height: 1.4,
+    );
     final apple = this.apple;
     final product = this.credits.offer.apple!.planProduct;
     final price = apple.price(product);
@@ -1349,7 +1358,7 @@ class _ApplePacks extends StatelessWidget {
     final p = LxPalette.of(context);
     final apple = this.apple;
     final packs = this.packs;
-    final text = Fonts.fontUI.copyWith(color: p.foreground);
+    final text = context.fonts.fontUI.copyWith(color: p.foreground);
     if (packs.isEmpty) return const SizedBox.shrink();
     // Until StoreKit answers, if it can't, or if this Apple account can't
     // buy, one line says so for all of them.
@@ -1415,7 +1424,7 @@ class _AppleBuy extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final soft = Fonts.fontUI.copyWith(
+    final soft = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -1509,7 +1518,7 @@ class _Restore extends StatelessWidget {
               child: Balanced(
                 child: Text(
                   said.line,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: said.bad ? p.error : p.fgSecondary,
                     fontSize: Fonts.size200,
                     height: 1.4,
@@ -1588,7 +1597,7 @@ class PlanWelcome extends StatelessWidget {
                   _ => "Your plan has lapsed",
                 },
                 textAlign: textAlign,
-                style: Fonts.fontHeadline.copyWith(
+                style: context.fonts.fontHeadline.copyWith(
                   color: p.foreground,
                   fontSize: Fonts.size600,
                 ),
@@ -1600,7 +1609,7 @@ class PlanWelcome extends StatelessWidget {
                 child: Text(
                   lead,
                   textAlign: textAlign,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     height: 1.4,
                   ),

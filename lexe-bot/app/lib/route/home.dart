@@ -19,7 +19,7 @@ import 'package:lexe_bot/route/tabs.dart'
     show ChatWithTabs, PanelForm, editsInPanel, panelForm, pushTabsPage;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/tabs.dart' show tabPanelsOf;
 import 'package:lexe_bot/widget/chats.dart' show ChatsList, CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
@@ -440,7 +440,7 @@ class _FeedbackRow extends StatelessWidget {
             ),
             child: Text(
               feedback.action,
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 color: LxPalette.of(context).fgSecondary,
                 fontSize: Fonts.size200,
               ),

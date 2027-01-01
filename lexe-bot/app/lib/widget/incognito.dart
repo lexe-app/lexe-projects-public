@@ -4,7 +4,8 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show EndIncognitoIntent;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         AppAlertDialog,
@@ -107,7 +108,7 @@ class IncognitoWelcome extends StatelessWidget {
       child: Text(
         "lexe.bot and your devices do not save this chat.",
         textAlign: TextAlign.center,
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: LxPalette.of(context).fgSecondary,
           fontSize: Fonts.size300,
           height: 1.4,

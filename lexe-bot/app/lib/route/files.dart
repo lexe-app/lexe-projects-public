@@ -75,7 +75,7 @@ import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/tabs.dart' show tabPanelsOf;
 import 'package:lexe_bot/transfers.dart' show FileCalls, openPdf;
 import 'package:lexe_bot/widget/blocks.dart' show MessageSelection, formatBytes;
@@ -1235,7 +1235,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     final p = LxPalette.of(context);
     final newChats =
         this.store.selectedHome ?? this.store.homes.value.firstOrNull;
-    final style = Fonts.fontUI.copyWith(color: p.fgSecondary);
+    final style = context.fonts.fontUI.copyWith(color: p.fgSecondary);
     if (newChats == null) return [Text("Loading your homes", style: style)];
     return [
       Text("There's no such home.", style: style),
@@ -1359,7 +1359,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
         action: switch (notice.action) {
           NoticeAction.wake => OutlinedButton(
             onPressed: () => this.store.dispatch(WakeIntent(home: home.id)),
-            style: smallOutlined(),
+            style: smallOutlined(context),
             child: Text(notice.wakeLabel ?? "Wake now"),
           ),
           NoticeAction.credits => TextButton(
@@ -1370,7 +1370,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
           NoticeAction.pair when !this.edit.editing => OutlinedButton(
             onPressed: () =>
                 unawaited(showPairDialog(context, this.store, home.id)),
-            style: smallOutlined(),
+            style: smallOutlined(context),
             child: const Text("Pair this device"),
           ),
           NoticeAction.pair || null => null,
@@ -1436,7 +1436,10 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     required Color background,
   }) {
     final p = LxPalette.of(context);
-    final note = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
+    final note = context.fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      height: 1.4,
+    );
     final folder = this.shownPath;
     final parts = crumbs(home.name, folder, home.files.folder?.share);
     final open = this.open;
@@ -1488,7 +1491,9 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
             child: ErrorWithButton(
               message: problem,
               label: "Dismiss",
-              labelStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size200),
+              labelStyle: context.fonts.fontButton.copyWith(
+                fontSize: Fonts.size200,
+              ),
               gap: 0,
               button: (label) => TextButton(
                 onPressed: () => this.setState(() => this.problem = null),
@@ -1656,7 +1661,10 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     required Color background,
   }) {
     final p = LxPalette.of(context);
-    final note = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
+    final note = context.fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      height: 1.4,
+    );
     final (read, edit) = (this.read, this.edit);
     final editing = edit.editing;
     final state = read?.state ?? const LoadingFileState();
@@ -1861,7 +1869,10 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     _Trash trash,
   ) {
     final p = LxPalette.of(context);
-    final note = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
+    final note = context.fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      height: 1.4,
+    );
     final state = home.files.trash;
     final entries = switch (state) {
       ListedTrashState(:final entries) => entries,
@@ -1990,7 +2001,7 @@ class _TrailBack extends StatelessWidget {
             minimumSize: Size.zero,
             padding: EdgeInsets.zero,
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+            textStyle: context.fonts.fontUI.copyWith(fontSize: Fonts.size200),
           ),
           icon: const Icon(LxIcons.chevronLeft, size: 16),
           label: Text("Back to ${this.folder}"),
@@ -2150,7 +2161,7 @@ class _HomePicker extends StatelessWidget {
       textWidths(
         context,
         this.home.name,
-        style: Fonts.fontUI,
+        style: context.fonts.fontUI,
         textScaler: scaler,
       ).line +
       _chevron +
@@ -2181,7 +2192,7 @@ class _HomePicker extends StatelessWidget {
                 this.home.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                style: context.fonts.fontUI.copyWith(color: p.fgSecondary),
               ),
             ),
             Icon(LxIcons.chevronDown, size: _chevron, color: p.fgSecondary),
@@ -2207,10 +2218,10 @@ class _Trail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final here = Fonts.fontUI.copyWith(
+    final here = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
     );
     final separator = ExcludeSemantics(
       child: Text("›", style: here.copyWith(color: p.fgTertiary)),
@@ -2234,7 +2245,9 @@ class _Trail extends StatelessWidget {
                   foregroundColor: p.link,
                   minimumSize: const Size(0, 36),
                   padding: const EdgeInsets.symmetric(horizontal: Space.s100),
-                  textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+                  textStyle: context.fonts.fontUI.copyWith(
+                    fontSize: Fonts.size200,
+                  ),
                 ),
                 child: Text(crumb.label),
               ),
@@ -2528,7 +2541,7 @@ class _FromWhen extends StatelessWidget {
 const _trashRowPadding = 18.0;
 
 /// The style of what a list's row says of its entry beside its name.
-TextStyle _detail(BuildContext context) => Fonts.fontUI.copyWith(
+TextStyle _detail(BuildContext context) => context.fonts.fontUI.copyWith(
   color: LxPalette.of(context).fgSecondary,
   fontSize: Fonts.size200,
   fontFeatures: [Fonts.featTabularNumbers],
@@ -2620,16 +2633,19 @@ class _TrashHead extends StatelessWidget {
             children: [
               Text(
                 "Trash",
-                style: Fonts.fontUI.copyWith(
+                style: context.fonts.fontUI.copyWith(
                   color: p.foreground,
                   fontSize: Fonts.size400,
-                  fontVariations: [Fonts.weightSemiBold],
+                  fontVariations: [context.fonts.weightSemiBold],
                 ),
               ),
               const SizedBox(height: Space.s100),
               Text(
                 trashNote(),
-                style: Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4),
+                style: context.fonts.fontUI.copyWith(
+                  color: p.fgSecondary,
+                  height: 1.4,
+                ),
               ),
             ],
           ),
@@ -2638,7 +2654,7 @@ class _TrashHead extends StatelessWidget {
           const SizedBox(width: Space.s300),
           OutlinedButton(
             onPressed: onEmpty,
-            style: smallOutlined(),
+            style: smallOutlined(context),
             child: const Text("Empty Trash"),
           ),
         ],
@@ -2668,7 +2684,10 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final style = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    final style = context.fonts.fontUI.copyWith(
+      color: p.foreground,
+      height: 1.4,
+    );
     return Container(
       padding: const EdgeInsets.all(Space.s400),
       decoration: BoxDecoration(
@@ -2688,7 +2707,7 @@ class _Notice extends StatelessWidget {
                   Text(
                     title,
                     style: style.copyWith(
-                      fontVariations: [Fonts.weightSemiBold],
+                      fontVariations: [context.fonts.weightSemiBold],
                     ),
                   ),
                 if (this.onTap == null)
@@ -2737,14 +2756,17 @@ class _NewerBar extends StatelessWidget {
           text: "This file has changed.",
           action: OutlinedButton(
             onPressed: this.onShow,
-            style: smallOutlined(),
+            style: smallOutlined(context),
             child: const Text("Show new version"),
           ),
         ),
         Newer.gone => WarningCallout(
           child: Text(
             "This file no longer exists.",
-            style: Fonts.fontUI.copyWith(color: p.foreground, height: 1.4),
+            style: context.fonts.fontUI.copyWith(
+              color: p.foreground,
+              height: 1.4,
+            ),
           ),
         ),
       },
@@ -2805,16 +2827,16 @@ class _FileHead extends StatelessWidget {
       children: [
         Text(
           this.name,
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: p.foreground,
             fontSize: Fonts.size400,
-            fontVariations: [Fonts.weightSemiBold],
+            fontVariations: [context.fonts.weightSemiBold],
           ),
         ),
         if (size != null)
           Text(
             formatBytes(size),
-            style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+            style: context.fonts.fontUI.copyWith(color: p.fgSecondary),
           ),
         if (this.onOpen != null || this.onDownload != null)
           AbsorbPointer(
@@ -2828,14 +2850,14 @@ class _FileHead extends StatelessWidget {
                     if (this.onOpen case final onOpen?)
                       OutlinedButton(
                         onPressed: onOpen,
-                        style: smallOutlined(),
+                        style: smallOutlined(context),
                         child: const Text("Open PDF"),
                       ),
                     if (this.onEdit case final onEdit?)
                       OutlinedButton.icon(
                         focusNode: this.editButton,
                         onPressed: onEdit,
-                        style: smallOutlined(),
+                        style: smallOutlined(context),
                         icon: const _BesideLabel(
                           size: 16,
                           child: Icon(LxIcons.edit, size: 16),
@@ -2847,7 +2869,7 @@ class _FileHead extends StatelessWidget {
                         absorbing: this.downloadDeaf,
                         child: OutlinedButton.icon(
                           onPressed: onDownload,
-                          style: smallOutlined(),
+                          style: smallOutlined(context),
                           icon: const _BesideLabel(
                             size: 16,
                             child: Icon(LxIcons.download, size: 16),
@@ -2863,7 +2885,7 @@ class _FileHead extends StatelessWidget {
                     children: [
                       OutlinedButton(
                         onPressed: this.edit.busy ? null : this.onCancel,
-                        style: smallOutlined(),
+                        style: smallOutlined(context),
                         child: const Text("Cancel"),
                       ),
                       _Save(edit: this.edit),
@@ -2943,7 +2965,7 @@ class _Save extends StatelessWidget {
     );
     return FilledButton(
       onPressed: edit.unsaved && !edit.busy ? edit.save : null,
-      style: smallFilled(),
+      style: smallFilled(context),
       child: IndexedStack(
         alignment: Alignment.center,
         index: shown,
@@ -2995,7 +3017,9 @@ class _Loading extends StatelessWidget {
       const SizedBox(width: Space.s200),
       Text(
         "Loading",
-        style: Fonts.fontUI.copyWith(color: LxPalette.of(context).fgSecondary),
+        style: context.fonts.fontUI.copyWith(
+          color: LxPalette.of(context).fgSecondary,
+        ),
       ),
     ],
   );

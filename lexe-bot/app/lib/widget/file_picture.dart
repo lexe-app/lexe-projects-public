@@ -7,7 +7,8 @@ import 'package:app_rs_dart/ffi/app_rs.dart' show FailedCallException;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:lexe_bot/files.dart' show baseName;
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/transfers.dart'
     show FileCalls, FileChanged, FileTooLarge, readByRanges;
 import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
@@ -103,7 +104,7 @@ class _FilePictureState extends State<FilePicture> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final note = Fonts.fontUI.copyWith(
+    final note = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       height: 1.4,
       fontFeatures: [Fonts.featTabularNumbers],

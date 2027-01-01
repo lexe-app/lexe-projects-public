@@ -14,7 +14,7 @@ import 'package:lexe_bot/files.dart' show FilesPlace;
 import 'package:lexe_bot/route/files.dart' show FilesPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/tabs.dart'
     show ChatTabs, FilesTab, TabPanels, tabName, tabPanelsOf;
 import 'package:lexe_bot/widget/components.dart'
@@ -890,9 +890,9 @@ class _TabStripState extends State<_TabStrip> with TickerProviderStateMixin {
     // As tall as a finger needs on a phone, though drawn as on a computer.
     const drawn = 36.0;
     final height = isDesktop ? drawn : 44.0;
-    final name = Fonts.fontUI.copyWith(
+    final name = context.fonts.fontUI.copyWith(
       fontSize: Fonts.size200,
-      fontVariations: [Fonts.weightMedium],
+      fontVariations: [context.fonts.weightMedium],
     );
     return LayoutBuilder(
       builder: (context, room) {

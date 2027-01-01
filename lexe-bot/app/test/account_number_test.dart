@@ -62,7 +62,7 @@ void main() {
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
-    final style = Fonts.fontUI.copyWith(
+    final style = Fonts.of(Brightness.light).fontUI.copyWith(
       fontSize: Fonts.size500,
       fontFeatures: [Fonts.featTabularNumbers],
     );

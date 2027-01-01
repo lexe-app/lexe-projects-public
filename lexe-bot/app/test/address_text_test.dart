@@ -98,7 +98,7 @@ Future<RenderParagraph> draw(
             child: AddressText(
               label,
               host: host,
-              style: Fonts.fontUI.copyWith(fontSize: size),
+              style: Fonts.of(Brightness.light).fontUI.copyWith(fontSize: size),
             ),
           ),
         ),

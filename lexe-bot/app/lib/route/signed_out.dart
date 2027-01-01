@@ -31,7 +31,7 @@ import 'package:lexe_bot/connections.dart' show privacyPolicy, terms;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/updater.dart'
     show
         CarriedDrafts,
@@ -994,11 +994,12 @@ class _WaitlistPageState extends State<_WaitlistPage> {
 }
 
 /// A form's small print, under its fields.
-TextStyle _secondaryStyle(BuildContext context) => Fonts.fontUI.copyWith(
-  color: LxPalette.of(context).fgSecondary,
-  fontSize: Fonts.size200,
-  height: 1.35,
-);
+TextStyle _secondaryStyle(BuildContext context) =>
+    context.fonts.fontUI.copyWith(
+      color: LxPalette.of(context).fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.35,
+    );
 
 /// News, such as that the account was deleted or reset, which isn't a
 /// failure, so it shows plainly.
@@ -1012,7 +1013,7 @@ class _Notice extends StatelessWidget {
     liveRegion: true,
     child: Text(
       this.text,
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: LxPalette.of(context).foreground,
         fontSize: Fonts.size300,
         height: 1.4,
@@ -1070,7 +1071,7 @@ class _Landing extends StatelessWidget {
                   const SizedBox(height: Space.s600),
                   Text(
                     "An AI agent with its own computer.",
-                    style: Fonts.fontHeadline.copyWith(
+                    style: context.fonts.fontHeadline.copyWith(
                       color: p.foreground,
                       fontSize: Fonts.size800,
                       height: 1.1,
@@ -1081,7 +1082,7 @@ class _Landing extends StatelessWidget {
                     "The agent works while you're away. Only your devices "
                     "can decrypt your chats and the agent's files, so only "
                     "you can see what the agent does.",
-                    style: Fonts.fontUI.copyWith(
+                    style: context.fonts.fontUI.copyWith(
                       color: p.fgSecondary,
                       fontSize: Fonts.size300,
                       height: 1.5,
@@ -1091,7 +1092,7 @@ class _Landing extends StatelessWidget {
                   if (this.inviteOnly) ...[
                     Text(
                       "lexe.bot is invite-only for now.",
-                      style: Fonts.fontUI.copyWith(
+                      style: context.fonts.fontUI.copyWith(
                         color: p.foreground,
                         fontSize: Fonts.size300,
                         height: 1.4,
@@ -1155,16 +1156,16 @@ class _UnfinishedSignUp extends StatelessWidget {
         children: [
           Text(
             "Your sign-up didn't finish",
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.foreground,
-              fontVariations: [Fonts.weightSemiBold],
+              fontVariations: [context.fonts.weightSemiBold],
             ),
           ),
           const SizedBox(height: Space.s200),
           Text(
             "The sign-up may have reached lexe.bot, so finish it with the "
             "same password, or discard it and start again.",
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
               height: 1.4,
@@ -1296,7 +1297,9 @@ class WorkingPage extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: Fonts.fontHeadline.copyWith(color: p.foreground),
+                    style: context.fonts.fontHeadline.copyWith(
+                      color: p.foreground,
+                    ),
                   ),
                   if (steps.contains(SessionStep.stretching)) ...[
                     const SizedBox(height: Space.s300),
@@ -1304,7 +1307,7 @@ class WorkingPage extends StatelessWidget {
                       "Checking your password takes a few seconds on "
                       "purpose, so that guessing your password takes far "
                       "longer.",
-                      style: Fonts.fontUI.copyWith(
+                      style: context.fonts.fontUI.copyWith(
                         color: p.fgSecondary,
                         height: 1.45,
                       ),
@@ -1369,10 +1372,12 @@ class _Step extends StatelessWidget {
           Flexible(
             child: Text(
               this.label,
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 color: color,
                 fontVariations: [
-                  this.state == 0 ? Fonts.weightMedium : Fonts.weightNormal,
+                  this.state == 0
+                      ? context.fonts.weightMedium
+                      : context.fonts.weightNormal,
                 ],
               ),
             ),
@@ -1489,10 +1494,10 @@ class _RecoveryCodePageState extends State<RecoveryCodePage> {
           const SizedBox(height: Space.s300),
           Text(
             "You sign in with your account number and your password.",
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.foreground,
               fontSize: Fonts.size300,
-              fontVariations: [Fonts.weightMedium],
+              fontVariations: [context.fonts.weightMedium],
               height: 1.2,
             ),
           ),
@@ -1513,9 +1518,9 @@ class _RecoveryCodePageState extends State<RecoveryCodePage> {
                   label: "Account number",
                   child: AccountNumber(
                     account,
-                    style: Fonts.fontUI.copyWith(
+                    style: context.fonts.fontUI.copyWith(
                       fontSize: Fonts.size500,
-                      fontVariations: [Fonts.weightMedium],
+                      fontVariations: [context.fonts.weightMedium],
                     ),
                   ),
                 ),
@@ -1590,7 +1595,7 @@ class _Labelled extends StatelessWidget {
     children: [
       Text(
         this.label,
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: LxPalette.of(context).fgSecondary,
           fontSize: Fonts.size100,
         ),
@@ -1693,7 +1698,7 @@ class _AgreementLineState extends State<_AgreementLine> {
         ],
       ),
       textAlign: TextAlign.center,
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: p.fgSecondary,
         fontSize: Fonts.size100,
         height: 1.35,
@@ -1775,7 +1780,7 @@ class _UnlockPageState extends State<UnlockPage> {
           children: [
             Text(
               "Not you?",
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 color: LxPalette.of(context).fgSecondary,
               ),
             ),
@@ -1817,7 +1822,10 @@ Future<void> confirmSignOut(BuildContext context, ClientStore store) async {
         width: 380,
         child: Text(
           "$back$kept",
-          style: Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4),
+          style: context.fonts.fontUI.copyWith(
+            color: p.fgSecondary,
+            height: 1.4,
+          ),
         ),
       ),
       actions: [
@@ -2180,7 +2188,7 @@ class _UpdateProgress extends StatelessWidget {
         const SizedBox(height: Space.s200),
         Text(
           this.label,
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: p.fgSecondary,
             fontSize: Fonts.size200,
           ),
@@ -2196,7 +2204,7 @@ class _LosePassword extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = Fonts.fontUI.copyWith(
+    final style = context.fonts.fontUI.copyWith(
       color: LxPalette.of(context).fgSecondary,
       fontSize: Fonts.size100,
     );

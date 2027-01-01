@@ -22,7 +22,7 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/about.dart'
     show agentChanged, city, nameCount, oneLine, zoneClock;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         Description,
@@ -232,7 +232,7 @@ class _AboutYouState extends State<AboutYou> {
       if (name) ?agentChanged("name", about.nameChanged),
       if (timeZone) ?agentChanged("time zone", about.tzChanged),
     ];
-    final quiet = Fonts.fontUI.copyWith(
+    final quiet = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size100,
       height: 1.35,

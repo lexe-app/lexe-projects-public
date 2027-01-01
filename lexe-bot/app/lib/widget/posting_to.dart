@@ -8,7 +8,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OwnRoutineChatView,
         RoutineChatView;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show Marked, WholeWords, WordedField, fitsWords;
 
@@ -288,7 +289,7 @@ class _PostingToState extends State<PostingTo> {
         if (note != null)
           Text(
             note,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: LxPalette.of(context).fgSecondary,
               fontSize: Fonts.size100,
             ),
@@ -315,7 +316,7 @@ class _Option extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = Fonts.fontUI.copyWith(
+    final style = context.fonts.fontUI.copyWith(
       color: LxPalette.of(context).foreground,
       fontSize: Fonts.size200,
     );

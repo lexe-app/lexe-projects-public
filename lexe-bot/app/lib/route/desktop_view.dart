@@ -21,7 +21,8 @@ import 'package:lexe_bot/desktop_view.dart'
 import 'package:lexe_bot/live_view.dart' show leaveKeys;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show ErrorLine, Spinner, isDesktop, smallButton;
 import 'package:lexe_bot/widget/homes.dart'
@@ -272,7 +273,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
   Widget head(BuildContext context, double width) {
     final p = LxPalette.of(context);
     final home = this.widget.store.home(this.widget.home);
-    final words = Fonts.fontUI.copyWith(fontSize: Fonts.size200);
+    final words = context.fonts.fontUI.copyWith(fontSize: Fonts.size200);
     final muted = words.copyWith(color: p.fgSecondary);
     final oneRow = width >= _oneRowWidth;
     final beside = width >= _besideWidth;
@@ -282,9 +283,9 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
       children: [
         Text(
           "Desktop",
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             fontSize: Fonts.size250,
-            fontVariations: [Fonts.weightMedium],
+            fontVariations: [context.fonts.weightMedium],
           ),
         ),
         if (home != null)
@@ -305,7 +306,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
         Flexible(
           child: Text(
             name,
-            style: words.copyWith(fontVariations: [Fonts.weightMedium]),
+            style: words.copyWith(fontVariations: [context.fonts.weightMedium]),
           ),
         ),
       ],
@@ -366,7 +367,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
           children: [
             OutlinedButton.icon(
               onPressed: this.keys.raise,
-              style: smallButton,
+              style: smallButton(context),
               icon: const Icon(LxIcons.keyboard, size: 16),
               label: const Text("Keyboard"),
             ),
@@ -464,14 +465,14 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
         ? FilledButton(
             focusNode: this.controlButton,
             onPressed: onPressed,
-            style: smallButton,
+            style: smallButton(this.context),
             child: label,
           )
         : OutlinedButton(
             focusNode: this.controlButton,
             onPressed: onPressed,
             // The view's main action: a stronger outline than the theme's.
-            style: smallButton.copyWith(
+            style: smallButton(this.context).copyWith(
               side: WidgetStatePropertyAll(
                 BorderSide(
                   color: LxPalette.of(this.context).fgTertiary,
@@ -526,7 +527,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
               Flexible(
                 child: Text(
                   words,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     fontSize: Fonts.size200,
                     color: p.fgSecondary,
                   ),
@@ -540,7 +541,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
           Text(
             note,
             textAlign: TextAlign.center,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               fontSize: Fonts.size100,
               color: p.fgSecondary,
             ),
@@ -572,7 +573,10 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
         if (bare)
           Text(
             closed.why,
-            style: Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.35),
+            style: context.fonts.fontUI.copyWith(
+              fontSize: Fonts.size200,
+              height: 1.35,
+            ),
           )
         else
           ErrorLine(closed.why),
@@ -580,7 +584,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
           const SizedBox(height: Space.s200),
           Text(
             homeStatus(home, credits),
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               fontSize: Fonts.size200,
               color: p.fgSecondary,
             ),
@@ -590,14 +594,14 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
           const SizedBox(height: Space.s300),
           OutlinedButton(
             onPressed: this.seeCredit,
-            style: smallButton,
+            style: smallButton(context),
             child: const Text("See your credit"),
           ),
         ] else if (closed.cause == DesktopClosed.withoutComputer) ...[
           const SizedBox(height: Space.s300),
           OutlinedButton(
             onPressed: this.seeCredit,
-            style: smallButton,
+            style: smallButton(context),
             child: const Text("See the plan"),
           ),
         ] else if (closed.cause == DesktopClosed.slept) ...[
@@ -606,7 +610,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
             // A desktop that slept offers its wake, which takes the focus.
             autofocus: true,
             onPressed: this.wake,
-            style: smallButton,
+            style: smallButton(context),
             icon: const Icon(LxIcons.run, size: 16),
             label: const Text("Wake Cloud"),
           ),

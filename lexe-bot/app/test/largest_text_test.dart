@@ -843,9 +843,9 @@ void main() {
       TargetPlatform.macOS,
       (Size(1200, 800), FakeViewPadding.zero),
       (
-        Rect.fromLTRB(489.3, 227, 710.7, 255),
-        Rect.fromLTRB(340, 223, 546.9, 246),
-        Rect.fromLTRB(340, 469, 521.6, 505),
+        Rect.fromLTRB(490.2, 227, 709.8, 255),
+        Rect.fromLTRB(340, 223, 545.1, 246),
+        Rect.fromLTRB(340, 469, 521, 505),
       ),
     ),
   ]) {

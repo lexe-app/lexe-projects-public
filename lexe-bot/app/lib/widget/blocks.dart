@@ -95,7 +95,7 @@ import 'package:lexe_bot/report.dart' show report;
 import 'package:lexe_bot/send_key.dart' show SendKey, sendsMessage;
 import 'package:lexe_bot/store.dart' show BlockList, ClientStore, ReportReply;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/tool_calls.dart'
     show FoundPages, ReadPage, WebResult, failureText, webResult, whyFailed;
 import 'package:lexe_bot/widget/attached.dart'
@@ -313,7 +313,10 @@ class BlockActions {
             children: [
               Text(
                 "What the agent did after this point stays done:",
-                style: Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4),
+                style: context.fonts.fontUI.copyWith(
+                  color: p.fgSecondary,
+                  height: 1.4,
+                ),
               ),
               const SizedBox(height: Space.s300),
               for (final what in effects)
@@ -324,7 +327,7 @@ class BlockActions {
                     children: [
                       Icon(LxIcons.effect, size: 18, color: p.warning, fill: 1),
                       const SizedBox(width: Space.s200),
-                      Expanded(child: Text(what, style: Fonts.fontUI)),
+                      Expanded(child: Text(what, style: context.fonts.fontUI)),
                     ],
                   ),
                 ),
@@ -942,7 +945,7 @@ class StackView extends StatelessWidget {
                   // Past what they did it to, which a narrow row clips.
                   Text(
                     "${targets.isEmpty ? "  " : " · "}$times",
-                    style: _ToolTitleLine.detailStyle(p),
+                    style: _ToolTitleLine.detailStyle(context),
                   ),
                 ],
               ),
@@ -1026,10 +1029,10 @@ class StepsView extends StatelessWidget {
         label: label,
         header: Text(
           label,
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: LxPalette.of(context).fgSecondary,
             fontSize: Fonts.size200,
-            fontVariations: [Fonts.weightMedium],
+            fontVariations: [context.fonts.weightMedium],
           ),
         ),
         child: Column(
@@ -1071,7 +1074,7 @@ class CostSplit extends StatelessWidget {
     return Padding(
       padding: this.padding,
       child: DefaultTextStyle.merge(
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: LxPalette.of(context).fgSecondary,
           fontSize: Fonts.size200,
         ),
@@ -1293,7 +1296,7 @@ class _SentMessage extends StatelessWidget {
               final name? => "Routine: $name",
               null => "Routine",
             },
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: LxPalette.of(context).fgSecondary,
               fontSize: Fonts.size100,
             ),
@@ -1381,7 +1384,7 @@ Future<void> showMessageActions(
 );
 
 TextStyle _bubbleStyle(BuildContext context) =>
-    Fonts.fontBody.copyWith(color: LxPalette.of(context).foreground);
+    context.fonts.fontBody.copyWith(color: LxPalette.of(context).foreground);
 
 /// The user's message, on the right, at most 85% of the column wide.
 class _Bubble extends StatelessWidget {
@@ -1572,7 +1575,7 @@ class _SendWaitLine extends StatelessWidget {
         ],
         Text(
           this.wait.label,
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: p.fgSecondary,
             fontSize: Fonts.size100,
           ),
@@ -1709,7 +1712,7 @@ class _EditMessageState extends State<EditMessage> {
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(64, 36),
                     padding: const EdgeInsets.symmetric(horizontal: Space.s400),
-                    textStyle: Fonts.fontButton.copyWith(
+                    textStyle: context.fonts.fontButton.copyWith(
                       fontSize: Fonts.size200,
                     ),
                   ),
@@ -1865,7 +1868,7 @@ class AssistantMessage extends StatelessWidget {
                   this.actions.modelName(this.reply.model),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     fontSize: Fonts.size100,
                   ),
@@ -1954,7 +1957,7 @@ class _RequestCostState extends State<_RequestCost> with _KeptOpen {
           TextButton.styleFrom(
             foregroundColor: LxPalette.of(context).fgSecondary,
             padding: EdgeInsets.zero,
-            textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size100),
+            textStyle: context.fonts.fontUI.copyWith(fontSize: Fonts.size100),
           ),
         ),
         child: const Text("Reply cost"),
@@ -2031,7 +2034,7 @@ class _ReportDialogState extends State<_ReportDialog> {
             children: [
               Text(
                 report.body,
-                style: Fonts.fontUI.copyWith(
+                style: context.fonts.fontUI.copyWith(
                   color: LxPalette.of(context).fgSecondary,
                   height: 1.4,
                 ),
@@ -2356,7 +2359,7 @@ class BranchSwitcher extends StatelessWidget {
         arrow(LxIcons.chevronLeft, "Previous version", this.branches.previous),
         Text(
           "${this.branches.index + 1} / ${this.branches.count}",
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: p.fgSecondary,
             fontSize: Fonts.size100,
             fontFeatures: [Fonts.featTabularNumbers],
@@ -2567,10 +2570,10 @@ class _IconLabel extends StatelessWidget {
           child: Text(
             this.label,
             overflow: this.wraps ? null : TextOverflow.ellipsis,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: color,
               fontSize: Fonts.size200,
-              fontVariations: [Fonts.weightMedium],
+              fontVariations: [context.fonts.weightMedium],
             ),
           ),
         ),
@@ -2846,7 +2849,7 @@ class ToolCallCard extends StatelessWidget {
                   note,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     fontSize: Fonts.size100,
                   ),
@@ -2987,7 +2990,10 @@ class _CallStatus extends StatelessWidget {
     padding: const EdgeInsets.only(left: Space.s200),
     child: Text(
       this.text,
-      style: Fonts.fontUI.copyWith(color: this.color, fontSize: Fonts.size100),
+      style: context.fonts.fontUI.copyWith(
+        color: this.color,
+        fontSize: Fonts.size100,
+      ),
     ),
   );
 }
@@ -3063,8 +3069,11 @@ class _ToolTitleLine extends StatelessWidget {
   final bool waits;
 
   /// The style of a title's detail.
-  static TextStyle detailStyle(LxPalette p) =>
-      Fonts.fontUI.copyWith(color: p.fgSecondary, fontSize: Fonts.size100);
+  static TextStyle detailStyle(BuildContext context) =>
+      context.fonts.fontUI.copyWith(
+        color: LxPalette.of(context).fgSecondary,
+        fontSize: Fonts.size100,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -3073,16 +3082,18 @@ class _ToolTitleLine extends StatelessWidget {
     return Text.rich(
       TextSpan(
         text: this.title.action,
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: this.waits ? p.foreground : p.fgSecondary,
           fontSize: Fonts.size200,
           fontVariations: [
-            this.waits ? Fonts.weightSemiBold : Fonts.weightMedium,
+            this.waits
+                ? context.fonts.weightSemiBold
+                : context.fonts.weightMedium,
           ],
         ),
         children: [
           if (detail != null)
-            TextSpan(text: "  $detail", style: detailStyle(p)),
+            TextSpan(text: "  $detail", style: detailStyle(context)),
         ],
       ),
       maxLines: this.wrap ? null : 1,
@@ -3178,7 +3189,7 @@ class _ApprovalNote extends StatelessWidget {
         padding: const EdgeInsets.only(top: Space.s200),
         child: Text(
           answer.describe(),
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: LxPalette.of(context).fgSecondary,
             fontSize: Fonts.size100,
           ),
@@ -3199,14 +3210,16 @@ class _WebResult extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final small = Fonts.fontUI.copyWith(fontSize: Fonts.size100);
-    final strong = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(fontSize: Fonts.size100);
+    final strong = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
     );
     final muted = small.copyWith(color: p.fgSecondary);
-    final excerpt = muted.copyWith(fontVariations: [Fonts.weightMedium]);
+    final excerpt = muted.copyWith(
+      fontVariations: [context.fonts.weightMedium],
+    );
     // What copy copies, and what shows.
     final (text, children) = switch (this.result) {
       FoundPages(:final pages) => (
@@ -3340,7 +3353,7 @@ class _MonoPanel extends StatelessWidget {
               Expanded(
                 child: Text(
                   this.label,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     fontSize: Fonts.size100,
                   ),
@@ -3385,13 +3398,13 @@ class FileChip extends StatelessWidget {
           child: Text(
             this.file.name ?? this.file.mediaType,
             overflow: TextOverflow.ellipsis,
-            style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+            style: context.fonts.fontUI.copyWith(fontSize: Fonts.size200),
           ),
         ),
         const SizedBox(width: Space.s200),
         Text(
           formatBytes(this.file.size),
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: p.fgSecondary,
             fontSize: Fonts.size100,
           ),
@@ -3475,18 +3488,18 @@ class ApprovalCard extends StatelessWidget {
         children: [
           OutlinedButton(
             onPressed: () => this.answer(false),
-            style: smallButton,
+            style: smallButton(context),
             child: const Text("Deny"),
           ),
           if (this.approval.always && !sharing)
             OutlinedButton(
               onPressed: this.alwaysAllow,
-              style: smallButton,
+              style: smallButton(context),
               child: const Text("Always allow"),
             ),
           FilledButton(
             onPressed: () => this.answer(true),
-            style: smallButton,
+            style: smallButton(context),
             child: const Text("Allow"),
           ),
         ],
@@ -3540,7 +3553,7 @@ class ApprovalCard extends StatelessWidget {
               padding: const EdgeInsets.only(top: Space.s100, left: 26),
               child: Text(
                 why,
-                style: Fonts.fontUI.copyWith(
+                style: context.fonts.fontUI.copyWith(
                   color: p.fgSecondary,
                   fontSize: Fonts.size200,
                   height: 1.4,
@@ -3583,7 +3596,7 @@ class ApprovalCard extends StatelessWidget {
               padding: EdgeInsets.only(left: event ? 0 : 26),
               child: Text(
                 "Details",
-                style: Fonts.fontUI.copyWith(
+                style: context.fonts.fontUI.copyWith(
                   color: p.fgSecondary,
                   fontSize: Fonts.size100,
                 ),
@@ -3651,14 +3664,14 @@ class _ApprovalQuestion extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = Fonts.fontUI.copyWith(
+    final style = context.fonts.fontUI.copyWith(
       fontSize: Fonts.size250,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
     );
-    final quiet = Fonts.fontUI.copyWith(
+    final quiet = context.fonts.fontUI.copyWith(
       color: LxPalette.of(context).fgSecondary,
       fontSize: Fonts.size200,
-      fontVariations: [Fonts.weightNormal],
+      fontVariations: [context.fonts.weightNormal],
     );
     Widget text(TextSpan span, TextStyle style) => Text.rich(
       span,
@@ -3723,7 +3736,7 @@ class _Preview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final body = Fonts.fontUI.copyWith(
+    final body = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -3743,7 +3756,7 @@ class _Preview extends StatelessWidget {
                 this.preview.name,
                 style: body.copyWith(
                   fontSize: Fonts.size300,
-                  fontVariations: [Fonts.weightSemiBold],
+                  fontVariations: [context.fonts.weightSemiBold],
                 ),
               ),
               if (this.preview.detail case final detail?)
@@ -3780,14 +3793,16 @@ class _PreviewRows extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final body = Fonts.fontUI.copyWith(
+    final body = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
       height: 1.4,
     );
     final quiet = body.copyWith(color: p.fgSecondary);
-    final strong = body.copyWith(fontVariations: [Fonts.weightMedium]);
-    final labelStyle = quiet.copyWith(fontVariations: [Fonts.weightMedium]);
+    final strong = body.copyWith(fontVariations: [context.fonts.weightMedium]);
+    final labelStyle = quiet.copyWith(
+      fontVariations: [context.fonts.weightMedium],
+    );
 
     // The labels' column is as wide as the widest, so that they line up.
     final scaler = MediaQuery.textScalerOf(context);
@@ -3916,7 +3931,7 @@ class _EventPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final body = Fonts.fontUI.copyWith(
+    final body = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -3924,7 +3939,7 @@ class _EventPreview extends StatelessWidget {
     final quiet = body.copyWith(color: p.fgSecondary);
     final title = body.copyWith(
       fontSize: Fonts.size300,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
     );
     final PreviewView(:subject, :name, :detail, :rows) = this.preview;
     final adds = subject == PreviewSubject.addedEvent;
@@ -3993,7 +4008,7 @@ class _EventPreview extends StatelessWidget {
                     "Changes",
                     style: quiet.copyWith(
                       fontSize: Fonts.size100,
-                      fontVariations: [Fonts.weightMedium],
+                      fontVariations: [context.fonts.weightMedium],
                     ),
                   ),
                 ),
@@ -4067,7 +4082,7 @@ class OfferCard extends StatelessWidget {
             FilledButton(
               onPressed: () =>
                   open(ProviderStep(provider: provider, grants: [offer.grant])),
-              style: smallButton,
+              style: smallButton(context),
               child: Text(continueWith(provider)),
             ),
       ],
@@ -4120,7 +4135,7 @@ class ConnectorOfferCard extends StatelessWidget {
         if (!unavailable)
           FilledButton(
             onPressed: () => open(step),
-            style: smallButton,
+            style: smallButton(context),
             child: const Text("Continue"),
           ),
       ],
@@ -4211,7 +4226,7 @@ class _OfferFrameState extends State<_OfferFrame> {
     final store = widget.actions.connections;
     final flow = widget.view?.connect.flow;
     final (_, why) = providersOf(widget.view);
-    final secondary = Fonts.fontUI.copyWith(
+    final secondary = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.35,
@@ -4228,7 +4243,7 @@ class _OfferFrameState extends State<_OfferFrame> {
             ),
           );
         },
-        style: smallButton,
+        style: smallButton(context),
         child: const Text("Not now"),
       ),
       if (store?.connectionKey(widget.home) != null)
@@ -4254,9 +4269,9 @@ class _OfferFrameState extends State<_OfferFrame> {
               Expanded(
                 child: Text(
                   widget.title,
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     fontSize: Fonts.size250,
-                    fontVariations: [Fonts.weightSemiBold],
+                    fontVariations: [context.fonts.weightSemiBold],
                   ),
                 ),
               ),
@@ -4360,7 +4375,7 @@ class FolderRequestCard extends StatelessWidget {
     final p = LxPalette.of(context);
     final request = this.request;
     final access = request.change ? "read and change" : "read";
-    final secondary = Fonts.fontUI.copyWith(
+    final secondary = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.35,
@@ -4376,13 +4391,13 @@ class FolderRequestCard extends StatelessWidget {
         children: [
           OutlinedButton(
             onPressed: () => this.answer(false),
-            style: smallButton,
+            style: smallButton(context),
             child: const Text("Not now"),
           ),
           const SizedBox(width: Space.s200),
           FilledButton(
             onPressed: () => this.answer(true),
-            style: smallButton,
+            style: smallButton(context),
             child: const Text("I've shared the folder"),
           ),
         ],
@@ -4406,9 +4421,9 @@ class FolderRequestCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   "Share ${request.path} for the agent to $access?",
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     fontSize: Fonts.size250,
-                    fontVariations: [Fonts.weightSemiBold],
+                    fontVariations: [context.fonts.weightSemiBold],
                   ),
                 ),
               ),
@@ -4519,7 +4534,7 @@ class HandOverCard extends StatelessWidget {
       AnsweredQuestionState() => null,
       WaitingQuestionState() => FilledButton.icon(
         onPressed: () => this.actions.onBrowser(control: true),
-        style: smallButton,
+        style: smallButton(context),
         icon: const Icon(LxIcons.pointer, size: 16),
         label: const Text("Open the browser"),
       ),
@@ -4572,7 +4587,7 @@ class _AskCardState extends State<_AskCard> {
     final live =
         !answered && !ask.actions.running && !ask.actions.held && !this.sent;
     // An option of up to 80 characters wraps rather than overflows.
-    final style = smallButton.copyWith(
+    final style = smallButton(context).copyWith(
       alignment: AlignmentDirectional.centerStart,
       padding: const WidgetStatePropertyAll(
         EdgeInsets.symmetric(horizontal: Space.s400, vertical: Space.s200),
@@ -4622,9 +4637,9 @@ class _AskCardState extends State<_AskCard> {
             ExcludeSemantics(
               child: Text(
                 ask.ask,
-                style: Fonts.fontUI.copyWith(
+                style: context.fonts.fontUI.copyWith(
                   fontSize: Fonts.size250,
-                  fontVariations: [Fonts.weightMedium],
+                  fontVariations: [context.fonts.weightMedium],
                   height: 1.4,
                 ),
               ),
@@ -4639,7 +4654,7 @@ class _AskCardState extends State<_AskCard> {
                 padding: const EdgeInsets.only(top: Space.s300),
                 child: Text(
                   "Reply with:",
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     fontSize: Fonts.size200,
                     color: p.fgSecondary,
                   ),
@@ -4724,7 +4739,7 @@ class _EffectLine extends StatelessWidget {
                 if (this.rewinds)
                   TextSpan(
                     text: "  Going back won't undo this action",
-                    style: Fonts.fontUI.copyWith(
+                    style: context.fonts.fontUI.copyWith(
                       color: p.fgSecondary,
                       fontSize: Fonts.size100,
                       fontVariations: const [],
@@ -4733,10 +4748,10 @@ class _EffectLine extends StatelessWidget {
               ],
             ),
             // As quiet as a call's action.
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
-              fontVariations: [Fonts.weightMedium],
+              fontVariations: [context.fonts.weightMedium],
             ),
           ),
         ),
@@ -4981,7 +4996,7 @@ class _ContinueButtonState extends State<_ContinueButton> {
   @override
   Widget build(BuildContext context) => OutlinedButton(
     onPressed: this.pressed ? null : this.press,
-    style: smallOutlined(),
+    style: smallOutlined(context),
     child: const Text("Continue"),
   );
 }

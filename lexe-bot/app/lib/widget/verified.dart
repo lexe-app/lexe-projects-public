@@ -6,7 +6,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show HomeKind, HomeView, SettingsView;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 
 /// What the line says.
 const hostFailedText = "Cloud's server failed a check";
@@ -28,7 +28,7 @@ class HostFailedLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final style = Fonts.fontUI.copyWith(
+    final style = context.fonts.fontUI.copyWith(
       fontSize: Fonts.size100,
       color: p.error,
     );

@@ -56,7 +56,7 @@ import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/route/tabs.dart' show TabsButton, openTab, showTabs;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/block_list.dart'
     show BlockListView, BlockListViewState;
 import 'package:lexe_bot/widget/blocks.dart'
@@ -524,7 +524,7 @@ class ChatPaneState extends State<ChatPane> {
                                         width: double.infinity,
                                         child: Text(
                                           note,
-                                          style: Fonts.fontUI.copyWith(
+                                          style: context.fonts.fontUI.copyWith(
                                             color: LxPalette.of(
                                               context,
                                             ).fgSecondary,
@@ -763,9 +763,9 @@ class _DropNote extends StatelessWidget {
                   Text(
                     "Drop ${this.images ? "images" : "files"} to attach to "
                     "your message",
-                    style: Fonts.fontUI.copyWith(
+                    style: context.fonts.fontUI.copyWith(
                       color: p.foreground,
-                      fontVariations: [Fonts.weightMedium],
+                      fontVariations: [context.fonts.weightMedium],
                     ),
                   ),
                 ],
@@ -1097,7 +1097,7 @@ class ChatHeader extends StatelessWidget {
                                       text,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: Fonts.fontUI.copyWith(
+                                      style: context.fonts.fontUI.copyWith(
                                         color: waits
                                             ? p.warning
                                             : p.fgSecondary,
@@ -1186,10 +1186,10 @@ class _Title extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = Fonts.fontUI.copyWith(
+    final style = context.fonts.fontUI.copyWith(
       color: LxPalette.of(context).foreground,
       fontSize: Fonts.size300,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
     );
     final usual = min(
       1.5,
@@ -1659,7 +1659,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
               (opening == null && !spent ? newChatLead(home) : null);
           // The opening reads as the agent's message, from the left.
           final align = opening == null ? TextAlign.center : TextAlign.start;
-          final secondary = Fonts.fontUI.copyWith(
+          final secondary = context.fonts.fontUI.copyWith(
             color: p.fgSecondary,
             height: 1.4,
           );
@@ -1691,7 +1691,10 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
               Text(
                 free,
                 textAlign: align,
-                style: Fonts.fontUI.copyWith(color: p.foreground, height: 1.4),
+                style: context.fonts.fontUI.copyWith(
+                  color: p.foreground,
+                  height: 1.4,
+                ),
               ),
             ],
             // A halted home refuses every send.
@@ -1716,7 +1719,13 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                   child: Text(
                     text,
                     textAlign: align,
-                    style: TextStyle(height: secondary.height),
+                    style: TextStyle(
+                      height: secondary.height,
+                      // A step lighter on a Mac, where medium looks heavy here.
+                      fontVariations: Fonts.thickened
+                          ? [context.fonts.weightNormal]
+                          : null,
+                    ),
                     textHeightBehavior: const TextHeightBehavior(
                       applyHeightToFirstAscent: false,
                       applyHeightToLastDescent: false,
@@ -1791,7 +1800,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
             }
 
             const gap = Space.s400;
-            final headingStyle = Fonts.fontHeadline.copyWith(
+            final headingStyle = context.fonts.fontHeadline.copyWith(
               color: p.foreground,
               fontSize: Fonts.size600,
             );
@@ -2096,7 +2105,7 @@ class _Unread extends StatelessWidget {
         child: Text(
           offline,
           textAlign: TextAlign.center,
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: LxPalette.of(context).fgSecondary,
             height: 1.4,
           ),
@@ -2160,7 +2169,7 @@ class _HomeChooser extends StatelessWidget {
             Flexible(
               child: Text(
                 "Runs on ${this.home.name}",
-                style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+                style: context.fonts.fontUI.copyWith(fontSize: Fonts.size200),
               ),
             ),
             HomeDot(state: this.home.state),

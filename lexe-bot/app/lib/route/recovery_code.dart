@@ -15,7 +15,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/route/signed_out.dart' show RecoveryCodePage;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart' show FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         HeadingText,
@@ -206,7 +206,9 @@ class _ReplaceRecoveryCodePageState extends State<ReplaceRecoveryCodePage> {
                   const SizedBox(width: Space.s200),
                   Text(
                     "Checking your password…",
-                    style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                    style: this.context.fonts.fontUI.copyWith(
+                      color: p.fgSecondary,
+                    ),
                   ),
                 ],
               ),

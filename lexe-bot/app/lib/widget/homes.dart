@@ -40,7 +40,7 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         AppAlertDialog,
@@ -569,7 +569,10 @@ class HaltNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final text = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4);
+    final text = context.fonts.fontUI.copyWith(
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -651,7 +654,10 @@ class _WaitNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final text = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4);
+    final text = context.fonts.fontUI.copyWith(
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
     final action = this.action;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -666,7 +672,7 @@ class _WaitNotice extends StatelessWidget {
                 this.title,
                 style: text.copyWith(
                   color: p.foreground,
-                  fontVariations: [Fonts.weightSemiBold],
+                  fontVariations: [context.fonts.weightSemiBold],
                 ),
               ),
               const SizedBox(height: Space.s100),
@@ -698,7 +704,10 @@ class UpdateNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final text = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4);
+    final text = context.fonts.fontUI.copyWith(
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
     final restarting = this.update.restarting;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -771,11 +780,14 @@ class DiskRow extends StatelessWidget {
     final p = LxPalette.of(context);
     final disk = this.disk;
     final warning = disk.warning;
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size100,
     );
-    final text = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4);
+    final text = context.fonts.fontUI.copyWith(
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -785,7 +797,7 @@ class DiskRow extends StatelessWidget {
               disk.label,
               style: text.copyWith(
                 color: p.foreground,
-                fontVariations: [Fonts.weightMedium],
+                fontVariations: [context.fonts.weightMedium],
               ),
             ),
             const SizedBox(width: Space.s300),
@@ -840,7 +852,7 @@ class _TileButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => OutlinedButton(
     onPressed: this.busy ? null : this.onPressed,
-    style: smallOutlined(touchTarget: InCard.of(context)),
+    style: smallOutlined(context, touchTarget: InCard.of(context)),
     child: this.busy
         ? Row(
             mainAxisSize: MainAxisSize.min,
@@ -915,7 +927,7 @@ class _PairDialogState extends State<_PairDialog> {
             error.message,
           _ => null,
         };
-        final digits = Fonts.fontUI.copyWith(
+        final digits = context.fonts.fontUI.copyWith(
           fontSize: Fonts.size600,
           letterSpacing: 2,
           fontFeatures: [Fonts.featTabularNumbers],
@@ -931,7 +943,7 @@ class _PairDialogState extends State<_PairDialog> {
                 Text(
                   "On the computer, run lexebot pair and enter the 8-digit "
                   "code it shows. The code works for 5 minutes.",
-                  style: Fonts.fontUI.copyWith(
+                  style: context.fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     fontSize: Fonts.size200,
                     height: 1.4,
@@ -1077,7 +1089,7 @@ class _RemoveHomeDialogState extends State<_RemoveHomeDialog> {
                 children: [
                   Text(
                     deletion.warning,
-                    style: Fonts.fontUI.copyWith(
+                    style: context.fonts.fontUI.copyWith(
                       color: p.fgSecondary,
                       height: 1.4,
                     ),

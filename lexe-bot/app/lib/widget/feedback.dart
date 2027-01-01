@@ -9,7 +9,7 @@ import 'package:file_selector/file_selector.dart'
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/store.dart' show SendFeedback;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         AppAlertDialog,
@@ -275,7 +275,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final secondary = Fonts.fontUI.copyWith(
+    final secondary = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,

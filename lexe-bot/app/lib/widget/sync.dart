@@ -12,7 +12,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SyncView;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 
 /// The account's sync, while it is ready; none otherwise.
@@ -60,7 +61,7 @@ class SyncNote extends StatelessWidget {
           const SizedBox(width: Space.s100),
           Text(
             "Connecting",
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: LxPalette.of(context).fgSecondary,
               fontSize: Fonts.size100,
             ),
@@ -97,7 +98,7 @@ class _SyncOfflineLineState extends State<SyncOfflineLine> {
         final state = syncOf(session)?.state;
         if (state is! OfflineSyncState) return const SizedBox.shrink();
         final words = state.error.message;
-        final style = Fonts.fontUI.copyWith(
+        final style = context.fonts.fontUI.copyWith(
           color: p.fgSecondary,
           fontSize: Fonts.size100,
         );
@@ -162,20 +163,20 @@ class SyncRefusedBanner extends StatelessWidget {
     vertical: Space.s300,
   );
   static const _border = 1.0;
-  static final _text = Fonts.fontUI.copyWith(
-    fontSize: Fonts.size200,
-    height: 1.4,
-  );
+  static TextStyle _text(BuildContext context) =>
+      context.fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4);
 
   /// The height of `lines` lines of its words.
-  static double _lines(BuildContext context, int lines) =>
-      lines *
-      MediaQuery.textScalerOf(context).scale(_text.fontSize!) *
-      _text.height!;
+  static double _lines(BuildContext context, int lines) {
+    final text = _text(context);
+    return lines *
+        MediaQuery.textScalerOf(context).scale(text.fontSize!) *
+        text.height!;
+  }
 
   /// The most that the button takes.
   static double _button(BuildContext context) {
-    const style = Fonts.fontButton;
+    final style = context.fonts.fontButton;
     return max(
       kMinInteractiveDimension,
       MediaQuery.textScalerOf(context).scale(style.fontSize!) * style.height!,
@@ -204,14 +205,16 @@ class SyncRefusedBanner extends StatelessWidget {
       builder: (context, session, _) {
         final state = syncOf(session)?.state;
         if (state is! RefusedSyncState) return const SizedBox.shrink();
-        final text = _text.copyWith(color: p.foreground);
+        final text = _text(context).copyWith(color: p.foreground);
         final words = Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               "This device stopped syncing",
-              style: text.copyWith(fontVariations: [Fonts.weightSemiBold]),
+              style: text.copyWith(
+                fontVariations: [context.fonts.weightSemiBold],
+              ),
             ),
             const SizedBox(height: Space.s100),
             Text(state.error.message, style: text),

@@ -14,7 +14,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/memory.dart'
     show changedLine, count, daysOf, memoryIntro;
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
+import 'package:lexe_bot/style.dart' show Fonts, FontsOf, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         PartTitle,
@@ -128,7 +128,7 @@ class _HomeMemoryState extends State<HomeMemory> {
     final memory = home.memory;
     final taken = count(memory.len, memory.maxLen);
     final changed = changedLine(memory.changed);
-    final quiet = _quiet(p);
+    final quiet = _quiet(context);
     final buttons = _buttonsSize(context);
 
     _MemoryCard card(MemoryEntryView? entry) => _MemoryCard(
@@ -154,7 +154,7 @@ class _HomeMemoryState extends State<HomeMemory> {
                   text: " Memory is off.",
                   style: TextStyle(
                     color: p.foreground,
-                    fontVariations: [Fonts.weightMedium],
+                    fontVariations: [context.fonts.weightMedium],
                   ),
                 ),
             ],
@@ -201,7 +201,7 @@ class _HomeMemoryState extends State<HomeMemory> {
                   ? "Nothing yet."
                   : "Nothing yet. Your agent adds memories as it learns what "
                         "matters, and you can add one yourself.",
-              style: _secondary(p),
+              style: _secondary(context),
             ),
           ),
         // By its id, a card that moves in the list keeps its state.
@@ -533,7 +533,10 @@ class _MemoryCardState extends State<_MemoryCard> {
             onChanged: (_) => this.setState(() => this.sent = null),
             maxLines: null,
             keyboardType: TextInputType.multiline,
-            style: Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4),
+            style: this.context.fonts.fontUI.copyWith(
+              fontSize: Fonts.size200,
+              height: 1.4,
+            ),
             // The card is its box.
             decoration: null,
           ),
@@ -556,13 +559,13 @@ class _MemoryCardState extends State<_MemoryCard> {
               liveRegion: true,
               child: Text(
                 "This memory changed while you were editing.",
-                style: _secondary(p).copyWith(color: p.foreground),
+                style: _secondary(this.context).copyWith(color: p.foreground),
               ),
             ),
             const SizedBox(height: Space.s200),
             OutlinedButton(
               onPressed: this.showKept,
-              style: smallOutlined(),
+              style: smallOutlined(this.context),
               child: const Text("Show the new text"),
             ),
           ],
@@ -579,7 +582,7 @@ class _MemoryCardState extends State<_MemoryCard> {
       child: TextButton(
         focusNode: this.editFocus,
         onPressed: this.edit,
-        style: _inRow(smallText()),
+        style: _inRow(smallText(this.context)),
         child: const Text("Edit"),
       ),
     ),
@@ -588,7 +591,9 @@ class _MemoryCardState extends State<_MemoryCard> {
       above: Space.s300,
       child: TextButton(
         onPressed: () => this.delete(entry),
-        style: _inRow(smallText(color: LxPalette.of(this.context).error)),
+        style: _inRow(
+          smallText(this.context, color: LxPalette.of(this.context).error),
+        ),
         child: const Text("Delete"),
       ),
     ),
@@ -602,7 +607,7 @@ class _MemoryCardState extends State<_MemoryCard> {
       above: lowered ? Space.s300 : Space.s100,
       child: FilledButton(
         onPressed: this.field.text.trim().isEmpty ? null : this.save,
-        style: _inRow(smallFilled()),
+        style: _inRow(smallFilled(this.context)),
         child: const Text("Save"),
       ),
     ),
@@ -611,7 +616,7 @@ class _MemoryCardState extends State<_MemoryCard> {
       above: lowered ? Space.s300 : Space.s100,
       child: TextButton(
         onPressed: this.close,
-        style: _inRow(smallText()),
+        style: _inRow(smallText(this.context)),
         child: const Text("Cancel"),
       ),
     ),
@@ -669,7 +674,7 @@ class _Days extends StatelessWidget {
     // words' line, clear of the line over it.
     final size = MediaQuery.textScalerOf(context).scale(Fonts.size100);
     final style = DefaultTextStyle.of(context).style.merge(
-      _secondary(LxPalette.of(context)).copyWith(
+      _secondary(context).copyWith(
         fontSize: Fonts.size100,
         height: this.buttons.height / size,
         leadingDistribution: TextLeadingDistribution.even,
@@ -733,7 +738,7 @@ const double _buttonGap = Space.s100;
 /// The room a card's buttons take: that of the wider of its two pairs, so
 /// that "Edit" moves nothing.
 Size _buttonsSize(BuildContext context) {
-  final style = smallText();
+  final style = smallText(context);
   final small = style.minimumSize!.resolve(const {})!;
   final density = style.visualDensity!;
   final least = density.effectiveConstraints(
@@ -791,11 +796,11 @@ void _focusOnceBuilt(State state, FocusNode node) =>
       if (state.mounted) node.requestFocus();
     });
 
-TextStyle _secondary(LxPalette p) => Fonts.fontUI.copyWith(
-  color: p.fgSecondary,
+TextStyle _secondary(BuildContext context) => context.fonts.fontUI.copyWith(
+  color: LxPalette.of(context).fgSecondary,
   fontSize: Fonts.size200,
   height: 1.35,
 );
 
-TextStyle _quiet(LxPalette p) =>
-    _secondary(p).copyWith(fontSize: Fonts.size100);
+TextStyle _quiet(BuildContext context) =>
+    _secondary(context).copyWith(fontSize: Fonts.size100);

@@ -22,7 +22,8 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:intl/intl.dart' show NumberFormat;
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, fitted;
 import 'package:url_launcher/url_launcher.dart' as url_launcher;
@@ -81,7 +82,10 @@ class _Product extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final product = this.product;
-    final small = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.35);
+    final small = context.fonts.fontUI.copyWith(
+      fontSize: Fonts.size200,
+      height: 1.35,
+    );
 
     final card = Container(
       width: this.width,
@@ -117,7 +121,7 @@ class _Product extends StatelessWidget {
                     style: small.copyWith(
                       color: p.foreground,
                       fontSize: Fonts.size300,
-                      fontVariations: const [Fonts.weightSemiBold],
+                      fontVariations: [context.fonts.weightSemiBold],
                     ),
                   ),
                 if (product.shop case final shop?)
@@ -277,7 +281,10 @@ class _PlaceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final place = this.place;
-    final small = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.35);
+    final small = context.fonts.fontUI.copyWith(
+      fontSize: Fonts.size200,
+      height: 1.35,
+    );
     final plain = small.copyWith(color: p.foreground);
     final quiet = small.copyWith(color: p.fgSecondary);
 
@@ -433,12 +440,14 @@ class OrderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final order = this.order.order;
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       fontSize: Fonts.size200,
       color: p.foreground,
       height: 1.35,
     );
-    final strong = small.copyWith(fontVariations: const [Fonts.weightSemiBold]);
+    final strong = small.copyWith(
+      fontVariations: [context.fonts.weightSemiBold],
+    );
     final quiet = small.copyWith(color: p.fgSecondary);
 
     final stopped = switch (order.stage) {
@@ -551,7 +560,7 @@ class OrderCard extends StatelessWidget {
                     tracks ? "Track order" : "View order",
                     style: small.copyWith(
                       color: p.link,
-                      fontVariations: const [Fonts.weightMedium],
+                      fontVariations: [context.fonts.weightMedium],
                     ),
                   ),
                 ),

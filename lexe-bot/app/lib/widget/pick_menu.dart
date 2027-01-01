@@ -5,7 +5,7 @@ import 'dart:math' show max, min;
 
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show Spinner, hideTextSelectionOverlay, textWidths;
 
@@ -66,7 +66,7 @@ class PickMenu extends StatefulWidget {
     return MenuItemButton.styleFrom(
       foregroundColor: p.foreground,
       iconColor: p.foreground,
-      textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+      textStyle: context.fonts.fontUI.copyWith(fontSize: Fonts.size200),
     );
   }
 
@@ -209,9 +209,9 @@ class _PickMenuState extends State<PickMenu> {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(LxRadius.r200),
             ),
-            textStyle: Fonts.fontUI.copyWith(
+            textStyle: context.fonts.fontUI.copyWith(
               fontSize: Fonts.size100,
-              fontVariations: [Fonts.weightMedium],
+              fontVariations: [context.fonts.weightMedium],
             ),
           ),
           child: Row(
@@ -325,7 +325,7 @@ class PickCaption extends StatelessWidget {
     constraints: const BoxConstraints(maxWidth: 280),
     child: Text(
       this.text,
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: LxPalette.of(context).fgSecondary,
         fontSize: Fonts.size100,
         height: 1.4,

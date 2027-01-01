@@ -7,7 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:lexe_bot/level.dart' show readers, whoCanRead;
 import 'package:lexe_bot/route/settings.dart' show openVerification;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show AppAlertDialog;
 
 /// A closed lock for TEE, and an open one for the levels others can read.
@@ -88,12 +89,12 @@ class _WhoCanRead extends StatelessWidget {
     final p = LxPalette.of(context);
     final level = chat.level ?? this.level;
     final sheet = whoCanRead(level, home, chat: chat);
-    final answer = Fonts.fontUI.copyWith(
+    final answer = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size400,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
     );
-    final line = Fonts.fontUI.copyWith(
+    final line = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -103,10 +104,10 @@ class _WhoCanRead extends StatelessWidget {
       // The question is quieter than its answer, which the dialog opened for.
       title: Text(
         "Who can read this chat",
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: p.fgSecondary,
           fontSize: Fonts.size200,
-          fontVariations: [Fonts.weightMedium],
+          fontVariations: [context.fonts.weightMedium],
         ),
       ),
       content: ConstrainedBox(

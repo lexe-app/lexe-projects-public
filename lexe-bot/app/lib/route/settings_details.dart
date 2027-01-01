@@ -572,7 +572,7 @@ class _Away extends StatelessWidget {
         const SizedBox(height: Space.s300),
         OutlinedButton(
           onPressed: this.onWake,
-          style: smallOutlined(touchTarget: true),
+          style: smallOutlined(context, touchTarget: true),
           child: Text(wake),
         ),
       ],

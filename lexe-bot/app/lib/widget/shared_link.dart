@@ -132,7 +132,7 @@ class SharedLinksList extends StatelessWidget {
             if (!share.stopping)
               OutlinedButton(
                 onPressed: () => this.stop(context, share),
-                style: smallButton,
+                style: smallButton(context),
                 child: const Text("Stop sharing"),
               ),
           ],
@@ -175,7 +175,7 @@ class CopyLink extends StatelessWidget {
     return OutlinedButton(
       autofocus: this.autofocus,
       onPressed: () => this.copy(context),
-      style: smallButton,
+      style: smallButton(context),
       child: const Text("Copy link"),
     );
   }

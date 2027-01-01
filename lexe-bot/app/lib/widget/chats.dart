@@ -20,7 +20,7 @@ import 'package:lexe_bot/credits.dart' show needsPlan, standing;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         AppAlertDialog,
@@ -230,7 +230,7 @@ class _Note extends StatelessWidget {
     padding: const EdgeInsets.all(Space.s400),
     child: Text(
       this.text,
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: LxPalette.of(context).fgSecondary,
         fontSize: Fonts.size200,
         height: 1.4,
@@ -322,7 +322,7 @@ class _ChatSearchFieldState extends State<ChatSearchField> {
           onSubmitted: (_) => this.openFirst(),
           textInputAction: TextInputAction.search,
           autocorrect: false,
-          style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+          style: context.fonts.fontUI.copyWith(fontSize: Fonts.size200),
           decoration: InputDecoration(
             hintText: "Search chats",
             isDense: true,
@@ -410,6 +410,7 @@ class SearchHitTile extends StatelessWidget {
           onTap: this.onOpen,
           title: Text(
             this.hit.title,
+            style: _titleStyle(context, open: this.selected),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
@@ -464,6 +465,16 @@ enum ChatMarker {
   };
 }
 
+/// A chat's title in its row where text is thickened: normal unless open, as
+/// the web's. Null elsewhere, for the tile's own.
+TextStyle? _titleStyle(BuildContext context, {required bool open}) {
+  if (!Fonts.thickened) return null;
+  final fonts = context.fonts;
+  return TextStyle(
+    fontVariations: [open ? fonts.weightMedium : fonts.weightNormal],
+  );
+}
+
 /// "New chat", as the first of the chats.
 class NewChatTile extends StatelessWidget {
   const NewChatTile({
@@ -497,7 +508,7 @@ class NewChatTile extends StatelessWidget {
       horizontalTitleGap: Space.s400,
       onTap: this.onTap,
       leading: const Icon(LxIcons.newChat, size: 18),
-      title: const Text("New chat"),
+      title: Text("New chat", style: _titleStyle(context, open: this.selected)),
       trailing: switch (this.onIncognito) {
         null => null,
         final onIncognito => MoreNewChats(onIncognito: onIncognito),
@@ -674,6 +685,7 @@ class ChatTile extends StatelessWidget {
                     Flexible(
                       child: Text(
                         chat.title,
+                        style: _titleStyle(context, open: this.selected),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -895,10 +907,10 @@ class _ExportDialogState extends State<_ExportDialog> {
             header: true,
             child: Text(
               "Also include",
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 color: LxPalette.of(context).foreground,
                 fontSize: Fonts.size200,
-                fontVariations: [Fonts.weightMedium],
+                fontVariations: [context.fonts.weightMedium],
               ),
             ),
           ),
@@ -1084,7 +1096,7 @@ class CreditsLabel extends StatelessWidget {
                 vertical: isDesktop ? Space.s200 : 0,
               ),
               textStyle: isDesktop
-                  ? Fonts.fontUI.copyWith(fontSize: Fonts.size200)
+                  ? context.fonts.fontUI.copyWith(fontSize: Fonts.size200)
                   : null,
             ),
           ),

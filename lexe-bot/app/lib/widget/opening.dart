@@ -15,7 +15,7 @@ import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/connections.dart'
     show ConnectStep, providersOf, saysEnded, startsAgain;
 import 'package:lexe_bot/store.dart' show ClientStore, NewChatPicks;
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
+import 'package:lexe_bot/style.dart' show Fonts, FontsOf, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show LxLogo, Spinner;
 import 'package:lexe_bot/widget/connections.dart'
     show ConnectFlowStatus, ConnectSteps;
@@ -58,10 +58,10 @@ class OpeningMessage extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final tagged = cfg.flavorTag(this.flavor) != null;
-    final body = Fonts.fontBody.copyWith(color: p.foreground);
+    final body = context.fonts.fontBody.copyWith(color: p.foreground);
     final greeting = body.copyWith(
       fontSize: Fonts.size400,
-      fontVariations: [Fonts.weightSemiBold],
+      fontVariations: [context.fonts.weightSemiBold],
       height: 1.35,
     );
     return Column(
@@ -167,7 +167,7 @@ class _ConnectLineState extends State<ConnectLine> {
         style: TextButton.styleFrom(
           foregroundColor: p.fgSecondary,
           padding: EdgeInsets.zero,
-          textStyle: Fonts.fontUI.copyWith(height: 1.4),
+          textStyle: context.fonts.fontUI.copyWith(height: 1.4),
           alignment: Alignment.centerLeft,
         ),
         child: Text(this.widget.line),
@@ -175,7 +175,7 @@ class _ConnectLineState extends State<ConnectLine> {
     }
 
     final (providers, why) = providersOf(home);
-    final quiet = Fonts.fontUI.copyWith(
+    final quiet = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.35,

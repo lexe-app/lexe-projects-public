@@ -24,7 +24,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/connections.dart' show listed, sentence;
 import 'package:lexe_bot/date_format.dart' as date_format;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show AddressText, PartTitle, WholeWords;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
@@ -440,7 +441,7 @@ class _Paragraph extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: Space.s100),
       child: Text(
         this.text,
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: color,
           fontSize: Fonts.size200,
           height: 1.5,
@@ -476,7 +477,7 @@ class _FactRow extends StatelessWidget {
               AddressText(
                 this.fact.text,
                 host: this.fact.host,
-                style: Fonts.fontUI.copyWith(
+                style: context.fonts.fontUI.copyWith(
                   fontSize: Fonts.size200,
                   height: 1.5,
                 ),
@@ -519,7 +520,7 @@ class _Closed extends StatelessWidget {
     return ExpansionTile(
       title: WholeWords(
         this.title,
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: p.fgSecondary,
           fontSize: Fonts.size200,
           height: 1.5,
@@ -536,7 +537,7 @@ class _Closed extends StatelessWidget {
         for (final (name, value) in this.entries) ...[
           Text(
             name,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size100,
             ),

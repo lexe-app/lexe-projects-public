@@ -176,7 +176,9 @@ void main() {
     final question = tester.widget<Text>(find.textContaining("Allow:"));
     final why = tester.widget<Text>(find.text(unsandboxed));
     expect(why.style!.fontSize, lessThan(question.style!.fontSize!));
-    expect(why.style!.fontVariations, [Fonts.weightNormal]);
+    expect(why.style!.fontVariations, [
+      Fonts.of(Brightness.light).weightNormal,
+    ]);
   });
 
   testWidgets("asks in its call's words, not by the tool's name", (
@@ -243,7 +245,7 @@ void main() {
     final named = tester.widget<Text>(name).style!;
     final row = tester.widget<Text>(find.text("Room 4")).style!;
     expect(named.fontSize, greaterThan(row.fontSize!));
-    expect(named.fontVariations, [Fonts.weightSemiBold]);
+    expect(named.fontVariations, [Fonts.of(Brightness.light).weightSemiBold]);
     final when = tester.widget<Text>(find.text(moves.detail!)).style!;
     expect(when.color, isNot(row.color));
   });
@@ -325,7 +327,7 @@ void main() {
       // The second side stronger than the first.
       final first = tester.widget<Text>(find.text(oldTime)).style!;
       final second = tester.widget<Text>(find.text(newTime)).style!;
-      expect(second.fontVariations, [Fonts.weightMedium]);
+      expect(second.fontVariations, [Fonts.of(Brightness.light).weightMedium]);
       expect(first.color, isNot(second.color));
     }
 

@@ -20,7 +20,7 @@ import 'package:lexe_bot/credits.dart'
         nwcName,
         offeredWallets,
         pasteHint;
-import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
+import 'package:lexe_bot/style.dart' show Fonts, FontsOf, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show Balanced;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 import 'package:lexe_bot/widget/payment.dart'
@@ -113,7 +113,7 @@ class _WalletConnectState extends State<WalletConnect> {
       );
     }
     final pasting = this.pasting;
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -202,7 +202,7 @@ class _PasteState extends State<_Paste> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -265,8 +265,11 @@ class ConnectFlow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final text = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
-    final label = text.copyWith(fontVariations: [Fonts.weightMedium]);
+    final text = context.fonts.fontUI.copyWith(
+      color: p.foreground,
+      height: 1.4,
+    );
+    final label = text.copyWith(fontVariations: [context.fonts.weightMedium]);
     final hint = text.copyWith(color: p.fgSecondary, fontSize: Fonts.size200);
     final cancel = Buttons(
       children: [

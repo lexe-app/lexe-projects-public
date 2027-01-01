@@ -20,13 +20,17 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: LxTheme.light(),
-        home: const Scaffold(
+        home: Scaffold(
           body: Row(
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              LxLogo(),
-              Text("lexe.bot", key: name, style: Fonts.fontLogo),
+              const LxLogo(),
+              Text(
+                "lexe.bot",
+                key: name,
+                style: Fonts.of(Brightness.light).fontLogo,
+              ),
             ],
           ),
         ),

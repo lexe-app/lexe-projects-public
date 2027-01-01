@@ -236,7 +236,9 @@ void main() {
     expect(find.byType(Math), findsOneWidget);
     expect(styleOf(tester, "code").backgroundColor, isNotNull);
     expect(styleOf(tester, "em").fontStyle, FontStyle.italic);
-    expect(styleOf(tester, "strong").fontVariations, [Fonts.weightSemiBold]);
+    expect(styleOf(tester, "strong").fontVariations, [
+      Fonts.of(Brightness.light).weightSemiBold,
+    ]);
     expect(styleOf(tester, "struck").decoration, TextDecoration.lineThrough);
     expect(styleOf(tester, "a link").decoration, TextDecoration.underline);
     final link = spansOf(
@@ -582,7 +584,9 @@ void main() {
 
     final link = find.textContaining("ipma", findRichText: true);
     expect(tester.getSize(link).width, lessThanOrEqualTo(390));
-    final lineHeight = Fonts.fontBody.fontSize! * Fonts.fontBody.height!;
+    final lineHeight =
+        Fonts.of(Brightness.light).fontBody.fontSize! *
+        Fonts.of(Brightness.light).fontBody.height!;
     expect(tester.getSize(link).height, greaterThan(lineHeight * 1.5));
   });
 
@@ -1178,7 +1182,9 @@ void main() {
     expect(find.byType(ShaderMask), findsNothing);
     // A cell's text wraps onto more than one line.
     final cell = find.text("Many kitchens under one roof", findRichText: true);
-    final lineHeight = Fonts.fontBody.fontSize! * Fonts.fontBody.height!;
+    final lineHeight =
+        Fonts.of(Brightness.light).fontBody.fontSize! *
+        Fonts.of(Brightness.light).fontBody.height!;
     expect(tester.getSize(cell.first).height, greaterThan(lineHeight * 1.5));
   });
 

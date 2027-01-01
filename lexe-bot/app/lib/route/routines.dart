@@ -34,7 +34,7 @@ import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxBreakpoints, LxIcons, LxPalette, Space;
+    show Fonts, FontsOf, LxBreakpoints, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         AppAlertDialog,
@@ -266,7 +266,7 @@ class _AsksFirst extends StatelessWidget {
     child: Text(
       "Approvals are on \"Ask me first\", so a routine stops at its first "
       "action and waits for you, unless you let it go ahead without asking.",
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: LxPalette.of(context).fgSecondary,
         fontSize: Fonts.size200,
         height: 1.4,
@@ -291,9 +291,9 @@ class _NoRoutines extends StatelessWidget {
           const SizedBox(height: Space.s400),
           Text(
             "No routines yet",
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               fontSize: Fonts.size400,
-              fontVariations: [Fonts.weightSemiBold],
+              fontVariations: [context.fonts.weightSemiBold],
             ),
           ),
           const SizedBox(height: Space.s200),
@@ -301,7 +301,10 @@ class _NoRoutines extends StatelessWidget {
             "A routine runs a prompt on a schedule while you're away, such "
             "as a morning summary of your notes or a weekly report.",
             textAlign: TextAlign.center,
-            style: Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4),
+            style: context.fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              height: 1.4,
+            ),
           ),
           const SizedBox(height: Space.s500),
           FilledButton.icon(
@@ -468,7 +471,7 @@ class _RoutineTile extends StatelessWidget {
                 if (toggle != null) ...[
                   Text(
                     switchLabel(routine),
-                    style: Fonts.fontUI.copyWith(
+                    style: context.fonts.fontUI.copyWith(
                       color: p.fgSecondary,
                       fontSize: Fonts.size100,
                     ),
@@ -1108,7 +1111,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
     final editing = this.widget.routine != null;
     final lacking = this.checked ? this.lacking : null;
     final p = LxPalette.of(context);
-    final label = Fonts.fontUI.copyWith(
+    final label = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size100,
     );
@@ -1332,7 +1335,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 Text(
                   lacking,
                   key: this.lackingLine,
-                  style: Fonts.fontUI.copyWith(color: p.error),
+                  style: context.fonts.fontUI.copyWith(color: p.error),
                 ),
             ],
           ),

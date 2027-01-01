@@ -20,7 +20,8 @@ import 'package:flutter/material.dart';
 import 'package:lexe_bot/live_view.dart'
     show OpenLiveView, leaveKeys, liveWaitWords;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show ErrorLine, Spinner, isDesktop, smallButton;
 import 'package:lexe_bot/widget/live_stage.dart'
@@ -246,7 +247,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
             LiveControl.other => "Another device has control",
             _ => "Watching",
           };
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       fontSize: Fonts.size200,
       color: p.fgSecondary,
     );
@@ -278,9 +279,9 @@ class _LiveViewPageState extends State<LiveViewPage> {
                           : tab!.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Fonts.fontUI.copyWith(
+                      style: context.fonts.fontUI.copyWith(
                         fontSize: Fonts.size250,
-                        fontVariations: [Fonts.weightMedium],
+                        fontVariations: [context.fonts.weightMedium],
                       ),
                     ),
                     if (tab?.host case final host?)
@@ -319,7 +320,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
                 if (this.mine) ...[
                   OutlinedButton.icon(
                     onPressed: this.keys.raise,
-                    style: smallButton,
+                    style: smallButton(context),
                     icon: const Icon(LxIcons.keyboard, size: 16),
                     label: const Text("Keyboard"),
                   ),
@@ -334,7 +335,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
                           this.closed != null
                       ? null
                       : () => this.take(!this.mine),
-                  style: smallButton,
+                  style: smallButton(context),
                   child: Text(this.mine ? "Give back control" : "Take control"),
                 ),
               ],
@@ -360,7 +361,9 @@ class _LiveViewPageState extends State<LiveViewPage> {
                 line(
                   Text(
                     "Your agent is waiting for you to give back the browser.",
-                    style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+                    style: context.fonts.fontUI.copyWith(
+                      fontSize: Fonts.size200,
+                    ),
                   ),
                 ),
               if (this.mine && isDesktop)
@@ -412,7 +415,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
   /// What shows in the frame's place, if anything.
   Widget? cover(BuildContext context) {
     final p = LxPalette.of(context);
-    final notice = Fonts.fontUI.copyWith(
+    final notice = context.fonts.fontUI.copyWith(
       fontSize: Fonts.size200,
       color: p.fgSecondary,
     );
@@ -432,9 +435,9 @@ class _LiveViewPageState extends State<LiveViewPage> {
           children: [
             Text(
               "Paused",
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 fontSize: Fonts.size250,
-                fontVariations: [Fonts.weightMedium],
+                fontVariations: [context.fonts.weightMedium],
               ),
             ),
             const SizedBox(height: Space.s300),
@@ -443,7 +446,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
               // focus with them.
               autofocus: true,
               onPressed: this.goOn,
-              style: smallButton,
+              style: smallButton(context),
               icon: const Icon(LxIcons.run, size: 16),
               label: const Text("Resume"),
             ),

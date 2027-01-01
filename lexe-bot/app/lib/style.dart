@@ -321,8 +321,81 @@ final class LxRadius {
   static const double r400 = 30.0;
 }
 
+/// The app's type: its sizes, and the weights and styles that a
+/// theme draws them in.
+@immutable
 final class Fonts {
-  Fonts._();
+  const Fonts._({
+    required this._normal,
+    required this._medium,
+    required this._semiBold,
+    required this._bold,
+    required this.iconWeight,
+    required this.iconOpticalSize,
+  });
+
+  /// The usual weights, 400 to 700, for every platform but macOS.
+  static const Fonts _plain = Fonts._(
+    normal: 400,
+    medium: 500,
+    semiBold: 600,
+    bold: 700,
+    iconWeight: 500,
+    iconOpticalSize: 24,
+  );
+
+  /// macOS smooths an app's text, which thickens it, and light text on dark
+  /// more so. These numbers come out there with as much ink as [_plain]'s do
+  /// in the web client, which turns the smoothing off.
+  ///
+  /// The icons are a font too, and come out with strokes of about 1.5 px at
+  /// 20 px, near the web's.
+  static const Fonts _macLight = Fonts._(
+    normal: 335,
+    medium: 418,
+    semiBold: 515,
+    bold: 613,
+    iconWeight: 350,
+    iconOpticalSize: 20,
+  );
+  static const Fonts _macDark = Fonts._(
+    normal: 280,
+    medium: 356,
+    semiBold: 444,
+    bold: 541,
+    iconWeight: 300,
+    iconOpticalSize: 20,
+  );
+
+  /// Whether the platform thickens text, as only macOS does.
+  static bool get thickened => defaultTargetPlatform == TargetPlatform.macOS;
+
+  /// The type for a theme of this brightness. A widget asks
+  /// [FontsOf.fonts] instead, which finds its theme.
+  static Fonts of(Brightness brightness) => !thickened
+      ? _plain
+      : brightness == Brightness.light
+      ? _macLight
+      : _macDark;
+
+  final int _normal;
+  final int _medium;
+  final int _semiBold;
+  final int _bold;
+
+  /// The icons' weight, and the size their drawing is made for.
+  final double iconWeight;
+  final double iconOpticalSize;
+
+  /// Send's icon, heavier than the others.
+  double get sendIconWeight => this.iconWeight * 1.2;
+
+  FontVariation get weightNormal => _weight(this._normal);
+  FontVariation get weightMedium => _weight(this._medium);
+  FontVariation get weightSemiBold => _weight(this._semiBold);
+  FontVariation get weightBold => _weight(this._bold);
+  static FontVariation _weight(int value) =>
+      FontVariation("wght", value.toDouble());
 
   /// 12 px
   static const double size100 = 12.0;
@@ -351,31 +424,12 @@ final class Fonts {
   /// 36 px
   static const double size800 = 36.0;
 
-  static const FontVariation weightNormal = FontVariation("wght", 400);
-  static const FontVariation weightMedium = FontVariation("wght", 500);
-  static const FontVariation weightSemiBold = FontVariation("wght", 600);
-  static const FontVariation weightBold = FontVariation("wght", 700);
   static const FontVariation italic = FontVariation("ital", 10);
 
   /// Fixed-width digits, for numbers in columns and codes.
   static const FontFeature featTabularNumbers = FontFeature.tabularFigures();
 
   static const String inter = "Inter V";
-
-  static const TextStyle fontUI = TextStyle(
-    fontFamily: inter,
-    fontSize: size300,
-    height: 1.25,
-    fontVariations: [weightNormal],
-  );
-
-  static const TextStyle fontBody = TextStyle(
-    fontFamily: inter,
-    fontSize: size250,
-    height: 1.55,
-    letterSpacing: -0.1,
-    fontVariations: [weightNormal],
-  );
 
   /// Code, tool calls and their output. Each platform's own monospace font.
   static TextStyle get fontMono => TextStyle(
@@ -391,28 +445,48 @@ final class Fonts {
     _ => "monospace",
   };
 
-  static const TextStyle fontButton = TextStyle(
+  TextStyle get fontUI => TextStyle(
+    fontFamily: inter,
+    fontSize: size300,
+    height: 1.25,
+    fontVariations: [this.weightNormal],
+  );
+
+  TextStyle get fontBody => TextStyle(
+    fontFamily: inter,
+    fontSize: size250,
+    height: 1.55,
+    letterSpacing: -0.1,
+    fontVariations: [this.weightNormal],
+  );
+
+  TextStyle get fontButton => TextStyle(
     fontFamily: inter,
     fontSize: size300,
     height: 1.0,
-    fontVariations: [weightMedium],
+    fontVariations: [this.weightMedium],
   );
 
-  static const TextStyle fontHeadline = TextStyle(
+  TextStyle get fontHeadline => TextStyle(
     fontFamily: inter,
     fontSize: size700,
     height: 1.15,
     letterSpacing: -0.6,
-    fontVariations: [weightMedium],
+    fontVariations: [this.weightMedium],
   );
 
-  static const TextStyle fontLogo = TextStyle(
+  TextStyle get fontLogo => TextStyle(
     fontFamily: "Hubot Sans",
     fontSize: size500,
     height: 1.0,
     letterSpacing: -0.4,
-    fontVariations: [weightBold, italic],
+    fontVariations: [this.weightBold, italic],
   );
+}
+
+extension FontsOf on BuildContext {
+  /// The type for the theme here, which follows the theme as it changes.
+  Fonts get fonts => Fonts.of(Theme.of(this).brightness);
 }
 
 /// Every icon the app uses: Material Symbols, rounded, as in the Lexe app.
@@ -533,8 +607,33 @@ final class LxTheme {
 
   static ThemeData dark() => _build(LxPalette.dark, Brightness.dark);
 
+  /// Material's text styles ask for 400 and 500. These give them the weights
+  /// in `fonts` instead.
+  static TextTheme _weights(Fonts fonts) {
+    final normal = TextStyle(fontWeight: FontWeight(fonts._normal));
+    final medium = TextStyle(fontWeight: FontWeight(fonts._medium));
+    return TextTheme(
+      displayLarge: normal,
+      displayMedium: normal,
+      displaySmall: normal,
+      headlineLarge: normal,
+      headlineMedium: normal,
+      headlineSmall: normal,
+      titleLarge: normal,
+      titleMedium: medium,
+      titleSmall: medium,
+      bodyLarge: normal,
+      bodyMedium: normal,
+      bodySmall: normal,
+      labelLarge: medium,
+      labelMedium: medium,
+      labelSmall: medium,
+    );
+  }
+
   static ThemeData _build(LxPalette p, Brightness brightness) {
     final isLight = brightness == Brightness.light;
+    final fonts = Fonts.of(brightness);
     final colorScheme = ColorScheme(
       brightness: brightness,
       primary: p.foreground,
@@ -564,11 +663,13 @@ final class LxTheme {
       platform: defaultTargetPlatform,
       colorScheme: colorScheme,
     );
-    final textTheme = (isLight ? typography.black : typography.white).apply(
-      fontFamily: Fonts.inter,
-      displayColor: p.foreground,
-      bodyColor: p.foreground,
-    );
+    final textTheme = (isLight ? typography.black : typography.white)
+        .apply(
+          fontFamily: Fonts.inter,
+          displayColor: p.foreground,
+          bodyColor: p.foreground,
+        )
+        .merge(_weights(fonts));
 
     final base = ThemeData.from(
       colorScheme: colorScheme,
@@ -604,8 +705,8 @@ final class LxTheme {
       iconTheme: IconThemeData(
         color: p.foreground,
         size: 22.0,
-        weight: 500,
-        opticalSize: 24,
+        weight: fonts.iconWeight,
+        opticalSize: fonts.iconOpticalSize,
       ),
       appBarTheme: AppBarTheme(
         backgroundColor: p.background,
@@ -614,10 +715,10 @@ final class LxTheme {
         elevation: 0.0,
         scrolledUnderElevation: 0.0,
         systemOverlayStyle: overlay,
-        titleTextStyle: Fonts.fontUI.copyWith(
+        titleTextStyle: fonts.fontUI.copyWith(
           color: p.foreground,
           fontSize: Fonts.size400,
-          fontVariations: [Fonts.weightSemiBold],
+          fontVariations: [fonts.weightSemiBold],
         ),
       ),
       dividerTheme: DividerThemeData(color: p.border, thickness: 1, space: 1),
@@ -629,7 +730,7 @@ final class LxTheme {
           disabledBackgroundColor: p.border,
           minimumSize: const Size(64, Space.buttonHeight),
           padding: const EdgeInsets.symmetric(horizontal: Space.s500),
-          textStyle: Fonts.fontButton,
+          textStyle: fonts.fontButton,
           shape: buttonShape,
         ),
       ),
@@ -639,7 +740,7 @@ final class LxTheme {
           disabledForegroundColor: p.fgTertiary,
           minimumSize: const Size(64, Space.buttonHeight),
           padding: const EdgeInsets.symmetric(horizontal: Space.s500),
-          textStyle: Fonts.fontButton,
+          textStyle: fonts.fontButton,
           shape: buttonShape,
           side: BorderSide(color: p.border, width: 1.5),
         ),
@@ -647,7 +748,7 @@ final class LxTheme {
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: p.foreground,
-          textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size200),
+          textStyle: fonts.fontButton.copyWith(fontSize: Fonts.size200),
           shape: buttonShape,
         ),
       ),
@@ -687,12 +788,12 @@ final class LxTheme {
       ),
       listTileTheme: ListTileThemeData(
         iconColor: p.fgSecondary,
-        titleTextStyle: Fonts.fontUI.copyWith(
+        titleTextStyle: fonts.fontUI.copyWith(
           color: p.foreground,
           fontSize: Fonts.size250,
-          fontVariations: [Fonts.weightMedium],
+          fontVariations: [fonts.weightMedium],
         ),
-        subtitleTextStyle: Fonts.fontUI.copyWith(
+        subtitleTextStyle: fonts.fontUI.copyWith(
           color: p.fgSecondary,
           fontSize: Fonts.size200,
         ),
@@ -707,10 +808,10 @@ final class LxTheme {
           side: BorderSide(color: p.border),
         ),
         barrierColor: LxColors.clearB300,
-        titleTextStyle: Fonts.fontUI.copyWith(
+        titleTextStyle: fonts.fontUI.copyWith(
           color: p.foreground,
           fontSize: Fonts.size500,
-          fontVariations: [Fonts.weightSemiBold],
+          fontVariations: [fonts.weightSemiBold],
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
@@ -727,7 +828,7 @@ final class LxTheme {
           borderRadius: BorderRadius.circular(LxRadius.r200),
           side: BorderSide(color: p.border),
         ),
-        textStyle: Fonts.fontUI.copyWith(
+        textStyle: fonts.fontUI.copyWith(
           color: p.foreground,
           fontSize: Fonts.size200,
         ),
@@ -747,7 +848,7 @@ final class LxTheme {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: p.foreground,
-        contentTextStyle: Fonts.fontUI.copyWith(
+        contentTextStyle: fonts.fontUI.copyWith(
           color: p.background,
           fontSize: Fonts.size200,
         ),
@@ -757,7 +858,7 @@ final class LxTheme {
       ),
       tooltipTheme: TooltipThemeData(
         waitDuration: const Duration(milliseconds: 500),
-        textStyle: Fonts.fontUI.copyWith(
+        textStyle: fonts.fontUI.copyWith(
           color: p.background,
           fontSize: Fonts.size100,
         ),

@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:lexe_bot/pace.dart' show FrameClock, PaceClock, Pacer;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxCodeColors, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxCodeColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show FadedEdgesState, SidewaysScroll, WrapButton, WrappableLines, copyText;
 import 'package:lexe_bot/widget/highlight.dart' show highlight;
@@ -202,6 +202,7 @@ class MarkdownStyle {
     required this.body,
     required this.code,
     required this.palette,
+    required this.fonts,
     required this.codeColors,
     required this.breaks,
     required this.roomyTables,
@@ -214,10 +215,12 @@ class MarkdownStyle {
     required bool roomyTables,
   }) {
     final p = LxPalette.of(context);
+    final fonts = context.fonts;
     return MarkdownStyle(
-      body: Fonts.fontBody.copyWith(color: color ?? p.foreground),
+      body: fonts.fontBody.copyWith(color: color ?? p.foreground),
       code: Fonts.fontMono.copyWith(color: color ?? p.foreground),
       palette: p,
+      fonts: fonts,
       codeColors: LxCodeColors.of(context),
       breaks: breaks,
       roomyTables: roomyTables,
@@ -227,6 +230,7 @@ class MarkdownStyle {
   final TextStyle body;
   final TextStyle code;
   final LxPalette palette;
+  final Fonts fonts;
 
   /// Code blocks' token colours, or null to show their code plain.
   final LxCodeColors? codeColors;
@@ -242,6 +246,7 @@ class MarkdownStyle {
     body: this.body,
     code: this.code,
     palette: this.palette,
+    fonts: this.fonts,
     codeColors: null,
     breaks: this.breaks,
     roomyTables: this.roomyTables,
@@ -256,7 +261,7 @@ class MarkdownStyle {
     },
     height: 1.3,
     letterSpacing: level <= 2 ? -0.4 : -0.2,
-    fontVariations: [Fonts.weightSemiBold],
+    fontVariations: [this.fonts.weightSemiBold],
   );
 
   @override
@@ -265,6 +270,7 @@ class MarkdownStyle {
       other.body == this.body &&
       other.code == this.code &&
       other.palette == this.palette &&
+      other.fonts == this.fonts &&
       other.codeColors == this.codeColors &&
       other.breaks == this.breaks &&
       other.roomyTables == this.roomyTables;
@@ -274,6 +280,7 @@ class MarkdownStyle {
     this.body,
     this.code,
     this.palette,
+    this.fonts,
     this.codeColors,
     this.breaks,
     this.roomyTables,
@@ -515,7 +522,7 @@ class _InlinesState extends State<_Inlines> {
         children: this.spans(inlines, style, link),
       ),
       md.StrongInline(:final inlines) => TextSpan(
-        style: const TextStyle(fontVariations: [Fonts.weightSemiBold]),
+        style: TextStyle(fontVariations: [m.fonts.weightSemiBold]),
         children: this.spans(inlines, style, link),
       ),
       md.StrikethroughInline(:final inlines) => TextSpan(
@@ -748,6 +755,7 @@ class _Quote extends StatelessWidget {
       body: this.style.body.copyWith(color: p.fgSecondary),
       code: this.style.code.copyWith(color: p.fgSecondary),
       palette: p,
+      fonts: this.style.fonts,
       codeColors: this.style.codeColors,
       breaks: this.style.breaks,
       roomyTables: this.style.roomyTables,
@@ -860,6 +868,7 @@ class _Footnotes extends StatelessWidget {
       ),
       code: this.style.code.copyWith(color: p.fgSecondary),
       palette: p,
+      fonts: this.style.fonts,
       codeColors: this.style.codeColors,
       breaks: this.style.breaks,
       roomyTables: this.style.roomyTables,
@@ -938,7 +947,7 @@ class CodeBlock extends StatelessWidget {
                   Expanded(
                     child: Text(
                       this.lang ?? "",
-                      style: Fonts.fontUI.copyWith(
+                      style: context.fonts.fontUI.copyWith(
                         color: p.fgSecondary,
                         fontSize: Fonts.size100,
                       ),
@@ -954,7 +963,7 @@ class CodeBlock extends StatelessWidget {
                       style: TextButton.styleFrom(
                         foregroundColor: p.fgSecondary,
                         visualDensity: VisualDensity.compact,
-                        textStyle: Fonts.fontUI.copyWith(
+                        textStyle: context.fonts.fontUI.copyWith(
                           fontSize: Fonts.size100,
                         ),
                       ),
@@ -1011,7 +1020,9 @@ class _Table extends StatelessWidget {
           ? cells[column]
           : const <md.Inline>[];
       final style = header
-          ? this.style.body.copyWith(fontVariations: [Fonts.weightSemiBold])
+          ? this.style.body.copyWith(
+              fontVariations: [this.style.fonts.weightSemiBold],
+            )
           : this.style.body;
       return Padding(
         padding: const EdgeInsets.symmetric(

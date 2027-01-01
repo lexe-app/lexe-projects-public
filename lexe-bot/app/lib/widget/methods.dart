@@ -38,7 +38,7 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/places.dart' show Place, Places, placesOf;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/chooser.dart' show Chooser, LegendAs;
 import 'package:lexe_bot/widget/components.dart'
     show Balanced, Marked, WholeWords, confirmForGood, fitsWords, takesPayment;
@@ -206,7 +206,7 @@ class _MethodsPanelState extends State<MethodsPanel> {
                 child: Balanced(
                   child: Text(
                     noMethodsLine(credits),
-                    style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                    style: context.fonts.fontUI.copyWith(color: p.fgSecondary),
                   ),
                 ),
               )
@@ -271,7 +271,7 @@ class _MethodsPanelState extends State<MethodsPanel> {
     final credits = this.widget.credits;
     final places = this.places;
     final wallet = method.wallet;
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -392,9 +392,9 @@ class _MethodsPanelState extends State<MethodsPanel> {
       }
     }
 
-    final nameStyle = Fonts.fontUI.copyWith(
+    final nameStyle = context.fonts.fontUI.copyWith(
       color: p.foreground,
-      fontVariations: [Fonts.weightMedium],
+      fontVariations: [context.fonts.weightMedium],
     );
     final name = Wrap(
       spacing: Space.s200,
@@ -544,10 +544,10 @@ class _Pill extends StatelessWidget {
 
   static const double padding = Space.s200;
 
-  static TextStyle style(BuildContext context) => Fonts.fontUI.copyWith(
+  static TextStyle style(BuildContext context) => context.fonts.fontUI.copyWith(
     color: LxPalette.of(context).fgSecondary,
     fontSize: Fonts.size100,
-    fontVariations: [Fonts.weightMedium],
+    fontVariations: [context.fonts.weightMedium],
   );
 
   @override

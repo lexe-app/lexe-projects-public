@@ -4,7 +4,8 @@ import 'dart:math' show max, min;
 
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/files.dart' show pagerNumbers;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 
 /// The pages of a list, on one row under it: Previous, the page numbers, then
 /// Next. The page shown is marked, and can't be pressed; a step past either
@@ -65,11 +66,15 @@ class Pager extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final label = Fonts.fontButton.copyWith(fontSize: Fonts.size200);
+    final label = context.fonts.fontButton.copyWith(fontSize: Fonts.size200);
     final digits = label.copyWith(fontFeatures: [Fonts.featTabularNumbers]);
     // The page shown's number bolder than the rest.
-    final shownDigits = digits.copyWith(fontVariations: [Fonts.weightSemiBold]);
-    final otherDigits = digits.copyWith(fontVariations: [Fonts.weightNormal]);
+    final shownDigits = digits.copyWith(
+      fontVariations: [context.fonts.weightSemiBold],
+    );
+    final otherDigits = digits.copyWith(
+      fontVariations: [context.fonts.weightNormal],
+    );
     final scaler = MediaQuery.textScalerOf(context);
     double width(String text, TextStyle style) {
       final painter = TextPainter(

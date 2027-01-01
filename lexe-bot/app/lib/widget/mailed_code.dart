@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:lexe_bot/code_link.dart' show CodeLinks;
 import 'package:lexe_bot/store.dart' show FakeServer, RemoteServer, Server;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart' show AppAlertDialog, copyText;
 
 /// That a new code was asked for, under the code's field.
@@ -117,7 +117,7 @@ Future<void> showMailedCode(
           Text(
             "This app isn't waiting for a code. Enter this code in the app "
             "where you requested it.",
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: LxPalette.of(context).fgSecondary,
               height: 1.4,
             ),
@@ -167,7 +167,7 @@ class FakeMailNote extends StatelessWidget {
         children: [
           Text(
             note,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
               height: 1.35,

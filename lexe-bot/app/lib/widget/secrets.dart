@@ -21,7 +21,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/secrets.dart'
     show fieldError, savingWait, secretUses, usesLine;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         ErrorLine,
@@ -197,7 +198,7 @@ class _HomeSecretsState extends State<HomeSecrets> {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final home = this.widget.home;
-    final secondary = Fonts.fontUI.copyWith(
+    final secondary = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.35,
@@ -296,7 +297,9 @@ class _HomeSecretsState extends State<HomeSecrets> {
     final edits = this.widget.home.secrets.setsUses;
     // Both buttons are at most as wide as `smallButton` makes the narrowest,
     // which their words fit in.
-    final button = smallButton.minimumSize!.resolve(const {})!.width;
+    final button = smallButton(
+      this.context,
+    ).minimumSize!.resolve(const {})!.width;
     // The icon and its gap, then the two buttons, each after a gap.
     final words = width - 18 - 3 * Space.s200 - 2 * button;
     final under = edits && words < _wordsBesideButtons;
@@ -331,9 +334,9 @@ class _HomeSecretsState extends State<HomeSecrets> {
             children: [
               Text(
                 secret.name,
-                style: Fonts.fontUI.copyWith(
+                style: this.context.fonts.fontUI.copyWith(
                   fontSize: Fonts.size200,
-                  fontVariations: [Fonts.weightMedium],
+                  fontVariations: [this.context.fonts.weightMedium],
                 ),
               ),
               Text(usesLine(secret), style: secondary),
@@ -357,7 +360,7 @@ class _HomeSecretsState extends State<HomeSecrets> {
     required SecretChangeView? put,
   }) {
     final p = LxPalette.of(this.context);
-    final secondary = Fonts.fontUI.copyWith(
+    final secondary = this.context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.35,
@@ -379,9 +382,9 @@ class _HomeSecretsState extends State<HomeSecrets> {
       children: [
         Text(
           editing != null ? "Edit $editing" : "Add a secret",
-          style: Fonts.fontUI.copyWith(
+          style: this.context.fonts.fontUI.copyWith(
             fontSize: Fonts.size200,
-            fontVariations: [Fonts.weightMedium],
+            fontVariations: [this.context.fonts.weightMedium],
           ),
         ),
         if (editing != null) ...[
@@ -430,9 +433,9 @@ class _HomeSecretsState extends State<HomeSecrets> {
         ],
         Text(
           "Where your agent may use the secret",
-          style: Fonts.fontUI.copyWith(
+          style: this.context.fonts.fontUI.copyWith(
             fontSize: Fonts.size200,
-            fontVariations: [Fonts.weightMedium],
+            fontVariations: [this.context.fonts.weightMedium],
           ),
         ),
         for (final choice in secretUses) ...[

@@ -10,7 +10,8 @@ import 'package:lexe_bot/level.dart' show turnLevel;
 import 'package:lexe_bot/models.dart'
     show ModelOptions, hasPrices, modelChoices, modelsCaption, relativePrice;
 import 'package:lexe_bot/privacy.dart' show privacyModels;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, FontsOf, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show WholeWords, fitsWords, isDesktop, openPage;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
@@ -245,7 +246,7 @@ class ModelPrices extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final small = Fonts.fontUI.copyWith(
+    final small = context.fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
       height: 1.4,
@@ -279,7 +280,7 @@ class _Prices extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final base = Fonts.fontUI.copyWith(
+    final base = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
       fontFeatures: const [Fonts.featTabularNumbers],
@@ -506,7 +507,9 @@ class _PriceList extends StatelessWidget {
             children: [
               WholeWords(
                 model.name,
-                style: this.base.copyWith(fontVariations: [Fonts.weightMedium]),
+                style: this.base.copyWith(
+                  fontVariations: [context.fonts.weightMedium],
+                ),
               ),
               for (final (kind, price) in model.prices)
                 Row(
@@ -623,11 +626,11 @@ class _Terms extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final muted = Fonts.fontUI.copyWith(color: p.fgSecondary);
-    final nameStyle = Fonts.fontUI.copyWith(
+    final muted = context.fonts.fontUI.copyWith(color: p.fgSecondary);
+    final nameStyle = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
-      fontVariations: [Fonts.weightMedium],
+      fontVariations: [context.fonts.weightMedium],
     );
     final wordStyle = muted.copyWith(fontSize: Fonts.size100);
     final meaningStyle = muted.copyWith(fontSize: Fonts.size200, height: 1.4);

@@ -31,7 +31,7 @@ import 'package:lexe_bot/store.dart'
         FailedFile,
         UploadingFile;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/attached.dart' show AttachedImage, pictureTypes;
 import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
 import 'package:lexe_bot/widget/components.dart'
@@ -254,7 +254,7 @@ class Composer extends StatefulWidget {
       textWidths(
         context,
         _hint(begun: chat != null),
-        style: Fonts.fontBody,
+        style: context.fonts.fontBody,
       ).line >
       composerWidth - 2 * (Space.s200 + _fieldInset);
 
@@ -266,7 +266,7 @@ class Composer extends StatefulWidget {
         textHeight(
           context,
           " ",
-          style: Fonts.fontBody.copyWith(height: kTextHeightNone),
+          style: context.fonts.fontBody.copyWith(height: kTextHeightNone),
           maxWidth: double.infinity,
         ),
       ) +
@@ -1179,7 +1179,7 @@ class ComposerState extends State<Composer> {
       children: [
         Text(
           message,
-          style: Fonts.fontUI.copyWith(
+          style: context.fonts.fontUI.copyWith(
             color: LxPalette.of(context).fgSecondary,
             fontSize: Fonts.size100,
           ),
@@ -1212,7 +1212,7 @@ class ComposerState extends State<Composer> {
     if (!pickedHere && choice.outcome is! rs.PendingModelSelectionOutcome) {
       return null;
     }
-    final style = Fonts.fontUI.copyWith(
+    final style = context.fonts.fontUI.copyWith(
       color: LxPalette.of(context).fgSecondary,
       fontSize: Fonts.size100,
     );
@@ -1300,7 +1300,7 @@ class ComposerState extends State<Composer> {
             ? "This model can't see images, so it gets the file but not "
                   "the picture."
             : "This model can't see images.",
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           color: LxPalette.of(context).fgSecondary,
           fontSize: Fonts.size100,
         ),
@@ -1333,7 +1333,7 @@ class ComposerState extends State<Composer> {
           textInputAction: TextInputAction.newline,
           textCapitalization: TextCapitalization.sentences,
           enableIMEPersonalizedLearning: this._incognito == null,
-          style: Fonts.fontBody.copyWith(
+          style: context.fonts.fontBody.copyWith(
             color: p.foreground,
             height: compact ? kTextHeightNone : null,
           ),
@@ -1474,7 +1474,7 @@ class _FileChip extends StatelessWidget {
     final actionStyle = isDesktop
         ? const ButtonStyle(visualDensity: VisualDensity.compact)
         : phoneIconTarget;
-    final small = Fonts.fontUI.copyWith(fontSize: Fonts.size100);
+    final small = context.fonts.fontUI.copyWith(fontSize: Fonts.size100);
     final (
       Widget leading,
       String detail,
@@ -1527,7 +1527,7 @@ class _FileChip extends StatelessWidget {
                     Text(
                       this.file.name,
                       overflow: TextOverflow.ellipsis,
-                      style: Fonts.fontUI.copyWith(
+                      style: context.fonts.fontUI.copyWith(
                         color: p.foreground,
                         fontSize: Fonts.size200,
                       ),
@@ -1675,7 +1675,7 @@ class _ComposerButton extends StatelessWidget {
         this.stops ? LxIcons.stop : LxIcons.send,
         size: 20,
         fill: 1,
-        weight: 600,
+        weight: context.fonts.sendIconWeight,
       ),
     );
   }

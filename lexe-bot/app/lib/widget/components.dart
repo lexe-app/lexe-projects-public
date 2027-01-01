@@ -17,7 +17,7 @@ import 'package:flutter/services.dart'
 import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/date_format.dart' show formatWaited;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, FontsOf, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/ghost.dart' show LxGhost;
 import 'package:lexe_bot/widget/notices.dart' show NoticeDialog, noticeSender;
 
@@ -186,7 +186,10 @@ class LxLogo extends StatelessWidget {
             ),
         ],
       ),
-      style: Fonts.fontLogo.copyWith(fontSize: this.size, color: p.foreground),
+      style: context.fonts.fontLogo.copyWith(
+        fontSize: this.size,
+        color: p.foreground,
+      ),
     );
 
     // Read the name and tag as one label, without the decorative ghost.
@@ -225,11 +228,11 @@ class _FlavorTag extends StatelessWidget {
         this.tag,
         // WidgetSpan already scales the whole pill with the name.
         textScaler: TextScaler.noScaling,
-        style: Fonts.fontUI.copyWith(
+        style: context.fonts.fontUI.copyWith(
           fontSize: fontSize,
           height: 1.0,
           color: p.background,
-          fontVariations: [Fonts.weightSemiBold],
+          fontVariations: [context.fonts.weightSemiBold],
         ),
       ),
     );
@@ -335,7 +338,7 @@ class _AppAlertDialogState extends State<AppAlertDialog> {
     final theme = Theme.of(context);
     double line(TextStyle? style) =>
         textHeight(context, "", style: style, maxWidth: double.infinity);
-    return line(Fonts.fontUI.copyWith(fontSize: Fonts.size100)) +
+    return line(context.fonts.fontUI.copyWith(fontSize: Fonts.size100)) +
         Space.s100 +
         2 * line(theme.textTheme.bodyLarge) +
         (theme.inputDecorationTheme.contentPadding?.vertical ?? 0);
@@ -651,7 +654,7 @@ class DialogWords extends StatelessWidget {
     width: 380,
     child: Text(
       this.text,
-      style: Fonts.fontUI.copyWith(color: this.color, height: 1.4),
+      style: context.fonts.fontUI.copyWith(color: this.color, height: 1.4),
     ),
   );
 }
@@ -707,9 +710,9 @@ class _SelfAnsweringState<T> extends State<SelfAnswering<T>> {
 const double cardPadding = 25;
 
 /// A card's title, in its type.
-TextStyle cardTitleStyle(BuildContext context) => Fonts.fontUI.copyWith(
+TextStyle cardTitleStyle(BuildContext context) => context.fonts.fontUI.copyWith(
   color: LxPalette.of(context).foreground,
-  fontVariations: [Fonts.weightSemiBold],
+  fontVariations: [context.fonts.weightSemiBold],
   letterSpacing: -0.24,
 );
 
@@ -729,7 +732,7 @@ class InCard extends InheritedWidget {
   /// The weight of a label or a notice's title: bold, but not in a card,
   /// whose own title alone is.
   static FontVariation labelWeight(BuildContext context) =>
-      of(context) ? Fonts.weightMedium : Fonts.weightSemiBold;
+      of(context) ? context.fonts.weightMedium : context.fonts.weightSemiBold;
 
   @override
   bool updateShouldNotify(InCard old) => false;
@@ -761,7 +764,7 @@ class _CardTiles extends StatelessWidget {
         contentPadding: EdgeInsets.zero,
         minVerticalPadding: 0,
         minTileHeight: 0,
-        titleTextStyle: Fonts.fontUI.copyWith(
+        titleTextStyle: context.fonts.fontUI.copyWith(
           color: p.foreground,
           fontSize: Fonts.size200,
           height: 1.5,
@@ -965,10 +968,10 @@ class HeadingText extends StatelessWidget {
     padding: this.padding,
     child: Text(
       this.text,
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: LxPalette.of(context).foreground,
         fontSize: Fonts.size600,
-        fontVariations: [Fonts.weightMedium],
+        fontVariations: [context.fonts.weightMedium],
         letterSpacing: -0.5,
         height: 1.0,
       ),
@@ -985,7 +988,7 @@ class SubheadingText extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
     this.text,
-    style: Fonts.fontUI.copyWith(
+    style: context.fonts.fontUI.copyWith(
       color: LxPalette.of(context).fgSecondary,
       fontSize: Fonts.size300,
       height: 1.2,
@@ -1036,11 +1039,11 @@ class SectionLabel extends StatelessWidget {
         children: [
           Text(
             this.label,
-            style: Fonts.fontUI.copyWith(
+            style: context.fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size100,
               letterSpacing: 0.4,
-              fontVariations: [Fonts.weightSemiBold],
+              fontVariations: [context.fonts.weightSemiBold],
             ),
           ),
           ?this.trailing,
@@ -1061,10 +1064,10 @@ class PartTitle extends StatelessWidget {
     final inCard = InCard.of(context);
     return Text(
       this.title,
-      style: Fonts.fontUI.copyWith(
+      style: context.fonts.fontUI.copyWith(
         color: LxPalette.of(context).foreground,
         fontSize: inCard ? Fonts.size200 : Fonts.size100,
-        fontVariations: [Fonts.weightSemiBold],
+        fontVariations: [context.fonts.weightSemiBold],
         letterSpacing: inCard ? -0.21 : null,
       ),
     );
@@ -1085,10 +1088,10 @@ class PartHeading extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: Space.s200),
             child: Text(
               this.title,
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 color: LxPalette.of(context).foreground,
                 fontSize: Fonts.size200,
-                fontVariations: [Fonts.weightMedium],
+                fontVariations: [context.fonts.weightMedium],
                 height: 1.5,
               ),
             ),
@@ -1127,7 +1130,7 @@ class Description extends StatelessWidget {
 /// What a [Description] is set in.
 TextStyle hintStyle(BuildContext context, {bool intro = false}) {
   final inCard = InCard.of(context);
-  return Fonts.fontUI.copyWith(
+  return context.fonts.fontUI.copyWith(
     color: LxPalette.of(context).fgSecondary,
     fontSize: inCard && !intro ? Fonts.size100 : Fonts.size200,
     height: inCard ? 1.5 : 1.35,
@@ -1520,7 +1523,7 @@ class _RenderIntrinsics extends RenderProxyBox {
 
 /// A card's button, smaller than a page's: the answers to an approval, and
 /// the ways to connect mail or calendar.
-ButtonStyle get smallButton => ButtonStyle(
+ButtonStyle smallButton(BuildContext context) => ButtonStyle(
   minimumSize: const WidgetStatePropertyAll(Size(84, 38)),
   // The most that leaves a button with a 16-point icon at its least height.
   // A desktop's compact density takes 8 off both.
@@ -1528,7 +1531,7 @@ ButtonStyle get smallButton => ButtonStyle(
     EdgeInsets.symmetric(horizontal: Space.s400, vertical: isDesktop ? 15 : 11),
   ),
   textStyle: WidgetStatePropertyAll(
-    Fonts.fontButton.copyWith(fontSize: Fonts.size200),
+    context.fonts.fontButton.copyWith(fontSize: Fonts.size200),
   ),
   shape: WidgetStatePropertyAll(
     RoundedRectangleBorder(borderRadius: BorderRadius.circular(LxRadius.r300)),
@@ -1537,8 +1540,9 @@ ButtonStyle get smallButton => ButtonStyle(
 
 /// [smallButton], or in a card [smallOutlined], the one size of small button
 /// there.
-ButtonStyle smallButtonOf(BuildContext context) =>
-    InCard.of(context) ? smallOutlined(touchTarget: true) : smallButton;
+ButtonStyle smallButtonOf(BuildContext context) => InCard.of(context)
+    ? smallOutlined(context, touchTarget: true)
+    : smallButton(context);
 
 /// `style` for a button disabled while its work goes on, whose label stays as
 /// easy to read as any text.
@@ -1666,7 +1670,8 @@ class UsageBar extends StatelessWidget {
 }
 
 /// A small outlined button's style, for an action beside a line of text.
-ButtonStyle smallOutlined({
+ButtonStyle smallOutlined(
+  BuildContext context, {
   bool touchTarget = false,
 }) => OutlinedButton.styleFrom(
   minimumSize: touchTarget ? const Size(56, 44) : _smallSize,
@@ -1675,26 +1680,27 @@ ButtonStyle smallOutlined({
       : _smallPadding,
   visualDensity: touchTarget ? VisualDensity.standard : VisualDensity.compact,
   tapTargetSize: touchTarget ? MaterialTapTargetSize.shrinkWrap : null,
-  textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
+  textStyle: context.fonts.fontButton.copyWith(fontSize: Fonts.size100),
 );
 
 /// A small filled button's style, for the main action beside outlined ones.
-ButtonStyle smallFilled() => FilledButton.styleFrom(
+ButtonStyle smallFilled(BuildContext context) => FilledButton.styleFrom(
   minimumSize: _smallSize,
   padding: _smallPadding,
   visualDensity: VisualDensity.compact,
-  textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
+  textStyle: context.fonts.fontButton.copyWith(fontSize: Fonts.size100),
 );
 
 /// A small text button's style, in `color` if not the text's, for an action
 /// beside filled or outlined ones, or one that needs no edge.
-ButtonStyle smallText({Color? color}) => TextButton.styleFrom(
-  foregroundColor: color,
-  minimumSize: _smallSize,
-  padding: _smallPadding,
-  visualDensity: VisualDensity.compact,
-  textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
-);
+ButtonStyle smallText(BuildContext context, {Color? color}) =>
+    TextButton.styleFrom(
+      foregroundColor: color,
+      minimumSize: _smallSize,
+      padding: _smallPadding,
+      visualDensity: VisualDensity.compact,
+      textStyle: context.fonts.fontButton.copyWith(fontSize: Fonts.size100),
+    );
 
 const _smallSize = Size(56, 32);
 
@@ -1745,10 +1751,8 @@ class ErrorLine extends StatelessWidget {
 
   /// How far in the message starts, past the icon.
   static const double indent = _icon + Space.s200;
-  static final text = Fonts.fontUI.copyWith(
-    fontSize: Fonts.size200,
-    height: 1.35,
-  );
+  static TextStyle text(BuildContext context) =>
+      context.fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.35);
 
   @override
   Widget build(BuildContext context) {
@@ -1759,7 +1763,10 @@ class ErrorLine extends StatelessWidget {
         Icon(LxIcons.error, size: _icon, color: p.error, fill: 1),
         const SizedBox(width: Space.s200),
         Expanded(
-          child: Text(this.message, style: text.copyWith(color: p.error)),
+          child: Text(
+            this.message,
+            style: text(context).copyWith(color: p.error),
+          ),
         ),
       ],
     );
@@ -1775,7 +1782,7 @@ class ErrorWithButton extends StatelessWidget {
     required this.message,
     this.line,
     required this.label,
-    this.labelStyle = Fonts.fontButton,
+    this.labelStyle,
     required this.button,
     this.gap = Space.s200,
   });
@@ -1785,9 +1792,10 @@ class ErrorWithButton extends StatelessWidget {
   /// Draws the message in place of an [ErrorLine] alone.
   final Widget? line;
 
-  /// The button's name, in the style that the button draws it in.
+  /// The button's name, in the style that the button draws it in: a full-size
+  /// button's if null.
   final String label;
-  final TextStyle labelStyle;
+  final TextStyle? labelStyle;
 
   /// Makes the button around its label.
   final Widget Function(Widget label) button;
@@ -1804,13 +1812,17 @@ class ErrorWithButton extends StatelessWidget {
         final (:word, :line) = textWidths(
           context,
           this.message,
-          style: ErrorLine.text,
+          style: ErrorLine.text(context),
         );
         final words = this.message.trim().split(RegExp(r"\s+")).length;
         final least = max(word, line * min(1, 3 / words));
         // The theme's padding on both sides of a button's label.
         final buttonWidth =
-            textWidths(context, this.label, style: this.labelStyle).line +
+            textWidths(
+              context,
+              this.label,
+              style: this.labelStyle ?? context.fonts.fontButton,
+            ).line +
             2 * Space.s500;
         if (ErrorLine.indent + least + this.gap + buttonWidth <=
             room.maxWidth) {
@@ -1853,7 +1865,7 @@ class DoneNote extends StatelessWidget {
           Flexible(
             child: Text(
               this.text,
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 color: p.success,
                 fontSize: Fonts.size200,
                 height: 1.35,
@@ -1941,14 +1953,14 @@ class _ErrorMessageSectionState extends State<ErrorMessageSection> {
     final error = this.widget.errorMessage;
     final title = error?.title;
     final message = error?.message;
-    final titleStyle = Fonts.fontUI.copyWith(
+    final titleStyle = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
-      fontVariations: [Fonts.weightMedium],
+      fontVariations: [context.fonts.weightMedium],
       height: 1.2,
       letterSpacing: -0.2,
     );
-    final messageStyle = Fonts.fontUI.copyWith(
+    final messageStyle = context.fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size100,
       height: 1.3,
@@ -2156,7 +2168,7 @@ class WordedField extends StatelessWidget {
             ExcludeSemantics(
               child: WholeWords(
                 label,
-                style: Fonts.fontUI.copyWith(
+                style: context.fonts.fontUI.copyWith(
                   color: LxPalette.of(context).fgSecondary,
                   fontSize: Fonts.size100,
                 ),
@@ -2398,7 +2410,7 @@ class _PasswordVerdictState extends State<PasswordVerdict> {
           Expanded(
             child: Text(
               text,
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 fontSize: Fonts.size200,
                 height: 1.35,
                 color: this.checked ? color : p.fgSecondary,
@@ -3010,7 +3022,7 @@ class _OptionState<T> extends State<_Option<T>> {
           Expanded(
             child: Text(
               this.widget.label,
-              style: Fonts.fontUI.copyWith(
+              style: context.fonts.fontUI.copyWith(
                 color: foreground,
                 fontSize: Fonts.size200,
                 letterSpacing: 0,
