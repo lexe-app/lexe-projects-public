@@ -152,7 +152,7 @@ function goOn() {
         <Bubble
           key={block.key}
           text={content.text}
-          inlines={content.inlines}
+          blocks={content.shown}
         />
       {/if}
       {#if attached.others.length}<MessageFiles files={attached.others} />{/if}

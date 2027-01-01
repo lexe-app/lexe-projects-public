@@ -1,4 +1,4 @@
-import type { Inline } from "../../wasm/lexe_bot_wasm.js";
+import type { Inline, MdBlock } from "../../wasm/lexe_bot_wasm.js";
 
 /** Past this many characters, a person's message shows cut. */
 export const FOLD_CHARS = 4_000;
@@ -32,30 +32,94 @@ export function fold(text: string): Fold | null {
   return { shown: text.slice(0, end), lines };
 }
 
+/** A line break, as the core finds a message's lines. */
+const BREAK = /\r\n|\r|\n/;
+
 /**
- * `inlines`, a person's message as the core shows it, cut where the
- * message's first `end` characters as typed end. The marks of its emphasis
- * count, as typed, though they don't show: one at each end of emphasis, two
- * of strong emphasis.
+ * `blocks`, message `text` as the core shows it, cut where `text`'s first
+ * `end` characters end. A quote's markers and the marks of emphasis count,
+ * as typed, though they don't show.
  */
-export function foldInlines(inlines: readonly Inline[], end: number): Inline[] {
-  let at = 0;
-  const cut = (inlines: readonly Inline[]): Inline[] => {
+export function foldBlocks(
+  blocks: readonly MdBlock[],
+  text: string,
+  end: number,
+): MdBlock[] {
+  // Each line of `blocks` is one of `text`'s, without the markers it starts
+  // with. So they are what the last line kept has as typed and lacks here.
+  const kept = text.slice(0, end).replace(/\r$/, "").split(BREAK);
+  const last = kept.length - 1;
+  const typed = text.split(BREAK)[last]!.length;
+  const markers = typed - cutBlocks(blocks, last, Infinity).used;
+  return cutBlocks(blocks, last, kept[last]!.length - markers).kept;
+}
+
+/**
+ * `blocks`, a person's message, cut after `room` characters of its line
+ * `last`, counted from 0, the marks of its emphasis among them; and how many
+ * of that line's characters it `used`, the whole line's if `room` is
+ * infinite.
+ */
+function cutBlocks(blocks: readonly MdBlock[], last: number, room: number) {
+  let line = 0;
+  let used = 0;
+  let done = false;
+
+  /** Counts `n` more characters of the line it is on. */
+  const count = (n: number) => {
+    if (line < last) return;
+    used += n;
+    if (used >= room) done = true;
+  };
+  const nextLine = () => {
+    if (line === last) done = true;
+    else line++;
+  };
+  const cutText = (text: string): string => {
+    let kept = "";
+    for (let rest = text; rest && !done; ) {
+      const found = BREAK.exec(rest);
+      const part = found ? rest.slice(0, found.index) : rest;
+      const left = line === last ? Math.max(room - used, 0) : part.length;
+      kept += part.slice(0, left);
+      count(part.length);
+      if (!found) break;
+      rest = rest.slice(found.index + found[0].length);
+      if (!done) nextLine();
+      if (!done) kept += found[0];
+    }
+    return kept;
+  };
+  const cutInlines = (inlines: readonly Inline[]): Inline[] => {
     const kept: Inline[] = [];
     for (const inline of inlines) {
-      if (at >= end) break;
+      if (done) break;
       if (inline.kind === "text") {
-        kept.push({ kind: "text", text: inline.text.slice(0, end - at) });
-        at += inline.text.length;
+        const text = cutText(inline.text);
+        if (text) kept.push({ kind: "text", text });
       } else if (inline.kind === "emphasis" || inline.kind === "strong") {
         const marks = inline.kind === "strong" ? 2 : 1;
-        at += marks;
-        const within = cut(inline.inlines);
+        count(marks);
+        const within = cutInlines(inline.inlines);
         if (within.length) kept.push({ kind: inline.kind, inlines: within });
-        at += marks;
+        if (!done) count(marks);
       }
     }
     return kept;
   };
-  return cut(inlines);
+  const cut = (blocks: readonly MdBlock[]): MdBlock[] => {
+    const kept: MdBlock[] = [];
+    for (const [i, block] of blocks.entries()) {
+      // The line break between two blocks.
+      if (i > 0 && !done) nextLine();
+      if (done) break;
+      if (block.kind === "paragraph") {
+        kept.push({ kind: "paragraph", inlines: cutInlines(block.inlines) });
+      } else if (block.kind === "quote") {
+        kept.push({ kind: "quote", blocks: cut(block.blocks) });
+      }
+    }
+    return kept;
+  };
+  return { kept: cut(blocks), used };
 }

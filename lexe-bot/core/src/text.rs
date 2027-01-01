@@ -1,8 +1,8 @@
 //! Labels, such as a chat's title, a routine's name or a tool call's
 //! detail, and the characters that can make one read as other than it is;
-//! a text's emphasis, and the text without its marks; a tool call's
-//! preview, a few such labels; links that open the host they show; and
-//! names made clear of those taken.
+//! a text's emphasis, and the text without its marks; its quotes, and their
+//! markers; a tool call's preview, a few such labels; links that open the host
+//! they show; and names made clear of those taken.
 
 use std::{collections::HashSet, ops::Range};
 
@@ -109,6 +109,112 @@ pub fn without_emphasis(text: &str) -> String {
         .filter(|(at, _)| !marks.contains(at))
         .map(|(_, c)| c)
         .collect()
+}
+
+/// The most quotes nested in one another that [`quote_lines`] finds.
+const MAX_QUOTE_DEPTH: usize = 10;
+
+/// A line of a text, and the quotes it is in: see [`quote_lines`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuoteLine {
+    /// Its bytes in the text, without the line break that ends it.
+    pub range: Range<usize>,
+    /// How many quotes it is in.
+    pub depth: usize,
+    /// How many of its first bytes are the quotes' markers: for each, its
+    /// `>`, any indentation before it and the one space after it. A line
+    /// that continues a paragraph may have fewer markers than `depth`, or
+    /// none.
+    pub marks: usize,
+}
+
+/// `text`'s lines, with the quotes each is in. A quote is a CommonMark block
+/// quote whose first line's `>` is followed by a space, at the top of the
+/// text or straight inside another quote, at most [`MAX_QUOTE_DEPTH`] deep.
+/// Any other `>` is text, as in `>:(`.
+///
+/// Two quotes are never on adjacent lines without being one, so the lines'
+/// depths alone say where each quote begins and ends.
+pub fn quote_lines(text: &str) -> Vec<QuoteLine> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    while start <= text.len() {
+        let rest = &bytes[start..];
+        let len = rest.iter().position(|b| matches!(b, b'\n' | b'\r'));
+        let len = len.unwrap_or(rest.len());
+        lines.push(QuoteLine {
+            range: start..start + len,
+            depth: 0,
+            marks: 0,
+        });
+        let crlf = rest[len..].starts_with(b"\r\n");
+        start += len + if crlf { 2 } else { 1 };
+    }
+
+    // Whether each open element is a quote by the rule.
+    let mut open = Vec::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                let counts = matches!(tag, Tag::BlockQuote(_))
+                    && text[range.clone()].starts_with("> ")
+                    && open.len() < MAX_QUOTE_DEPTH
+                    && open.iter().all(|counts| *counts);
+                open.push(counts);
+                if !counts {
+                    continue;
+                }
+                let first =
+                    lines.partition_point(|l| l.range.end < range.start);
+                for line in &mut lines[first..] {
+                    if line.range.start >= range.end {
+                        break;
+                    }
+                    line.depth = open.len();
+                }
+            }
+            Event::End(_) => {
+                open.pop();
+            }
+            _ => (),
+        }
+    }
+    for line in &mut lines {
+        line.marks = quote_marks(&bytes[line.range.clone()], line.depth);
+    }
+    lines
+}
+
+/// How many of the first bytes of `line`, in `depth` quotes, are their
+/// markers. Each is at most three columns in, or after a tab that starts
+/// there, as pulldown-cmark takes it.
+fn quote_marks(line: &[u8], depth: usize) -> usize {
+    let mut marks = 0;
+    let mut column = 0;
+    // The column a marker takes of a tab after it, as its one space.
+    let mut taken = 0;
+    for _ in 0..depth {
+        let mut at = marks;
+        let most = column + taken + 3;
+        while column < most
+            && let Some(b @ (b' ' | b'\t')) = line.get(at)
+        {
+            column += if *b == b' ' { 1 } else { 4 - column % 4 };
+            at += 1;
+        }
+        if line.get(at) != Some(&b'>') {
+            break;
+        }
+        marks = at + 1;
+        column += 1;
+        taken = usize::from(line.get(marks) == Some(&b'\t'));
+        if line.get(marks) == Some(&b' ') {
+            marks += 1;
+            column += 1;
+        }
+    }
+    marks
 }
 
 /// `text`, what a tool says a call will do, as the call's preview: its
@@ -315,6 +421,45 @@ mod test {
             let spans = case["spans"].as_str().unwrap();
             assert_eq!(tagged(typed), spans, "{typed:?}");
         }
+    }
+
+    /// The quotes typed in `fixtures/quotes.json`, and their markers, which
+    /// the web's message box finds too.
+    #[test]
+    fn quote_lines_found() {
+        let fixture = include_str!("../../fixtures/quotes.json");
+        let fixture = serde_json::from_str::<serde_json::Value>(fixture);
+        let cases = fixture.unwrap()["cases"].as_array().unwrap().clone();
+        assert!(cases.len() > 40);
+        for case in cases {
+            let typed = case["typed"].as_str().unwrap();
+            let quotes = case["quotes"].as_str().unwrap();
+            assert_eq!(quoted(typed), quotes, "{typed:?}");
+        }
+    }
+
+    /// `text` with each of its quotes in `<q>`, and each line's markers in
+    /// `<m>`.
+    fn quoted(text: &str) -> String {
+        let lines = quote_lines(text);
+        let mut quoted = String::new();
+        let mut depth = 0;
+        for (i, line) in lines.iter().enumerate() {
+            quoted += &"<q>".repeat(line.depth.saturating_sub(depth));
+            let (markers, rest) = text[line.range.clone()].split_at(line.marks);
+            if !markers.is_empty() {
+                quoted += &format!("<m>{markers}</m>");
+            }
+            quoted += rest;
+
+            depth = line.depth;
+            let next = lines.get(i + 1);
+            let closes = depth.saturating_sub(next.map_or(0, |n| n.depth));
+            quoted += &"</q>".repeat(closes);
+            let end = next.map_or(text.len(), |next| next.range.start);
+            quoted += &text[line.range.end..end];
+        }
+        quoted
     }
 
     /// `text` with each of its [`emphasis_spans`] in a tag: `<em>` for

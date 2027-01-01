@@ -246,7 +246,7 @@ void main() {
       content: UserBlockContent(
         node: "node-$key",
         text: text,
-        inlines: const [],
+        shown: const [],
         attachments: const [],
         mine: false,
         continues: false,

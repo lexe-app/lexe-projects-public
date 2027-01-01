@@ -197,7 +197,9 @@ describe("the failed-check line on a chat's page", () => {
       kind: "user",
       node: "u",
       text: "Hello",
-      inlines: [{ kind: "text", text: "Hello" }],
+      shown: [
+        { kind: "paragraph", inlines: [{ kind: "text", text: "Hello" }] },
+      ],
       attachments: [],
       mine: true,
       routine: null,

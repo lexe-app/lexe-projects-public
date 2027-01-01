@@ -279,11 +279,15 @@ node: string,
  */
 text: string, 
 /**
- * `text` as it shows: its emphasis and strong emphasis without
- * their marks, and the rest as typed, line breaks and all, in
- * `text` inlines.
+ * `text` as it shows: its quotes as `quote` blocks, and each run of
+ * lines between them as a `paragraph`, blank lines and all.
+ * Emphasis and quotes lose their marks; the rest is as typed, in
+ * `text` inlines. Each block is whole lines. The line breaks inside
+ * a paragraph are in its text, and the one between two blocks is
+ * in neither, so a paragraph with no inlines is one blank line, and
+ * one whose text is a line break is two.
  */
-inlines: Array<Inline>, attachments: Array<AttachmentView>, 
+shown: Array<MdBlock>, attachments: Array<AttachmentView>, 
 /**
  * Sent from this device.
  */
@@ -304,11 +308,9 @@ cost: CostView | null,
  */
 continues: boolean, } | { "kind": "pending_send", text: string, 
 /**
- * `text` as it shows: its emphasis and strong emphasis without
- * their marks, and the rest as typed, line breaks and all, in
- * `text` inlines.
+ * `text` as it shows, as a `user` block's.
  */
-inlines: Array<Inline>, attachments: Array<AttachmentView>, 
+shown: Array<MdBlock>, attachments: Array<AttachmentView>, 
 /**
  * Sent for the user by a Continue, not written by them: a UI draws
  * nothing for it.

@@ -43,7 +43,7 @@ use std::{
     slice,
 };
 
-use lexe_bot_core::text::{self, EmphasisSpan};
+use lexe_bot_core::text::{self, EmphasisSpan, QuoteLine};
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
@@ -230,28 +230,81 @@ pub fn parse(text: &str) -> Vec<MdBlock> {
     parse_within(text, Bounds::default())
 }
 
-/// `text`, a person's message, as inlines: its [`text::emphasis_spans`] as
-/// [`Inline::Emphasis`] and [`Inline::Strong`] without their marks, and the
-/// rest as typed, in [`Inline::Text`], line breaks and all. Past
-/// [`MAX_INLINE_DEPTH`] spans nested in one another, a span is its text as
-/// typed.
-pub fn parse_emphasis(text: &str) -> Vec<Inline> {
+/// `text`, a person's message, as blocks: the quotes that
+/// [`text::quote_lines`] finds as [`MdBlock::Quote`]s, and each run of lines
+/// between them as an [`MdBlock::Paragraph`], blank lines and all. Its
+/// [`text::emphasis_spans`] are [`Inline::Emphasis`] and [`Inline::Strong`].
+/// Both are without their marks, and the rest is as typed, in
+/// [`Inline::Text`]. Past [`MAX_INLINE_DEPTH`] spans nested in one another, a
+/// span is its text as typed.
+///
+/// Each block is whole lines. The line breaks inside a paragraph are in its
+/// text, and the one between two blocks is in neither.
+pub fn parse_message(text: &str) -> Vec<MdBlock> {
+    let lines = text::quote_lines(text);
     let spans = text::emphasis_spans(text);
-    emphasis_within(text, 0..text.len(), &mut spans.iter().peekable(), 0)
+    message_blocks(text, &lines, &mut spans.iter().peekable(), 0)
 }
 
-/// The inlines of `text`'s `range`, `depth` spans deep, with the `spans`
-/// that start within it, which are taken.
+/// The spans of a message left to draw, in order.
+type Spans<'a> = iter::Peekable<slice::Iter<'a, EmphasisSpan>>;
+
+/// The blocks of `lines`, some of `text`'s, `depth` quotes deep, with the
+/// `spans` in them, which are taken.
+fn message_blocks(
+    text: &str,
+    lines: &[QuoteLine],
+    spans: &mut Spans<'_>,
+    depth: usize,
+) -> Vec<MdBlock> {
+    let quoted = |line: &QuoteLine| line.depth > depth;
+    lines
+        .chunk_by(|a, b| quoted(a) == quoted(b))
+        .map(|run| {
+            if quoted(&run[0]) {
+                let blocks = message_blocks(text, run, spans, depth + 1);
+                return MdBlock::Quote { blocks };
+            }
+            let range = run[0].range.start..run[run.len() - 1].range.end;
+            let inlines = emphasis_within(text, run, range, spans, 0);
+            MdBlock::Paragraph { inlines }
+        })
+        .collect()
+}
+
+/// `text`'s `range`, which is in `lines`, without their quotes' markers.
+fn unquoted(text: &str, lines: &[QuoteLine], range: Range<usize>) -> String {
+    let markers = |line: &QuoteLine| {
+        let start = line.range.start;
+        start..start + line.marks
+    };
+    let mut kept = String::new();
+    let mut at = range.start;
+    let first = lines.partition_point(|line| markers(line).end <= at);
+    for marks in lines[first..].iter().map(markers) {
+        if marks.start >= range.end {
+            break;
+        }
+        kept.push_str(text.get(at..marks.start).unwrap_or_default());
+        at = marks.end;
+    }
+    kept.push_str(text.get(at..range.end).unwrap_or_default());
+    kept
+}
+
+/// The inlines of `text`'s `range`, which is in `lines`, `depth` spans deep,
+/// with the `spans` that start within it, which are taken.
 fn emphasis_within(
     text: &str,
+    lines: &[QuoteLine],
     range: Range<usize>,
-    spans: &mut iter::Peekable<slice::Iter<'_, EmphasisSpan>>,
+    spans: &mut Spans<'_>,
     depth: usize,
 ) -> Vec<Inline> {
     let mut inlines = Vec::new();
     let typed = |inlines: &mut Vec<Inline>, part: Range<usize>| {
-        if !part.is_empty() {
-            let text = text[part].to_owned();
+        let text = unquoted(text, lines, part);
+        if !text.is_empty() {
             inlines.push(Inline::Text { text });
         }
     };
@@ -267,7 +320,7 @@ fn emphasis_within(
         typed(&mut inlines, at..start);
         let marks = span.marks();
         let inner = start + marks..end - marks;
-        let inner = emphasis_within(text, inner, spans, depth + 1);
+        let inner = emphasis_within(text, lines, inner, spans, depth + 1);
         inlines.push(if span.strong {
             Inline::Strong { inlines: inner }
         } else {
@@ -4449,6 +4502,25 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         Inline::Emphasis { inlines }
     }
 
+    /// The inlines of `typed`, a person's message with no quote.
+    fn inlines_of(typed: &str) -> Vec<Inline> {
+        match parse_message(typed).as_slice() {
+            [MdBlock::Paragraph { inlines }] => inlines.clone(),
+            blocks => panic!("{blocks:?} for {typed:?}"),
+        }
+    }
+
+    /// The text of a person's message's `blocks`, without the marks of their
+    /// quotes and spans.
+    fn unmarked_blocks(blocks: &[MdBlock]) -> String {
+        let text = |block: &MdBlock| match block {
+            MdBlock::Paragraph { inlines } => unmarked(inlines),
+            MdBlock::Quote { blocks } => unmarked_blocks(blocks),
+            other => panic!("{other:?} in a person's message"),
+        };
+        blocks.iter().map(text).collect::<Vec<_>>().join("\n")
+    }
+
     /// `inlines`' text, without the marks of their spans.
     fn unmarked(inlines: &[Inline]) -> String {
         let text = |inline: &Inline| match inline {
@@ -4463,11 +4535,11 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
     /// A person's message is its emphasis, without its marks, and the rest
     /// as typed: line breaks, code, links and other Markdown among it.
     #[test]
-    fn emphasis_parsed_alone() {
-        assert_eq!(parse_emphasis(""), []);
-        assert_eq!(parse_emphasis("Plan a trip"), [text("Plan a trip")]);
+    fn emphasis_of_a_message() {
+        assert_eq!(inlines_of(""), []);
+        assert_eq!(inlines_of("Plan a trip"), [text("Plan a trip")]);
         assert_eq!(
-            parse_emphasis("Plan **three *quiet*\ndays** in `*Lisbon*`"),
+            inlines_of("Plan **three *quiet*\ndays** in `*Lisbon*`"),
             [
                 text("Plan "),
                 strong(vec![
@@ -4479,7 +4551,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             ]
         );
         assert_eq!(
-            parse_emphasis("***both***\n\n_a_"),
+            inlines_of("***both***\n\n_a_"),
             [
                 em(vec![strong(vec![text("both")])]),
                 text("\n\n"),
@@ -4487,7 +4559,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             ]
         );
         assert_eq!(
-            parse_emphasis("# [*a*](https://a.example)\n- b"),
+            inlines_of("# [*a*](https://a.example)\n- b"),
             [
                 text("# ["),
                 em(vec![text("a")]),
@@ -4509,7 +4581,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             opens.collect::<String>() + &closes.collect::<Vec<_>>().join(" ");
 
         // Into each span, to the deepest one drawn.
-        let mut inlines = parse_emphasis(&typed);
+        let mut inlines = inlines_of(&typed);
         let mut depth = 0;
         while let Some(
             Inline::Emphasis { inlines: inner }
@@ -4523,6 +4595,49 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         let (last, mark) = (MAX_INLINE_DEPTH, mark(deepest));
         let typed = format!("{last} {mark}{deepest} {deepest}{mark} {last}");
         assert_eq!(inlines, [text(&typed)]);
+    }
+
+    /// A person's quotes are blocks without their markers, nested as typed,
+    /// and each line break is in one paragraph's text or between two blocks.
+    #[test]
+    fn quotes_of_a_message() {
+        let paragraph = |inlines: Vec<Inline>| MdBlock::Paragraph { inlines };
+        let line = |line: &str| paragraph(vec![text(line)]);
+        let quote = |blocks: Vec<MdBlock>| MdBlock::Quote { blocks };
+
+        assert_eq!(parse_message("> a"), [quote(vec![line("a")])]);
+        assert_eq!(
+            parse_message("a\n> b\nlazy\n> > c\n\nd"),
+            [
+                line("a"),
+                quote(vec![line("b\nlazy"), quote(vec![line("c")])]),
+                line("\nd"),
+            ]
+        );
+        // One blank line between, then two, then one at the end.
+        assert_eq!(
+            parse_message("> a\n\n> b\n\n\n> c\n"),
+            [
+                quote(vec![line("a")]),
+                paragraph(vec![]),
+                quote(vec![line("b")]),
+                line("\n"),
+                quote(vec![line("c")]),
+                paragraph(vec![]),
+            ]
+        );
+        // Emphasis goes on past a line's markers, and marks may be its own.
+        assert_eq!(
+            parse_message("> **a\n> b** *c*\n>:("),
+            [quote(vec![paragraph(vec![
+                strong(vec![text("a\nb")]),
+                text(" "),
+                em(vec![text("c")]),
+                text("\n:("),
+            ])])]
+        );
+        assert_eq!(parse_message(">:("), [line(">:(")]);
+        assert_eq!(parse_message(""), [paragraph(vec![])]);
     }
 
     /// Pieces of markdown that interact across lines and blocks.
@@ -4594,12 +4709,29 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         /// parses to its text without the marks the core finds, in text
         /// that is never empty or beside more.
         #[test]
-        fn emphasis_parsed_without_its_marks(
+        fn message_parsed_without_its_marks(
             pieces in prop::collection::vec(piece(), 0..12),
         ) {
             let typed = pieces.concat();
-            let inlines = parse_emphasis(&typed);
-            prop_assert_eq!(unmarked(&inlines), text::without_emphasis(&typed));
+            let blocks = parse_message(&typed);
+
+            // Its lines, without the markers and emphasis the core finds.
+            let lines = text::quote_lines(&typed);
+            let mut unmarked = typed.clone();
+            let marks = text::emphasis_spans(&typed).into_iter().flat_map(|s| {
+                let Range { start, end } = s.range;
+                [start..start + s.marks(), end - s.marks()..end]
+            });
+            let markers = lines.iter().map(|line| {
+                line.range.start..line.range.start + line.marks
+            });
+            let mut dropped = marks.chain(markers).collect::<Vec<_>>();
+            dropped.sort_by_key(|range| range.start);
+            for range in dropped.into_iter().rev() {
+                unmarked.replace_range(range, "");
+            }
+            prop_assert_eq!(unmarked_blocks(&blocks), unmarked);
+
             fn tidy(inlines: &[Inline]) -> bool {
                 let empty = |inline: &Inline| match inline {
                     Inline::Text { text } => text.is_empty(),
@@ -4612,7 +4744,15 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
                 };
                 !inlines.iter().any(empty) && !inlines.windows(2).any(texts)
             }
-            prop_assert!(tidy(&inlines), "{inlines:?}");
+            fn tidy_blocks(blocks: &[MdBlock]) -> bool {
+                blocks.iter().all(|block| match block {
+                    MdBlock::Paragraph { inlines } => tidy(inlines),
+                    MdBlock::Quote { blocks } =>
+                        !blocks.is_empty() && tidy_blocks(blocks),
+                    _ => false,
+                })
+            }
+            prop_assert!(tidy_blocks(&blocks), "{blocks:?}");
         }
 
         /// However it is cut, a streamed text parses as it does whole,

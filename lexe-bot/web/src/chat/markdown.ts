@@ -127,26 +127,34 @@ export function renderMarkdown(
   rendered.set(container, { blocks: after, files });
 }
 
-/** The inlines each container last drew, as JSON, to keep its DOM. */
-const drawnInlines = new WeakMap<Element, string>();
+/** The message each container last drew, as JSON, to keep its DOM. */
+const drawnMessages = new WeakMap<Element, string>();
 
 /**
- * Renders `inlines`, a person's message as the core shows it, into
- * `container`, in place of what it held: its emphasis styled, and the rest
- * as typed, in text nodes that keep its line breaks. The same `inlines` as
- * last time keep their DOM, so that a selection in it survives.
+ * Renders `blocks`, a person's message as the core shows it, into
+ * `container`, in place of what it held: its quotes and emphasis styled, and
+ * the rest as typed, in text nodes that keep its line breaks. The same
+ * `blocks` as last time keep their DOM, so that a selection in it survives.
  */
-export function renderInlines(
+export function renderMessage(
   container: Element,
-  inlines: readonly Inline[],
+  blocks: readonly MdBlock[],
 ): void {
-  const json = JSON.stringify(inlines);
-  if (drawnInlines.get(container) === json) return;
-  drawnInlines.set(container, json);
-  container.replaceChildren();
-  withInlines(container.ownerDocument, container, inlines, 0, {
-    breaks: true,
-  });
+  const json = JSON.stringify(blocks);
+  if (drawnMessages.get(container) === json) return;
+  drawnMessages.set(container, json);
+  const doc = container.ownerDocument;
+  const drawn = blocks.map((b) => renderBlock(doc, b, 0, { breaks: true }));
+  container.replaceChildren(...drawn);
+
+  // A blank line at a paragraph's end has no height of its own. It needs
+  // one but at the message's end, which shows nothing after it.
+  for (const p of container.querySelectorAll("p")) {
+    const blank = /(^|[\r\n])$/.test(p.textContent ?? "");
+    if (blank && p !== container.lastElementChild) {
+      p.append(doc.createElement("br"));
+    }
+  }
 }
 
 /** The most quotes and lists, or spans, rendered inside one another. */

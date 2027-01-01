@@ -131,7 +131,7 @@ use crate::{
     config::{Config, Environment, Pays},
     credit,
     intent::{AboutField, ConnectHow, Intent, Secret},
-    markdown::Inline,
+    markdown::{Inline, MdBlock},
     platform::{
         BoxFuture, DEVICE_SECRET, HttpRequest, HttpResponse, Kept, KeptData,
         Lease, Method, Platform, PlatformError, SealedCopy, SeedKept, Socket,
@@ -13801,8 +13801,10 @@ async fn syncs_a_chat_across_devices() {
             let pending = w.blocks.iter().map(|b| &b.content);
             pending.eq([&BlockContent::PendingSend {
                 text: "Hi".to_owned(),
-                inlines: vec![Inline::Text {
-                    text: "Hi".to_owned(),
+                shown: vec![MdBlock::Paragraph {
+                    inlines: vec![Inline::Text {
+                        text: "Hi".to_owned(),
+                    }],
                 }],
                 attachments: Vec::new(),
                 continues: false,

@@ -158,7 +158,7 @@ List<Block> longChat() {
         content: UserBlockContent(
           node: "u$turn",
           text: "Question $turn: ${words(random, 8 + random.nextInt(30))}",
-          inlines: const [],
+          shown: const [],
           attachments: const [],
           mine: true,
           continues: false,

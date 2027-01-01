@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Block, BlockContent, Inline } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  Block,
+  BlockContent,
+  Inline,
+  MdBlock,
+} from "../../wasm/lexe_bot_wasm.js";
 import { render } from "../test/mount.svelte";
 import BlockView from "./BlockView.svelte";
 import { expanded } from "./expanded.svelte";
@@ -24,12 +29,18 @@ const plain = (text: string): Inline => ({ kind: "text", text });
 const em = (...inlines: Inline[]): Inline => ({ kind: "emphasis", inlines });
 const strong = (...inlines: Inline[]): Inline => ({ kind: "strong", inlines });
 
-/** A message of `text`, shown as `inlines`, as the core parses it. */
-const user = (text: string, inlines = [plain(text)]): BlockContent => ({
+const line = (...inlines: Inline[]): MdBlock => ({
+  kind: "paragraph",
+  inlines,
+});
+const quote = (...blocks: MdBlock[]): MdBlock => ({ kind: "quote", blocks });
+
+/** A message of `text`, shown as `shown`, as the core parses it. */
+const user = (text: string, shown = [line(plain(text))]): BlockContent => ({
   kind: "user",
   node: "n1",
   text,
-  inlines,
+  shown,
   attachments: [],
   mine: true,
   routine: null,
@@ -95,7 +106,7 @@ describe("a person's message", () => {
     const shown = show({
       kind: "pending_send",
       text,
-      inlines: [{ kind: "text", text }],
+      shown: [line(plain(text))],
       attachments: [],
       continues: false,
     });
@@ -108,25 +119,27 @@ describe("a person's message", () => {
 describe("a person's bold and italics", () => {
   const typed =
     "Plan **three *quiet*\ndays** in `*Lisbon*` [map](https://a.test)";
-  const inlines = [
-    plain("Plan "),
-    strong(plain("three "), em(plain("quiet")), plain("\ndays")),
-    plain(" in `*Lisbon*` [map](https://a.test)"),
+  const blocks = [
+    line(
+      plain("Plan "),
+      strong(plain("three "), em(plain("quiet")), plain("\ndays")),
+      plain(" in `*Lisbon*` [map](https://a.test)"),
+    ),
   ];
 
   it("show styled, and the rest as typed", () => {
-    const shown = show(user(typed, inlines));
+    const shown = show(user(typed, blocks));
     expect(shown.drawn()).toBe(
-      "Plan <strong>three <em>quiet</em>\ndays</strong> in `*Lisbon*` [map](https://a.test)",
+      "<p>Plan <strong>three <em>quiet</em>\ndays</strong> in `*Lisbon*` [map](https://a.test)</p>",
     );
     shown.labeled("Copy message").click();
     expect(copied).toEqual([typed]);
   });
 
   it("keep their place as the block changes, so a selection stays", () => {
-    const shown = show(user(typed, inlines));
+    const shown = show(user(typed, blocks));
     const text = shown.target.querySelector(".bubble strong")?.firstChild;
-    const changed = { ...user(typed, structuredClone(inlines)), mine: false };
+    const changed = { ...user(typed, structuredClone(blocks)), mine: false };
     shown.set({ block: { key: "k", at: null, content: changed } });
     expect(shown.target.querySelector(".bubble strong")?.firstChild).toBe(text);
   });
@@ -135,7 +148,7 @@ describe("a person's bold and italics", () => {
     const shown = show({
       kind: "pending_send",
       text: typed,
-      inlines,
+      shown: blocks,
       attachments: [],
       continues: false,
     });
@@ -145,15 +158,83 @@ describe("a person's bold and italics", () => {
   });
 
   it("are cut where the text is, all of them once open", () => {
-    const shown = show(user(`*${lines(50)}*`, [em(plain(lines(50)))]));
-    expect(shown.drawn()).toBe(`<em>${lines(40)}</em>`);
+    const shown = show(user(`*${lines(50)}*`, [line(em(plain(lines(50))))]));
+    expect(shown.drawn()).toBe(`<p><em>${lines(40)}</em></p>`);
     shown.click("Show all (50 lines)");
-    expect(shown.drawn()).toBe(`<em>${lines(50)}</em>`);
+    expect(shown.drawn()).toBe(`<p><em>${lines(50)}</em></p>`);
   });
 
   it("are cut where the text is, their marks counted", () => {
     const long = "a".repeat(5_000);
-    const shown = show(user(`**${long}**`, [strong(plain(long))]));
-    expect(shown.drawn()).toBe(`<strong>${"a".repeat(3_998)}</strong>`);
+    const shown = show(user(`**${long}**`, [line(strong(plain(long)))]));
+    expect(shown.drawn()).toBe(`<p><strong>${"a".repeat(3_998)}</strong></p>`);
+  });
+});
+
+describe("a person's quotes", () => {
+  const typed = "Before\n> **Quoted**\n> > again\n\n\nAfter";
+  const blocks = [
+    line(plain("Before")),
+    quote(line(strong(plain("Quoted"))), quote(line(plain("again")))),
+    line(plain("\n\nAfter")),
+  ];
+  const drawn =
+    "<p>Before</p>" +
+    "<blockquote><p><strong>Quoted</strong></p>" +
+    "<blockquote><p>again</p></blockquote></blockquote>" +
+    "<p>\n\nAfter</p>";
+
+  it("show as quotes, once sent and as they send, and copy as typed", () => {
+    const shown = show(user(typed, blocks));
+    expect(shown.drawn()).toBe(drawn);
+    shown.labeled("Copy message").click();
+    expect(copied).toEqual([typed]);
+    shown.labeled("Edit message").click();
+    flushSync();
+    expect(shown.target.querySelector("textarea")?.value).toBe(typed);
+
+    const pending = show({
+      kind: "pending_send",
+      text: typed,
+      shown: blocks,
+      attachments: [],
+      continues: false,
+    });
+    expect(pending.drawn()).toBe(drawn);
+  });
+
+  it("have each blank line beside them, and in them, drawn as one", () => {
+    // "> a\n>\n\n> b\n\n\n> c", two blank lines after the second quote.
+    const shown = show(
+      user("> a\n>\n\n> b\n\n\n> c", [
+        quote(line(plain("a\n"))),
+        line(),
+        quote(line(plain("b"))),
+        line(plain("\n")),
+        quote(line(plain("c"))),
+      ]),
+    );
+    // A break at a paragraph's end gives its last line, blank, its height.
+    expect(shown.drawn()).toBe(
+      "<blockquote><p>a\n<br></p></blockquote>" +
+        "<p><br></p>" +
+        "<blockquote><p>b</p></blockquote>" +
+        "<p>\n<br></p>" +
+        "<blockquote><p>c</p></blockquote>",
+    );
+  });
+
+  it("leave a blank line at the message's end undrawn, as text does", () => {
+    const shown = show(user("> a\n", [quote(line(plain("a"))), line()]));
+    expect(shown.drawn()).toBe("<blockquote><p>a</p></blockquote><p></p>");
+  });
+
+  it("are cut where the text is, all of them once open", () => {
+    const quoted = lines(50).replace(/^/gm, "> ");
+    const shown = show(user(quoted, [quote(line(plain(lines(50))))]));
+    const cut = (n: number) => `<blockquote><p>${lines(n)}</p></blockquote>`;
+    expect(shown.drawn()).toBe(cut(40));
+    shown.click("Show all (50 lines)");
+    expect(shown.drawn()).toBe(cut(50));
   });
 });

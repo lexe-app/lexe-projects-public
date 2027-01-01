@@ -68,7 +68,12 @@ const ask = (cost: CostView | null = null): Block => ({
     kind: "user",
     node: "u",
     text: "Plan three days in Lisbon",
-    inlines: [{ kind: "text", text: "Plan three days in Lisbon" }],
+    shown: [
+      {
+        kind: "paragraph",
+        inlines: [{ kind: "text", text: "Plan three days in Lisbon" }],
+      },
+    ],
     attachments: [],
     mine: true,
     routine: null,

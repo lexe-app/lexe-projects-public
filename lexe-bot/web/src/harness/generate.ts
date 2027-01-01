@@ -93,7 +93,7 @@ export function generateBlocks(count: number, seed = 1): Block[] {
         kind: "user",
         node: `u${node}`,
         text,
-        inlines: [{ kind: "text", text }],
+        shown: [{ kind: "paragraph", inlines: [{ kind: "text", text }] }],
         attachments: [],
         mine: true,
         routine: null,

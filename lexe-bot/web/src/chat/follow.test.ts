@@ -293,7 +293,9 @@ const sent: Block = {
     kind: "user",
     node: "u",
     text: "And another",
-    inlines: [{ kind: "text", text: "And another" }],
+    shown: [
+      { kind: "paragraph", inlines: [{ kind: "text", text: "And another" }] },
+    ],
     attachments: [],
     mine: true,
     routine: null,

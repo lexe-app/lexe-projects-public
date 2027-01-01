@@ -28,7 +28,7 @@ use crate::{
     credit,
     files::HomeFilesView,
     intent::{PrivacyChangeView, Secret},
-    markdown::{Inline, MdBlock},
+    markdown::MdBlock,
     picture::Kind,
     secrets::HomeSecretsView,
     verification::{EnclaveCheckView, VerificationView},
@@ -1781,10 +1781,14 @@ pub enum BlockContent {
         node: String,
         /// As typed, which Copy gives.
         text: String,
-        /// `text` as it shows: its emphasis and strong emphasis without
-        /// their marks, and the rest as typed, line breaks and all, in
-        /// `text` inlines.
-        inlines: Vec<Inline>,
+        /// `text` as it shows: its quotes as `quote` blocks, and each run of
+        /// lines between them as a `paragraph`, blank lines and all.
+        /// Emphasis and quotes lose their marks; the rest is as typed, in
+        /// `text` inlines. Each block is whole lines. The line breaks inside
+        /// a paragraph are in its text, and the one between two blocks is
+        /// in neither, so a paragraph with no inlines is one blank line, and
+        /// one whose text is a line break is two.
+        shown: Vec<MdBlock>,
         attachments: Vec<AttachmentView>,
         /// Sent from this device.
         mine: bool,
@@ -1803,10 +1807,8 @@ pub enum BlockContent {
     /// it with a `user` block.
     PendingSend {
         text: String,
-        /// `text` as it shows: its emphasis and strong emphasis without
-        /// their marks, and the rest as typed, line breaks and all, in
-        /// `text` inlines.
-        inlines: Vec<Inline>,
+        /// `text` as it shows, as a `user` block's.
+        shown: Vec<MdBlock>,
         attachments: Vec<AttachmentView>,
         /// Sent for the user by a Continue, not written by them: a UI draws
         /// nothing for it.

@@ -126,7 +126,7 @@ const sent = (text: string, attachments: AttachmentView[]): BlockContent => ({
   kind: "user",
   node: "n1",
   text,
-  inlines: [{ kind: "text", text }],
+  shown: [{ kind: "paragraph", inlines: [{ kind: "text", text }] }],
   attachments,
   mine: true,
   routine: null,
@@ -473,7 +473,7 @@ describe("a message's pictures", () => {
     const shown = show({
       kind: "pending_send",
       text: "",
-      inlines: [],
+      shown: [],
       attachments: [photo],
       continues: false,
     });
@@ -489,7 +489,7 @@ describe("a message's pictures", () => {
     const { thumbs } = show({
       kind: "pending_send",
       text: "",
-      inlines: [],
+      shown: [],
       attachments: [beach],
       continues: false,
     });
@@ -542,7 +542,7 @@ describe("the viewer", () => {
       {
         kind: "pending_send",
         text: "",
-        inlines: [],
+        shown: [],
         attachments: files,
         continues: false,
       },
@@ -576,7 +576,7 @@ describe("the viewer", () => {
       {
         kind: "pending_send",
         text: "",
-        inlines: [],
+        shown: [],
         attachments: files,
         continues: false,
       },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Inline } from "../../wasm/lexe_bot_wasm.js";
-import { FOLD_CHARS, FOLD_LINES, fold, foldInlines } from "./fold";
+import type { Inline, MdBlock } from "../../wasm/lexe_bot_wasm.js";
+import { FOLD_CHARS, FOLD_LINES, fold, foldBlocks } from "./fold";
 
 const lines = (n: number) =>
   Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n");
@@ -35,34 +35,78 @@ describe("fold", () => {
   });
 });
 
-describe("foldInlines", () => {
+describe("foldBlocks", () => {
   const plain = (text: string): Inline => ({ kind: "text", text });
-  // "a **bold** b *it*", as the core parses it.
-  const inlines: Inline[] = [
-    plain("a "),
-    { kind: "strong", inlines: [plain("bold")] },
-    plain(" b "),
-    { kind: "emphasis", inlines: [plain("it")] },
-  ];
-  const cut = (end: number) => foldInlines(inlines, end);
+  const line = (...inlines: Inline[]): MdBlock => ({
+    kind: "paragraph",
+    inlines,
+  });
+  const quote = (...blocks: MdBlock[]): MdBlock => ({ kind: "quote", blocks });
 
   it("cuts where the text as typed is cut, its marks counted", () => {
-    expect(cut(0)).toEqual([]);
-    expect(cut(2)).toEqual([plain("a ")]);
-    // Within the opening marks, then the text, then the closing marks.
-    expect(cut(3)).toEqual([plain("a ")]);
-    expect(cut(5)).toEqual([
+    // As the core parses it.
+    const text = "a **bold** b *it*";
+    const inlines: Inline[] = [
       plain("a "),
-      { kind: "strong", inlines: [plain("b")] },
+      { kind: "strong", inlines: [plain("bold")] },
+      plain(" b "),
+      { kind: "emphasis", inlines: [plain("it")] },
+    ];
+    const cut = (end: number) => foldBlocks([line(...inlines)], text, end);
+    expect(cut(2)).toEqual([line(plain("a "))]);
+    // Within the opening marks, then the text, then the closing marks.
+    expect(cut(3)).toEqual([line(plain("a "))]);
+    expect(cut(5)).toEqual([
+      line(plain("a "), { kind: "strong", inlines: [plain("b")] }),
     ]);
     expect(cut(9)).toEqual(cut(8));
-    expect(cut(8)).toEqual(inlines.slice(0, 2));
-    expect(cut(12)).toEqual([...inlines.slice(0, 2), plain(" b")]);
+    expect(cut(8)).toEqual([line(...inlines.slice(0, 2))]);
+    expect(cut(12)).toEqual([line(...inlines.slice(0, 2), plain(" b"))]);
     expect(cut(15)).toEqual([
-      ...inlines.slice(0, 3),
-      { kind: "emphasis", inlines: [plain("i")] },
+      line(...inlines.slice(0, 3), { kind: "emphasis", inlines: [plain("i")] }),
     ]);
-    expect(cut(16)).toEqual(inlines);
-    expect(cut(17)).toEqual(inlines);
+    expect(cut(16)).toEqual([line(...inlines)]);
+    expect(cut(17)).toEqual([line(...inlines)]);
+  });
+
+  it("cuts quotes where the text is cut, their markers counted", () => {
+    const text = "one\n> two\nlazy\n> > *in*\n\nout";
+    const blocks = [
+      line(plain("one")),
+      quote(
+        line(plain("two\nlazy")),
+        quote(line({ kind: "emphasis", inlines: [plain("in")] })),
+      ),
+      line(plain("\nout")),
+    ];
+    const cut = (typed: string) => foldBlocks(blocks, text, typed.length);
+    expect(cut("on")).toEqual([line(plain("on"))]);
+    expect(cut("one\n> tw")).toEqual([blocks[0], quote(line(plain("tw")))]);
+    expect(cut("one\n> two\nla")).toEqual([
+      blocks[0],
+      quote(line(plain("two\nla"))),
+    ]);
+    expect(cut("one\n> two\nlazy\n> > *i")).toEqual([
+      blocks[0],
+      quote(
+        line(plain("two\nlazy")),
+        quote(line({ kind: "emphasis", inlines: [plain("i")] })),
+      ),
+    ]);
+    expect(cut("one\n> two\nlazy\n> > *in*")).toEqual(blocks.slice(0, 2));
+    expect(cut("one\n> two\nlazy\n> > *in*\n\no")).toEqual([
+      ...blocks.slice(0, 2),
+      line(plain("\no")),
+    ]);
+    expect(cut(text)).toEqual(blocks);
+  });
+
+  it("finds a message's lines by any line break", () => {
+    const text = "a\r\n> bcd\r\n> e";
+    const blocks = [line(plain("a")), quote(line(plain("bcd\r\ne")))];
+    const cut = (typed: string) => foldBlocks(blocks, text, typed.length);
+    expect(cut("a\r\n> bc")).toEqual([blocks[0], quote(line(plain("bc")))]);
+    // Cut before the "\n", as `fold` cuts after a line.
+    expect(cut("a\r\n> bcd\r")).toEqual([blocks[0], quote(line(plain("bcd")))]);
   });
 });

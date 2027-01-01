@@ -167,7 +167,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
     {/if}
     {#if files.pictures.length}<MessagePictures {key} files={files.pictures} />{/if}
     {#if content.text}
-      <Bubble {key} text={content.text} inlines={content.inlines} />
+      <Bubble {key} text={content.text} blocks={content.shown} />
     {/if}
     {#if files.others.length}<MessageFiles files={files.others} />{/if}
     <div class={["actions", (tapped || content.branches) && "shown"]}>

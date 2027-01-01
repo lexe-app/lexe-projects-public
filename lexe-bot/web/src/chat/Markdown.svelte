@@ -146,12 +146,6 @@ onDestroy(() => {
     transform: translateY(0.15em);
   }
 
-  .md :global(blockquote) {
-    padding-left: var(--space-4);
-    border-left: 3px solid var(--border-strong);
-    color: var(--text-2);
-  }
-
   .md :global(blockquote > * + *) {
     margin-top: var(--space-3);
   }

@@ -583,7 +583,7 @@ Block userBlock(
   content: UserBlockContent(
     node: "node-$key",
     text: text,
-    inlines: const [],
+    shown: const [],
     attachments: const [],
     mine: true,
     continues: continues,

@@ -159,7 +159,9 @@ export function messages(id: string): Block[] {
         mine: true,
         attachments: [],
         text: asked,
-        inlines: [{ kind: "text", text: asked }],
+        shown: [
+          { kind: "paragraph", inlines: [{ kind: "text", text: asked }] },
+        ],
         routine: null,
         continues: false,
         branches: null,

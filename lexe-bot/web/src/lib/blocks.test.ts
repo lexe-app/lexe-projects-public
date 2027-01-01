@@ -34,7 +34,7 @@ function user(key: string, text = key, cost: CostView | null = null): Block {
       kind: "user",
       node: key,
       text,
-      inlines: [{ kind: "text", text }],
+      shown: [{ kind: "paragraph", inlines: [{ kind: "text", text }] }],
       attachments: [],
       mine: true,
       routine: null,
@@ -719,7 +719,9 @@ describe("replyCosts", () => {
       content: {
         kind: "pending_send",
         text: "Continue",
-        inlines: [{ kind: "text", text: "Continue" }],
+        shown: [
+          { kind: "paragraph", inlines: [{ kind: "text", text: "Continue" }] },
+        ],
         attachments: [],
         continues: true,
       },
@@ -799,7 +801,9 @@ describe("a message that a turn's Continue sent", () => {
       kind: "user",
       node: key,
       text: "Continue",
-      inlines: [{ kind: "text", text: "Continue" }],
+      shown: [
+        { kind: "paragraph", inlines: [{ kind: "text", text: "Continue" }] },
+      ],
       attachments: [],
       mine: true,
       routine: null,
@@ -816,7 +820,9 @@ describe("a message that a turn's Continue sent", () => {
     content: {
       kind: "pending_send",
       text: "Continue",
-      inlines: [{ kind: "text", text: "Continue" }],
+      shown: [
+        { kind: "paragraph", inlines: [{ kind: "text", text: "Continue" }] },
+      ],
       attachments: [],
       continues,
     },

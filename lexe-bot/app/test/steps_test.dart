@@ -66,7 +66,7 @@ const goingOn = Block(
   key: "send",
   content: PendingSendBlockContent(
     text: "Continue",
-    inlines: [],
+    shown: [],
     attachments: [],
     continues: true,
   ),

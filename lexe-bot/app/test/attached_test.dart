@@ -49,7 +49,7 @@ Block carrying(List<AttachmentView> files, {String text = ""}) => Block(
   content: UserBlockContent(
     node: "node-1",
     text: text,
-    inlines: const [],
+    shown: const [],
     attachments: files,
     mine: true,
     continues: false,
@@ -520,7 +520,7 @@ void main() {
           key: "send-1",
           content: PendingSendBlockContent(
             text: "Look",
-            inlines: const [],
+            shown: const [],
             attachments: files,
             continues: false,
           ),
@@ -562,7 +562,7 @@ void main() {
           key: "request",
           content: PendingSendBlockContent(
             text: "Look",
-            inlines: const [],
+            shown: const [],
             attachments: files,
             continues: false,
           ),
@@ -605,7 +605,7 @@ void main() {
           key: "request",
           content: PendingSendBlockContent(
             text: "",
-            inlines: const [],
+            shown: const [],
             attachments: [
               attachment("a.png"),
               attachment("gone.png"),
@@ -1155,7 +1155,7 @@ void main() {
           key: "2",
           content: PendingSendBlockContent(
             text: "And this",
-            inlines: const [],
+            shown: const [],
             attachments: [attachment("tall.png")],
             continues: false,
           ),
