@@ -53,7 +53,7 @@ describe("a bot's page, on the fake", () => {
   }, async () => {
     const { chat, target, text, control } = await shopper();
     expect(target.querySelector("h1")?.textContent).toBe("Shopper");
-    expect(text()).toMatch(/A bot since \w+ \d+, on Cloud/);
+    expect(text()).toMatch(/A bot since \w+ \d+(, \d{4})?, on Cloud/);
     expect(control("Back to the chat")?.getAttribute("href")).toBe(
       `/chat/${chat.id}`,
     );
