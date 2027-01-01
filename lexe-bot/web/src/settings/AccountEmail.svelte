@@ -88,12 +88,11 @@ $effect(() => {
       {/if}
     </div>
   </div>
-  {#if account.email}
-    <p class="hint">
-      You sign in with this email. Each sign-in with the email
-      takes a code from your inbox.
-    </p>
-  {/if}
+  <p class="hint">
+    An email lets you sign in with your password and a code from your inbox.
+    We also send security notices and, on request, a link to reset your
+    account and clear your chats.
+  </p>
   {#if account.email_refused}
     <p class="refused">
       <Icon name="alert" size={14} />

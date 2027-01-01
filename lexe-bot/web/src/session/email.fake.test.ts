@@ -76,10 +76,9 @@ describe("email sign-in, on the fake", () => {
     await until(() => {
       flushSync();
       expect(target.querySelector("dialog")).toBeNull();
+      expect(target.querySelector(".line.email")?.textContent).toContain(
+        "new@example.com",
+      );
     });
-    await shows("You sign in with this email.");
-    expect(target.querySelector(".line.email")?.textContent).toContain(
-      "new@example.com",
-    );
   });
 });

@@ -71,6 +71,10 @@ const TOO_MANY = {
 } as const;
 const HINT = "Spaces, dashes and case don't matter.";
 const RESENT = "A new code is on its way.";
+const EMAIL_HINT =
+  "An email lets you sign in with your password and a code from your inbox. " +
+  "We also send security notices and, on request, a link to reset your " +
+  "account and clear your chats.";
 
 function settings(
   email: string | null,
@@ -101,16 +105,15 @@ const password = {
 } as const;
 
 describe("the account's email, in Settings", () => {
-  it("is none, which the user can add", () => {
+  it("explains why to add an email when there is none", () => {
     const { target } = settings(null);
-    expect(emailRow(target)).toBe("Email None Add");
+    expect(emailRow(target)).toBe(`Email None Add ${EMAIL_HINT}`);
   });
 
   it("is the address, which the user can change or remove", () => {
     const { target } = settings("user@example.com");
     expect(emailRow(target)).toBe(
-      "Email user@example.com Change Remove You sign in with this email. " +
-        "Each sign-in with the email takes a code from your inbox.",
+      `Email user@example.com Change Remove ${EMAIL_HINT}`,
     );
   });
 
@@ -118,10 +121,9 @@ describe("the account's email, in Settings", () => {
     const { target, set } = settings("user@example.com");
     set({ account: account("user@example.com", null, true) });
     expect(emailRow(target)).toBe(
-      "Email user@example.com Change Remove You sign in with this email. " +
-        "Each sign-in with the email takes a code from your inbox. Mail to " +
-        "this address isn't getting through. Change the address, or notices " +
-        "and a reset link won't reach you.",
+      `Email user@example.com Change Remove ${EMAIL_HINT} ` +
+        "Mail to this address isn't getting through. Change the address, " +
+        "or notices and a reset link won't reach you.",
     );
 
     set({ account: account("new@example.com") });

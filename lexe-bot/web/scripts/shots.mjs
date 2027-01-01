@@ -710,7 +710,7 @@ const PAGES = {
       await shot("wrong-code");
       await confirmCode(dialog, "1234-5678");
       await dialog.waitFor({ state: "detached" });
-      await page.getByText("You sign in with this email.").waitFor();
+      await page.getByText("new@example.com", { exact: true }).waitFor();
       await shot("added");
     },
   },
