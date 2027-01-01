@@ -718,6 +718,7 @@ pub(crate) mod test {
             let state = ConnectionsState::Ready {
                 providers: Vec::new(),
                 connectable: Vec::new(),
+                another_connector: false,
                 listed,
             };
             let said = ToClient::Connections { state };

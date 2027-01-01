@@ -304,6 +304,12 @@ pub fn reorders(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+/// Whether `a` and `b` name the same thing, whatever their case, by Unicode
+/// lowercase.
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// `name`, or with the first number from 2 that makes it clear of
 /// `taken`, as "Alby Hub 2".
 pub fn free_name(name: &str, taken: &[&str]) -> String {

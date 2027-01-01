@@ -4674,7 +4674,7 @@ impl Ctx {
                 let found = model.connector(&connector).filter(live);
                 found.cloned().ok_or("That connector doesn't exist")?
             }
-            ConnectorTarget::Unknown =>
+            ConnectorTarget::Another { .. } | ConnectorTarget::Unknown =>
                 return Err("This home can't connect that".to_owned()),
         };
         connector.state = ConnectorState::Connected;

@@ -117,6 +117,9 @@ pub enum ToHome {
         // compat: Absent from a client older than the field.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shows_connectors: bool,
+        /// The client shows offers to add another account to a connector.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shows_another_connector: bool,
     },
     /// Stream this chat's run to me; `None` to stop.
     Watch { chat: Option<ChatId> },
@@ -691,6 +694,9 @@ pub enum ConnectionsState {
         // compat: Absent from a home older than connectors.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         listed: Option<Vec<ListedConnector>>,
+        /// Whether the home accepts [`ConnectorTarget::Another`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        another_connector: bool,
     },
     /// It hasn't read its vault yet, so it can't tell. A flow begun now
     /// waits for the read.
@@ -718,6 +724,7 @@ impl ConnectionsState {
             providers,
             connectable,
             listed: Some(listed),
+            another_connector: true,
         }
     }
 }
@@ -760,6 +767,11 @@ pub enum ConnectorTarget {
     Address { url: String, name: Option<String> },
     /// Connector `connector`, which signs in again.
     Again { connector: ConnectorId },
+    /// A new account at `connector`'s server, with its own name.
+    Another {
+        connector: ConnectorId,
+        name: String,
+    },
     /// A target this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -1378,6 +1390,8 @@ pub struct Abilities {
     pub sends_seen: bool,
     /// It shows a connector's offer.
     pub shows_connectors: bool,
+    /// It shows offers to add another account to a connector.
+    pub shows_another_connector: bool,
 }
 
 impl ClientSession {
@@ -1525,6 +1539,7 @@ impl ClientSession {
                     client: Some(client),
                     sends_seen: abilities.sends_seen,
                     shows_connectors: abilities.shows_connectors,
+                    shows_another_connector: abilities.shows_another_connector,
                 };
                 channel.send(&auth, out)?;
                 let state = ClientState::Open {
@@ -1827,6 +1842,7 @@ impl HomeSession {
                     client,
                     sends_seen,
                     shows_connectors,
+                    shows_another_connector,
                 } = message
                 else {
                     return Err(SessionError::NotAuthenticated);
@@ -1856,6 +1872,7 @@ impl HomeSession {
                     abilities: Abilities {
                         sends_seen,
                         shows_connectors,
+                        shows_another_connector,
                     },
                 };
                 if admitted {
@@ -2489,6 +2506,7 @@ mod test {
                 client: None,
                 sends_seen: false,
                 shows_connectors: false,
+                shows_another_connector: false,
             };
             self.send(&auth, home)
         }
@@ -2751,6 +2769,7 @@ mod test {
             client: None,
             sends_seen: false,
             shows_connectors: false,
+            shows_another_connector: false,
         };
         assert_eq!(raw.send(&auth, &mut home), Err(SessionError::BadDeviceSig));
 
@@ -2769,6 +2788,7 @@ mod test {
             client: None,
             sends_seen: false,
             shows_connectors: false,
+            shows_another_connector: false,
         };
         assert_eq!(
             raw.send(&auth, &mut home),
@@ -3515,6 +3535,7 @@ mod test {
             ToHome::Auth {
                 sends_seen: false,
                 shows_connectors: false,
+                shows_another_connector: false,
                 ..
             }
         ));
@@ -3533,6 +3554,7 @@ mod test {
                     client: Some("app/0.1.0 (ios)".parse().unwrap()),
                     sends_seen: false,
                     shows_connectors: false,
+                    shows_another_connector: false,
                 },
                 json!({
                     "kind": "auth",
@@ -3550,6 +3572,7 @@ mod test {
                     client: None,
                     sends_seen: true,
                     shows_connectors: true,
+                    shows_another_connector: true,
                 },
                 json!({
                     "kind": "auth",
@@ -3558,6 +3581,7 @@ mod test {
                     "device_sig": "03".repeat(64),
                     "sends_seen": true,
                     "shows_connectors": true,
+                    "shows_another_connector": true,
                 }),
             ),
             (
@@ -3654,6 +3678,25 @@ mod test {
                     "flow": "07".repeat(16),
                     "target": { "kind": "again", "connector": "08".repeat(16) },
                     "token": "api-token-0123",
+                }),
+            ),
+            (
+                ToHome::ConnectConnector {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    target: ConnectorTarget::Another {
+                        connector: ConnectorId::from_array([8; 16]),
+                        name: "HEY work".to_owned(),
+                    },
+                    token: None,
+                },
+                json!({
+                    "kind": "connect_connector",
+                    "flow": "07".repeat(16),
+                    "target": {
+                        "kind": "another",
+                        "connector": "08".repeat(16),
+                        "name": "HEY work",
+                    },
                 }),
             ),
             (
@@ -4222,6 +4265,7 @@ mod test {
                             grants: vec![Grant::Mail, Grant::Files],
                         }],
                         listed: None,
+                        another_connector: false,
                     },
                 },
                 json!({
@@ -4256,6 +4300,7 @@ mod test {
                         "state": "ready",
                         "providers": [],
                         "connectable": [],
+                        "another_connector": true,
                         "listed": [{
                             "key": "hey",
                             "name": "HEY",
@@ -5266,6 +5311,7 @@ mod test {
             providers,
             connectable: Vec::new(),
             listed: None,
+            another_connector: false,
         };
         assert_eq!(older, expected);
 
@@ -5273,6 +5319,36 @@ mod test {
         let later = r#"{"kind":"pasted","token":"x"}"#;
         let later = serde_json::from_str::<ConnectorTarget>(later).unwrap();
         assert_eq!(later, ConnectorTarget::Unknown);
+    }
+
+    #[test]
+    fn an_older_home_reads_another_connector_as_unknown() {
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Listed {
+                key: String,
+            },
+            Address {
+                url: String,
+                name: Option<String>,
+            },
+            Again {
+                connector: ConnectorId,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+
+        let target = ConnectorTarget::Another {
+            connector: ConnectorId::from_array([8; 16]),
+            name: "HEY work".to_owned(),
+        };
+        let json = serde_json::to_value(target).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Older>(json).unwrap(),
+            Older::Unknown
+        );
     }
 
     /// A client older than `connect_begun` reads it as a kind it doesn't

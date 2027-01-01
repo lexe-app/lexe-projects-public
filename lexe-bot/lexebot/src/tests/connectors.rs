@@ -74,6 +74,8 @@ struct Service {
     refuses: bool,
     /// Each tool call's name and arguments.
     calls: Vec<(String, Value)>,
+    /// The access token used by each tool call.
+    call_tokens: Vec<String>,
     /// The access token it gives in place of its own, if any.
     gives: Option<String>,
     /// The scopes a sign-in grants, and each token's.
@@ -109,6 +111,7 @@ impl FakeService {
             live: Vec::new(),
             refuses: false,
             calls: Vec::new(),
+            call_tokens: Vec::new(),
             gives: None,
             granted: vec!["tasks".to_owned()],
             scopes: HashMap::new(),
@@ -319,6 +322,9 @@ async fn answer(
                 return (StatusCode::FORBIDDEN, header).into_response();
             }
             if takes {
+                if request["method"] == "tools/call" {
+                    service.call_tokens.push(bearer.unwrap().to_owned());
+                }
                 return Json(service.mcp(&request)).into_response();
             }
             let challenge = format!("Bearer resource_metadata=\"{metadata}\"");
@@ -395,7 +401,11 @@ impl<'a> Session<'a> {
     fn new(running: &'a Running) -> Self {
         let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         let id = running.home.hub.connect(tx);
-        let _showing = running.home.connectors.hello(true);
+        let _showing = running.home.connectors.hello(Abilities {
+            shows_connectors: true,
+            shows_another_connector: true,
+            ..Abilities::default()
+        });
         Self {
             running,
             id,
@@ -932,9 +942,11 @@ async fn a_flow_says_why_it_cant_connect() {
     let connected = ConnectorState::Connected;
     let full = (0..16).map(|n| {
         let server = format!("https://s{n}.example/mcp");
-        record(world.connector_at(&server, connected.clone()))
+        world.connector_at(&server, connected.clone())
     });
-    world.write_as_home(full.collect());
+    let full = full.collect::<Vec<_>>();
+    let source = full[0].id;
+    world.write_as_home(full.into_iter().map(record).collect());
     // A connector of another home of the account's.
     let other = HomeId::from_rng(&mut SysRng::new());
     let kind = HomeKind::Machine;
@@ -955,6 +967,11 @@ async fn a_flow_says_why_it_cant_connect() {
     };
     let full = "Cloud keeps at most 16 connectors, so remove a connector first";
     assert_eq!(session.refused(new).await, full);
+    let another = ConnectorTarget::Another {
+        connector: source,
+        name: "Tasks work".to_owned(),
+    };
+    assert_eq!(session.refused(another).await, full);
     let listed = ConnectorTarget::Listed {
         key: "hey".to_owned(),
     };
@@ -1435,6 +1452,242 @@ async fn a_connectors_name_is_its_alone() {
     running.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn another_account_keeps_the_first_and_uses_its_own_token() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start_as(false, true).await;
+    let list = r#"{"connector":"127.0.0.1"}"#;
+    let call = r#"{"connector":"tasks work","tool":"read_tasks"}"#;
+    let replies = [
+        Reply::calls(
+            "",
+            &[
+                ("l1", "list_connector_tools", list),
+                ("c1", "call_connector_tool", call),
+            ],
+        ),
+        Reply::text("Read work"),
+        Reply::calls("", &[("c2", "call_connector_tool", call)]),
+        Reply::text("Read work again"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut session = Session::new(&running);
+
+    let original = address(&service, Some("Tasks"));
+    let first = connected(session.connect(original.clone()).await);
+    assert_eq!(connected(session.connect(original.clone()).await), first);
+    let first_record = world.connector(first, |_| true).await;
+    world
+        .device
+        .write(&world.backend, allowing(&first_record, true));
+    let before = world.vault().1;
+    let another = |name: &str| ConnectorTarget::Another {
+        connector: first,
+        name: name.to_owned(),
+    };
+    assert_eq!(
+        session.refused(another(" TASKS ")).await,
+        "Another connector is named TASKS. Choose a different name."
+    );
+    assert_eq!(
+        session.refused(another("  ")).await,
+        "The connector name is empty."
+    );
+    assert_eq!(
+        session.refused(another(&"a".repeat(61))).await,
+        "The connector name has 61 characters, and may have at most 60."
+    );
+
+    let second = connected(session.connect(another(" Tasks   work ")).await);
+    assert_ne!(second, first);
+    let second_record = world.connector(second, |_| true).await;
+    assert_eq!(second_record.name, "Tasks work");
+    assert_eq!(second_record.server, first_record.server);
+    assert_eq!(second_record.tools, first_record.tools);
+    assert_eq!(
+        world.connector(first, |_| true).await.tools,
+        first_record.tools
+    );
+    let model = world.model();
+    assert_eq!(model.tool_allow(world.home, first).unwrap().tools.len(), 2);
+    assert!(model.tool_allow(world.home, second).is_none());
+    let after = world.vault().1;
+    assert!(entries(&after).contains(&entries(&before)[0]));
+    assert_eq!(entries(&after).len(), 2);
+    assert_eq!(entries(&after)[1].refresh_token, Some(refresh_token(3)));
+    assert_eq!(service.registrations(), 1);
+    let ambiguous = session.refused(original).await;
+    assert!(ambiguous.starts_with("Several connectors use this server."));
+    assert!(ambiguous.contains("Tasks work"));
+    assert!(ambiguous.contains("or add another account."));
+
+    let chat = chat_id();
+    world.new_chat(chat, "Read my work tasks");
+    let path = path_until(&world, chat, "call c1 (gated)").await;
+    let error = &path[3];
+    assert!(error.starts_with("error l1: Several connectors use 127.0.0.1"));
+    assert!(error.contains("Tasks work"));
+    let model = world.model();
+    let node = head(&model, &chat).unwrap();
+    let call = &model.node(&node).unwrap().node;
+    let Payload::ToolCall { preview, .. } = &call.payload else {
+        panic!("Not a tool call");
+    };
+    assert_eq!(preview.as_deref(), Some("Tasks work · HEY Read tasks"));
+    world.approve(chat, node, true);
+    path_until(&world, chat, "assistant: Read work").await;
+    assert_eq!(service.state.lock().unwrap().call_tokens, [access_token(3)]);
+    let prompt = &endpoint.requests()[0];
+    let section = connectors_section(prompt);
+    assert!(section.contains("- Tasks (127.0.0.1)"));
+    assert!(section.contains("- Tasks work (127.0.0.1)"));
+
+    let removed =
+        world.request(None, Request::RemoveConnector { connector: first });
+    world.answered(removed).await;
+    assert_eq!(service.revocations()[0]["token"], refresh_token(2));
+    assert_eq!(world.vault().1.dcr_clients().count(), 1);
+    service.expire();
+    let chat = chat_id();
+    world.new_chat(chat, "Read work again");
+    path_until(&world, chat, "call c2 (gated)").await;
+    let node = head(&world.model(), &chat).unwrap();
+    world.approve(chat, node, true);
+    path_until(&world, chat, "assistant: Read work again").await;
+    let token_requests = service.tokens();
+    assert_eq!(token_requests[3]["refresh_token"], refresh_token(3));
+    assert_eq!(token_requests[3]["client_id"], "registered-1");
+    assert_eq!(
+        service.state.lock().unwrap().call_tokens,
+        [access_token(3), access_token(4)]
+    );
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_account_offer_binds_the_source_and_name() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let elsewhere = FakeService::start().await;
+    let offer = json!({
+        "another": { "connector": "Tasks", "name": " Tasks   work " },
+        "why": "To read your work tasks",
+    })
+    .to_string();
+    let offer = offer.as_str();
+    let replies = [
+        Reply::calls("", &[("o1", "offer_connector", offer)]),
+        Reply::text("Try the app"),
+        Reply::calls("", &[("o2", "offer_connector", offer)]),
+        Reply::text("Connected work"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut session = Session::new(&running);
+    let first =
+        connected(session.connect(address(&service, Some("Tasks"))).await);
+    session._showing = running.home.connectors.hello(Abilities {
+        shows_connectors: true,
+        ..Abilities::default()
+    });
+    let old_chat = chat_id();
+    world.new_chat(old_chat, "Connect work");
+    let path = path_until(&world, old_chat, "assistant: Try the app").await;
+    assert_eq!(path[2], "call o1");
+    assert!(
+        path[3].contains("No open app can show a card to add another account")
+    );
+
+    session._showing = running.home.connectors.hello(Abilities {
+        shows_connectors: true,
+        shows_another_connector: true,
+        ..Abilities::default()
+    });
+    let chat = chat_id();
+    world.new_chat(chat, "Connect work");
+    path_until(&world, chat, "call o2 (gated)").await;
+    let model = world.model();
+    let node = head(&model, &chat).unwrap();
+    let harness = model.node(&node).unwrap().node.harness.as_deref().unwrap();
+    let harness = serde_json::from_str::<Value>(harness).unwrap();
+    let another = |name: &str| ConnectorTarget::Another {
+        connector: first,
+        name: name.to_owned(),
+    };
+    assert_eq!(harness["bound"]["another"], json!(another("Tasks work")));
+
+    // The same server with the wrong name and the right name at a
+    // different server are both unrelated to the offer.
+    let wrong = connected(session.connect(another("Tasks personal")).await);
+    let other = connected(
+        session
+            .connect(address(&elsewhere, Some("Tasks work")))
+            .await,
+    );
+    let still_waiting = |model: &Model| {
+        assert!(
+            connectors::tools::offer_approval(model, &world.home, chat)
+                .is_none()
+        );
+        assert_eq!(head(model, &chat), Some(node));
+    };
+    still_waiting(&world.model());
+    assert_ne!(wrong, other);
+    let re = world.request(None, Request::RemoveConnector { connector: other });
+    world.answered(re).await;
+
+    let added = connected(session.connect(another("Tasks work")).await);
+    assert_ne!(added, first);
+    let path = path_until(&world, chat, "assistant: Connected work").await;
+    assert!(path.contains(
+        &"result o2: {\"connected\":\"Tasks work\",\"tools\":2}".to_owned()
+    ));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listed_and_address_refuse_several_accounts() {
+    let world = World::new(HomeKind::Cloud).await;
+    let hey = Listed::find("hey").unwrap();
+    let connector = Connector {
+        listed: Some(hey.key.to_owned()),
+        name: hey.name.to_owned(),
+        ..world.connector_at(
+            hey.server,
+            ConnectorState::SignIn {
+                why: "Sign in".to_owned(),
+            },
+        )
+    };
+    let work = Connector {
+        id: ConnectorId::from_rng(&mut SysRng::new()),
+        name: "HEY work".to_owned(),
+        ..connector.clone()
+    };
+    world.write_as_home(vec![record(connector), record(work)]);
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+    let targets = [
+        ConnectorTarget::Listed {
+            key: hey.key.to_owned(),
+        },
+        ConnectorTarget::Address {
+            url: hey.server.to_owned(),
+            name: None,
+        },
+    ];
+    for target in targets {
+        let why = session.refused(target).await;
+        assert!(why.starts_with("Several connectors use this server."));
+        assert!(why.contains("HEY work"));
+        assert!(why.ends_with("or add another account."));
+    }
+    running.stop().await;
+}
+
 /// A home whose account is reset by email revokes each connector's
 /// sign-in that its vault holds as it stops, writing neither the vault nor
 /// the log.
@@ -1837,9 +2090,7 @@ async fn an_offer_says_why_it_shows_no_card() {
          an address you read: the user adds a service that offer_connector \
          doesn't list by its server's address, under Settings, Connections."
             .to_owned(),
-        "error o2: Name a listed `service`, or as `again` a connector's \
-         name, to sign in to it again"
-            .to_owned(),
+        "error o2: Choose one of `service`, `again`, or `another`.".to_owned(),
         format!("result o3: {connected}"),
         "error o4: No connector is named Nobody: there are HEY".to_owned(),
         format!("error o5: {}", offer::why(None).unwrap_err()),
@@ -1850,6 +2101,94 @@ async fn an_offer_says_why_it_shows_no_card() {
     }
     world.assert_clean().await;
     running.stop().await;
+}
+
+/// With several accounts, an offer names the ones already connected or
+/// directs the agent to sign in again to a named account.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listed_offer_names_the_accounts_that_are_connected() {
+    let hey = Listed::find("hey").unwrap();
+    let names = ["HEY", "HEY work"];
+    for count in 0..=names.len() {
+        let mut world = World::new(HomeKind::Cloud).await;
+        let mut records = Vec::new();
+        let mut entries = Vec::new();
+        for (index, name) in names.into_iter().enumerate() {
+            let state = if index < count {
+                ConnectorState::Connected
+            } else {
+                ConnectorState::SignIn {
+                    why: "Sign in".to_owned(),
+                }
+            };
+            let connector = Connector {
+                name: name.to_owned(),
+                listed: Some(hey.key.to_owned()),
+                ..world.connector_at(hey.server, state)
+            };
+            if index < count {
+                entries.push(VaultEntry::Connector(ConnectorEntry {
+                    connector: connector.id,
+                    issuer: hey.issuer.to_owned(),
+                    resource: hey.server.to_owned(),
+                    client_id: "client-of-the-test".to_owned(),
+                    refresh_token: Some(format!("test-refresh-token-{index}")),
+                    access_token: None,
+                    scopes: Vec::new(),
+                    rest: Default::default(),
+                }));
+            }
+            records.push(record(connector));
+        }
+        world.write_as_home(records);
+        world.set_vault(
+            1,
+            &Vault {
+                entries,
+                rest: Default::default(),
+            },
+        );
+
+        let input = r#"{"service":"hey","why":"To find the invoice"}"#;
+        let replies = [
+            Reply::calls("", &[("o1", "offer_connector", input)]),
+            Reply::text("Noted"),
+        ];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let running = world.start_agent(&endpoint).await;
+        let _session = Session::new(&running);
+        let chat = chat_id();
+        world.new_chat(chat, "Find the invoice");
+        let path = path_until(&world, chat, "assistant: Noted").await;
+        if count == 0 {
+            let error = "error o1: No account for HEY is connected. To offer \
+                         sign-in, name one as `again`: HEY, HEY work.";
+            assert!(path.iter().any(|line| line == error), "{path:#?}");
+        } else {
+            let result = path
+                .iter()
+                .find_map(|line| line.strip_prefix("result o1: "));
+            let result =
+                serde_json::from_str::<Value>(result.unwrap()).unwrap();
+            let connected = if count == 1 {
+                json!(names[0])
+            } else {
+                json!(names)
+            };
+            assert_eq!(result["connected"], connected);
+            if count > 1 {
+                assert!(result.get("tools").is_none());
+            }
+            assert!(
+                result["note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no card was shown")
+            );
+        }
+        world.assert_clean().await;
+        running.stop().await;
+    }
 }
 
 /// With no capable session, an offer gives advice without counting as a
@@ -1929,7 +2268,7 @@ async fn an_offer_waits_for_an_app_that_shows_it() {
     let call = head(&world.model(), &pending).unwrap();
     drop(new);
     let ended = async {
-        while running.home.connectors.can_show() {
+        while running.home.connectors.can_show(false) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };

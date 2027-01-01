@@ -23,7 +23,7 @@ use lexe_bot_core::{
         Body, Connector, ConnectorState, ConnectorTool, HomeKind, Outcome,
         RecordRef, model::Model,
     },
-    session::ConnectorTarget,
+    session::{Abilities, ConnectorTarget},
     text,
     vault::{ConnectorEntry, DcrClientEntry, KeptToken, Vault, VaultEntry},
 };
@@ -78,15 +78,26 @@ pub(crate) struct Connectors {
     /// How many sessions open now show connectors, each counted while its
     /// [`Showing`] lasts.
     showing: Arc<AtomicUsize>,
+    /// Of those sessions, how many can show an offer for another account.
+    showing_another: Arc<AtomicUsize>,
 }
 
 /// A session that shows connectors, counted in [`Connectors::can_show`]
 /// until it ends and drops this.
-pub(crate) struct Showing(Arc<AtomicUsize>);
+pub(crate) struct Showing {
+    /// The count of sessions that show connector cards.
+    basic: Arc<AtomicUsize>,
+    /// The count of sessions that can show another account's card, if this
+    /// session can show it.
+    another: Option<Arc<AtomicUsize>>,
+}
 
 impl Drop for Showing {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.basic.fetch_sub(1, Ordering::SeqCst);
+        if let Some(another) = &self.another {
+            another.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -112,12 +123,32 @@ struct Listing {
 struct Target {
     /// The server's address.
     server: Url,
-    /// The connector's name: the list's, or the person's for an address,
-    /// else its record's, else the address's host.
+    /// The connector's name, from the user, its record, the service list
+    /// or the address's host.
     name: String,
-    listed: Option<&'static Listed>,
-    /// The connector it signs in again, if it names one.
-    again: Option<ConnectorId>,
+    /// The listed key, which a repeat or another sign-in keeps even when
+    /// this lexebot's list lacks it.
+    listed: Option<String>,
+    /// Which account this sign-in connects.
+    kind: SignInTo,
+}
+
+/// How a sign-in chooses the account it connects.
+#[derive(Copy, Clone)]
+enum SignInTo {
+    /// The sole connector at the server, or a new one if it has none.
+    AtServer,
+    /// The existing connector with this ID.
+    Again(ConnectorId),
+    /// A new connector at the same service as this ID.
+    Another(ConnectorId),
+}
+
+impl Target {
+    /// The service this lexebot lists for the target's key, if it does.
+    fn service(&self) -> Option<&'static Listed> {
+        self.listed.as_deref().and_then(Listed::find)
+    }
 }
 
 /// The client a sign-in uses, and where it came from.
@@ -189,6 +220,7 @@ impl Connectors {
             wanted: Mutex::default(),
             kept_by: Mutex::default(),
             showing: Arc::default(),
+            showing_another: Arc::default(),
         }
     }
 
@@ -198,51 +230,81 @@ impl Connectors {
         self.connections.ready().await
     }
 
-    /// Counts a session, admitted now, that `shows` connectors, until it
-    /// ends and drops what this returns.
-    pub(crate) fn hello(&self, shows: bool) -> Option<Showing> {
-        shows.then(|| {
+    /// Counts an admitted session for the cards it can show until it ends
+    /// and drops what this returns.
+    pub(crate) fn hello(&self, abilities: Abilities) -> Option<Showing> {
+        abilities.shows_connectors.then(|| {
             self.showing.fetch_add(1, Ordering::SeqCst);
-            Showing(self.showing.clone())
+            let another = abilities.shows_another_connector.then(|| {
+                self.showing_another.fetch_add(1, Ordering::SeqCst);
+                self.showing_another.clone()
+            });
+            Showing {
+                basic: self.showing.clone(),
+                another,
+            }
         })
     }
 
-    /// Whether a session that shows connectors is open now, so that an
-    /// offer's card shows.
-    pub(crate) fn can_show(&self) -> bool {
-        self.showing.load(Ordering::SeqCst) > 0
+    /// Whether an open session can show the offer's card. `another` asks
+    /// for the card that adds another account.
+    pub(crate) fn can_show(&self, another: bool) -> bool {
+        let showing = if another {
+            &self.showing_another
+        } else {
+            &self.showing
+        };
+        showing.load(Ordering::SeqCst) > 0
     }
 
-    /// This home's connector that `name` names, by its name or its host,
-    /// that isn't removed.
+    /// Resolves a connector's name first, then its host.
     pub(crate) fn named(&self, name: &str) -> Result<Connector, String> {
         let name = name.trim();
-        let live = self.log.read(|model| {
-            let mine = model.connectors().filter(|connector| {
-                connector.home == self.home && !connector.state.is_removed()
-            });
-            mine.cloned().collect::<Vec<_>>()
-        });
-        let named = live.iter().filter(|c| helpers::names(c, name));
-        let mut named = named.collect::<Vec<_>>();
-        match named.len() {
-            1 => Ok(named.remove(0).clone()),
-            0 if live.is_empty() =>
-                Err(format!("No connector is named {name}: none is connected")),
-            0 => {
-                let names = live.iter().map(|c| c.name.as_str());
-                let names = names.collect::<Vec<_>>().join(", ");
-                Err(format!("No connector is named {name}: there are {names}"))
+        self.log.read(|model| {
+            let mine = self.live_connectors(model);
+            let named = mine.clone().filter(|c| text::same_name(&c.name, name));
+            let mut matches = named.collect::<Vec<_>>();
+            let by_host = matches.is_empty();
+            if by_host {
+                matches.extend(mine.clone().filter(|c| {
+                    helpers::host_of(c).eq_ignore_ascii_case(name)
+                }));
             }
-            _ => {
-                let hosts = named.iter().map(|c| helpers::host_of(c));
-                let hosts = hosts.collect::<Vec<_>>().join(", ");
-                Err(format!(
-                    "Several connectors are named {name}, so name one by \
-                     its host: {hosts}"
-                ))
+            match matches.as_slice() {
+                [connector] => Ok((*connector).clone()),
+                [] => {
+                    let names =
+                        mine.map(|c| c.name.as_str()).collect::<Vec<_>>();
+                    let why = if names.is_empty() {
+                        format!(
+                            "No connector is named {name}: none is connected"
+                        )
+                    } else {
+                        let names = names.join(", ");
+                        format!(
+                            "No connector is named {name}: there are {names}"
+                        )
+                    };
+                    Err(why)
+                }
+                shared if by_host => {
+                    let names = shared.iter().map(|c| c.name.as_str());
+                    let names = names.collect::<Vec<_>>().join(", ");
+                    Err(format!(
+                        "Several connectors use {name}, so name one of {names}"
+                    ))
+                }
+                // A log from before the name rule can contain duplicates.
+                shared => {
+                    let hosts = shared.iter().map(|c| helpers::host_of(c));
+                    let hosts = hosts.collect::<Vec<_>>().join(", ");
+                    Err(format!(
+                        "Several connectors are named {name}, so name one by \
+                         its host: {hosts}"
+                    ))
+                }
             }
-        }
+        })
     }
 
     /// `connector`'s tools, as its server lists them, or as it listed them
@@ -533,44 +595,68 @@ impl Connectors {
             ConnectorTarget::Address { url, name } =>
                 self.address_target(&url, name)?,
             ConnectorTarget::Again { connector } =>
-                self.again_target(&connector)?,
+                self.account_target(&connector, None)?,
+            ConnectorTarget::Another { connector, name } =>
+                self.account_target(&connector, Some(&name))?,
             ConnectorTarget::Unknown => {
                 let why = "This lexebot can't connect that kind of connector, \
                            so update lexebot";
                 return Err(why.to_owned());
             }
         };
-        let new =
-            target.again.is_none() && self.live_at(&target.server).is_none();
-        if new && self.count() >= Self::MAX {
-            return Err(helpers::full());
-        }
-        // A listed service's name is its own, so the other goes first.
-        if target.again.is_none() && self.named_elsewhere(&target) {
-            let name = &target.name;
-            return Err(match target.listed {
-                Some(_) => format!(
-                    "Another connector is named {name}. Disconnect it first."
-                ),
-                None => format!(
-                    "Another connector is named {name}, so give this one a \
-                     name"
-                ),
-            });
-        }
+        self.check_target(&target)?;
         Ok(target)
     }
 
-    /// Whether a connector of this home that isn't removed, at a server
-    /// other than `target`'s, has `target`'s name, whatever the case.
-    fn named_elsewhere(&self, target: &Target) -> bool {
+    /// Before sign-in and again under the vault lock, checks the target
+    /// and returns the connector this sign-in replaces, if any.
+    fn check_target(
+        &self,
+        target: &Target,
+    ) -> Result<Option<Connector>, String> {
+        let existing = match target.kind {
+            SignInTo::AtServer => self.only_at(&target.server)?,
+            SignInTo::Again(id) => {
+                return self.live(&id).map(Some).ok_or_else(|| {
+                    "This connector was removed meanwhile".to_owned()
+                });
+            }
+            SignInTo::Another(source) => {
+                if self.live(&source).is_none() {
+                    return Err("This connector was removed meanwhile. \
+                                Connect the service again."
+                        .to_owned());
+                }
+                None
+            }
+        };
         self.log.read(|model| {
-            model.connectors().any(|connector| {
-                connector.home == self.home
-                    && !connector.state.is_removed()
-                    && connector.server != target.server.as_str()
-                    && connector.name.eq_ignore_ascii_case(&target.name)
-            })
+            let live = self.live_connectors(model);
+            if existing.is_none() && live.clone().count() >= Self::MAX {
+                return Err(helpers::full());
+            }
+            let taken = live
+                .filter(|c| existing.as_ref().is_none_or(|old| c.id != old.id))
+                .any(|c| text::same_name(&c.name, &target.name));
+            if taken {
+                let name = &target.name;
+                let why = match (target.kind, &target.listed) {
+                    (SignInTo::Another(_), _) => format!(
+                        "Another connector is named {name}. \
+                         Choose a different name."
+                    ),
+                    (_, Some(_)) => format!(
+                        "Another connector is named {name}. \
+                         Disconnect it first."
+                    ),
+                    _ => format!(
+                        "Another connector is named {name}, \
+                         so give this one a name"
+                    ),
+                };
+                return Err(why);
+            }
+            Ok(existing)
         })
     }
 
@@ -590,20 +676,25 @@ impl Connectors {
         if let Some(listed) = listed {
             return Ok(self.listed_target(listed));
         }
+        let existing = self.only_at(&server)?;
         let name = name.and_then(|name| text::label(&name, Self::MAX_NAME));
         let name = name
-            .or_else(|| Some(self.live_at(&server)?.name))
+            .or_else(|| Some(existing?.name))
             .unwrap_or_else(|| helpers::host(&server));
         Ok(Target {
             server,
             name,
             listed: None,
-            again: None,
+            kind: SignInTo::AtServer,
         })
     }
 
-    /// The target of connector `id`, which signs in again.
-    fn again_target(&self, id: &ConnectorId) -> Result<Target, String> {
+    /// Signs in to connector `id` again, or adds another account with `name`.
+    fn account_target(
+        &self,
+        id: &ConnectorId,
+        name: Option<&str>,
+    ) -> Result<Target, String> {
         let connector = self.log.read(|model| model.connector(id).cloned());
         let connector = match connector {
             Some(connector) if connector.home != self.home =>
@@ -615,11 +706,22 @@ impl Connectors {
         }?;
         let server = mcp::Client::address(&connector.server)
             .ok_or("This connector's address can't be connected")?;
+        let (kind, name) = match name {
+            Some(name) => {
+                let name = text::checked_label(
+                    name,
+                    "The connector name",
+                    Self::MAX_NAME,
+                )?;
+                (SignInTo::Another(*id), name)
+            }
+            None => (SignInTo::Again(*id), connector.name),
+        };
         Ok(Target {
             server,
-            name: connector.name,
-            listed: connector.listed.as_deref().and_then(Listed::find),
-            again: Some(connector.id),
+            name,
+            listed: connector.listed,
+            kind,
         })
     }
 
@@ -723,16 +825,7 @@ impl Connectors {
         };
         let mut held = self.connections.hold_vault().await;
         held.open().map_err(failed)?;
-        // Another flow may have added or removed it meanwhile.
-        let existing = match target.again {
-            Some(id) => Some(self.live(&id).ok_or_else(|| {
-                failed("This connector was removed meanwhile".to_owned())
-            })?),
-            None => self.live_at(&target.server),
-        };
-        if existing.is_none() && self.count() >= Self::MAX {
-            return Err(failed(helpers::full()));
-        }
+        let existing = self.check_target(target).map_err(failed)?;
         let made = existing.is_none();
         let id = existing.as_ref().map_or_else(
             || ConnectorId::from_rng(&mut SysRng::new()),
@@ -789,7 +882,7 @@ impl Connectors {
             home: self.home,
             server: target.server.to_string(),
             name: target.name.clone(),
-            listed: target.listed.map(|listed| listed.key.to_owned()),
+            listed: target.listed.clone(),
             tools,
             state: ConnectorState::Connected,
             rest,
@@ -816,8 +909,8 @@ impl Connectors {
         Target {
             server,
             name: listed.name.to_owned(),
-            listed: Some(listed),
-            again: None,
+            listed: Some(listed.key.to_owned()),
+            kind: SignInTo::AtServer,
         }
     }
 
@@ -831,25 +924,39 @@ impl Connectors {
         })
     }
 
-    /// The connector of this home at `server` that isn't removed, if any.
-    fn live_at(&self, server: &Url) -> Option<Connector> {
+    /// The connectors of this home that have not been removed.
+    fn live_connectors<'a>(
+        &'a self,
+        model: &'a Model,
+    ) -> impl Iterator<Item = &'a Connector> + Clone {
+        model
+            .connectors()
+            .filter(|c| c.home == self.home && !c.state.is_removed())
+    }
+
+    /// All this home's live connectors at the given server URL.
+    fn live_at(&self, server: &Url) -> Vec<Connector> {
         self.log.read(|model| {
-            let mut mine = model.connectors().filter(|connector| {
-                connector.home == self.home && !connector.state.is_removed()
-            });
-            mine.find(|connector| connector.server == server.as_str())
+            self.live_connectors(model)
+                .filter(|c| c.server == server.as_str())
                 .cloned()
+                .collect()
         })
     }
 
-    /// How many of this home's connectors aren't removed.
-    fn count(&self) -> usize {
-        self.log.read(|model| {
-            let mine = model.connectors().filter(|connector| {
-                connector.home == self.home && !connector.state.is_removed()
-            });
-            mine.count()
-        })
+    /// The sole live connector at the server, if any, or why the caller
+    /// must specify an account.
+    fn only_at(&self, server: &Url) -> Result<Option<Connector>, String> {
+        let mut live = self.live_at(server);
+        if live.len() > 1 {
+            let names = live.iter().map(|c| c.name.as_str());
+            let names = names.collect::<Vec<_>>().join(", ");
+            return Err(format!(
+                "Several connectors use this server. Sign in again to one \
+                 of {names}, or add another account."
+            ));
+        }
+        Ok(live.pop())
     }
 
     /// Revokes `entry`'s sign-in, one of `vault`'s, its refresh token if it
@@ -1371,13 +1478,6 @@ mod helpers {
         Url::parse(&connector.server)
             .map(|server| host(&server))
             .unwrap_or_default()
-    }
-
-    /// Whether `name` names `connector`: its name, whatever the case, or its
-    /// server's host.
-    pub(super) fn names(connector: &Connector, name: &str) -> bool {
-        let name = name.trim();
-        connector.name.eq_ignore_ascii_case(name) || host_of(connector) == name
     }
 
     /// `connector`'s line in the `<connectors>` section, unless its state

@@ -21,7 +21,7 @@ use std::{
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{RelayEvent, RelayMessage},
-    session::{HomeEvent, HomeSession, HomeSessionConfig, ToHome},
+    session::{Abilities, HomeEvent, HomeSession, HomeSessionConfig, ToHome},
 };
 use lexe_crypto::rng::SysRng;
 use tokio::{sync::mpsc, task::JoinSet};
@@ -175,8 +175,8 @@ struct Session {
     client: Option<(ClientId, mpsc::Receiver<(ClientId, Outbound)>)>,
     /// Until the client passes its `Auth`.
     pending: Option<Pending>,
-    /// Whether the client's `Auth` says it shows connectors.
-    shows_connectors: bool,
+    /// What the admitted client can show, as it said in `Auth`.
+    abilities: Abilities,
     /// Once admitted, if it shows connectors: counts it as one that shows
     /// an offer's card, while it lasts.
     showing: Option<Showing>,
@@ -233,7 +233,7 @@ impl Session {
             out: out.clone(),
             client: None,
             pending: Some(pending),
-            shows_connectors: false,
+            abilities: Abilities::default(),
             showing: None,
             rng,
         }
@@ -318,7 +318,7 @@ impl Session {
         } = &event
         {
             self.pending = None;
-            self.shows_connectors = abilities.shows_connectors;
+            self.abilities = *abilities;
             let conn = self.conn;
             match client {
                 Some(client) => tracing::debug!("Session {conn} is {client}"),
@@ -371,7 +371,7 @@ impl Session {
     /// Admits the client, which gets the status first, and counts it while
     /// it lasts if it shows connectors.
     fn admit(&mut self) {
-        self.showing = self.home.connectors.hello(self.shows_connectors);
+        self.showing = self.home.connectors.hello(self.abilities);
         let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         let client = self.home.hub.connect(tx);
         self.client = Some((client, rx));

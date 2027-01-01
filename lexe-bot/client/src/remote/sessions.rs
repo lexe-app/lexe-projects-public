@@ -890,6 +890,7 @@ impl Ctx {
         let abilities = Abilities {
             sends_seen: self.sends_seen(home),
             shows_connectors: self.config.shows_connectors,
+            ..Abilities::default()
         };
         let mut session = self.with_keys(|keys| {
             let psk = keys.agent.derive_session_psk(&home);

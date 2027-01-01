@@ -12,7 +12,7 @@ use lexe_bot_core::{
 };
 
 use super::{
-    Connectors, SignedIn, Target,
+    Connectors, SignInTo, SignedIn, Target,
     auth::{AuthError, Authority, SignIn},
     mcp::{self, McpError, challenge::Challenge},
 };
@@ -82,7 +82,7 @@ async fn connect(
         },
         Err(e) => return flow::failed(&e.to_string()),
     };
-    let pinned = target.listed.map(|listed| listed.issuer);
+    let pinned = target.service().map(|listed| listed.issuer);
     let http = connectors.http.clone();
     let found =
         Authority::find(http, name, &target.server, &challenge, pinned).await;
@@ -90,7 +90,7 @@ async fn connect(
         Ok(found) => found,
         Err(e) => return flow::failed(&e.to_string()),
     };
-    if let Some(again) = &target.again {
+    if let SignInTo::Again(again) = &target.kind {
         connectors.step_up(again, &mut resource);
     }
     let signer = match connectors.signer(name, &authority).await {
@@ -173,7 +173,7 @@ async fn paste(
     let name = &target.name;
     home.secrets.add(token);
     if target
-        .listed
+        .service()
         .is_some_and(|listed| listed.token_at.is_none())
     {
         let why = format!("{name} takes no pasted token, so sign in");

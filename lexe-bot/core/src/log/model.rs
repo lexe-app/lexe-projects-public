@@ -2268,7 +2268,7 @@ impl Model {
     }
 
     /// Every connector, removed ones included.
-    pub fn connectors(&self) -> impl Iterator<Item = &Connector> {
+    pub fn connectors(&self) -> impl Iterator<Item = &Connector> + Clone {
         self.connectors.values()
     }
 

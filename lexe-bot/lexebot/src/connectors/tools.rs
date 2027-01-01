@@ -22,9 +22,10 @@ use lexe_bot_core::{
         Payload, Request, SendMode,
         model::{Chat, Model},
     },
-    offer, text,
+    offer,
+    session::ConnectorTarget,
+    text,
 };
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -81,7 +82,23 @@ struct CallConnectorTool(Arc<Connectors>);
 struct OfferInput {
     service: Option<String>,
     again: Option<String>,
+    another: Option<AnotherOffer>,
     why: Option<String>,
+}
+
+/// An existing connector's name and the proposed name of another account.
+#[derive(Deserialize)]
+struct AnotherOffer {
+    connector: String,
+    name: String,
+}
+
+/// What a valid offer does.
+enum OfferPlan {
+    /// Ask the user to connect this target when a session can show it.
+    Connect(ConnectorTarget),
+    /// Name the accounts that already work, without showing a card.
+    Connected(Vec<Connector>),
 }
 
 #[derive(Deserialize)]
@@ -111,14 +128,44 @@ struct BoundCall {
 }
 
 impl OfferInput {
-    /// Whether `connector` gives what it offers: the listed service it
-    /// names, or the connector `again` names.
-    fn fits(&self, connector: &Connector) -> bool {
-        let service = self.service.as_deref();
-        let again = self.again.as_deref();
-        (service.is_some() && connector.listed.as_deref() == service)
-            || again
-                .is_some_and(|again| super::helpers::names(connector, again))
+    /// Whether `connector` answers the offer of the listed service or
+    /// fulfills the account and name its approval bound.
+    fn fits(
+        &self,
+        model: &Model,
+        bound: &Value,
+        connector: &Connector,
+    ) -> bool {
+        if self.another.is_some() {
+            let another = bound
+                .get("another")
+                .and_then(|target| ConnectorTarget::deserialize(target).ok());
+            let Some(ConnectorTarget::Another {
+                connector: source,
+                name,
+            }) = another
+            else {
+                return false;
+            };
+            return model.connector(&source).is_some_and(|source| {
+                source.home == connector.home
+                    && source.id != connector.id
+                    && source.server == connector.server
+                    && source.listed == connector.listed
+                    && name == connector.name
+            });
+        }
+        if let Some(again) = self.again.as_deref() {
+            return match bound.get("connector") {
+                Some(id) =>
+                    ConnectorId::deserialize(id).ok() == Some(connector.id),
+                None =>
+                    text::same_name(&connector.name, again.trim())
+                        || super::helpers::host_of(connector)
+                            .eq_ignore_ascii_case(again.trim()),
+            };
+        }
+        self.service.is_some() && self.service == connector.listed
     }
 }
 
@@ -130,41 +177,60 @@ impl OfferConnector {
         serde_json::from_str(input).ok()
     }
 
-    /// Why the home shows no card for `offer`, if it doesn't: it names no
-    /// connector this home has or service it offers, or the home has no
-    /// room for one more.
-    fn refusal(&self, offer: &OfferInput) -> Option<String> {
-        if let Some(again) = &offer.again {
-            return self.0.named(again).err();
-        }
-        let Some(key) = &offer.service else {
-            let why = "Name a listed `service`, or as `again` a connector's \
-                       name, to sign in to it again";
-            return Some(why.to_owned());
+    /// What `offer` connects or reports as connected, or why it can't.
+    fn plan(&self, offer: &OfferInput) -> Result<OfferPlan, String> {
+        let target = match (&offer.service, &offer.again, &offer.another) {
+            (Some(key), None, None) => {
+                let listed =
+                    self.0.listed.iter().copied().find(|l| l.key == key);
+                let listed = listed.ok_or_else(|| {
+                    format!("The list has no such service. {UNLISTED}")
+                })?;
+                let target = self.0.listed_target(listed);
+                let mut live = self.0.live_at(&target.server);
+                live.sort_by(|a, b| a.name.cmp(&b.name));
+                let (connected, signed_out): (Vec<_>, Vec<_>) = live
+                    .into_iter()
+                    .partition(|c| c.state == ConnectorState::Connected);
+                if !connected.is_empty() {
+                    return Ok(OfferPlan::Connected(connected));
+                }
+                if signed_out.len() > 1 {
+                    let names = signed_out.iter().map(|c| c.name.as_str());
+                    let names = names.collect::<Vec<_>>().join(", ");
+                    return Err(format!(
+                        "No account for {} is connected. To offer sign-in, \
+                         name one as `again`: {names}.",
+                        listed.name,
+                    ));
+                }
+                ConnectorTarget::Listed { key: key.clone() }
+            }
+            (None, Some(again), None) => ConnectorTarget::Again {
+                connector: self.0.named(again)?.id,
+            },
+            (None, None, Some(another)) => ConnectorTarget::Another {
+                connector: self.0.named(&another.connector)?.id,
+                name: another.name.clone(),
+            },
+            _ =>
+                return Err("Choose one of `service`, `again`, or `another`."
+                    .to_owned()),
         };
-        let Some(server) = self.server(key) else {
-            return Some(format!("The list has no such service. {UNLISTED}"));
+        let checked = self.0.target(target.clone())?;
+        let target = match target {
+            ConnectorTarget::Another { connector, .. } =>
+                ConnectorTarget::Another {
+                    connector,
+                    name: checked.name,
+                },
+            target => target,
         };
-        let full = self.0.live_at(&server).is_none()
-            && self.0.count() >= Connectors::MAX;
-        full.then(super::helpers::full)
+        Ok(OfferPlan::Connect(target))
     }
 
-    /// The server of the listed service `key`, if this home offers it.
-    fn server(&self, key: &str) -> Option<Url> {
-        let listed = self.0.listed.iter().find(|l| l.key == key)?;
-        Some(Url::parse(listed.server).expect("A listed URL"))
-    }
-
-    /// The connector of the listed service `offer` names, if it works.
-    fn connected(&self, offer: &OfferInput) -> Option<Connector> {
-        let server = self.server(offer.service.as_deref()?)?;
-        let connector = self.0.live_at(&server)?;
-        (connector.state == ConnectorState::Connected).then_some(connector)
-    }
-
-    /// Reports the connection or, if no session can show an ungated offer,
-    /// tells the agent how the user can continue.
+    /// Reports existing accounts or explains how the user can continue if
+    /// no session can show the offer. An approval reports what connected.
     async fn offer(
         &self,
         input: Value,
@@ -172,46 +238,56 @@ impl OfferConnector {
     ) -> Result<String, String> {
         let offer = args::read::<OfferInput>(self, &input)?;
         let Some(bound) = bound else {
-            if let Some(why) = self.refusal(&offer) {
-                return Err(why);
-            }
+            let plan = self.plan(&offer)?;
             offer::why(offer.why.as_deref())?;
-            let connected =
-                self.connected(&offer).filter(|_| offer.again.is_none());
-            let Some(connector) = connected else {
-                if self.0.can_show() {
-                    return Err(
-                        "Nothing connects it yet, so offer it again".to_owned()
-                    );
-                }
-                let note = format!("{UNSHOWN} {OFFER_ELSEWHERE}");
-                return Ok(json!({ "note": note }).to_string());
+            if let OfferPlan::Connected(connectors) = plan {
+                let answer = if let [connector] = connectors.as_slice() {
+                    json!({
+                        "connected": connector.name,
+                        "tools": connector.tools.len(),
+                        "note": "It is connected already, so no card was \
+                                 shown. To have the user sign in to it again, \
+                                 name it as `again`.",
+                    })
+                } else {
+                    let names = connectors.iter().map(|c| c.name.as_str());
+                    json!({
+                        "connected": names.collect::<Vec<_>>(),
+                        "note": "These accounts are connected already, so \
+                                 no card was shown. Use a connector name \
+                                 to list or call its tools.",
+                    })
+                };
+                return Ok(answer.to_string());
+            }
+            let another = offer.another.is_some();
+            if self.0.can_show(another) {
+                return Err(
+                    "Nothing connects it yet, so offer it again".to_owned()
+                );
+            }
+            let unshown = if another {
+                "Nothing was connected. No open app can show a card to add \
+                 another account right now."
+            } else {
+                UNSHOWN
             };
-            let answer = json!({
-                "connected": connector.name,
-                "tools": connector.tools.len(),
-                "note": "It is connected already, so no card was shown. To \
-                         have the user sign in to it again, name it as \
-                         `again`.",
-            });
-            return Ok(answer.to_string());
+            let note = format!("{unshown} {OFFER_ELSEWHERE}");
+            return Ok(json!({ "note": note }).to_string());
         };
 
-        // The home approves an offer once a connector that fits it is
-        // connected after the call, so the latest such connector settled
-        // it.
-        let named = bound.get("connector");
-        let named = named.and_then(|id| ConnectorId::deserialize(id).ok());
+        // Approval means a matching connector connected after the offer.
+        // Report the latest one that fulfills it.
         let home = self.0.home;
         let connector = self.0.log.read(|model| {
             let settling = model.connectors().filter(|connector| {
                 connector.home == home
                     && connector.state == ConnectorState::Connected
-                    && (named == Some(connector.id) || offer.fits(connector))
+                    && offer.fits(model, bound, connector)
             });
-            let latest =
-                settling.max_by_key(|c| model.connector_connected_at(&c.id));
-            latest.cloned()
+            settling
+                .max_by_key(|c| model.connector_connected_at(&c.id))
+                .cloned()
         });
         let connector = connector.ok_or_else(|| {
             format!(
@@ -235,12 +311,14 @@ impl Tool for OfferConnector {
     }
 
     fn description(&self) -> &str {
-        "Offer to connect a listed service a task needs, or sign in again \
-         to a signed-out connector. The card shows its title, your `why`, \
+        "Offer to connect a listed service a task needs, sign in again \
+         to a connector, or add another account the user asks for. The card \
+         shows its title, your `why`, \
          what the service lets you reach, and a choice to connect or decline. \
          If declined, offer again only if asked. The result gives the tool \
          count. Use list_connector_tools for the tools. A connected service \
-         answers at once without a card unless you use `again`."
+         answers without a card when it is connected. Use the connector \
+         name for `again` or `another`."
     }
 
     fn schema(&self) -> Value {
@@ -271,6 +349,22 @@ impl Tool for OfferConnector {
                     "description": "Connector name from <connectors> to \
                                     sign in again.",
                 },
+                "another": {
+                    "type": "object",
+                    "properties": {
+                        "connector": {
+                            "type": "string",
+                            "description": "Name of an existing connector \
+                                            from <connectors>.",
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "A unique name for the new \
+                                            account, such as HEY work.",
+                        },
+                    },
+                    "required": ["connector", "name"],
+                },
                 "why": { "type": "string", "description": why },
             },
             "required": ["why"],
@@ -285,27 +379,25 @@ impl Tool for OfferConnector {
         GUIDELINES
     }
 
-    /// The card asks in every mode, unless the offer names a listed service
-    /// that is connected and not `again`, or the home can't show the card,
-    /// or no device of the user's can, or the offer's `why` is unfit, which
-    /// the result says.
+    /// A valid offer asks in every mode when it needs a sign-in and the
+    /// home has an open session that can show the card.
     fn gate(&self, _: Mode, input: &Value) -> Option<Gate> {
         let offer = Self::parse(&input.to_string())?;
-        let unfit = offer::why(offer.why.as_deref()).is_err();
-        if unfit || self.refusal(&offer).is_some() {
+        offer::why(offer.why.as_deref()).ok()?;
+        if !matches!(self.plan(&offer), Ok(OfferPlan::Connect(_))) {
             return None;
         }
-        let connected =
-            offer.again.is_none() && self.connected(&offer).is_some();
-        (!connected && self.0.can_show()).then_some(Gate::Approval)
+        self.0
+            .can_show(offer.another.is_some())
+            .then_some(Gate::Approval)
     }
 
     async fn ready(&self) {
         self.0.ready().await
     }
 
-    /// An offer to sign in `again` binds the connector it names, so that the
-    /// run knows it though it is renamed while the card waits.
+    /// Binds the connector ID for `again` and `another`, and the proposed
+    /// name for `another`, so the card and the approval use the same target.
     async fn bind(
         &self,
         input: &Value,
@@ -313,10 +405,15 @@ impl Tool for OfferConnector {
         _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        let again = Self::parse(&input.to_string())
-            .and_then(|offer| self.0.named(&offer.again?).ok());
-        let bound =
-            again.map_or(Value::Null, |again| json!({ "connector": again.id }));
+        let offer =
+            args::read::<OfferInput>(self, input).map_err(ToolError::Failed)?;
+        let bound = match self.plan(&offer).map_err(ToolError::Failed)? {
+            OfferPlan::Connect(ConnectorTarget::Again { connector }) =>
+                json!({ "connector": connector }),
+            OfferPlan::Connect(target @ ConnectorTarget::Another { .. }) =>
+                json!({ "another": target }),
+            _ => Value::Null,
+        };
         Ok(bound.into())
     }
 
@@ -621,7 +718,7 @@ impl Connectors {
 fn waiting_offer(
     model: &Model,
     chat: &Chat,
-) -> Option<(NodeId, u64, OfferInput)> {
+) -> Option<(NodeId, u64, OfferInput, Value)> {
     let head = model.node(&chat.head?)?;
     let Payload::ToolCall {
         name,
@@ -636,7 +733,14 @@ fn waiting_offer(
         return None;
     }
     let offer = OfferConnector::parse(input)?;
-    Some((head.node.id, head.seq, offer))
+    let bound = head
+        .node
+        .harness
+        .as_deref()
+        .and_then(|entry| serde_json::from_str::<Value>(entry).ok())
+        .and_then(|mut entry| entry.get_mut("bound").map(Value::take))
+        .unwrap_or(Value::Null);
+    Some((head.node.id, head.seq, offer, bound))
 }
 
 /// The approval home `home` writes about `chat`, as its own request, if the
@@ -648,12 +752,12 @@ pub(crate) fn offer_approval(
     home: &HomeId,
     chat: ChatId,
 ) -> Option<Request> {
-    let (call, shown, offer) = waiting_offer(model, model.chat(&chat)?)?;
+    let (call, shown, offer, bound) = waiting_offer(model, model.chat(&chat)?)?;
     let settled = model.connectors().any(|connector| {
         let connected = model.connector_connected_at(&connector.id);
         connector.home == *home
             && connector.state == ConnectorState::Connected
-            && offer.fits(connector)
+            && offer.fits(model, &bound, connector)
             && connected.is_some_and(|connected| connected > shown)
     });
     settled.then_some(Request::Approve {
