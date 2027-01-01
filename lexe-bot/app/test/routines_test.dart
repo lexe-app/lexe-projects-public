@@ -41,6 +41,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart' show DateFormat;
+import 'package:lexe_bot/about.dart' show zoneName;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/route/files.dart' show FilesPage, openFilesPage;
@@ -64,6 +65,7 @@ import 'package:lexe_bot/widget/file_edit.dart' show FileText;
 
 import 'fake.dart';
 import 'fixtures.dart';
+import 'phone_width_test.dart' show phone;
 
 /// The routine form's button that saves: "Add routine" or "Save".
 final saveButton = find.descendant(
@@ -498,6 +500,34 @@ void main() {
       expect(find.widgetWithText(FilledButton, "Save"), findsOneWidget);
     });
 
+    for (final scale in [1.0, 3.118]) {
+      testWidgets(
+        "the first field label is inside its scroll view at $scale×",
+        (tester) async {
+          await phone(tester, size: const Size(390, 844));
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final edited = routine();
+          await open(tester, [edited]);
+          await tester.tap(find.text(edited.prompt));
+          await tester.pumpAndSettle();
+          final dialog = find.byType(AlertDialog);
+          final scroll = find.descendant(
+            of: dialog,
+            matching: find.byType(SingleChildScrollView),
+          );
+          final label = find.text("Message to the agent");
+          final viewport = tester.getRect(scroll);
+          final fieldLabel = tester.getRect(label);
+          expect(fieldLabel.top, greaterThanOrEqualTo(viewport.top));
+          expect(fieldLabel.bottom, lessThanOrEqualTo(viewport.bottom));
+          expect(fieldLabel.left, greaterThanOrEqualTo(viewport.left));
+          expect(fieldLabel.right, lessThanOrEqualTo(viewport.right));
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+
     testWidgets("says what it lacks once a save finds it, until it is given", (
       tester,
     ) async {
@@ -640,10 +670,10 @@ void main() {
       await tester.tap(find.byTooltip("New routine"));
       await tester.pumpAndSettle();
       final typed = tester.widget<TextField>(zone).controller!.text;
-      expect(find.text("Times are in $typed."), findsOneWidget);
-      await tester.enterText(zone, "Asia/Tokyo");
+      expect(find.text("Times are in ${zoneName(typed)}."), findsOneWidget);
+      await tester.enterText(zone, "America/Los_Angeles");
       await tester.pump();
-      expect(find.text("Times are in Asia/Tokyo."), findsOneWidget);
+      expect(find.text("Times are in Pacific Time."), findsOneWidget);
 
       // The zone's field, typed in, scrolled the form past "Once".
       final once = find.text("Once");
@@ -651,7 +681,7 @@ void main() {
       await tester.tap(once);
       await tester.pumpAndSettle();
       final local = app_rs.localTimeZone() ?? "this device's time zone";
-      expect(find.text("Times are in $local."), findsOneWidget);
+      expect(find.text("Times are in ${zoneName(local)}."), findsOneWidget);
     });
 
     /// Sets the form's time to `minute` past its hour, typed in the picker.

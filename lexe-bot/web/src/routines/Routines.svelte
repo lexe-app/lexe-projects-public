@@ -6,9 +6,11 @@ import type {
   RoutineView,
   ScheduleView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { zoneView } from "../lib/client";
 import { day, dayAndTime, LOCAL_TZ } from "../lib/format";
 import { chatPath, followLink } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
+import { city } from "../settings/about";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import {
@@ -492,7 +494,9 @@ function run(routine: RoutineView) {
       </fieldset>
     {/if}
     {#if repeat !== "kept"}
-      <p class="hint zone">Times are in {LOCAL_TZ}.</p>
+      <p class="hint zone">
+        Times are in {zoneView(LOCAL_TZ)?.name ?? city(LOCAL_TZ)}.
+      </p>
     {/if}
     {#if bot}
       <p class="hint">

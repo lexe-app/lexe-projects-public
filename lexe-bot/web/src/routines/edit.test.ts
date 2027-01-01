@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatSummary,
   Client,
@@ -9,6 +9,7 @@ import type {
   SessionView,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
+import * as client from "../lib/client";
 import { LOCAL_TZ } from "../lib/format";
 import { connect, views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
@@ -31,6 +32,7 @@ beforeEach(() => {
   ] as ChatSummary[];
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   sent.length = 0;
   views.routines = [];
   views.settings = null;
@@ -690,8 +692,14 @@ describe("a new routine", () => {
   });
 
   it("says which zone its times are in, unless it keeps another's", () => {
-    const zone = `Times are in ${LOCAL_TZ}.`;
+    const name = vi.spyOn(client, "zoneView").mockReturnValue({
+      country: "US",
+      name: "Pacific Time",
+      place: "Pacific Time",
+    });
+    const zone = "Times are in Pacific Time.";
     expect(render(RoutinesPage, {}).lines()).toContain(zone);
+    expect(name).toHaveBeenCalledWith(LOCAL_TZ);
     const tz = "Etc/GMT+12";
     const { lines } = editing(
       routine({ schedule: { kind: "cron", expr: "0 9 * * *", tz } }),

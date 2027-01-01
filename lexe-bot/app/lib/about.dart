@@ -3,7 +3,7 @@
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show ChangeAuthor, ChangeView;
+    show ChangeAuthor, ChangeView, zoneView;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/memory.dart' show count;
 
@@ -16,6 +16,9 @@ String city(String zone) {
   final city = zone.split("/").skip(1).toList().reversed.join(", ");
   return city.isEmpty ? zone : city.replaceAll("_", " ");
 }
+
+/// A friendly name for a time zone, or its city if the picker has no name.
+String zoneName(String zone) => zoneView(zone: zone)?.name ?? city(zone);
 
 /// What the clock of `zone`, which goes by `name`, says at `now`: "It's
 /// Wednesday, 1:04 PM in Central Time."; null if the zone database doesn't

@@ -25,6 +25,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UnknownScheduleView,
         WontRunMissedView;
 import 'package:flutter/material.dart' hide Intent;
+import 'package:lexe_bot/about.dart' show zoneName;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/store.dart' show ClientStore;
@@ -1063,6 +1064,10 @@ class _RoutineEditorState extends State<_RoutineEditor> {
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
+          // The first field's floating label extends above its border.
+          padding: EdgeInsets.only(
+            top: MediaQuery.textScalerOf(context).scale(Space.s200),
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1074,7 +1079,11 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 minLines: 2,
                 maxLines: 6,
                 decoration: const InputDecoration(
-                  labelText: "Message to the agent",
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text("Message to the agent"),
+                  ),
                   hintText: "Summarize what changed in my notes",
                 ),
               ),
@@ -1102,7 +1111,10 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               ),
               const SizedBox(height: Space.s300),
               if (this.once)
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: Space.s200,
+                  runSpacing: Space.s200,
                   children: [
                     OutlinedButton(
                       onPressed: () => unawaited(this.pickDay()),
@@ -1115,12 +1127,14 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                         ).formatMediumDate(this.day),
                       ),
                     ),
-                    const SizedBox(width: Space.s200),
                     timeButton,
                   ],
                 )
               else ...[
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: Space.s300,
+                  runSpacing: Space.s200,
                   children: [
                     DropdownButton<Repeat>(
                       value: this.repeat,
@@ -1135,7 +1149,6 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                           ),
                       ],
                     ),
-                    const SizedBox(width: Space.s300),
                     if (this.repeat
                         case Repeat.daily || Repeat.weekdays || Repeat.weekly)
                       timeButton,
@@ -1185,7 +1198,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 ),
               ],
               const SizedBox(height: Space.s200),
-              Text("Times are in ${this.zone}.", style: label),
+              Text("Times are in ${zoneName(this.zone)}.", style: label),
               const SizedBox(height: Space.s400),
               Text("ON", style: label),
               // A routine stays on its home, and posts only to its chats.
