@@ -1434,27 +1434,30 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        const outWords = "Out of credits.";
-        final out = find.text("$outWords $refill.");
+        final out = find.text("Out of credits. $refill.");
         final outParagraph = tester.renderObject<RenderParagraph>(out);
         expect(outParagraph.didExceedMaxLines, isFalse);
         final outViewport = tester.getRect(
-          find.ancestor(of: out, matching: find.byType(SingleChildScrollView)),
+          find
+              .ancestor(of: out, matching: find.byType(SingleChildScrollView))
+              .first,
         );
-        final warningBounds = outParagraph.getBoxesForSelection(
-          TextSelection(baseOffset: 0, extentOffset: outWords.length),
+        // The reason starts on screen, and the rest of it is a scroll away.
+        final reasonLines = linesOf(outParagraph);
+        expect(reasonLines.first.top, greaterThanOrEqualTo(outViewport.top));
+        expect(
+          reasonLines.first.bottom,
+          lessThanOrEqualTo(outViewport.bottom + 0.1),
         );
-        expect(warningBounds, isNotEmpty);
-        for (final bounds in warningBounds) {
-          expect(
-            outParagraph.localToGlobal(bounds.toRect().topLeft).dy,
-            greaterThanOrEqualTo(outViewport.top),
-          );
-          expect(
-            outParagraph.localToGlobal(bounds.toRect().bottomLeft).dy,
-            lessThanOrEqualTo(outViewport.bottom),
-          );
-        }
+        await tester.dragFrom(
+          outViewport.center,
+          Offset(0, -outParagraph.size.height),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          linesOf(outParagraph).last.bottom,
+          lessThanOrEqualTo(outViewport.bottom + 0.1),
+        );
         final buyCredits = find.text("Buy credits");
         await tester.ensureVisible(buyCredits);
         await tester.pumpAndSettle();

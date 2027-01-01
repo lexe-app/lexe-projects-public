@@ -3,6 +3,7 @@
 import 'dart:async' show StreamSubscription, unawaited;
 import 'dart:convert' show utf8;
 import 'dart:io' show FileSystemException;
+import 'dart:math' show max;
 
 import 'package:app_rs_dart/ffi/app_rs.dart'
     show maxAttachmentBytes, maxAttachments;
@@ -41,6 +42,7 @@ import 'package:lexe_bot/widget/components.dart'
         isApple,
         isDesktop,
         phoneIconTarget,
+        textHeight,
         textWidths;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste;
@@ -207,6 +209,20 @@ class Composer extends StatefulWidget {
   }) =>
       textWidths(context, _hint(chat), style: Fonts.fontBody).line >
       composerWidth - 2 * (Space.s200 + _fieldInset);
+
+  /// The height of a compact composer with no draft: its field's row, and its
+  /// pickers'.
+  static double compactHeight(BuildContext context) =>
+      max(
+        kMinInteractiveDimension,
+        textHeight(
+          context,
+          " ",
+          style: Fonts.fontBody.copyWith(height: kTextHeightNone),
+          maxWidth: double.infinity,
+        ),
+      ) +
+      kMinInteractiveDimension;
 
   final ValueChanged<String?>? onChat;
 

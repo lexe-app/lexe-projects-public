@@ -16,7 +16,8 @@ import 'package:lexe_bot/route/credits.dart' show openCreditEmail, openCredits;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
-import 'package:lexe_bot/widget/components.dart' show isDesktop, seconds;
+import 'package:lexe_bot/widget/components.dart'
+    show isDesktop, seconds, textHeight;
 import 'package:lexe_bot/widget/payment.dart' show CreditButton, Look;
 
 /// Gives the summary that bars chat. A spent computer only bars it on Cloud.
@@ -62,6 +63,11 @@ class CreditStatus extends StatelessWidget {
 
   static const _padding = EdgeInsets.symmetric(horizontal: Space.s200);
   static const _target = 44.0;
+  static final _text = Fonts.fontUI.copyWith(fontSize: Fonts.size200);
+
+  /// The height of a balance on two lines, over its composer.
+  static double twoLines(BuildContext context) =>
+      2 * textHeight(context, " ", style: _text, maxWidth: double.infinity);
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -76,11 +82,7 @@ class CreditStatus extends StatelessWidget {
           fontVariations: [Fonts.weightSemiBold],
         ),
       );
-      final style = Fonts.fontUI.copyWith(
-        inherit: false,
-        color: p.fgSecondary,
-        fontSize: Fonts.size200,
-      );
+      final style = _text.copyWith(inherit: false, color: p.fgSecondary);
       final width = max(0.0, constraints.maxWidth - _padding.horizontal);
       TextPainter paint(TextSpan span, {int? maxLines}) => TextPainter(
         text: TextSpan(style: style, children: [span]),
@@ -308,6 +310,7 @@ class CreditLimit extends StatelessWidget {
     required this.summary,
     required this.store,
     this.onStop,
+    this.height,
   });
 
   final rs.CreditsSummary summary;
@@ -315,6 +318,12 @@ class CreditLimit extends StatelessWidget {
 
   /// Stops a turn that can still run while composing is blocked.
   final VoidCallback? onStop;
+
+  /// The height to keep to, where large text leaves little. The reason then
+  /// scrolls over its buttons, showing at least a line.
+  final double? height;
+
+  static const _border = 1.0;
 
   @override
   Widget build(BuildContext context) {
@@ -327,51 +336,131 @@ class CreditLimit extends StatelessWidget {
       rs.CreditsAction.addEmail => "Add email",
       rs.CreditsAction.none => null,
     };
+    final stop = this.onStop;
+    final buttons = [
+      if (label != null)
+        CreditButton(
+          label: label,
+          look: stop == null ? Look.primary : Look.secondary,
+          onPressed: () => action == rs.CreditsAction.addEmail
+              ? openCreditEmail(context, this.store)
+              : openCredits(context, this.store, action: action),
+        ),
+      if (stop != null)
+        CreditButton(label: "Stop", icon: LxIcons.stop, onPressed: stop),
+    ];
+    Widget reason(Widget Function(String words) show) => ListenableBuilder(
+      listenable: seconds,
+      builder: (context, _) =>
+          Semantics(liveRegion: true, child: show(composerLimit(this.summary))),
+    );
+
+    final height = this.height;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(Space.s300),
       decoration: BoxDecoration(
-        border: Border.all(color: p.border),
+        border: Border.all(color: p.border, width: _border),
         borderRadius: BorderRadius.circular(LxRadius.r300),
       ),
-      child: OverflowBar(
-        alignment: MainAxisAlignment.spaceBetween,
-        overflowAlignment: OverflowBarAlignment.start,
-        spacing: Space.s200,
-        overflowSpacing: Space.s200,
-        children: [
-          ListenableBuilder(
-            listenable: seconds,
-            builder: (context, _) => Semantics(
-              liveRegion: true,
-              child: Text(
-                composerLimit(this.summary),
-                style: Fonts.fontUI.copyWith(color: p.foreground),
-              ),
-            ),
-          ),
-          if (label != null || this.onStop != null)
-            Wrap(
+      child: height != null
+          ? LayoutBuilder(
+              builder: (context, room) {
+                final below = buttons.fold(
+                  0.0,
+                  (sum, button) =>
+                      sum +
+                      Space.s200 +
+                      button.heightIn(context, room.maxWidth),
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: Space.s200,
+                  children: [
+                    reason(
+                      (words) => _ScrollingLines(
+                        words,
+                        style: CreditStatus._text.copyWith(color: p.foreground),
+                        maxHeight: height - 2 * (Space.s300 + _border) - below,
+                      ),
+                    ),
+                    ...buttons,
+                  ],
+                );
+              },
+            )
+          : OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              overflowAlignment: OverflowBarAlignment.start,
               spacing: Space.s200,
-              runSpacing: Space.s200,
+              overflowSpacing: Space.s200,
               children: [
-                if (label != null)
-                  CreditButton(
-                    label: label,
-                    look: this.onStop == null ? Look.primary : Look.secondary,
-                    onPressed: () => action == rs.CreditsAction.addEmail
-                        ? openCreditEmail(context, this.store)
-                        : openCredits(context, this.store, action: action),
+                reason(
+                  (words) => Text(
+                    words,
+                    style: Fonts.fontUI.copyWith(color: p.foreground),
                   ),
-                if (this.onStop case final stop?)
-                  CreditButton(
-                    label: "Stop",
-                    icon: LxIcons.stop,
-                    onPressed: stop,
+                ),
+                if (buttons.isNotEmpty)
+                  Wrap(
+                    spacing: Space.s200,
+                    runSpacing: Space.s200,
+                    children: buttons,
                   ),
               ],
             ),
-        ],
+    );
+  }
+}
+
+/// As many whole lines of `text` as `maxHeight` holds, and at least one. The
+/// rest scrolls, which a scrollbar shows.
+class _ScrollingLines extends StatefulWidget {
+  const _ScrollingLines(
+    this.text, {
+    required this.style,
+    required this.maxHeight,
+  });
+
+  final String text;
+  final TextStyle style;
+  final double maxHeight;
+
+  @override
+  State<_ScrollingLines> createState() => _ScrollingLinesState();
+}
+
+class _ScrollingLinesState extends State<_ScrollingLines> {
+  final ScrollController controller = ScrollController();
+
+  @override
+  void dispose() {
+    this.controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = this.widget.style;
+    final line = textHeight(
+      context,
+      " ",
+      style: style,
+      maxWidth: double.infinity,
+    );
+    final lines = max(1, this.widget.maxHeight ~/ line);
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: lines * line),
+      child: Scrollbar(
+        controller: this.controller,
+        thumbVisibility: true,
+        child: SingleChildScrollView(
+          controller: this.controller,
+          child: SizedBox(
+            width: double.infinity,
+            child: Text(this.widget.text, style: style),
+          ),
+        ),
       ),
     );
   }
@@ -384,6 +473,7 @@ class CloudComputerNotice extends StatelessWidget {
     required this.store,
     required this.showPlan,
     this.welcomeAlign,
+    this.compact = false,
   });
 
   final ClientStore store;
@@ -394,22 +484,25 @@ class CloudComputerNotice extends StatelessWidget {
   /// Stacks the action below the lead when aligned to a new chat's welcome.
   final TextAlign? welcomeAlign;
 
+  /// Shows a line over the action, where large text leaves little room. The
+  /// rest scrolls.
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
     final align = this.welcomeAlign;
+    final style = Fonts.fontUI.copyWith(
+      color: LxPalette.of(context).fgSecondary,
+      fontSize: align == null ? Fonts.size200 : Fonts.size300,
+      height: align == null ? null : 1.4,
+    );
     final children = [
       Semantics(
         container: true,
         liveRegion: true,
-        child: Text(
-          cloudComputerNotice,
-          textAlign: align,
-          style: Fonts.fontUI.copyWith(
-            color: LxPalette.of(context).fgSecondary,
-            fontSize: align == null ? Fonts.size200 : Fonts.size300,
-            height: align == null ? null : 1.4,
-          ),
-        ),
+        child: this.compact
+            ? _ScrollingLines(cloudComputerNotice, style: style, maxHeight: 0)
+            : Text(cloudComputerNotice, textAlign: align, style: style),
       ),
       if (this.showPlan)
         CreditButton(
@@ -422,7 +515,7 @@ class CloudComputerNotice extends StatelessWidget {
           ),
         ),
     ];
-    if (align != null) {
+    if (align != null || this.compact) {
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: align == TextAlign.center

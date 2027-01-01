@@ -1,0 +1,405 @@
+// What a phone's screens show at rest at the largest text size, in the app's
+// font. The standard size keeps its layout.
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
+import 'package:lexe_bot/widget/credit_status.dart' show CreditLimit;
+import 'package:lexe_bot/widget/payment.dart' show CreditButton;
+
+import 'composer_test.dart' show models, settingsNaming;
+import 'credit_views.dart' show creditsView;
+import 'credits_simple_test.dart' show creditSummary;
+import 'fixtures.dart';
+import 'phone_width_test.dart' show phone;
+import 'simple_credit_screens_test.dart' show linesOf, refillAt, spentComputer;
+
+const largest = 3.12;
+
+const phones = [
+  (Size(390, 844), FakeViewPadding(top: 47, bottom: 34)),
+  (Size(320, 568), FakeViewPadding(top: 20)),
+  (Size(320, 568), FakeViewPadding(top: 47, bottom: 34)),
+];
+
+String named((Size, FakeViewPadding) phone) =>
+    "${phone.$1.width} x ${phone.$1.height} with ${phone.$2.top} and "
+    "${phone.$2.bottom} kept clear";
+
+/// A phone of `size` with `safe` kept clear, showing text at `scale`.
+Future<void> hold(
+  WidgetTester tester,
+  (Size, FakeViewPadding) held, {
+  double scale = largest,
+}) async {
+  final (size, safe) = held;
+  await phone(tester, size: size);
+  tester.view.padding = safe;
+  tester.view.viewPadding = safe;
+  tester.platformDispatcher.textScaleFactorTestValue = scale;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+}
+
+/// Expects each finder's widget at its place.
+void expectPlaces(WidgetTester tester, List<(Finder, Rect)> places) {
+  for (final (part, rect) in places) {
+    final at = tester.getRect(part);
+    expect(at, rectMoreOrLessEquals(rect, epsilon: 0.1), reason: "$part");
+  }
+}
+
+/// Chat `a`'s page, open on `blocks` with credit, while its turn is in `run`.
+Future<TestStore> openChat(
+  WidgetTester tester,
+  List<rs.Block> blocks, {
+  rs.RunView run = rs.RunView.idle,
+}) async {
+  final model = models.first;
+  final t = TestStore()..signIn();
+  t.apply(rs.SettingsUpdate(settings: settingsNaming(model.id)));
+  t.apply(rs.HomesUpdate(homes: [cloudWith(homes.first.files)]));
+  t.apply(const rs.ModelsUpdate(models: models));
+  t.openChat(blocks);
+  t.apply(
+    rs.ChatUpdate(
+      chat: rs.ChatView(
+        id: "a",
+        home: "cloud",
+        title: "Look at my notes",
+        run: run,
+        modelQuiet: false,
+        pending: false,
+        held: true,
+        browser: false,
+        model: model.id,
+      ),
+    ),
+  );
+  t.store.credits.value = creditsView(
+    null,
+    summary: creditSummary(
+      left: 15345,
+      refill: rs.WeeklyCreditsRefill(at: refillAt),
+    ),
+  );
+  await tester.pumpWidget(page(t));
+  await tester.pumpAndSettle();
+  return t;
+}
+
+/// The page of the chat that `t` has open, or of a new one.
+Widget page(TestStore t) => MaterialApp(
+  theme: LxTheme.light(),
+  home: Scaffold(
+    body: SafeArea(
+      bottom: false,
+      child: ChatPane(store: t.store, leading: const BackButton()),
+    ),
+  ),
+);
+
+/// The part of the screen that is clear of the safe areas.
+Rect clear((Size, FakeViewPadding) held) => Rect.fromLTRB(
+  0,
+  held.$2.top,
+  held.$1.width,
+  held.$1.height - held.$2.bottom,
+);
+
+/// Expects all of `inner` inside `outer`.
+void expectWithin(Rect inner, Rect outer, {String? reason}) {
+  final at = "${reason ?? ""} $inner in $outer";
+  expect(inner.top, greaterThanOrEqualTo(outer.top - 0.1), reason: at);
+  expect(inner.bottom, lessThanOrEqualTo(outer.bottom + 0.1), reason: at);
+  expect(inner.left, greaterThanOrEqualTo(outer.left - 0.1), reason: at);
+  expect(inner.right, lessThanOrEqualTo(outer.right + 0.1), reason: at);
+}
+
+/// Expects `button` whole in `room`, with all of its label.
+void expectWholeButton(WidgetTester tester, Finder button, Rect room) {
+  expectWithin(tester.getRect(button), room, reason: "$button");
+  final label = tester.renderObject<RenderParagraph>(
+    find.descendant(of: button, matching: find.byType(RichText)).last,
+  );
+  expect(label.didExceedMaxLines, isFalse);
+  for (final line in linesOf(label)) {
+    expectWithin(line, tester.getRect(button));
+  }
+  expect(button.hitTestable(), findsOne);
+}
+
+double messagesHeight(WidgetTester tester) =>
+    tester.getSize(find.byType(BlockListView)).height;
+
+void main() {
+  const see = rs.CreditsAction.seePlan;
+  for (final held in phones) {
+    for (final (name, why, action, run, buttons) in const [
+      (
+        "used up",
+        rs.WhyOut.usedUp,
+        rs.CreditsAction.buyCredits,
+        rs.RunView.idle,
+        ["Buy credits"],
+      ),
+      ("ended", rs.WhyOut.ended, see, rs.RunView.idle, ["See plan"]),
+      (
+        "lapsed",
+        rs.WhyOut.lapsed,
+        rs.CreditsAction.reviewPayment,
+        rs.RunView.idle,
+        ["Review payment"],
+      ),
+      (
+        "no email",
+        rs.WhyOut.door,
+        rs.CreditsAction.addEmail,
+        rs.RunView.idle,
+        ["Add email"],
+      ),
+      (
+        "no action",
+        rs.WhyOut.signIn,
+        rs.CreditsAction.none,
+        rs.RunView.idle,
+        <String>[],
+      ),
+      (
+        "running",
+        rs.WhyOut.usedUp,
+        rs.CreditsAction.buyCredits,
+        rs.RunView.waitingApproval,
+        ["Buy credits", "Stop"],
+      ),
+    ]) {
+      testWidgets(
+        "a chat with no credit ($name) shows its messages and whole buttons at "
+        "${named(held)}",
+        (tester) async {
+          await hold(tester, held);
+          final t = await openChat(tester, [
+            userBlock("u", "Did Hatch reply to my work email?"),
+          ], run: run);
+          final credited = messagesHeight(tester);
+
+          t.store.credits.value = creditsView(
+            why,
+            summary: creditSummary(
+              left: 0,
+              standing: rs.OutCreditsStanding(why: why),
+              refill: rs.WeeklyCreditsRefill(at: refillAt),
+              action: action,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final limit = find.byType(CreditLimit);
+          for (final label in buttons) {
+            expectWholeButton(
+              tester,
+              find.widgetWithText(CreditButton, label),
+              clear(held),
+            );
+          }
+
+          // The reason shows whole lines, and its rest by scrolling.
+          final reason = find
+              .descendant(of: limit, matching: find.byType(RichText))
+              .first;
+          final viewport = tester.getRect(
+            find.ancestor(of: reason, matching: find.byType(Scrollable)).first,
+          );
+          expectWithin(viewport, clear(held));
+          final paragraph = tester.renderObject<RenderParagraph>(reason);
+          expectWithin(linesOf(paragraph).first, viewport);
+          for (final line in linesOf(paragraph)) {
+            expect(
+              line.bottom <= viewport.bottom + 0.1 ||
+                  line.top >= viewport.bottom - 0.1,
+              isTrue,
+              reason: "$line in $viewport",
+            );
+          }
+          if (buttons.length < 2) {
+            expect(messagesHeight(tester), greaterThanOrEqualTo(credited));
+          }
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+
+    for (final action in const [see, rs.CreditsAction.none]) {
+      testWidgets(
+        "a chat on a spent cloud computer (${action.name}) keeps room for its "
+        "messages at ${named(held)}",
+        (tester) async {
+          await hold(tester, held);
+          final t = await openChat(tester, [
+            userBlock("u", "Did Hatch reply to my work email?"),
+          ]);
+          final credited = messagesHeight(tester);
+          t.store.credits.value = spentComputer(action);
+          await tester.pumpAndSettle();
+          if (action == see) {
+            expectWholeButton(
+              tester,
+              find.widgetWithText(CreditButton, "See plan"),
+              clear(held),
+            );
+          }
+          // The button takes a little more than the balance leaves.
+          expect(
+            messagesHeight(tester),
+            greaterThanOrEqualTo(action == see ? credited - 32 : credited),
+          );
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+
+    testWidgets(
+      "a new chat with no credit shows its button whole at ${named(held)}",
+      (tester) async {
+        await hold(tester, held);
+        const why = rs.WhyOut.usedUp;
+        final t = TestStore()..signIn();
+        t.store.credits.value = creditsView(
+          why,
+          summary: creditSummary(
+            left: 0,
+            standing: const rs.OutCreditsStanding(why: why),
+            refill: rs.WeeklyCreditsRefill(at: refillAt),
+            action: rs.CreditsAction.buyCredits,
+          ),
+        );
+        await tester.pumpWidget(page(t));
+        await tester.pumpAndSettle();
+        final button = find.widgetWithText(CreditButton, "Buy credits");
+        expectWholeButton(tester, button, clear(held));
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      "See your credit fits whole above the credit card at ${named(held)}",
+      (tester) async {
+        await hold(tester, held);
+        const why = rs.WhyOut.usedUp;
+        final t = await openChat(tester, [
+          userBlock("u", "Did Hatch reply to my work email?"),
+          const rs.Block(
+            key: "end",
+            at: 3,
+            content: rs.TurnEndBlockContent(
+              outcome: rs.NoCreditTurnOutcome(
+                message: "Credits ran out before this reply was done.",
+              ),
+            ),
+          ),
+        ]);
+        t.store.credits.value = creditsView(
+          why,
+          summary: creditSummary(
+            left: 0,
+            standing: const rs.OutCreditsStanding(why: why),
+            refill: rs.WeeklyCreditsRefill(at: refillAt),
+            action: rs.CreditsAction.buyCredits,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final button = find.widgetWithText(OutlinedButton, "See your credit");
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        expectWholeButton(
+          tester,
+          button,
+          tester.getRect(find.byType(BlockListView)),
+        );
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  // Where standard text puts these.
+  for (final held in phones.take(2)) {
+    final small = held.$1.width < 390;
+    testWidgets(
+      "standard text keeps its layout at ${named(held)}",
+      (tester) async {
+        await hold(tester, held, scale: 1);
+        const why = rs.WhyOut.usedUp;
+        final out = creditsView(
+          why,
+          summary: creditSummary(
+            left: 0,
+            standing: const rs.OutCreditsStanding(why: why),
+            action: rs.CreditsAction.buyCredits,
+          ),
+        );
+        final t = await openChat(tester, [userBlock("u", "Tidy up")]);
+        t.store.credits.value = out;
+        await tester.pumpAndSettle();
+        expectPlaces(tester, [
+          (
+            find.byType(CreditLimit),
+            small
+                ? const Rect.fromLTRB(12, 434, 308, 556)
+                : const Rect.fromLTRB(12, 676, 378, 798),
+          ),
+          (
+            find.widgetWithText(CreditButton, "Buy credits"),
+            small
+                ? const Rect.fromLTRB(25, 495, 137.6, 543)
+                : const Rect.fromLTRB(25, 737, 137.6, 785),
+          ),
+        ]);
+
+        t.store.credits.value = spentComputer(rs.CreditsAction.seePlan);
+        await tester.pumpAndSettle();
+        expectPlaces(tester, [
+          (
+            find.textContaining("Your cloud computer is out"),
+            small
+                ? const Rect.fromLTRB(12, 312, 308, 348)
+                : const Rect.fromLTRB(12, 554, 378, 590),
+          ),
+          (
+            find.widgetWithText(CreditButton, "See plan"),
+            small
+                ? const Rect.fromLTRB(12, 356, 105.9, 404)
+                : const Rect.fromLTRB(12, 598, 105.9, 646),
+          ),
+          (
+            find.byType(BlockListView),
+            small
+                ? const Rect.fromLTRB(0, 76, 320, 304)
+                : const Rect.fromLTRB(0, 103, 390, 546),
+          ),
+        ]);
+
+        // A new chat.
+        final fresh = TestStore()..signIn();
+        fresh.store.credits.value = out;
+        await tester.pumpWidget(page(fresh));
+        await tester.pumpAndSettle();
+        expectPlaces(tester, [
+          (
+            find.byType(CreditLimit),
+            small
+                ? const Rect.fromLTRB(32, 257.1, 288, 379.1)
+                : const Rect.fromLTRB(32, 412.4, 358, 534.4),
+          ),
+        ]);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+}

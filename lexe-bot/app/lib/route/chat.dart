@@ -380,6 +380,9 @@ class ChatPaneState extends State<ChatPane> {
                       : wakeFailure(chat, home, sync);
                   final note = chat == null ? null : waitNote(chat, home, sync);
                   final composes = credits != null && blocked == null;
+                  final spent =
+                      chat != null && cloudComputerSpent(home, summary);
+                  final seesPlan = summary?.action == rs.CreditsAction.seePlan;
                   final halted = haltOf(home);
                   final stops = chat != null && canStop(chat, home);
                   if (wait == null &&
@@ -428,8 +431,7 @@ class ChatPaneState extends State<ChatPane> {
                           padding: padding,
                           child: SingleChildScrollView(
                             primary: false,
-                            // Show the warning first when the controls scroll.
-                            reverse: !compact || blocked == null,
+                            reverse: true,
                             child: ReadableWidth(
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
@@ -520,6 +522,10 @@ class ChatPaneState extends State<ChatPane> {
                                     CreditLimit(
                                       summary: blocked,
                                       store: store,
+                                      height: compact
+                                          ? CreditStatus.twoLines(context) +
+                                                Composer.compactHeight(context)
+                                          : null,
                                       onStop: stops
                                           ? () => store.dispatch(
                                               rs.StopIntent(chat: chat.id),
@@ -527,18 +533,28 @@ class ChatPaneState extends State<ChatPane> {
                                           : null,
                                     )
                                   else if (composes) ...[
-                                    if (chat != null &&
-                                        summary != null &&
-                                        cloudComputerSpent(home, summary))
-                                      CloudComputerNotice(
-                                        store: store,
-                                        showPlan:
-                                            summary.action ==
-                                            rs.CreditsAction.seePlan,
+                                    if (spent)
+                                      Padding(
+                                        padding: EdgeInsets.only(
+                                          bottom: compact ? Space.s200 : 0,
+                                        ),
+                                        child: CloudComputerNotice(
+                                          store: store,
+                                          showPlan: seesPlan,
+                                          compact: compact,
+                                        ),
                                       ),
+                                    // The notice takes the balance's room when
+                                    // compact, unless only the balance warns
+                                    // that credit is low.
                                     if (summary != null &&
                                         summary.standing
-                                            is! rs.OutCreditsStanding)
+                                            is! rs.OutCreditsStanding &&
+                                        !(compact &&
+                                            spent &&
+                                            (seesPlan ||
+                                                summary.standing
+                                                    is! rs.LowCreditsStanding)))
                                       ConstrainedBox(
                                         constraints: BoxConstraints(
                                           maxHeight: max(
@@ -1440,37 +1456,8 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
         // once credits return reads itself out.
         final announced =
             this.unblocked && !MediaQuery.supportsAnnounceOf(context);
-        final List<Widget> content;
-        if (blocked != null) {
-          final deleted = home == null || blocked.plan is rs.BrokenCreditsPlan
-              ? null
-              : computerDeleted(home);
-          content = [
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Column(
-                spacing: Space.s200,
-                children: [
-                  if (deleted != null)
-                    Text(deleted, textAlign: TextAlign.center),
-                  if (home != null && hostFailed(store.settings.value, home))
-                    HostFailedLine(
-                      onTap: () => openVerification(context, store),
-                    ),
-                  CreditLimit(summary: blocked, store: store),
-                  if (home != null)
-                    _HomeChooser(
-                      home: home,
-                      homes: homes,
-                      credits: credits,
-                      onSelect: (home) =>
-                          store.dispatch(rs.SelectHomeIntent(home: home)),
-                    ),
-                ],
-              ),
-            ),
-          ];
-        } else {
+        var content = const <Widget>[];
+        if (blocked == null) {
           final summary = credits.summary;
           final spent = cloudComputerSpent(home, summary);
           final lead =
@@ -1613,9 +1600,8 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
               color: p.foreground,
               fontSize: Fonts.size600,
             );
-            final compact =
-                blocked == null &&
-                _compacts(context, room.maxWidth, chat: null);
+            final large = _compacts(context, room.maxWidth, chat: null);
+            final compact = blocked == null && large;
             final fitted = compact
                 ? fitHeading(
                     context,
@@ -1634,7 +1620,9 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                   : min(Space.s600, (room.maxHeight - fitted.height) / 2),
             );
             final height = room.maxHeight - padding.vertical;
-            final logoHeight = fitted == null
+            final logoHeight = large && blocked != null
+                ? Fonts.size800
+                : fitted == null
                 ? height
                 : height - gap - fitted.height;
             return Center(
@@ -1666,6 +1654,19 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                         ),
                       ),
                     ...content,
+                    if (blocked != null)
+                      this.limit(
+                        context,
+                        blocked,
+                        home: home,
+                        credits: credits,
+                        height: large
+                            ? height -
+                                  MediaQuery.paddingOf(context).bottom -
+                                  logoHeight -
+                                  gap
+                            : null,
+                      ),
                   ],
                 ),
               ),
@@ -1673,6 +1674,40 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           },
         );
       },
+    );
+  }
+
+  /// The credit limit, `height` tall at most if given, and what goes with it.
+  Widget limit(
+    BuildContext context,
+    rs.CreditsSummary blocked, {
+    required HomeView? home,
+    required CreditsView credits,
+    required double? height,
+  }) {
+    final store = this.widget.store;
+    final deleted = home == null || blocked.plan is rs.BrokenCreditsPlan
+        ? null
+        : computerDeleted(home);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 440),
+      child: Column(
+        spacing: Space.s200,
+        children: [
+          if (deleted != null) Text(deleted, textAlign: TextAlign.center),
+          if (home != null && hostFailed(store.settings.value, home))
+            HostFailedLine(onTap: () => openVerification(context, store)),
+          CreditLimit(summary: blocked, store: store, height: height),
+          if (home != null)
+            _HomeChooser(
+              home: home,
+              homes: store.homes.value,
+              credits: credits,
+              onSelect: (home) =>
+                  store.dispatch(rs.SelectHomeIntent(home: home)),
+            ),
+        ],
+      ),
     );
   }
 

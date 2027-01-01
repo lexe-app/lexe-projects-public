@@ -37,7 +37,7 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show Balanced, Marked, Spinner, WholeWords, copyText, fitsWords;
+    show Balanced, Marked, Spinner, WholeWords, copyText, fitsWords, textHeight;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 import 'package:lexe_bot/widget/qr.dart' show QrCode;
 
@@ -96,6 +96,19 @@ class CreditButton extends StatelessWidget {
     context,
     width - this._sides * 2,
     [(this.label, CreditButton._text(small: this.small))],
+  );
+
+  /// The height of a button with no icon in a column `width` points wide, with
+  /// its tap target.
+  double heightIn(BuildContext context, double width) => math.max(
+    kMinInteractiveDimension,
+    textHeight(
+          context,
+          this.label,
+          style: CreditButton._text(small: this.small),
+          maxWidth: math.max(0, width - this._sides * 2),
+        ) +
+        CreditButton._room(small: this.small) * 2,
   );
 
   /// The part of a button's tap target under what it draws, on one line, which
