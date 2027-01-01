@@ -2,6 +2,7 @@
 import HomeConnections from "../connections/HomeConnections.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import { homeStatus } from "../main/homes";
+import Select from "../ui/Select.svelte";
 
 /** Chooses a home and shows the services it can connect. */
 let {
@@ -11,6 +12,7 @@ let {
   homes: string[];
 } = $props();
 
+const id = $props.id();
 let chosen = $state("");
 const offered = $derived(homes.flatMap((id) => {
   const home = views.homes.find((item) => item.id === id);
@@ -24,14 +26,16 @@ const wake = $derived(
 
 {#if home}
   {#if offered.length > 1}
-    <label class="field">
-      <span class="label">Connect to</span>
-      <select value={home.id} onchange={(e) => (chosen = e.currentTarget.value)}>
-        {#each offered as item (item.id)}
-          <option value={item.id}>{item.name}</option>
-        {/each}
-      </select>
-    </label>
+    <div class="field">
+      <label for="{id}-home">Connect to</label>
+      <Select
+        id="{id}-home"
+        label="Connect to"
+        value={home.id}
+        options={offered.map(({ id, name }) => ({ value: id, name }))}
+        onpick={(picked) => (chosen = picked)}
+      />
+    </div>
   {:else}
     <p class="hint">Connect to {home.name}</p>
   {/if}
