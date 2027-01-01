@@ -41,6 +41,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/settings.dart' show depositLines;
 import 'package:lexe_bot/widget/components.dart' show PartHeading;
 
+import 'credit_views.dart' show standingSummary;
 import 'fake.dart';
 import 'fixtures.dart'
     show TestStore, aboutNothing, cloudIn, sendAsk, unverified;
@@ -227,6 +228,7 @@ void main() {
             worth: r"1,000 credits are worth $1.",
             outOfCredit: true,
             whyOut: WhyOut.usedUp,
+            summary: standingSummary(WhyOut.usedUp),
             plan: read.plan,
             can: read.can,
             offer: read.offer,

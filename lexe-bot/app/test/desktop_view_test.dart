@@ -41,6 +41,7 @@ import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/components.dart' show ErrorLine;
 import 'package:lexe_bot/widget/live_stage.dart' show LiveStage;
 
+import 'credit_views.dart' show standingSummary;
 import 'fixtures.dart';
 
 /// A view of the desktop whose events the test tells, and what it was asked.
@@ -480,6 +481,7 @@ void main() {
           worth: r"1,000 credits are worth $1.",
           outOfCredit: true,
           whyOut: WhyOut.usedUp,
+          summary: standingSummary(WhyOut.usedUp),
           plan: credits.plan,
           can: credits.can,
           offer: credits.offer,

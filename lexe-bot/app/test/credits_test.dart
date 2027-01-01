@@ -374,10 +374,25 @@ void main() {
   group("out of credit", () {
     test("says plain out of credit while why isn't known", () {
       expect(outWords(creditsView(null)), isNull);
-      expect(outWords(creditsView(WhyOut.unknown)), isNull);
+      expect(
+        outWords(
+          creditsView(WhyOut.unknown, summary: standingSummary(WhyOut.unknown)),
+        ),
+        isNull,
+      );
       expect(outLabel(null), "Out of credit");
-      expect(outLabel(creditsView(WhyOut.unknown)), "Out of credit");
-      expect(outLabel(creditsView(WhyOut.usedUp)), "Out of credits");
+      expect(
+        outLabel(
+          creditsView(WhyOut.unknown, summary: standingSummary(WhyOut.unknown)),
+        ),
+        "Out of credit",
+      );
+      expect(
+        outLabel(
+          creditsView(WhyOut.usedUp, summary: standingSummary(WhyOut.usedUp)),
+        ),
+        "Out of credits",
+      );
     });
 
     test("knows nothing until the credit is read", () {
@@ -397,7 +412,7 @@ void main() {
         WhyOut.unknown: (Standing.out, false),
       };
       for (final MapEntry(key: why, value: (at, plan)) in cases.entries) {
-        final read = standing(creditsView(why));
+        final read = standing(creditsView(why, summary: standingSummary(why)));
         expect((read, needsPlan(read)), (at, plan), reason: "$why");
       }
     });
@@ -1509,8 +1524,22 @@ void main() {
     });
 
     test("are lacking while out of credit with none left", () {
-      expect(lacking(creditsView(WhyOut.usedUp, balanceMicro: 0)), isTrue);
-      expect(lacking(creditsView(WhyOut.noPlan)), isFalse);
+      expect(
+        lacking(
+          creditsView(
+            WhyOut.usedUp,
+            balanceMicro: 0,
+            summary: standingSummary(WhyOut.usedUp),
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        lacking(
+          creditsView(WhyOut.noPlan, summary: standingSummary(WhyOut.noPlan)),
+        ),
+        isFalse,
+      );
       expect(lacking(creditsView(null, balanceMicro: 0)), isFalse);
     });
   });
@@ -1757,9 +1786,16 @@ void main() {
       final cases = {
         "in credit": (creditsView(null), false),
         "on Stripe": (creditsView(null, payment: payment(state: ready)), true),
-        "out of credit": (creditsView(WhyOut.usedUp), true),
+        "out of credit": (
+          creditsView(WhyOut.usedUp, summary: standingSummary(WhyOut.usedUp)),
+          true,
+        ),
         "a charge unconfirmed": (
-          creditsView(WhyOut.usedUp, payment: payment(state: unsure)),
+          creditsView(
+            WhyOut.usedUp,
+            payment: payment(state: unsure),
+            summary: standingSummary(WhyOut.usedUp),
+          ),
           false,
         ),
       };

@@ -5,6 +5,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountView,
         Block,
+        BrokenCreditsPlan,
         CardPayWith,
         ChatUpdate,
         ChatView,
@@ -39,18 +40,21 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OutCreditsStanding,
         PayMethod,
         PayPlanIntent,
+        PaymentDueCreditsPlan,
         PaymentPurpose,
         PaymentState,
         PaymentView,
         PlanFailureView,
         ReadyPaymentState,
         ReadySessionView,
+        RenewsCreditsPlan,
         RunView,
         SessionUpdate,
         StartingConnectState,
         StartingPaymentState,
         SyncView,
         TurnEndBlockContent,
+        UnknownCreditsPlan,
         WalletKind,
         WalletPayWith,
         WalletView,
@@ -100,17 +104,37 @@ CreditsView out(
   WalletView? wallet,
   ConnectView? connect,
   PaymentView? payment,
+  bool withSummary = true,
 }) {
   final active = why == WhyOut.usedUp || why == WhyOut.belowZero;
   return creditsView(
     why,
     balanceMicro: 0,
-    summary: why == WhyOut.ended
+    summary: withSummary
         ? creditSummary(
             left: 0,
-            standing: const OutCreditsStanding(why: WhyOut.ended),
-            plan: EndedCreditsPlan(at: day(-40), filesAt: day(5)),
-            action: CreditsAction.seePlan,
+            standing: OutCreditsStanding(why: why),
+            plan: switch (why) {
+              WhyOut.noPlan => const NoPlanCreditsPlan(),
+              WhyOut.broken => BrokenCreditsPlan(at: day(-40)),
+              WhyOut.ended => EndedCreditsPlan(at: day(-40), filesAt: day(5)),
+              WhyOut.lapsed => PaymentDueCreditsPlan(
+                since: day(-40),
+                graceUntil: day(-39),
+                paused: true,
+                filesAt: day(5),
+                failedPrice: r"$25",
+              ),
+              _ when active => RenewsCreditsPlan(at: day(30)),
+              _ => const UnknownCreditsPlan(),
+            },
+            action: switch (why) {
+              WhyOut.noPlan ||
+              WhyOut.broken ||
+              WhyOut.ended => CreditsAction.seePlan,
+              WhyOut.lapsed => CreditsAction.reviewPayment,
+              _ => CreditsAction.none,
+            },
             dailyCredits: null,
           )
         : null,
@@ -594,7 +618,7 @@ void main() {
     testWidgets(
       "a wake refusal still uses the core's words while awaiting a summary",
       (tester) async {
-        final credits = out(WhyOut.lapsed);
+        final credits = out(WhyOut.lapsed, withSummary: false);
         final t = await pumpPane(tester, credits);
         t.apply(
           const ChatUpdate(
@@ -690,7 +714,10 @@ void main() {
       await tester.runAsync(() => until(() => launcher.opened.isNotEmpty));
       expect(launcher.opened.single, startsWith("https://checkout.invalid/"));
       await tester.runAsync(
-        () => until(() => !store.credits.value!.outOfCredit),
+        () => until(() {
+          final at = store.credits.value?.summary?.standing;
+          return at != null && at is! OutCreditsStanding;
+        }),
       );
       await tester.tap(find.byTooltip("Close").last);
       await tester.pumpAndSettle();
@@ -732,7 +759,7 @@ void main() {
 
     testWidgets("an asleep home's chat says why it waits", (tester) async {
       final t = TestStore()..signIn();
-      final credits = out(WhyOut.usedUp);
+      final credits = out(WhyOut.usedUp, withSummary: false);
       t.apply(CreditsUpdate(credits: credits));
       t.apply(
         const ChatUpdate(
@@ -908,7 +935,7 @@ void main() {
         for (final (credits, buttons) in standings) {
           t.store.credits.value = credits;
           await tester.pump();
-          final why = "$wake, ${credits?.whyOut}";
+          final why = "$wake, ${credits?.summary?.standing}";
           expect(tileButtons(tester), buttons, reason: why);
         }
       }

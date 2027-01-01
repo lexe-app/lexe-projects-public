@@ -29,6 +29,7 @@ import 'package:lexe_bot/widget/blocks.dart'
     show AssistantMessage, BlockActions, EditMessage, FileChip, ToolCallCard;
 import 'package:lexe_bot/widget/components.dart' show SidewaysScroll;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/credit_status.dart' show CreditStatus;
 import 'package:lexe_bot/widget/markdown.dart' show CodeBlock;
 
 import 'credit_views.dart' show creditsView;
@@ -1034,7 +1035,7 @@ void main() {
         final chatList = find.byType(BlockListView);
         final actions = tester.widget<BlockListView>(chatList).actions;
         final controls = find.ancestor(
-          of: find.byType(Composer),
+          of: find.byType(CreditStatus),
           matching: find.byType(SingleChildScrollView),
         );
         final redrawn = <String>[];
@@ -1309,7 +1310,7 @@ void main() {
 
     testWidgets("moves a block held by its top with the input box at the "
         "bottom", (tester) async {
-      await pumpPhone(tester, blocks: callAbove(4));
+      await pumpPhone(tester, blocks: callAbove(3));
       // Opened, then closed, which leaves the list at the bottom.
       for (var i = 0; i < 2; i++) {
         await tester.tap(find.text("1 step"));

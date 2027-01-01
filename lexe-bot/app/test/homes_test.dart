@@ -48,6 +48,7 @@ import 'package:lexe_bot/widget/homes.dart'
         offeredWake,
         removing;
 
+import 'credit_views.dart' show standingSummary;
 import 'fake.dart';
 import 'fixtures.dart' show TestStore, cloudIn, homeAt;
 import 'plan_screen_test.dart' show out;
@@ -229,6 +230,7 @@ void main() {
       worth: read.worth,
       outOfCredit: true,
       whyOut: WhyOut.usedUp,
+      summary: standingSummary(WhyOut.usedUp),
       plan: read.plan,
       can: read.can,
       offer: read.offer,

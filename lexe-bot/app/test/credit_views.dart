@@ -15,7 +15,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         DueView,
         FreeView,
         MethodsView,
+        NormalCreditsStanding,
         OfferView,
+        OutCreditsStanding,
         PayWith,
         PaymentView,
         PlanFailureView,
@@ -28,6 +30,16 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WalletStanding,
         WalletView,
         WhyOut;
+
+import 'credits_simple_test.dart' show creditSummary;
+
+/// A summary for tests of the account's credit standing.
+CreditsSummary standingSummary(WhyOut? why) => creditSummary(
+  left: why == null ? 17345 : 0,
+  standing: why == null
+      ? const NormalCreditsStanding()
+      : OutCreditsStanding(why: why),
+);
 
 /// The offer's $25 plan, and its extra credits from $10 to $1,000.
 const offerView = OfferView(

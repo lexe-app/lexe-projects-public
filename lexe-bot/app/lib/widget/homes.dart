@@ -35,7 +35,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lexe_bot/connections.dart' show sentence;
-import 'package:lexe_bot/credits.dart' show needsPlan, outLabel, standing;
+import 'package:lexe_bot/credits.dart'
+    show Standing, needsPlan, outLabel, standing;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
@@ -91,7 +92,9 @@ String homeStatus(HomeView home, CreditsView? credits) {
 /// otherwise only while asleep.
 String? outOfCreditLine(HomeView home, CreditsView? credits) =>
     switch (credits) {
-      CreditsView(outOfCredit: true)
+      CreditsView(
+        summary: rs.CreditsSummary(standing: rs.OutCreditsStanding()),
+      )
           when home.kind == HomeKind.cloud &&
               (home.state is AsleepHomeState || needsPlan(standing(credits))) =>
         outLabel(credits),
@@ -170,7 +173,7 @@ bool removing(HomeView home) => switch (home.deletion?.state) {
 String? offeredWake(HomeView home, CreditsView? credits) {
   // Credit may refuse a wake, so none is offered until it is read, nor
   // while the account is out of it.
-  if (removing(home) || credits == null || credits.outOfCredit) return null;
+  if (removing(home) || standing(credits) != Standing.ready) return null;
   return switch (home.state) {
     AsleepHomeState() => "Wake now",
     // Its computer was deleted, and a new one starts when it is next used.
@@ -185,7 +188,8 @@ String? offeredWake(HomeView home, CreditsView? credits) {
 
 /// Whether a wake of `home` would be refused for want of credit.
 bool wakeRefused(HomeView home, CreditsView? credits) =>
-    home.kind == HomeKind.cloud && (credits?.outOfCredit ?? false);
+    home.kind == HomeKind.cloud &&
+    credits?.summary?.standing is rs.OutCreditsStanding;
 
 /// Why `home` halted, while it is halted.
 HaltView? haltOf(HomeView? home) => switch (home?.state) {

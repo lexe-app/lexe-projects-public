@@ -51,6 +51,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OfferView,
         OpenConnectState,
         OpenPortalIntent,
+        OutCreditsStanding,
         PaidPaymentState,
         PastedConnectBy,
         PayMethod,
@@ -110,14 +111,13 @@ import 'package:lexe_bot/widget/markdown.dart' show pageLink;
 /// - `ready`: it can.
 enum Standing { unread, start, comeBack, out, ready }
 
-Standing standing(CreditsView? credits) => switch (credits) {
-  // The core shows no credit until its first read.
+Standing standing(CreditsView? credits) => switch (credits?.summary?.standing) {
   null => Standing.unread,
-  CreditsView(outOfCredit: false) => Standing.ready,
-  CreditsView(whyOut: WhyOut.noPlan || WhyOut.broken) => Standing.start,
-  CreditsView(whyOut: WhyOut.lapsed || WhyOut.ended || WhyOut.retrying) =>
+  OutCreditsStanding(why: WhyOut.noPlan || WhyOut.broken) => Standing.start,
+  OutCreditsStanding(why: WhyOut.lapsed || WhyOut.ended || WhyOut.retrying) =>
     Standing.comeBack,
-  _ => Standing.out,
+  OutCreditsStanding() => Standing.out,
+  _ => Standing.ready,
 };
 
 /// Whether the account can't run without its plan.
@@ -126,8 +126,9 @@ bool needsPlan(Standing at) => at == Standing.start || at == Standing.comeBack;
 /// Why the account is out of credit, in a few words, while it is. Null for
 /// a reason this version doesn't know.
 String? outWords(CreditsView credits) {
-  if (!credits.outOfCredit) return null;
-  return switch (credits.whyOut) {
+  final at = credits.summary?.standing;
+  if (at is! OutCreditsStanding) return null;
+  return switch (at.why) {
     WhyOut.noPlan || WhyOut.broken => "No plan",
     WhyOut.lapsed || WhyOut.ended => "Plan lapsed",
     WhyOut.retrying => "Plan paused",
@@ -138,7 +139,7 @@ String? outWords(CreditsView credits) {
     WhyOut.door ||
     WhyOut.signIn ||
     WhyOut.computerSpent => null,
-    WhyOut.unknown || null => null,
+    WhyOut.unknown => null,
   };
 }
 
@@ -1070,7 +1071,8 @@ String extraAbout(CreditsView credits) {
 
 /// Out of credit for want of credits, as no plan or a lapsed one isn't.
 bool lacking(CreditsView credits) =>
-    credits.outOfCredit && credits.balanceMicro <= 0;
+    credits.summary?.standing is OutCreditsStanding &&
+    credits.balanceMicro <= 0;
 
 // --- Payments --- //
 
@@ -1541,7 +1543,9 @@ bool onStripe(CreditsView credits) =>
 /// or the credit, while out of it with no payment shown, as a plan paid or
 /// given elsewhere may have changed it.
 bool checksOnReturn(CreditsView credits) =>
-    onStripe(credits) || (credits.outOfCredit && credits.payment == null);
+    onStripe(credits) ||
+    (credits.summary?.standing is OutCreditsStanding &&
+        credits.payment == null);
 
 // --- History --- //
 

@@ -23,6 +23,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorView,
         ExpiredWalletStanding,
         FailedPortalView,
+        NoPlanCreditsPlan,
         NormalCreditsStanding,
         OfferView,
         OpenPortalIntent,
@@ -120,12 +121,21 @@ final zeus = walletView(
 );
 
 /// No plan and no payment method, with a card or a wallet to add.
-CreditsView noPlan({OfferView offer = offerView}) => creditsView(
-  WhyOut.noPlan,
-  balanceMicro: 0,
-  connectWallet: true,
-  offer: offer,
-);
+CreditsView noPlan({OfferView offer = offerView, bool withSummary = false}) =>
+    creditsView(
+      WhyOut.noPlan,
+      balanceMicro: 0,
+      connectWallet: true,
+      offer: offer,
+      summary: withSummary
+          ? creditSummary(
+              left: 0,
+              standing: const OutCreditsStanding(why: WhyOut.noPlan),
+              plan: const NoPlanCreditsPlan(),
+              dailyCredits: null,
+            )
+          : null,
+    );
 
 /// An active plan that a Visa renews, unless not `renews`, with extra
 /// credits left and two wallets connected, and Stripe's `portal` if open.
@@ -750,7 +760,7 @@ void main() {
       tester,
     ) async {
       inStore(tester, "USA");
-      final t = await pumpPlan(tester, noPlan());
+      final t = await pumpPlan(tester, noPlan(withSummary: true));
       await tester.pump();
       // The heading, as the credit line says there is no plan.
       says(["Plan", planOnWeb]);
@@ -786,7 +796,7 @@ void main() {
       tester,
     ) async {
       inStore(tester, "DEU");
-      await pumpApp(tester, credits: noPlan());
+      await pumpApp(tester, credits: noPlan(withSummary: true));
       await tester.pump();
       says(["Plan", planElsewhere]);
       expect(find.text("Start your plan"), findsNothing);
@@ -887,7 +897,7 @@ void main() {
     testWidgets("the plan where an account can't run without one says it "
         "can't be bought here", (tester) async {
       final asked = inStore(tester, "USA");
-      await pumpPlan(tester, noPlan());
+      await pumpPlan(tester, noPlan(withSummary: true));
       await tester.pump();
       says(["Plan", planElsewhere]);
       expect(find.text("Start your plan"), findsNothing);
@@ -982,7 +992,7 @@ void main() {
 
     testWidgets("the plan above Chats can be paid there", (tester) async {
       final asked = inStore(tester, "USA");
-      await pumpPlan(tester, noPlan());
+      await pumpPlan(tester, noPlan(withSummary: true));
       says(["Start your plan"]);
       final welcome = find.byType(PlanWelcome);
       expect(buttons(tester, within: welcome), ["Start the plan"]);

@@ -70,6 +70,7 @@ import 'package:lexe_bot/widget/pager.dart' show Pager;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
 
+import 'credit_views.dart' show standingSummary;
 import 'drops.dart';
 import 'fake.dart';
 import 'fixtures.dart';
@@ -1886,6 +1887,7 @@ void main() {
         worth: read.worth,
         outOfCredit: true,
         whyOut: WhyOut.usedUp,
+        summary: standingSummary(WhyOut.usedUp),
         whyOutMessage: "The plan's credit is used up.",
         plan: read.plan,
         can: read.can,

@@ -7,16 +7,17 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatUpdate,
         ChatView,
         CreditsUpdate,
+        DailyCreditsRefill,
         FreeView,
         HaltedHomeState,
         HomeKind,
         HomesUpdate,
         LiveSyncState,
         OpenChatIntent,
+        OutCreditsStanding,
         RoutinesUpdate,
         RunView,
         ShowOpeningIntent,
-        TimedWords,
         ViewingIntent,
         WaitingNewChatView,
         WaitingView,
@@ -29,7 +30,9 @@ import 'package:lexe_bot/route/debug.dart' show DebugPage;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/style.dart' show LxTheme;
 
-import 'credit_views.dart' show creditsView;
+import 'credit_views.dart' show creditsView, standingSummary;
+import 'credits_simple_test.dart' show creditSummary;
+import 'fake.dart' show startFake, untilShown;
 import 'fixtures.dart'
     show TestStore, cloudIn, halt, homeAt, homes, syncing, userBlock;
 import 'memory_call_test.dart' show call, link;
@@ -127,7 +130,11 @@ void main() {
     const waiting = "Waiting for your account…";
     t.store.credits.value = null;
     await check(waiting);
-    t.apply(CreditsUpdate(credits: creditsView(null, free: tier)));
+    t.apply(
+      CreditsUpdate(
+        credits: creditsView(null, free: tier, summary: standingSummary(null)),
+      ),
+    );
     await check(null);
     t.apply(syncing(const LiveSyncState(), firstSync: true));
     await check(waiting);
@@ -139,48 +146,78 @@ void main() {
     t.apply(HomesUpdate(homes: cloudIn(const HaltedHomeState(halt: halt))));
     await check(halt.title);
     t.apply(const HomesUpdate(homes: homes));
-    for (final why in [
-      WhyOut.lapsed,
-      WhyOut.daySpent,
-      WhyOut.door,
-      WhyOut.signIn,
-      WhyOut.belowZero,
-      WhyOut.computerSpent,
+    for (final (why, words) in [
+      (WhyOut.lapsed, "Out: lapsed."),
+      (WhyOut.daySpent, "Out of credits. Today's credits are used up."),
+      (WhyOut.door, "Out: door."),
+      (WhyOut.signIn, "Your free credits were paused while you were away."),
+      (WhyOut.belowZero, "Your balance is below zero."),
+      (WhyOut.computerSpent, "Your cloud computer is out of credits."),
     ]) {
       final credits = creditsView(
         why,
         free: why == WhyOut.lapsed ? null : tier,
+        summary: standingSummary(why),
       );
       t.apply(CreditsUpdate(credits: credits));
-      await check(credits.whyOutMessage!);
+      await check(words);
     }
     t.apply(
       HomesUpdate(homes: [homeAt(HomeKind.machine, null, selected: true)]),
     );
     await check(null);
-    t.apply(CreditsUpdate(credits: creditsView(WhyOut.belowZero)));
+    t.apply(
+      CreditsUpdate(
+        credits: creditsView(
+          WhyOut.belowZero,
+          summary: standingSummary(WhyOut.belowZero),
+        ),
+      ),
+    );
     await check(null);
+  });
+
+  testWidgets("the email gate gives both ways to go on", (tester) async {
+    final store = startFake("free_door");
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: DebugPage(store: store, onNewChat: () {}),
+      ),
+    );
+    await untilShown(
+      tester,
+      find.text(
+        "Add an email address in Settings to get 100 free credits each day, "
+        "or start the plan to go on.",
+      ),
+    );
+    for (final label in [ordinary, free]) {
+      final tile = tester.widget<ListTile>(
+        find.widgetWithText(ListTile, label),
+      );
+      expect(tile.enabled, isFalse);
+    }
   });
 
   testWidgets("spent Free credits say when they return in local time", (
     tester,
   ) async {
     final (t, _) = await pumpSettings(tester);
-    final tier = FreeView(
-      line: "Free",
-      offersPlan: false,
-      routines: "",
-      routineWait: "",
-      lead: TimedWords(
-        before: "100 more arrive at ",
-        at: DateTime(2026, 12, 23, 16, 5).millisecondsSinceEpoch,
-        after: ", or start the plan to go on.",
+    final summary = creditSummary(
+      left: 0,
+      standing: const OutCreditsStanding(why: WhyOut.daySpent),
+      refill: DailyCreditsRefill(
+        credits: 100,
+        at: DateTime(2026, 12, 23, 16, 5).millisecondsSinceEpoch ~/ 1000,
       ),
     );
-    t.apply(CreditsUpdate(credits: creditsView(WhyOut.daySpent, free: tier)));
+    t.apply(
+      CreditsUpdate(credits: creditsView(WhyOut.daySpent, summary: summary)),
+    );
     await tapVersion(tester, 5);
     expect(
-      find.text("100 more arrive at 4:05\u202fPM, or start the plan to go on."),
+      find.textContaining(RegExp(r"^Out of credits\. More .*4:05 PM\.$")),
       findsOne,
     );
     expect(
@@ -287,7 +324,14 @@ void main() {
         "(blocked Debug: $blocked)", (tester) async {
       final t = await fromHome(tester, "remember", link, phone);
       if (blocked) {
-        t.apply(CreditsUpdate(credits: creditsView(WhyOut.lapsed)));
+        t.apply(
+          CreditsUpdate(
+            credits: creditsView(
+              WhyOut.lapsed,
+              summary: standingSummary(WhyOut.lapsed),
+            ),
+          ),
+        );
         await tapVersion(tester, 5);
       }
       tester.view.physicalSize = wide * tester.view.devicePixelRatio;

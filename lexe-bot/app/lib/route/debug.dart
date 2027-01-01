@@ -1,10 +1,15 @@
 // Replay the opening on the current account from Settings.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show HomeKind, ShowOpeningIntent, WaitingNewChatView, WhyOut;
+    show
+        HomeKind,
+        OutCreditsStanding,
+        ShowOpeningIntent,
+        WaitingNewChatView,
+        WhyOut;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/credits.dart' show needsPlan, standing;
-import 'package:lexe_bot/date_format.dart' show formatTimeOfDay;
+import 'package:lexe_bot/credits_simple.dart' show composerLimit;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
@@ -44,30 +49,29 @@ class DebugPage extends StatelessWidget {
     if (needsPlan(standing(credits))) {
       return credits?.whyOutMessage ?? "You need a plan to start a chat.";
     }
+    final summary = credits?.summary;
     if (home == null ||
-        credits == null ||
+        summary == null ||
         home.newChat is WaitingNewChatView ||
         inFirstSync(this.store.session.value)) {
       return "Waiting for your account…";
     }
 
     // Cloud's spent computer doesn't stop a chat on another home.
-    if (!credits.outOfCredit) return null;
-    final limited = switch (credits.whyOut) {
+    final at = summary.standing;
+    if (at is! OutCreditsStanding) return null;
+    final limited = switch (at.why) {
       WhyOut.daySpent || WhyOut.door || WhyOut.signIn => true,
-      WhyOut.belowZero => credits.free != null,
+      WhyOut.belowZero => credits?.free != null,
       WhyOut.computerSpent => home.kind == HomeKind.cloud,
       _ => false,
     };
     if (!limited) return null;
 
-    final lead = credits.free?.lead;
-    if (lead == null) return credits.whyOutMessage;
-    final at = lead.at;
-    if (at == null) return lead.before + lead.after;
-    final local = DateTime.fromMillisecondsSinceEpoch(at);
-    final time = formatTimeOfDay(local.hour, local.minute);
-    return "${lead.before}$time${lead.after}";
+    if (at.why == WhyOut.door) {
+      return credits?.whyOutMessage ?? composerLimit(summary);
+    }
+    return composerLimit(summary);
   }
 
   /// Shows the opening on a new chat, in a free account's words if `free`.
