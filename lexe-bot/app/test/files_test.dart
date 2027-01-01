@@ -877,8 +877,8 @@ void main() {
     });
 
     testWidgets("a phone's header holds New folder, Upload, and a menu that "
-        "refreshes, shows hidden entries and opens the Trash, after the "
-        "home's name, cut to fit", (tester) async {
+        "refreshes, shows hidden entries and opens the Trash, above the "
+        "home's name", (tester) async {
       final t = TestStore()..signIn();
       t.apply(
         HomesUpdate(
@@ -916,10 +916,10 @@ void main() {
       );
       expect(tips.map((tip) => tip.message).toList(), [
         "Close",
-        "Home",
         "New folder",
         "Upload",
         "More",
+        "Home",
       ]);
       final name = find.descendant(
         of: find.byTooltip("Home"),

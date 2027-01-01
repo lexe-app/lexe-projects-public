@@ -1037,6 +1037,35 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
         // A dialog closes at once, on Escape or a tap outside it, but for an
         // edit, which they cancel first.
         final inDialog = this.widget.inDialog;
+        final extras = this.extras(
+          narrow: narrow,
+          refresh: home != null && notice == null,
+          hidden: hiddenCount,
+          // As the changes, only while the home can be asked.
+          trash:
+              listShown &&
+              home != null &&
+              home.files.changesFiles &&
+              home.files.hasTrash &&
+              notice == null,
+        );
+        final picker =
+            !inside && home != null && this.store.homes.value.length > 1
+            ? _HomePicker(
+                homes: this.store.homes.value,
+                home: home,
+                onPick: this.pickHome,
+              )
+            : null;
+        // A narrow header too full for both puts the picker on its own row.
+        final below =
+            picker != null &&
+            narrow &&
+            !_Title.fits(
+              context,
+              picker,
+              actions: (changeable ? 2 : 0) + extras.length,
+            );
         return PopScope(
           canPop: inside || (inDialog ? !this.edit.editing : atTop),
           onPopInvokedWithResult: (didPop, _) {
@@ -1050,16 +1079,10 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
               primary: !inside,
               backgroundColor: background,
               titleSpacing: inside ? Space.s400 : null,
-              title:
-                  !inside && home != null && this.store.homes.value.length > 1
-                  ? _Title(
-                      picker: _HomePicker(
-                        homes: this.store.homes.value,
-                        home: home,
-                        onPick: this.pickHome,
-                      ),
-                    )
+              title: picker != null && !below
+                  ? _Title(picker: picker)
                   : const Text("Files"),
+              bottom: below ? _PickerRow(picker: picker) : null,
               automaticallyImplyLeading: false,
               leading: inside
                   ? null
@@ -1083,19 +1106,8 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
                     icon: const Icon(LxIcons.upload),
                   ),
                 ],
-                ...this.extras(
-                  narrow: narrow,
-                  refresh: home != null && notice == null,
-                  hidden: hiddenCount,
-                  // As the changes, only while the home can be asked.
-                  trash:
-                      listShown &&
-                      home != null &&
-                      home.files.changesFiles &&
-                      home.files.hasTrash &&
-                      notice == null,
-                ),
-                const SizedBox(width: Space.s100),
+                ...extras,
+                const SizedBox(width: _actionsEnd),
               ],
             ),
             body: FileDrop(
@@ -2062,6 +2074,33 @@ class _Title extends StatelessWidget {
   /// The least the picker takes: its padding and chevron, and a few letters.
   static const least = 80.0;
 
+  /// Whether a page's header shows "Files" whole, and the picker whole or with
+  /// a few letters, between Close and `actions` buttons.
+  static bool fits(
+    BuildContext context,
+    _HomePicker picker, {
+    required int actions,
+  }) {
+    final scaler = _headerScaler(context);
+    final files = textWidths(
+      context,
+      "Files",
+      style: Theme.of(context).appBarTheme.titleTextStyle,
+      textScaler: scaler,
+    ).line;
+    final room =
+        MediaQuery.sizeOf(context).width -
+        MediaQuery.paddingOf(context).horizontal -
+        kToolbarHeight -
+        actions * kMinInteractiveDimension -
+        _actionsEnd -
+        2 * NavigationToolbar.kMiddleSpacing;
+    return files +
+            Space.s300 +
+            min(picker.width(context, scaler), scaler.scale(least)) <=
+        room;
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) => Row(
@@ -2084,6 +2123,43 @@ class _Title extends StatelessWidget {
   );
 }
 
+/// After the header's last button.
+const _actionsEnd = Space.s100;
+
+/// The text size of a header, which an app bar holds to this much more than
+/// standard.
+TextScaler _headerScaler(BuildContext context) =>
+    MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.34);
+
+/// The home `picker` on a row of its own, under the header's title and buttons
+/// and in the title's text size.
+class _PickerRow extends StatelessWidget implements PreferredSizeWidget {
+  const _PickerRow({required this.picker});
+
+  final Widget picker;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(kMinInteractiveDimension);
+
+  @override
+  Widget build(BuildContext context) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(textScaler: _headerScaler(context)),
+    child: SizedBox(
+      height: this.preferredSize.height,
+      // The name starts where the page's content does.
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s400 - _HomePicker.inset,
+        ),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: this.picker,
+        ),
+      ),
+    ),
+  );
+}
+
 /// The home whose files show, picked among `homes`.
 class _HomePicker extends StatelessWidget {
   const _HomePicker({
@@ -2095,6 +2171,21 @@ class _HomePicker extends StatelessWidget {
   final List<HomeView> homes;
   final HomeView home;
   final ValueChanged<String> onPick;
+
+  /// On each side of what it draws.
+  static const inset = Space.s200;
+  static const _chevron = 20.0;
+
+  /// How wide it is with the home's name whole.
+  double width(BuildContext context, TextScaler scaler) =>
+      textWidths(
+        context,
+        this.home.name,
+        style: Fonts.fontUI,
+        textScaler: scaler,
+      ).line +
+      _chevron +
+      2 * inset;
 
   @override
   Widget build(BuildContext context) {
@@ -2110,7 +2201,7 @@ class _HomePicker extends StatelessWidget {
       ],
       child: Padding(
         padding: const EdgeInsets.symmetric(
-          horizontal: Space.s200,
+          horizontal: inset,
           vertical: Space.s100,
         ),
         child: Row(
@@ -2124,7 +2215,7 @@ class _HomePicker extends StatelessWidget {
                 style: Fonts.fontUI.copyWith(color: p.fgSecondary),
               ),
             ),
-            Icon(LxIcons.chevronDown, size: 20, color: p.fgSecondary),
+            Icon(LxIcons.chevronDown, size: _chevron, color: p.fgSecondary),
           ],
         ),
       ),

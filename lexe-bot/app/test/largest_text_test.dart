@@ -92,13 +92,13 @@ const entries = [
   ),
 ];
 
-/// The Files page over `entries`, on one home of two.
-Future<void> openFiles(WidgetTester tester) async {
+/// The Files page over `entries` on a home called `name`, one of two.
+Future<void> openFiles(WidgetTester tester, {String name = "Cloud"}) async {
   final t = TestStore()..signIn();
   t.apply(
     rs.HomesUpdate(
       homes: [
-        withFiles(homes.first, hasTrash: true, entries: entries),
+        withFiles(homes.first, name: name, hasTrash: true, entries: entries),
         homes[1],
       ],
     ),
@@ -408,6 +408,39 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
 
+    for (final name in const ["Cloud", "Work laptop", "Studio workstation"]) {
+      for (final scale in const [1.0, largest]) {
+        testWidgets("Files shows its title, its home $name and its actions at "
+            "${named(held)} and $scale text", (tester) async {
+          await hold(tester, held, scale: scale);
+          await openFiles(tester, name: name);
+          final title = paragraphOf(tester, "Files");
+          expect(title.didExceedMaxLines, isFalse);
+          final picker = find.byTooltip("Home");
+          final shown = paragraphOf(tester, name, within: picker);
+          final bar = tester.getRect(find.byType(AppBar));
+          expectWithin(tester.getRect(picker), bar);
+          // Only the standard header of a wider phone cuts a long name.
+          if (shown.didExceedMaxLines) {
+            expect((held.$1.width, scale), (390, 1));
+            expect(name, isNot("Cloud"));
+            expect(tester.getSize(picker).width, greaterThanOrEqualTo(80));
+          }
+          for (final label in ["Close", "More"]) {
+            expect(find.byTooltip(label).hitTestable(), findsOne);
+          }
+          expect(
+            tester.getRect(picker).overlaps(tester.getRect(find.text("Files"))),
+            isFalse,
+          );
+          await tester.tap(picker);
+          await tester.pumpAndSettle();
+          expect(find.text("Work laptop").hitTestable(), findsWidgets);
+          expect(tester.takeException(), isNull);
+        }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+      }
+    }
+
     for (final scale in const [1.0, largest]) {
       testWidgets(
         "each of a folder's rows shows its name at ${named(held)} and $scale "
@@ -586,9 +619,25 @@ void main() {
 
         await openFiles(tester);
         final row = find.byKey(const ValueKey("archive.zip"));
-        if (!small) {
-          expectPlaces(tester, [(row, const Rect.fromLTRB(17, 264, 373, 320))]);
-        }
+        expectPlaces(tester, [
+          if (!small) ...[
+            (find.text("Files"), const Rect.fromLTRB(72, 63.5, 112.5, 86.5)),
+            (find.byTooltip("Home"), const Rect.fromLTRB(124.5, 61, 204.9, 89)),
+            (row, const Rect.fromLTRB(17, 264, 373, 320)),
+          ],
+          (
+            find.byTooltip("New folder"),
+            small
+                ? const Rect.fromLTRB(176, 28, 216, 68)
+                : const Rect.fromLTRB(246, 55, 286, 95),
+          ),
+          (
+            find.byTooltip("More"),
+            small
+                ? const Rect.fromLTRB(272, 28, 312, 68)
+                : const Rect.fromLTRB(342, 55, 382, 95),
+          ),
+        ]);
         final at = tester.getTopLeft(row).dy;
         for (final (part, rect) in [
           (
