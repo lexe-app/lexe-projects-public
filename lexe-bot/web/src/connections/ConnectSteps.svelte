@@ -246,7 +246,7 @@ function cancel(opener: string) {
             <div class="row service">
               <p class="name">{shown.about.name}</p>
               {#if server}<p class="line">{server}</p>{/if}
-              <p class="does">{serviceDoes(shown.about)}</p>
+              <p class="does">{serviceDoes(shown, shownHome, views.settings)}</p>
             </div>
           {:else}
             <div class="row fields">
@@ -290,7 +290,7 @@ function cancel(opener: string) {
                   Leave empty to name it after its address.
                 </p>
               </div>
-              <p class="does">{serviceDoes(null)}</p>
+              <p class="does">{serviceDoes(shown, shownHome, views.settings)}</p>
             </div>
           {/if}
           {#if asksAccountName(shown)}

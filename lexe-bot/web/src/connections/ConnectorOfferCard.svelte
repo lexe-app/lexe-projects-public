@@ -20,6 +20,7 @@ let { chat, content }: { chat: string; content: ConnectorOffer } = $props();
 const id = $props.id();
 const home = $derived(views.homes.find((h) => h.id === content.home));
 const can = $derived(connectable(home));
+const step = $derived(offerStep(content, `${id}-continue`));
 </script>
 
 <OfferFrame
@@ -30,7 +31,7 @@ const can = $derived(connectable(home));
   icon="plug"
   title={connectTitle(content.name, content.target)}
   reasons={[content.why]}
-  does={serviceDoes(content)}
+  does={serviceDoes(step, home, views.settings)}
 >
   {#snippet buttons(open)}
     {#if can?.kind !== "unavailable"}
@@ -38,7 +39,7 @@ const can = $derived(connectable(home));
         type="button"
         id="{id}-continue"
         class="sm"
-        onclick={() => open(offerStep(content, `${id}-continue`))}
+        onclick={() => open(step)}
       >
         Continue
       </button>

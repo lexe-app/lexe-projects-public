@@ -6,6 +6,7 @@ import type {
   HomeView,
   ListedConnectorView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { settingsWithAccountRows } from "../test/settings";
 import {
   againStep,
   canConnectService,
@@ -165,11 +166,43 @@ describe("the step before connecting a service", () => {
     expect(serviceTitle(step)).toBe("Connect HEY");
     if (step.kind !== "service") throw new Error("Not a service's step");
     expect(serverLine(step.about)).toBe("mcp.hey.com, run by 37signals");
-    expect(serviceDoes(step.about)).toBe(
-      "The agent can reach your mail, calendar and to-dos through HEY's own " +
-        "tools, and asks before a tool that changes anything.",
-    );
   });
+
+  it.each([
+    ["ask", "ask", "It asks before a tool that changes anything."],
+    ["ask", "auto", "It asks before a tool that changes anything."],
+    [
+      "auto",
+      "ask",
+      "It asks before using tools that may send to other people. " +
+        "Your Settings let it go ahead without asking for other changes. " +
+        "Some tools still ask every time.",
+    ],
+    [
+      "auto",
+      "auto",
+      "Your Settings let it go ahead without asking, including when it " +
+        "sends to other people. Some tools still ask every time.",
+    ],
+  ] as const)(
+    "describes approvals with changes set to %s and sending set to %s",
+    (mode, send, approval) => {
+      const settings = settingsWithAccountRows([]);
+      settings.mode = mode;
+      settings.send.mode = send;
+      const step = listedStep(HEY, "button");
+      const shownHome = home([HEY]);
+      expect(serviceDoes(step, shownHome, settings)).toBe(
+        "The agent can reach your mail, calendar and to-dos through HEY's own " +
+          `tools. ${approval}`,
+      );
+      const byAddress = { kind: "address", opener: "add" } as const;
+      expect(serviceDoes(byAddress, shownHome, settings)).toBe(
+        "The agent can use the server's own tools. It asks before each use " +
+          "unless you've chosen Always allow for that tool.",
+      );
+    },
+  );
 
   it("signs in to a connector again, by a token where its server takes one", () => {
     const why = "TickTick refused its sign-in";
@@ -200,9 +233,11 @@ describe("the step before connecting a service", () => {
     });
     expect(tokenAt(addedStep, home([], [added]))).toBe("");
     expect(serverLine(addedStep.about)).toBe("mcp.example.com");
-    expect(serviceDoes(addedStep.about)).toBe(
-      "The agent can use the server's own tools, and asks before each one " +
-        "until you allow it always.",
+    expect(
+      serviceDoes(addedStep, home([], [added]), settingsWithAccountRows([])),
+    ).toBe(
+      "The agent can use the server's own tools. It asks before each use " +
+        "unless you've chosen Always allow for that tool.",
     );
   });
 

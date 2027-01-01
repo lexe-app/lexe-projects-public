@@ -106,6 +106,7 @@ async function start(scenario: FakeScenario) {
     await until(() => expect(views.blocks.items.length).toBeGreaterThan(0));
   };
   return {
+    views,
     cloud,
     last,
     show,
@@ -124,23 +125,34 @@ describe("connectors, on the fake", () => {
   it("connects HEY from the agent's offer, and says so", {
     timeout: 30_000,
   }, async () => {
-    const { last, show, read, click, open } = await start(
+    const { views, last, show, read, click, open } = await start(
       "connector_offer_waiting",
     );
     await open("Hatch's reply");
-    await until(() => expect(last("connector_offer")).toBeDefined());
+    await until(() => {
+      expect(last("connector_offer")).toBeDefined();
+      expect(views.settings).toMatchObject({
+        mode: "auto",
+        send: { mode: "ask" },
+      });
+    });
 
+    const does =
+      "The agent can reach your mail, calendar and to-dos through HEY's own " +
+      "tools. It asks before using tools that may send to other people. " +
+      "Your Settings let it go ahead without asking for other changes. " +
+      "Some tools still ask every time.";
     expect(show("offer")).toMatchObject({
       text: expect.stringMatching(/^Connect HEY/),
-      lines: [
-        WHY,
-        "The agent can reach your mail, calendar and to-dos through HEY's " +
-          "own tools, and asks before a tool that changes anything.",
-      ],
+      lines: [WHY, does],
       buttons: ["Not now", "Continue"],
     });
     click("Continue");
     expect(read().lines).toContain("mcp.hey.com, run by 37signals");
+    expect(read().lines).toContain(does);
+    expect(read().text).not.toContain(
+      "asks before a tool that changes anything",
+    );
     click("Agree and continue");
     await until(() =>
       expect(read().lines).toContain("Finish signing in at HEY."),
@@ -167,9 +179,12 @@ describe("connectors, on the fake", () => {
     );
     await open("Work mail at HEY");
     await until(() => expect(last("connector_offer")).toBeDefined());
-    expect(show("offer").text).toMatch(/^Connect HEY work/);
+    const offer = show("offer").text;
+    expect(offer).toMatch(/^Connect HEY work/);
+    expect(offer).toContain("through HEY's own tools");
     click("Continue");
     expect(read().text).toContain("Connect HEY work");
+    expect(read().text).toContain("through HEY's own tools");
     expect(read().text).not.toContain("Account name");
     click("Agree and continue");
     await until(() => {

@@ -11,6 +11,7 @@ import type {
   ErrorView,
   HomeView,
   ListedConnectorView,
+  SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { plural, sentence } from "../lib/format";
 import type { ConfirmOptions } from "../ui/confirm";
@@ -119,6 +120,11 @@ export function offerStep(offer: ConnectorOffer, opener: string): ServiceStep {
   return { kind: "service", target, about, tokens: false, opener };
 }
 
+function targetConnector(target: ConnectTarget, home: HomeView | undefined) {
+  if (target.kind !== "again" && target.kind !== "another") return undefined;
+  return home?.connectors.find((c) => c.id === target.connector);
+}
+
 /**
  * Where the user makes an API token that `step`'s server takes in place of
  * a sign-in, as `home` says now: `""` for a server that may take one, which
@@ -136,7 +142,7 @@ export function tokenAt(
     const listed = home?.connect.listed ?? [];
     return listed.find((s) => s.key === target.key)?.token_at ?? null;
   }
-  const connector = home?.connectors.find((c) => c.id === target.connector);
+  const connector = targetConnector(target, home);
   if (!connector) return null;
   return connector.listed ? (connector.service?.token_at ?? null) : "";
 }
@@ -166,21 +172,47 @@ export function serverLine({ host, run_by }: ServiceAbout): string | null {
 }
 
 /**
- * What a connector lets the agent do: of a service the home lists, reach
- * what it says; of any other server, its tools, each of which asks.
+ * What the step says the agent can do and when it asks.
+ * Twin of `serviceDoes` in the app's `connectors.dart`.
  */
 export function serviceDoes(
-  about: Pick<ServiceAbout, "name" | "what"> | null,
+  step: ServiceStep,
+  home: HomeView | undefined,
+  settings: SettingsView | null,
 ): string {
-  if (about?.what) {
+  const connector =
+    step.kind === "service" ? targetConnector(step.target, home) : undefined;
+  if (
+    step.kind === "address" ||
+    step.target.kind === "address" ||
+    connector?.listed === null
+  ) {
     return (
-      `The agent can reach your ${about.what} through ${about.name}'s own ` +
-      "tools, and asks before a tool that changes anything."
+      "The agent can use the server's own tools. It asks before each use " +
+      "unless you've chosen Always allow for that tool."
+    );
+  }
+
+  const { about, target } = step;
+  const name = target.kind === "listed" ? about.name : connector?.service?.name;
+  const tools = name ? `${name}'s own tools` : "the service's own tools";
+  const reach = about.what
+    ? `The agent can reach your ${about.what} through ${tools}.`
+    : `The agent can use ${tools}.`;
+  if (!settings) return reach;
+  if (settings.mode === "ask") {
+    return `${reach} It asks before a tool that changes anything.`;
+  }
+  if (settings.send.mode === "ask") {
+    return (
+      `${reach} It asks before using tools that may send to other people. ` +
+      "Your Settings let it go ahead without asking for other changes. " +
+      "Some tools still ask every time."
     );
   }
   return (
-    "The agent can use the server's own tools, and asks before each one " +
-    "until you allow it always."
+    `${reach} Your Settings let it go ahead without asking, including when it ` +
+    "sends to other people. Some tools still ask every time."
   );
 }
 
