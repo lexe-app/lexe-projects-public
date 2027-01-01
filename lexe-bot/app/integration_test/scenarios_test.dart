@@ -64,11 +64,18 @@ import 'package:lexe_bot/route/viewer.dart' show PictureViewer;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/chats.dart'
-    show ChatSearchField, ChatTile, SearchHitTile;
+    show ChatSearchField, ChatTile, ChatsList, SearchHitTile;
 import 'package:lexe_bot/widget/components.dart' show ErrorLine, isDesktop;
 import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
 import 'package:lexe_bot/widget/homes.dart'
-    show DiskRow, HaltNotice, HomeTile, UnreachableNotice, haltOf;
+    show
+        DiskRow,
+        HaltNotice,
+        HomeLine,
+        HomeTile,
+        UnreachableNotice,
+        haltOf,
+        outOfCreditLine;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
 import '../test/fake.dart' show TestSaver;
@@ -739,12 +746,29 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await ready(t);
     await t.back();
 
-    // The cloud home, which says why it doesn't wake.
-    await h.until(find.widgetWithText(HomeTile, "Credit below zero"));
+    // The cloud home's row says why it doesn't wake.
+    const warning = "Credit below zero";
+    final home = find.widgetWithText(HomeLine, warning);
+    final scroll = within<ChatsList>(find.byType(Scrollable));
+    await h.untilThat(
+      "the cloud home's credit warning",
+      () => h.store.homes.value.any(
+        (home) => outOfCreditLine(home, h.store.readCredit) == warning,
+      ),
+    );
+    await h.until(scroll);
+    await t.tester.scrollUntilVisible(home, 100, scrollable: scroll.first);
+    final row = home.hitTestable();
+    await h.until(row);
     await h.shoot("89-no-credit-home");
 
-    // The home links to Credits, which explains the balance below zero.
-    await h.tap(within<HomeTile>(find.text("See your credit")));
+    // The row opens the home's detail, which links to Credits.
+    await h.tap(row);
+    final credits = within<HomeTile>(
+      find.widgetWithText(OutlinedButton, "See your credit"),
+    );
+    await t.scrollSettingsTo(credits);
+    await h.tap(credits.hitTestable());
     await h.until(find.byType(CreditsPage));
     await historyRead(t);
     await h.shoot("91-no-credit-page");
