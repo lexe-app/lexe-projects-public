@@ -782,7 +782,7 @@ impl Wiring for MachineWiring {
         let tools = match site {
             Site::Machine(walls) => {
                 let tools = agent::with_builtin(tools);
-                agent::machine_tools(&self.home, walls, tools)
+                agent::machine_tools(walls, tools)
             }
             Site::Cloud(_) => tools,
         };
@@ -838,6 +838,7 @@ impl Wiring for TapWiring {
 /// No sandbox: a test's computer is its own.
 fn no_walls() -> Walls {
     Walls {
+        home: PathBuf::new(),
         protected: Vec::new(),
         sandbox: Sandbox::Off("A test's wiring".to_owned()),
         env: Vec::new(),

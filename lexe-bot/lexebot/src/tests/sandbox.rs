@@ -101,7 +101,7 @@ impl World {
         let walls = Walls::build(&adjust(&home, machine), sandbox)
             .await
             .unwrap();
-        let tools = agent::machine_tools(&home, &walls, tools::builtin());
+        let tools = agent::machine_tools(&walls, tools::builtin());
         let computer = LocalComputer::fenced(home.clone(), walls.fence());
         Self {
             _temp: temp,

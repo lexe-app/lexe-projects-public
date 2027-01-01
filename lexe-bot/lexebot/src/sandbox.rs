@@ -34,6 +34,9 @@ use crate::{folders::Folders, service::Service, start};
 /// What walls a machine home's agent off from what `lexebot` keeps.
 #[derive(Clone, Debug)]
 pub struct Walls {
+    /// The user's home directory, where the agent works and its relative
+    /// paths resolve, unless the fence's bounds give a `workdir`.
+    pub home: PathBuf,
     /// The places its file calls refuse, which its sandbox protects too.
     pub protected: Vec<Protected>,
     pub sandbox: Sandbox,
@@ -143,6 +146,7 @@ impl Walls {
         let folders =
             Folders::new(machine, protected.clone(), shared, in_force)?;
         Ok(Self {
+            home: machine.home.clone(),
             protected,
             sandbox,
             env,

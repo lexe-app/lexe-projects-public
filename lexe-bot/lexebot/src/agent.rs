@@ -238,7 +238,7 @@ impl Wiring for RealWiring {
         let models = models(tap.models(), tap.sees_images(), bots);
         let tools = with_builtin(tools);
         let tools = match site {
-            Site::Machine(walls) => machine_tools(&self.home, walls, tools),
+            Site::Machine(walls) => machine_tools(walls, tools),
             Site::Cloud(_) => tools.collect(),
         };
         site.harness(AgentHarness::new(tap, tools, models))
@@ -281,21 +281,31 @@ pub fn with_builtin(
     tools.into_iter().chain(builtin)
 }
 
-/// `tools` as a machine home within `walls` has them, its relative paths
-/// resolving against the bounds' `workdir`, else `home`. `search` refuses
-/// the places hidden from the agent, as it runs through `exec`, which no
-/// file call sees. While the sandbox is off, each tool that runs a program,
-/// `search` and `read_page` as well as `shell`, asks for approval whatever
-/// the mode, as nothing then keeps its processes from what `lexebot` keeps.
-/// Where the walls keep a list of shared folders, `request_folder` comes
-/// last.
+/// `tools` as a machine home has them, held within its `walls`, and where the
+/// walls keep a list of shared folders, `request_folder` last.
 pub fn machine_tools(
-    home: &Path,
     walls: &Walls,
     tools: impl IntoIterator<Item = Arc<dyn Tool>>,
 ) -> Vec<Arc<dyn Tool>> {
-    let hidden = Arc::new(Hidden::new(home, walls));
-    let guarded = |tool: Arc<dyn Tool>| -> Arc<dyn Tool> {
+    let request = walls
+        .folders
+        .clone()
+        .map(|folders| Arc::new(RequestFolder(folders)) as Arc<dyn Tool>);
+    guarded(walls, tools).chain(request).collect()
+}
+
+/// `tools`, held within a machine's `walls`. `search` refuses the places
+/// hidden from the agent, as it runs through `exec`, which no file call
+/// sees. While the sandbox is off, each tool that runs a program, `search`
+/// and `read_page` as well as `shell`, asks for approval whatever the mode,
+/// as nothing then keeps its processes from what `lexebot` keeps.
+fn guarded(
+    walls: &Walls,
+    tools: impl IntoIterator<Item = Arc<dyn Tool>>,
+) -> impl Iterator<Item = Arc<dyn Tool>> {
+    let hidden = Arc::new(Hidden::new(walls));
+    let asks = walls.off().is_some();
+    tools.into_iter().map(move |tool| {
         let tool: Arc<dyn Tool> = match tool.name() {
             "search" => Arc::new(GuardedSearch {
                 search: tool,
@@ -303,16 +313,11 @@ pub fn machine_tools(
             }),
             _ => tool,
         };
-        match tool.runs_programs() && walls.off().is_some() {
+        match asks && tool.runs_programs() {
             true => Arc::new(AlwaysAsk(tool)),
             false => tool,
         }
-    };
-    let request = walls
-        .folders
-        .clone()
-        .map(|folders| Arc::new(RequestFolder(folders)) as Arc<dyn Tool>);
-    tools.into_iter().map(guarded).chain(request).collect()
+    })
 }
 
 #[async_trait]
@@ -414,14 +419,14 @@ struct Hidden {
 }
 
 impl Hidden {
-    fn new(home: &Path, walls: &Walls) -> Self {
+    fn new(walls: &Walls) -> Self {
         let places = walls
             .protected
             .iter()
             .filter(|place| place.access == Access::None)
             .map(|place| place.path.clone());
         Self {
-            home: home.to_owned(),
+            home: walls.home.clone(),
             places: places.collect(),
             bounds: walls.fence().bounds,
         }
@@ -1025,12 +1030,13 @@ pub(crate) mod test {
         let temp = tempfile::tempdir().unwrap();
         let machine = |sandbox| {
             let walls = Walls {
+                home: temp.path().to_owned(),
                 protected: Vec::new(),
                 sandbox,
                 env: Vec::new(),
                 folders: None,
             };
-            machine_tools(temp.path(), &walls, tools::builtin())
+            machine_tools(&walls, tools::builtin())
         };
         let off = machine(Sandbox::Off("Off for the test".to_owned()));
         let in_force = machine(Sandbox::InForce(Vec::new()));
@@ -1056,6 +1062,7 @@ pub(crate) mod test {
     async fn every_tool_that_runs_a_program_asks_outside_the_sandbox() {
         let temp = tempfile::tempdir().unwrap();
         let walls = Walls {
+            home: temp.path().to_owned(),
             protected: Vec::new(),
             sandbox: Sandbox::Off("Off for the test".to_owned()),
             folders: None,
@@ -1072,7 +1079,7 @@ pub(crate) mod test {
             pages.collect::<Vec<_>>()
         };
         let unguarded = pages(&tools);
-        let tools = machine_tools(temp.path(), &walls, tools);
+        let tools = machine_tools(&walls, tools);
         assert_eq!(pages(&tools), unguarded);
         let mut running = Vec::new();
         for tool in tools {
@@ -1098,6 +1105,7 @@ pub(crate) mod test {
     async fn a_call_outside_the_sandbox_says_why_it_asks() {
         let temp = tempfile::tempdir().unwrap();
         let walls = Walls {
+            home: temp.path().to_owned(),
             protected: Vec::new(),
             sandbox: Sandbox::Off("Off for the test".to_owned()),
             folders: None,
@@ -1109,7 +1117,7 @@ pub(crate) mod test {
             (Mode::Ask, None),
         ];
         for (mode, reason) in cases {
-            let tools = machine_tools(temp.path(), &walls, tools::builtin());
+            let tools = machine_tools(&walls, tools::builtin());
             let replies = [Reply::calls("", &[("c1", "shell", &input)])];
             let endpoint = ScriptedEndpoint::start(replies).await;
             let provider = Arc::new(OpenAi::new(endpoint.url(), None));
