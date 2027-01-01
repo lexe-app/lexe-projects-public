@@ -2867,7 +2867,10 @@ class _FileHead extends StatelessWidget {
                         focusNode: this.editButton,
                         onPressed: onEdit,
                         style: smallOutlined(),
-                        icon: const Icon(LxIcons.edit, size: 16),
+                        icon: const _BesideLabel(
+                          size: 16,
+                          child: Icon(LxIcons.edit, size: 16),
+                        ),
                         label: const Text("Edit"),
                       ),
                     if (this.onDownload case final onDownload?)
@@ -2876,7 +2879,10 @@ class _FileHead extends StatelessWidget {
                         child: OutlinedButton.icon(
                           onPressed: onDownload,
                           style: smallOutlined(),
-                          icon: const Icon(LxIcons.download, size: 16),
+                          icon: const _BesideLabel(
+                            size: 16,
+                            child: Icon(LxIcons.download, size: 16),
+                          ),
                           label: const Text("Download"),
                         ),
                       ),
@@ -2923,6 +2929,22 @@ class _Buttons extends StatelessWidget {
   );
 }
 
+/// `child`, `size` points square, in a small button: it leaves the button's
+/// height to the label beside it.
+class _BesideLabel extends StatelessWidget {
+  const _BesideLabel({required this.size, required this.child});
+
+  final double size;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: this.size,
+    height: Fonts.size100,
+    child: OverflowBox(maxHeight: this.size, child: this.child),
+  );
+}
+
 /// Saves `edit`'s text, or says that it saves, or waits for its home to wake:
 /// as wide for each, so that Cancel stays in place.
 class _Save extends StatelessWidget {
@@ -2943,10 +2965,10 @@ class _Save extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       spacing: Space.s200,
       children: [
-        if (shown == index)
-          const Spinner()
-        else
-          const SizedBox.square(dimension: 14),
+        _BesideLabel(
+          size: 14,
+          child: shown == index ? const Spinner() : const SizedBox.shrink(),
+        ),
         Text(label),
       ],
     );

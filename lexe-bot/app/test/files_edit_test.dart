@@ -251,6 +251,24 @@ void main() {
   });
 
   group("the head", () {
+    testWidgets("has buttons of one height at standard text, with an icon or a "
+        "spinner too", (tester) async {
+      void low(List<String> labels) {
+        for (final label in labels) {
+          final drawn = find.descendant(
+            of: _button(label),
+            matching: find.byType(Material),
+          );
+          expect(tester.getSize(drawn).height, 24, reason: label);
+        }
+      }
+
+      await _open(tester, "one");
+      low(["Edit", "Download"]);
+      await _edit(tester);
+      low(["Cancel", "Save"]);
+    });
+
     testWidgets("has one size for both sets of buttons, and one Save for each "
         "word", (tester) async {
       final t = await _open(tester, "one");

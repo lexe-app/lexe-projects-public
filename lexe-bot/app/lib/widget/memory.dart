@@ -735,10 +735,12 @@ const double _buttonGap = Space.s100;
 Size _buttonsSize(BuildContext context) {
   final style = smallText();
   final small = style.minimumSize!.resolve(const {})!;
-  final least = style.visualDensity!.effectiveConstraints(
+  final density = style.visualDensity!;
+  final least = density.effectiveConstraints(
     BoxConstraints(minWidth: small.width, minHeight: small.height),
   );
-  final padding = style.padding!.resolve(const {})!.horizontal;
+  final padding = style.padding!.resolve(const {})!;
+  final over = padding.vertical + 2 * density.baseSizeAdjustment.dy;
   Size button(String label) {
     final words = _measure(
       context,
@@ -746,7 +748,9 @@ Size _buttonsSize(BuildContext context) {
       style.textStyle!.resolve(const {})!,
       (text) => text.size,
     );
-    return least.constrain(Size(words.width + padding, words.height));
+    return least.constrain(
+      Size(words.width + padding.horizontal, words.height + over),
+    );
   }
 
   final (edit, delete) = (button("Edit"), button("Delete"));

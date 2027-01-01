@@ -1430,10 +1430,12 @@ class _RenderIntrinsics extends RenderProxyBox {
 
 /// A card's button, smaller than a page's: the answers to an approval, and
 /// the ways to connect mail or calendar.
-final ButtonStyle smallButton = ButtonStyle(
+ButtonStyle get smallButton => ButtonStyle(
   minimumSize: const WidgetStatePropertyAll(Size(84, 38)),
-  padding: const WidgetStatePropertyAll(
-    EdgeInsets.symmetric(horizontal: Space.s400),
+  // The most that leaves a button with a 16-point icon at its least height.
+  // A desktop's compact density takes 8 off both.
+  padding: WidgetStatePropertyAll(
+    EdgeInsets.symmetric(horizontal: Space.s400, vertical: isDesktop ? 15 : 11),
   ),
   textStyle: WidgetStatePropertyAll(
     Fonts.fontButton.copyWith(fontSize: Fonts.size200),
@@ -1596,7 +1598,13 @@ ButtonStyle smallText({Color? color}) => TextButton.styleFrom(
 );
 
 const _smallSize = Size(56, 32);
-const _smallPadding = EdgeInsets.symmetric(horizontal: Space.s300);
+
+/// The compact density takes 8 off the room over and under a label, and off
+/// [_smallSize].
+const _smallPadding = EdgeInsets.symmetric(
+  horizontal: Space.s300,
+  vertical: 14,
+);
 
 /// A warning's box: `child` beside the warning's icon, bordered in its color.
 class WarningCallout extends StatelessWidget {
