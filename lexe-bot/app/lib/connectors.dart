@@ -5,6 +5,7 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AgainConnectTarget,
+        AnotherConnectTarget,
         ConnectedConnectorStateView,
         ConnectorOfferBlockContent,
         ConnectorView,
@@ -52,6 +53,13 @@ ServiceStep againStep(ConnectorView connector) {
   );
 }
 
+/// The step that asks how to name another account at this service.
+ServiceStep anotherStep(ConnectorView connector) => ServiceStep(
+  target: AnotherConnectTarget(connector: connector.id, name: ""),
+  about: againStep(connector).about,
+  tokens: true,
+);
+
 /// The step before connecting what `offer` names, by its sign-in alone.
 ServiceStep offerStep(ConnectorOfferBlockContent offer) => ServiceStep(
   target: offer.target,
@@ -75,7 +83,8 @@ String? tokenAt(ConnectStep step, HomeView? home) {
     case ListedConnectTarget(:final key):
       final listed = home?.connect.listed ?? const [];
       return listed.where((s) => s.key == key).firstOrNull?.tokenAt;
-    case AgainConnectTarget(:final connector):
+    case AgainConnectTarget(:final connector) ||
+        AnotherConnectTarget(:final connector):
       final connectors = home?.connectors ?? const [];
       final kept = connectors.where((c) => c.id == connector).firstOrNull;
       if (kept == null) return null;

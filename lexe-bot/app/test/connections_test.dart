@@ -1714,6 +1714,55 @@ void main() {
       expect(find.text("Disconnected"), findsOneWidget);
     });
 
+    testWidgets(
+      "two Google accounts have their own Settings rows and disconnect separately",
+      (tester) async {
+        final store = await startOn(tester, "two_mail_accounts");
+        const personal = "user@example.com";
+        const work = "work@example.com";
+        Finder accountRow(String address) => find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.button == true &&
+              (widget.properties.label?.startsWith("$address, ") ?? false),
+          description: "the Settings connection row for $address",
+        );
+        await openSettingsForTest(tester, store);
+        await untilShown(tester, accountRow(work));
+        expect(accountRow(work), findsOneWidget);
+        expect(accountRow(personal), findsOneWidget);
+
+        await openSettingsRow(tester, "Connect a service");
+        await openSettingsRow(tester, "Cloud");
+        await untilShown(tester, find.text("Connect a new account"));
+        expect(connectAt(google), findsOneWidget);
+        await press(tester, back);
+        await press(tester, back);
+
+        ConnectionState? state(String address) => cloudOf(store).connections
+            .where((account) => account.address == address)
+            .firstOrNull
+            ?.state;
+        for (final address in [work, personal]) {
+          await untilShown(tester, accountRow(address));
+          await press(tester, accountRow(address));
+          await untilShown(tester, find.text("Disconnect"));
+          await press(tester, find.text("Disconnect"));
+          expect(find.text("Disconnect $address?"), findsOneWidget);
+          await press(tester, find.widgetWithText(FilledButton, "Disconnect"));
+          await waitFor(
+            tester,
+            () => state(address) is DisconnectedConnectionState,
+          );
+          expect(find.text("Disconnected"), findsOneWidget);
+          if (address == work) {
+            expect(state(personal), isA<ConnectedConnectionState>());
+          }
+          await press(tester, back);
+        }
+      },
+    );
+
     testWidgets("connection_broken: why, then Disconnected", (tester) async {
       final store = await startOn(tester, "connection_broken");
       await show(tester, store);

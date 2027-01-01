@@ -6,6 +6,7 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AgainConnectTarget,
+        AnotherConnectTarget,
         CompletingConnectState,
         ConnectFlowView,
         ConnectTarget,
@@ -144,6 +145,12 @@ final class ServiceStep extends ConnectStep {
   final ServiceAbout about;
   final bool tokens;
 
+  /// A Settings step still needs the name. An offer already has one.
+  bool get asksAccountName => switch (this.target) {
+    AnotherConnectTarget(name: "") => true,
+    _ => false,
+  };
+
   /// What the user typed in it before, as a refused step shows it again.
   final Typed typed;
 }
@@ -184,6 +191,7 @@ String stepTitle(ConnectStep step) => switch (step) {
   ProviderStep(:final again?) => "Connect $again again",
   ProviderStep(:final provider) =>
     "Connect a ${providerName(provider)} account",
+  ServiceStep(asksAccountName: true) => "Add another account",
   ServiceStep(:final about, :final target) => connectTitle(about.name, target),
   AddressStep() => "Add a service by its address",
 };

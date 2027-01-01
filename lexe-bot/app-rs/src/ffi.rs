@@ -192,6 +192,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_another_connector: SHOWS_CONNECTORS,
             shows_shared_links: SHOWS_SHARED_LINKS,
             ..Config::dev(backend_url, cloud_url, device_name, app())
         };
@@ -213,6 +214,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_another_connector: SHOWS_CONNECTORS,
             shows_shared_links: SHOWS_SHARED_LINKS,
             ..Config::deployed(Deployment::Staging, device_name, app())
         };
@@ -233,6 +235,7 @@ impl AppClient {
         let config = Config {
             pays,
             shows_connectors: SHOWS_CONNECTORS,
+            shows_another_connector: SHOWS_CONNECTORS,
             shows_shared_links: SHOWS_SHARED_LINKS,
             ..Config::deployed(Deployment::Prod, device_name, app())
         };

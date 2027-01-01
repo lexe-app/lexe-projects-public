@@ -193,6 +193,7 @@ String? _connectorName(HomeView home, ConnectTarget target) => switch (target) {
     home.connect.listed?.where((s) => s.key == key).firstOrNull?.name ?? key,
   AgainConnectTarget(:final connector) =>
     home.connectors.where((c) => c.id == connector).firstOrNull?.name,
+  // The core cleans the typed name before it shows it on the flow.
   AnotherConnectTarget() => null,
   AddressConnectTarget(:final name) => name,
 };
@@ -205,6 +206,18 @@ bool Function(ConnectFlowView)? _autoOpen(HomeView home, Intent intent) {
         listEquals(flow.grants, grants);
   }
   if (intent case ConnectConnectorIntent(:final target, token: null)) {
+    if (target is AnotherConnectTarget) {
+      // Like the web, keep the name the core gives this flow at Starting.
+      // The store consumes Starting in dispatch order and skips one if
+      // a later submission for this home owns the launch.
+      String? name;
+      return (flow) {
+        final connector = flow.connector;
+        if (connector == null) return false;
+        if (flow.state is StartingConnectState) name ??= connector;
+        return name == connector;
+      };
+    }
     if (target case AddressConnectTarget(
       :final url,
       :final name,

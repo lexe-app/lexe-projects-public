@@ -80,6 +80,14 @@ import 'fixtures.dart'
         homes,
         sendAsk,
         unverified;
+import 'settings_fixture.dart'
+    show
+        back,
+        openSettingsRow,
+        press,
+        settingsEntry,
+        showSettings,
+        waitForSettingsRoute;
 
 const hey = ListedConnectorView(
   key: "hey",
@@ -1299,6 +1307,90 @@ void main() {
       );
       expect(find.text("Connected HEY"), findsOneWidget);
       expect(launcher.opened.length, 1);
+    });
+
+    testWidgets("another account can be named at 320 points with large text", (
+      tester,
+    ) async {
+      final store = await fakeOn(tester, "connectors_connected");
+      HomeView cloud() =>
+          store.homes.value.firstWhere((home) => home.kind == HomeKind.cloud);
+      await showSettings(
+        tester,
+        store,
+        size: const Size(320, 900),
+        scale: 3.118,
+      );
+      await tester.tap(settingsEntry);
+      await tester.pump();
+      await waitForSettingsRoute(tester);
+      await openSettingsRow(tester, "HEY");
+      await untilShown(tester, find.text("Add another account"));
+      await press(tester, find.text("Add another account"));
+      final input = find.widgetWithText(TextField, "Account name");
+      await untilShown(tester, input);
+      expect(tester.takeException(), isNull);
+      Future<void> submit(String name) async {
+        await tester.ensureVisible(input);
+        await tester.enterText(input, name);
+        await tester.pump();
+        final agree = find.text("Agree and continue");
+        await tester.ensureVisible(agree);
+        await tester.tap(agree);
+      }
+
+      await submit("hey");
+      await untilShown(tester, find.textContaining("Choose a different name"));
+      expect(tester.widget<TextField>(input).controller?.text, "hey");
+
+      await submit("HEY   work");
+      await waitFor(
+        tester,
+        () => cloud().connectors.any(
+          (account) =>
+              account.name == "HEY work" &&
+              account.state is ConnectedConnectorStateView,
+        ),
+      );
+      expect(launcher.opened, hasLength(1));
+      await press(tester, back);
+      await untilShown(tester, find.text("HEY work"));
+      expect(find.text("HEY"), findsOneWidget);
+      await openSettingsRow(tester, "HEY work");
+      await untilShown(tester, find.text("Add another account"));
+      expect(find.text("Sign in again"), findsNothing);
+      expect(find.text("Disconnect"), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets("another account offer names the work account before sign-in", (
+      tester,
+    ) async {
+      final store = await fakeOn(tester, "connector_another_waiting");
+      final key = await openChat<ConnectorOfferBlockContent>(
+        tester,
+        store,
+        "Work mail at HEY",
+      );
+      final block = store.blocks[key];
+      await pumpBlock(tester, store, block);
+      expect(find.text("Connect HEY work"), findsOneWidget);
+      await tap(tester, "Continue");
+      expect(find.text("Account name"), findsNothing);
+      await tester.tap(find.text("Agree and continue"));
+      await waitFor(
+        tester,
+        () => switch (block.value.content) {
+          ConnectorOfferBlockContent(:final state) =>
+            state is ConnectedOfferState,
+          _ => false,
+        },
+      );
+      expect(find.text("Connected HEY work"), findsOneWidget);
+      final names = store.homes.value
+          .expand((home) => home.connectors)
+          .map((account) => account.name);
+      expect(names, ["HEY", "HEY work"]);
     });
 
     testWidgets("connector_call_waiting: a send asks every time", (

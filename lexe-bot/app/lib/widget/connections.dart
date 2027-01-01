@@ -8,6 +8,7 @@ import 'dart:async' show Timer, unawaited;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AddressConnectTarget,
+        AnotherConnectTarget,
         ApprovalMode,
         AskAgainIntent,
         BrokenConnectionState,
@@ -19,6 +20,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ConnectTarget,
         ConnectableProvider,
         ConnectedConnectionState,
+        ConnectedConnectorStateView,
         ConnectionProvider,
         ConnectionSettingsItem,
         ConnectionView,
@@ -77,6 +79,7 @@ import 'package:lexe_bot/connections.dart'
 import 'package:lexe_bot/connectors.dart'
     show
         againStep,
+        anotherStep,
         canConnectService,
         connectorLine,
         connectorSummary,
@@ -848,7 +851,11 @@ class _ServiceFormState extends State<_ServiceForm> {
   final FocusNode byTokenButton = FocusNode();
 
   /// What "Agree and continue" waits on.
-  late final Listenable fields = Listenable.merge([this.url, this.token]);
+  late final Listenable fields = Listenable.merge([
+    this.url,
+    this.name,
+    this.token,
+  ]);
 
   /// Whether the user chose to paste a token in place of a sign-in.
   late bool byToken = this.typed.token != null;
@@ -866,7 +873,12 @@ class _ServiceFormState extends State<_ServiceForm> {
   ConnectConnectorIntent? get intent {
     final token = this.byToken ? this.token.text : null;
     if (token != null && token.trim().isEmpty) return null;
+    final name = this.name.text.trim();
     final ConnectTarget? target = switch (this.widget.step) {
+      ServiceStep(target: AnotherConnectTarget(:final connector, name: "")) =>
+        name.isEmpty
+            ? null
+            : AnotherConnectTarget(connector: connector, name: name),
       ServiceStep(:final target) => target,
       _ => this.address,
     };
@@ -975,6 +987,13 @@ class _ServiceFormState extends State<_ServiceForm> {
               const SizedBox(height: Space.s300),
               Text(serviceDoes(null), style: _lineStyle(p)),
             ],
+          ),
+        if (this.widget.step case ServiceStep(asksAccountName: true))
+          TextField(
+            controller: this.name,
+            textInputAction: TextInputAction.go,
+            onSubmitted: this.submit,
+            decoration: const InputDecoration(labelText: "Account name"),
           ),
         if (tokenAt != null) this.tokenRow(tokenAt),
       ],
@@ -1201,6 +1220,8 @@ class _HomeConnectionsState extends State<HomeConnections> {
     };
     final listed = services(home);
     final starts = startsAgain(flow);
+    final canConnect = canConnectService(home);
+    final another = home.connect.anotherConnector == true;
     final nothing =
         home.connections.isEmpty &&
         providers != null &&
@@ -1253,8 +1274,15 @@ class _HomeConnectionsState extends State<HomeConnections> {
                 home: home.id,
                 connector: connector,
                 settings: this.widget.settings,
-                signInAgain: canConnectService(home)
+                signInAgain:
+                    canConnect && connector.state is SignInConnectorStateView
                     ? () => this.show(againStep(connector))
+                    : null,
+                addAnother:
+                    canConnect &&
+                        another &&
+                        connector.state is ConnectedConnectorStateView
+                    ? () => this.show(anotherStep(connector))
                     : null,
                 dispatch: this.widget.store.dispatch,
               ),
@@ -1442,6 +1470,7 @@ class _Connector extends StatelessWidget {
     required this.connector,
     required this.settings,
     required this.signInAgain,
+    required this.addAnother,
     required this.dispatch,
   });
 
@@ -1449,9 +1478,11 @@ class _Connector extends StatelessWidget {
   final ConnectorView connector;
   final SettingsView? settings;
 
-  /// Opens the step that signs in to it again: "Sign in again", while it
-  /// needs a sign-in and the home can start a flow.
+  /// Opens the step that signs in to this account again.
   final VoidCallback? signInAgain;
+
+  /// Opens the step that names and connects another account.
+  final VoidCallback? addAnother;
   final ValueChanged<Intent> dispatch;
 
   @override
@@ -1473,7 +1504,13 @@ class _Connector extends StatelessWidget {
     final name = connector.name;
     final disconnect = connector.removing ? "Disconnecting" : "Disconnect";
     final buttons = [
-      if (signIn && this.signInAgain != null)
+      if (this.addAnother != null)
+        OutlinedButton(
+          onPressed: this.addAnother,
+          style: smallButtonOf(context),
+          child: const Text("Add another account"),
+        ),
+      if (this.signInAgain != null)
         OutlinedButton(
           onPressed: this.signInAgain,
           style: smallButtonOf(context),
