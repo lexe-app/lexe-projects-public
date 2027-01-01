@@ -1622,34 +1622,54 @@ Future<void> searchChats(Tour t) async {
 
 /// Exports a chat from its row's menu, which a secondary click opens on a
 /// desktop and a long press on a phone, then from the chat's menu: each
-/// menu open, then its dialog's file exported with nothing ticked, and
-/// nothing shown once the saver has the file.
+/// menu open, then its dialog confirmed with nothing ticked.
 Future<void> exportChat(Tour t) async {
   final h = t.h;
-  final row = find.widgetWithText(ChatTile, "Three days in Lisbon");
-  final export = find.text("Export");
-  final asked = find.widgetWithText(FilledButton, "Export");
+  final row = within<ChatTile>(
+    find.widgetWithText(ListTile, "Three days in Lisbon"),
+  ).hitTestable();
+  final export = find
+      .widgetWithText(PopupMenuItem<String>, "Export")
+      .hitTestable();
+  final dialog = find.widgetWithText(AlertDialog, "Export chat");
+  final confirm = find
+      .descendant(
+        of: dialog,
+        matching: find.widgetWithText(FilledButton, "Export"),
+      )
+      .hitTestable();
+  final actions = within<ChatHeader>(
+    find.byTooltip("Chat actions"),
+  ).hitTestable();
+
+  Future<void> confirmExport(String shot) async {
+    await h.until(export);
+    await h.shoot(shot);
+    await h.tap(export);
+    await h.until(confirm);
+    await h.tap(confirm);
+    await h.untilGone(dialog);
+  }
+
+  FocusManager.instance.primaryFocus?.unfocus();
+  await h.untilThat(
+    "the keyboard to close",
+    () => h.tester.view.viewInsets.bottom == 0,
+  );
+  await h.until(row);
   if (isDesktop) {
     await h.tester.tap(row, buttons: kSecondaryButton);
   } else {
     await h.tester.longPress(row);
   }
-  await h.until(export);
-  await h.shoot("51-export-row-menu");
-  await h.tap(export);
-  await h.until(asked);
-  await h.tap(asked);
-  await h.untilGone(export);
+  await confirmExport("51-export-row-menu");
 
+  await h.until(row);
   await h.tap(row);
-  await h.until(find.byTooltip("Chat actions"));
-  await h.tap(find.byTooltip("Chat actions"));
-  await h.until(export);
-  await h.shoot("51-export-chat-menu");
-  await h.tap(export);
-  await h.until(asked);
-  await h.tap(asked);
-  await h.untilGone(export);
+  await h.until(actions);
+  await h.tap(actions);
+  await confirmExport("51-export-chat-menu");
+  await h.until(actions);
   expect(find.byType(SnackBar), findsNothing);
   await t.back();
 }
