@@ -9,7 +9,7 @@ import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
 import 'package:lexe_bot/route/files.dart' show FilesPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
-import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
+import 'package:lexe_bot/widget/blocks.dart' show ErrorCallout, formatBytes;
 import 'package:lexe_bot/widget/credit_status.dart' show CreditLimit;
 import 'package:lexe_bot/widget/payment.dart' show CreditButton;
 
@@ -133,6 +133,20 @@ void expectPlaces(WidgetTester tester, List<(Finder, Rect)> places) {
     expect(at, rectMoreOrLessEquals(rect, epsilon: 0.1), reason: "$part");
   }
 }
+
+/// The end of a turn, by what it says and its button.
+const (String, String, rs.TurnOutcome) noCredit = (
+  "Credits ran out before this reply was done.",
+  "See your credit",
+  rs.NoCreditTurnOutcome(
+    message: "Credits ran out before this reply was done.",
+  ),
+);
+const (String, String, rs.TurnOutcome) failedTurn = (
+  "Slack isn't connected on this computer.",
+  "Try again",
+  rs.FailedTurnOutcome(message: "Slack isn't connected on this computer."),
+);
 
 /// Chat `a`'s page, open on `blocks` with credit, while its turn is in `run`.
 Future<TestStore> openChat(
@@ -521,6 +535,43 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
+
+    for (final scale in const [1.0, largest]) {
+      for (final (message, label, outcome) in const [noCredit, failedTurn]) {
+        testWidgets("$label is beside its message only where that has room, at "
+            "${named(held)} and $scale text", (tester) async {
+          await hold(tester, held, scale: scale);
+          await openChat(tester, [
+            userBlock("u", "Tidy up"),
+            rs.Block(
+              key: "end",
+              at: 3,
+              content: rs.TurnEndBlockContent(outcome: outcome),
+            ),
+          ]);
+          final button = find.widgetWithText(OutlinedButton, label);
+          await tester.ensureVisible(button);
+          await tester.pumpAndSettle();
+          final words = paragraphOf(tester, message);
+          final at = tester.getRect(find.text(message));
+          final beside = tester.getRect(button).top < at.bottom;
+          final count = message.split(" ").length;
+          if (beside) {
+            expect(
+              at.width,
+              greaterThanOrEqualTo(
+                words.getMaxIntrinsicWidth(double.infinity) / count * 3,
+              ),
+            );
+          } else {
+            expect(tester.getRect(button).top, greaterThanOrEqualTo(at.bottom));
+          }
+          expect(beside, held.$1.width == 390 && scale == 1);
+          expect(button.hitTestable(), findsOne);
+          expect(tester.takeException(), isNull);
+        }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+      }
+    }
   }
 
   // Where standard text puts these.
@@ -539,7 +590,15 @@ void main() {
             action: rs.CreditsAction.buyCredits,
           ),
         );
-        final t = await openChat(tester, [userBlock("u", "Tidy up")]);
+        final (message, label, outcome) = noCredit;
+        final t = await openChat(tester, [
+          userBlock("u", "Tidy up"),
+          rs.Block(
+            key: "end",
+            at: 3,
+            content: rs.TurnEndBlockContent(outcome: outcome),
+          ),
+        ]);
         t.store.credits.value = out;
         await tester.pumpAndSettle();
         expectPlaces(tester, [
@@ -555,6 +614,14 @@ void main() {
                 ? const Rect.fromLTRB(25, 495, 137.6, 543)
                 : const Rect.fromLTRB(25, 737, 137.6, 785),
           ),
+          if (!small) ...[
+            (find.byType(ErrorCallout), const Rect.fromLTRB(16, 561, 374, 644)),
+            (find.text(message), const Rect.fromLTRB(55, 574, 189.1, 631)),
+            (
+              find.widgetWithText(OutlinedButton, label),
+              const Rect.fromLTRB(197.1, 582.5, 361, 622.5),
+            ),
+          ],
         ]);
 
         t.store.credits.value = spentComputer(rs.CreditsAction.seePlan);

@@ -179,10 +179,18 @@ void main() {
           ]);
           final text = find.text(message);
           final button = find.widgetWithText(OutlinedButton, label);
-          expect(
-            tester.getTopLeft(button).dx,
-            greaterThan(tester.getBottomRight(text).dx),
-          );
+          // A small phone has too little room beside the button.
+          if (size.width == 390) {
+            expect(
+              tester.getTopLeft(button).dx,
+              greaterThan(tester.getBottomRight(text).dx),
+            );
+          } else {
+            expect(
+              tester.getTopLeft(button).dy,
+              greaterThan(tester.getBottomLeft(text).dy),
+            );
+          }
 
           tester.platformDispatcher.textScaleFactorTestValue = 3.12;
           await tester.pumpAndSettle();

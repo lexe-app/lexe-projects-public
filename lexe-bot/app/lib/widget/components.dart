@@ -1649,7 +1649,8 @@ class ErrorLine extends StatelessWidget {
 }
 
 /// An [ErrorLine] with a button beside it, or under it where the button would
-/// leave a word of the message too little room.
+/// leave the message too narrow to read: less than its longest word, or than
+/// three of its average words.
 class ErrorWithButton extends StatelessWidget {
   const ErrorWithButton({
     super.key,
@@ -1678,24 +1679,27 @@ class ErrorWithButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final line = this.line ?? ErrorLine(this.message);
+    final message = this.line ?? ErrorLine(this.message);
     final button = this.button(Text(this.label));
     return LayoutBuilder(
       builder: (context, room) {
-        final word = textWidths(
+        final (:word, :line) = textWidths(
           context,
           this.message,
           style: ErrorLine.text,
-        ).word;
+        );
+        final words = this.message.trim().split(RegExp(r"\s+")).length;
+        final least = max(word, line * min(1, 3 / words));
         // The theme's padding on both sides of a button's label.
         final buttonWidth =
             textWidths(context, this.label, style: this.labelStyle).line +
             2 * Space.s500;
-        if (ErrorLine.indent + word + this.gap + buttonWidth <= room.maxWidth) {
+        if (ErrorLine.indent + least + this.gap + buttonWidth <=
+            room.maxWidth) {
           return Row(
             spacing: this.gap,
             children: [
-              Expanded(child: line),
+              Expanded(child: message),
               button,
             ],
           );
@@ -1704,7 +1708,7 @@ class ErrorWithButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: Space.s200,
-          children: [line, button],
+          children: [message, button],
         );
       },
     );
