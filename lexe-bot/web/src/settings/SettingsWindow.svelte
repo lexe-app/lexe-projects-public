@@ -3,7 +3,7 @@ import type { AccountView } from "../../wasm/lexe_bot_wasm.js";
 import { router } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import { notificationPermission } from "./notificationPermission.svelte";
-import { rowId, settingsGates, shownRow } from "./overview";
+import { rowId, settingsCards, settingsGates, shownRow } from "./overview";
 import SettingsDetail from "./SettingsDetail.svelte";
 import SettingsOverview from "./SettingsOverview.svelte";
 import type { Section } from "./sections";
@@ -27,9 +27,10 @@ const detail = $derived(query.get("detail"));
 const action = $derived(query.get("action"));
 const gates = $derived(settingsGates(notificationPermission()));
 const row = $derived(
-  overview?.cards
-    .flatMap((card) => card.rows)
-    .find((row) => rowId(row.item) === detail && shownRow(row, gates)),
+  overview &&
+    settingsCards(overview)
+      .flatMap((card) => card.rows)
+      .find((row) => rowId(row.item) === detail && shownRow(row, gates)),
 );
 </script>
 

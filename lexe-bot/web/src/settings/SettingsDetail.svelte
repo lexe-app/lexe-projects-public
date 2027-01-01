@@ -3,7 +3,6 @@ import { tick, untrack } from "svelte";
 import type {
   AccountView,
   FileCache,
-  SettingsRow,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import EffortPicker from "../chat/EffortPicker.svelte";
@@ -36,7 +35,7 @@ import HomeDetails from "./HomeDetails.svelte";
 import HomeMemory from "./HomeMemory.svelte";
 import NotifySetting from "./NotifySetting.svelte";
 import OptionList from "./OptionList.svelte";
-import { THEMES } from "./overview";
+import { type Row, sendKeys, THEMES } from "./overview";
 import { detailPath, enterDetail, fragmentId, settingsBack } from "./places";
 import SettingsBack from "./SettingsBack.svelte";
 import SharedLinks from "./SharedLinks.svelte";
@@ -55,7 +54,7 @@ let {
   account: AccountView;
   settings: SettingsView;
   /** The matching overview row, if this detail has one. */
-  row: SettingsRow | undefined;
+  row: Row | undefined;
   /** The URL's detail ID, which can include a home and service ID. */
   detail: string;
   /** An editor to open or a control ID to focus on arrival. */
@@ -317,6 +316,13 @@ function pickDefault(
           options={THEMES}
           value={device.theme}
           onpick={(theme) => device.setTheme(theme)}
+        />
+      {:else if item?.kind === "send_with"}
+        <OptionList
+          name="send-with"
+          options={sendKeys()}
+          value={device.sendWith}
+          onpick={(sendWith) => device.setSendWith(sendWith)}
         />
       {:else if item?.kind === "notifications"}
         <NotifySetting />

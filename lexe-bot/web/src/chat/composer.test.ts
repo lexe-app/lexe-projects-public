@@ -4,39 +4,80 @@ import type {
   SendMode,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
+import type { SendWith } from "../lib/device.svelte";
 import { composerKey, finePrint, type KeyLike, placeholder } from "./composer";
 
 const key = (overrides: Partial<KeyLike>): KeyLike => ({
   key: "Enter",
   shiftKey: false,
+  metaKey: false,
+  ctrlKey: false,
   isComposing: false,
   keyCode: 13,
   ...overrides,
 });
 
 describe("composerKey", () => {
-  it("sends on Enter", () => {
-    expect(composerKey(key({}))).toBe("send");
+  const presses: [string, Partial<KeyLike>][] = [
+    ["Enter", {}],
+    ["Shift+Enter", { shiftKey: true }],
+    ["Cmd+Enter", { metaKey: true }],
+    ["Ctrl+Enter", { ctrlKey: true }],
+    ["Shift+Cmd+Enter", { shiftKey: true, metaKey: true }],
+  ];
+  /** What each of `presses` does. */
+  const table = (sendWith: SendWith, touch: boolean) =>
+    Object.fromEntries(
+      presses.map(([name, init]) => [
+        name,
+        composerKey(key(init), { sendWith, touch }),
+      ]),
+    );
+
+  it("sends on Enter, and breaks the line with Shift", () => {
+    expect(table("enter", false)).toEqual({
+      Enter: "send",
+      "Shift+Enter": "newline",
+      "Cmd+Enter": "send",
+      "Ctrl+Enter": "send",
+      "Shift+Cmd+Enter": "newline",
+    });
   });
 
-  it("breaks the line on Shift+Enter", () => {
-    expect(composerKey(key({ shiftKey: true }))).toBe("newline");
+  it("sends on Cmd+Enter or Ctrl+Enter alone, where that was chosen", () => {
+    expect(table("mod-enter", false)).toEqual({
+      Enter: "newline",
+      "Shift+Enter": "newline",
+      "Cmd+Enter": "send",
+      "Ctrl+Enter": "send",
+      "Shift+Cmd+Enter": "newline",
+    });
   });
 
-  it("leaves the Enter that ends an input method's composition", () => {
-    expect(composerKey(key({ isComposing: true }))).toBeNull();
-    // Safari ends a composition with an Enter it doesn't mark as composing.
-    expect(composerKey(key({ keyCode: 229 }))).toBeNull();
-  });
+  describe.each(["enter", "mod-enter"] as const)(
+    "with %s chosen",
+    (sendWith) => {
+      it("breaks the line on a touch screen", () => {
+        const does = Object.values(table(sendWith, true));
+        expect(new Set(does)).toEqual(new Set(["newline"]));
+      });
 
-  it("breaks the line on Enter on a touch screen", () => {
-    expect(composerKey(key({}), { touch: true })).toBe("newline");
-  });
+      it("leaves the Enter that ends an input method's composition", () => {
+        const choice = { sendWith, touch: false };
+        expect(composerKey(key({ isComposing: true }), choice)).toBeNull();
+        // Safari ends a composition with an Enter it doesn't mark as composing.
+        expect(composerKey(key({ keyCode: 229 }), choice)).toBeNull();
+      });
 
-  it("does nothing on other keys", () => {
-    expect(composerKey(key({ key: "a", keyCode: 65 }))).toBeNull();
-    expect(composerKey(key({ key: "Tab", keyCode: 9 }))).toBeNull();
-  });
+      it("does nothing on other keys", () => {
+        const choice = { sendWith, touch: false };
+        const a = { key: "a", keyCode: 65 };
+        expect(composerKey(key(a), choice)).toBeNull();
+        expect(composerKey(key({ ...a, metaKey: true }), choice)).toBeNull();
+        expect(composerKey(key({ key: "Tab", keyCode: 9 }), choice)).toBeNull();
+      });
+    },
+  );
 });
 
 describe("finePrint", () => {

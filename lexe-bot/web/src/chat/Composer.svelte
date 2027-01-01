@@ -21,6 +21,7 @@ import { tick, untrack } from "svelte";
 import type { ChatView, DrawnOpening } from "../../wasm/lexe_bot_wasm.js";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { demoBuild } from "../lib/demo";
+import { device } from "../lib/device.svelte";
 import { onFree } from "../lib/models";
 import { dispatch, setSettings, showDemoReply, views } from "../lib/views.svelte";
 import ChatPrivacy from "../privacy/ChatPrivacy.svelte";
@@ -58,9 +59,9 @@ import { canStop } from "./run";
 import StopButton from "./StopButton.svelte";
 
 /**
- * The message box under a chat. It grows with its text; Enter sends and
- * Shift+Enter breaks the line; while a turn runs and the box is empty, Stop
- * takes Send's place. It tells the core of focus, each keystroke and each
+ * The message box under a chat. It grows with its text; Enter sends or breaks
+ * the line, as `composerKey` says; while a turn runs and the box is empty,
+ * Stop takes Send's place. It tells the core of focus, each keystroke and each
  * click in the box, for the core to wake the chat's home and warm its model.
  * The box is a CodeMirror editor that behaves as a text area: see
  * `editorState`. Its text is Markdown, whose bold, italics and quotes show as
@@ -321,12 +322,15 @@ function send() {
 }
 
 /**
- * Sends on Enter and breaks the line on Shift+Enter, which continues a quote
- * or ends it: see `composerKey` and `breakQuoteLine`. An Enter held since it
- * made a pick repeats in the box, and doesn't send.
+ * Sends on Enter, or breaks the line, which continues a quote or ends it: see
+ * `composerKey` and `breakQuoteLine`. An Enter held since it made a pick
+ * repeats in the box, and doesn't send.
  */
 function onkey(view: EditorView, e: KeyboardEvent): boolean {
-  const key = composerKey(e, { touch: touch.matches });
+  const key = composerKey(e, {
+    sendWith: device.sendWith,
+    touch: touch.matches,
+  });
   if (key === "send" && !e.repeat) send();
   else if (key === "newline") breakQuoteLine(view) || insertNewline(view);
   return key !== null;

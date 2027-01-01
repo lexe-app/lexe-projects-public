@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const KEY = "lexe-bot:word-wrap";
+const SEND_WITH = "lexe-bot:send-with";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => localStorage.clear());
@@ -77,5 +78,33 @@ describe("whether the sidebar is collapsed", () => {
     const device = await opened();
     elsewhere(SIDEBAR, () => localStorage.setItem(SIDEBAR, "collapsed"));
     expect(device.sidebarCollapsed).toBe(false);
+  });
+});
+
+describe("the key that sends a message", () => {
+  it("is Enter until another is chosen, and stored only while another is", async () => {
+    const device = await opened();
+    expect(device.sendWith).toBe("enter");
+    device.setSendWith("mod-enter");
+    expect(device.sendWith).toBe("mod-enter");
+    expect(localStorage.getItem(SEND_WITH)).toBe("mod-enter");
+    device.setSendWith("enter");
+    expect(device.sendWith).toBe("enter");
+    expect(localStorage.getItem(SEND_WITH)).toBeNull();
+  });
+
+  it("is as it was stored once a page opens, or Enter if that isn't a key", async () => {
+    localStorage.setItem(SEND_WITH, "mod-enter");
+    expect((await opened()).sendWith).toBe("mod-enter");
+    localStorage.setItem(SEND_WITH, "space");
+    expect((await opened()).sendWith).toBe("enter");
+  });
+
+  it("follows a choice made in another tab", async () => {
+    const device = await opened();
+    elsewhere(SEND_WITH, () => localStorage.setItem(SEND_WITH, "mod-enter"));
+    expect(device.sendWith).toBe("mod-enter");
+    elsewhere(null, () => localStorage.clear());
+    expect(device.sendWith).toBe("enter");
   });
 });

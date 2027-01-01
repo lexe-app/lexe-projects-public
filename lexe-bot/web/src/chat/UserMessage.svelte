@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
+import { device } from "../lib/device.svelte";
 import { dispatch } from "../lib/views.svelte";
 import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
@@ -97,7 +98,7 @@ function onkeydown(e: KeyboardEvent) {
     return;
   }
   const touch = matchMedia("(pointer: coarse)").matches;
-  if (composerKey(e, { touch }) === "send") {
+  if (composerKey(e, { sendWith: device.sendWith, touch }) === "send") {
     e.preventDefault();
     saveEdit();
   }

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Block, Intent, RoutineRef } from "../../wasm/lexe_bot_wasm.js";
+import { device } from "../lib/device.svelte";
 import { render } from "../test/mount.svelte";
 import BlockView from "./BlockView.svelte";
 
@@ -76,6 +77,47 @@ function editing() {
   };
   return { ...shown, field, send, type, paste };
 }
+
+describe("the keys of an edit", () => {
+  afterEach(() => device.setSendWith("enter"));
+
+  /** Presses Enter in the edit's box, and whether the box is left to it. */
+  function enter(shown: ReturnType<typeof editing>, init: KeyboardEventInit) {
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    shown.field()!.dispatchEvent(event);
+    flushSync();
+    return !event.defaultPrevented;
+  }
+
+  it.each([
+    ["enter", {}, { shiftKey: true }],
+    ["mod-enter", { metaKey: true }, {}],
+    ["mod-enter", { ctrlKey: true }, { shiftKey: true }],
+  ] as const)(
+    "send with %s as chosen: %o, not %o",
+    async (choice, sends, breaks) => {
+      dispatched.length = 0;
+      device.setSendWith(choice);
+      const shown = editing();
+      shown.type("Hello");
+      // The box breaks the line itself.
+      expect(enter(shown, breaks)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(dispatched).toEqual([]);
+
+      expect(enter(shown, sends)).toBe(false);
+      await until(() => expect(shown.field()).toBeNull());
+      expect(dispatched).toEqual([
+        { kind: "edit", chat: "c1", node: "n1", text: "Hello" },
+      ]);
+    },
+  );
+});
 
 const until = (check: () => void) => vi.waitFor(check, { interval: 5 });
 

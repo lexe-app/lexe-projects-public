@@ -2,6 +2,7 @@
 import type { Client, Intent, PrivacyChangeView, SettingsOverview } from "../../../wasm/lexe_bot_wasm.js";
 import { composerKey } from "../../chat/composer";
 import { draftOf } from "../../chat/drafts.svelte";
+import { device } from "../../lib/device.svelte";
 import { parseRoute, router } from "../../lib/router.svelte";
 import { connect, views } from "../../lib/views.svelte";
 import Main from "../../main/Main.svelte";
@@ -148,7 +149,7 @@ function enter(event: KeyboardEvent) {
   if (
     event.target instanceof HTMLElement &&
     event.target.id === "composer-text" &&
-    composerKey(event, { touch }) === "send"
+    composerKey(event, { sendWith: device.sendWith, touch }) === "send"
   ) {
     stop(event);
   }

@@ -8,6 +8,7 @@ import type {
   Intent,
   ModelChoiceOption,
 } from "../../wasm/lexe_bot_wasm.js";
+import { device } from "../lib/device.svelte";
 import { connect, views } from "../lib/views.svelte";
 import {
   BOX,
@@ -55,6 +56,7 @@ afterEach(() => {
   draftOf(null).clear();
   draftOf(chat.id).clear();
   views.models = [];
+  device.setSendWith("enter");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -93,6 +95,26 @@ describe("the composer's box", () => {
     press("Enter");
     expect(sends()).toMatchObject([{ text: "Day\n one" }]);
     expect(boxText(box)).toBe("");
+  });
+
+  it("breaks the line on Enter and sends on Cmd+Enter or Ctrl+Enter, once chosen", () => {
+    const { box, press } = show();
+    // Chosen while the box is open, as in another tab.
+    device.setSendWith("mod-enter");
+    for (const mod of ["metaKey", "ctrlKey"]) {
+      sent = [];
+      fillBox(box, "Day one");
+      selectInBox(box, 3);
+      expect(press("Enter").defaultPrevented).toBe(true);
+      expect(press("Enter", { shiftKey: true }).defaultPrevented).toBe(true);
+      expect(boxText(box)).toBe("Day\n\n one");
+      expect(boxSelection(box)).toEqual([5, 5]);
+      expect(sends()).toEqual([]);
+
+      expect(press("Enter", { [mod]: true }).defaultPrevented).toBe(true);
+      expect(sends()).toMatchObject([{ text: "Day\n\n one" }]);
+      expect(boxText(box)).toBe("");
+    }
   });
 
   it("sends nothing for an Enter still held from a pick", () => {
@@ -142,6 +164,20 @@ describe("the composer's box", () => {
     // Enter sends it as typed, from a quote too.
     selectInBox(box, 8);
     press("Enter");
+    expect(sends()).toMatchObject([{ text: "> Quoted\n> still\n\nAfter" }]);
+  });
+
+  it("continues a quote on Enter, where Cmd+Enter was chosen to send", () => {
+    const { box, press } = show();
+    device.setSendWith("mod-enter");
+    typeInBox(box, "> Quoted");
+    press("Enter");
+    typeInBox(box, "still");
+    expect(boxText(box)).toBe("> Quoted\n> still");
+    press("Enter");
+    press("Enter");
+    typeInBox(box, "After");
+    press("Enter", { metaKey: true });
     expect(sends()).toMatchObject([{ text: "> Quoted\n> still\n\nAfter" }]);
   });
 

@@ -61,6 +61,7 @@ const order = [
   [
     "This device",
     "Appearance",
+    "Send with",
     "Notifications",
     "Copies of files",
     "Keep this browser unlocked",
@@ -84,7 +85,7 @@ async function pictured() {
 }
 
 describe("the Settings overview", () => {
-  it("draws the pictured 30 rows in client and keyboard order, and returns to their openers", {
+  it("draws the pictured 31 rows in card and keyboard order, and returns to their openers", {
     timeout: 30_000,
   }, async () => {
     const { target, flushSync } = await pictured();
@@ -95,7 +96,7 @@ describe("the Settings overview", () => {
         ...[...card.querySelectorAll(".label")].map(words),
       ]),
     ).toEqual(order);
-    expect(target.querySelectorAll(".overview .setting")).toHaveLength(30);
+    expect(target.querySelectorAll(".overview .setting")).toHaveLength(31);
     expect(words(control("credits").querySelector(".value"))).toBe(
       "Plan · 15,345 left",
     );
@@ -266,6 +267,7 @@ describe("the Settings overview", () => {
       ["approval", "mode", 2, /^Ask me first$/],
       ["sending", "send", 2, /^Ask me first$/],
       ["appearance", "theme", 3, /^System$/],
+      ["send_with", "send-with", 2, /^Enter$/],
       ["copies_of_files", "file-cache", 4, /^Up to 100 MB$/],
     ] as const) {
       control(id).click();
@@ -309,7 +311,7 @@ describe("the Settings overview", () => {
     };
     flushSync();
     expect(gated.map(control)).toEqual([null, null, null]);
-    expect(target.querySelectorAll(".overview .setting")).toHaveLength(25);
+    expect(target.querySelectorAll(".overview .setting")).toHaveLength(26);
   });
 
   it("opens each warning at the relevant control and updates both dots with the client warning list", {

@@ -1,24 +1,28 @@
 /** The composer's keys, its cap and pastes, and the fine print under it. */
 
 import type { SettingsView } from "../../wasm/lexe_bot_wasm.js";
+import type { SendWith } from "../lib/device.svelte";
 
 export type KeyLike = Pick<
   KeyboardEvent,
-  "key" | "shiftKey" | "isComposing" | "keyCode"
+  "key" | "shiftKey" | "metaKey" | "ctrlKey" | "isComposing" | "keyCode"
 >;
 
 /**
  * What a key does in the composer: Enter sends and Shift+Enter breaks the
- * line. On a touch screen, whose keyboard has no Shift+Enter, Enter breaks
- * the line and the Send button sends. The Enter that ends an input method's
- * composition (`keyCode` 229 in Safari) does neither: it picks the text.
+ * line. Where the user chose to send with Cmd+Enter, which Ctrl+Enter is too,
+ * Enter alone breaks the line. On a touch screen, whose keyboard has neither
+ * Shift+Enter nor Cmd+Enter, Enter breaks the line and the Send button sends.
+ * The Enter that ends an input method's composition (`keyCode` 229 in Safari)
+ * does neither: it picks the text.
  */
 export function composerKey(
   e: KeyLike,
-  { touch = false } = {},
+  { sendWith, touch }: { sendWith: SendWith; touch: boolean },
 ): "send" | "newline" | null {
   if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return null;
-  return e.shiftKey || touch ? "newline" : "send";
+  if (e.shiftKey || touch) return "newline";
+  return sendWith === "enter" || e.metaKey || e.ctrlKey ? "send" : "newline";
 }
 
 /**
