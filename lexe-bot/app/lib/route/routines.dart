@@ -40,8 +40,10 @@ import 'package:lexe_bot/widget/components.dart'
         AppAlertDialog,
         FieldDialog,
         Spinner,
+        WholeWords,
         WordedField,
         confirmForGood,
+        fitsWords,
         openPage;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 
@@ -1080,12 +1082,12 @@ class _RoutineEditorState extends State<_RoutineEditor> {
     final largeText = AppAlertDialog.usesLargeText(context);
     final compact = AppAlertDialog.shortAboveKeyboard(context);
     final lines = compact ? 1 : 2;
-    final itemHeight = largeText ? null : kMinInteractiveDimension;
     final repeating = [
       DropdownButton<Repeat>(
         value: this.repeat,
         isExpanded: largeText,
-        itemHeight: itemHeight,
+        // As tall as its words, and at least a finger's height.
+        itemHeight: null,
         onChanged: (repeat) =>
             this.setState(() => this.repeat = repeat ?? this.repeat),
         items: [
@@ -1154,8 +1156,11 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               const SizedBox(height: Space.s200),
               SegmentedButton<bool>(
                 segments: const [
-                  ButtonSegment(value: false, label: Text("Repeatedly")),
-                  ButtonSegment(value: true, label: Text("Once")),
+                  ButtonSegment(
+                    value: false,
+                    label: _SegmentWord("Repeatedly"),
+                  ),
+                  ButtonSegment(value: true, label: _SegmentWord("Once")),
                 ],
                 selected: {this.once},
                 showSelectedIcon: false,
@@ -1253,7 +1258,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               DropdownButton<String>(
                 value: this.home,
                 isExpanded: true,
-                itemHeight: itemHeight,
+                itemHeight: null,
                 onChanged: editing
                     ? null
                     : (home) => this.setState(() {
@@ -1270,7 +1275,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               DropdownButton<RoutineChatView>(
                 value: posts,
                 isExpanded: true,
-                itemHeight: itemHeight,
+                itemHeight: null,
                 onChanged: (posts) => this.setState(() => this.picked = posts),
                 items: [
                   const DropdownMenuItem(
@@ -1287,10 +1292,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                     DropdownMenuItem(
                       value: posts,
                       enabled: false,
-                      child: const Text(
-                        "A new chat just for this routine",
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      child: const Text("A new chat just for this routine"),
                     ),
                   if (posts case ChatRoutineChatView(
                     :final id,
@@ -1309,9 +1311,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                   style: label,
                 ),
               const SizedBox(height: Space.s300),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text("Skip approvals for this routine"),
+              _SwitchRow(
+                title: "Skip approvals for this routine",
                 subtitle: largeText ? null : approvals,
                 value: this.auto,
                 onChanged: (auto) => this.setState(() => this.auto = auto),
@@ -1329,4 +1330,72 @@ class _RoutineEditorState extends State<_RoutineEditor> {
       ),
     );
   }
+}
+
+/// A segment's one word, which shrinks to fit the segment.
+class _SegmentWord extends StatelessWidget {
+  const _SegmentWord(this.word);
+
+  final String word;
+
+  @override
+  Widget build(BuildContext context) =>
+      FittedBox(fit: BoxFit.scaleDown, child: Text(this.word, softWrap: false));
+}
+
+/// A setting's words and its switch, which goes under the title where a column
+/// beside it would split one of the title's words.
+class _SwitchRow extends StatelessWidget {
+  const _SwitchRow({
+    required this.onChanged,
+    required this.subtitle,
+    required this.title,
+    required this.value,
+  });
+
+  final ValueChanged<bool> onChanged;
+  final Widget? subtitle;
+  final String title;
+  final bool value;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, room) {
+      final style =
+          ListTileTheme.of(context).titleTextStyle ?? const TextStyle();
+      // The wider platform's switch, and a list tile's gap before it.
+      const beside = 60 + Space.s400;
+      if (fitsWords(context, room.maxWidth - beside, [(this.title, style)])) {
+        return SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: Text(this.title),
+          subtitle: this.subtitle,
+          value: this.value,
+          onChanged: this.onChanged,
+        );
+      }
+      return MergeSemantics(
+        child: InkWell(
+          onTap: () => this.onChanged(!this.value),
+          canRequestFocus: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: Space.s200),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: Space.s200,
+              children: [
+                WholeWords(this.title, style: style),
+                ?this.subtitle,
+                Switch.adaptive(
+                  padding: EdgeInsets.zero,
+                  value: this.value,
+                  onChanged: this.onChanged,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }

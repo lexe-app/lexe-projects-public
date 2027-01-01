@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/route/routines.dart' show Repeat;
 
 import 'accessibility_dialogs_test.dart' show alerts;
 import 'address_text_test.dart' show largest;
@@ -217,6 +218,18 @@ bool _cut(RenderParagraph paragraph) {
   return height > paragraph.size.height + 0.5;
 }
 
+/// Checks that the texts of `part` are whole, but for an address too long for
+/// a line.
+void checkWords(WidgetTester tester, Finder part, String state) {
+  expect(tester.takeException(), isNull, reason: state);
+  expect(cutTexts(tester, part), isEmpty, reason: "cut, $state");
+  final split = splitWords(
+    tester,
+    part,
+  ).where((line) => !line.replaceAll("|", "").contains("@example.com"));
+  expect(split, isEmpty, reason: "split, $state");
+}
+
 /// What a screen reader calls `field`.
 String nameOf(WidgetTester tester, Finder field) => tester
     .getSemantics(
@@ -304,6 +317,96 @@ void main() {
       }
     });
   }
+
+  for (final repeat in [null, ...Repeat.values]) {
+    final when = repeat?.label ?? "once";
+    everywhere("a routine run $when keeps its words whole", (
+      tester,
+      screen,
+      scale,
+    ) async {
+      await show(tester, "new routine", screen, scale);
+      tester.takeException();
+      if (repeat == null) {
+        final once = find.text("Once");
+        await tester.ensureVisible(once);
+        await tester.pumpAndSettle();
+        await tester.tap(once);
+      } else {
+        final menu = find.byType(DropdownButton<Repeat>);
+        tester.widget<DropdownButton<Repeat>>(menu).onChanged!(repeat);
+      }
+      await tester.pumpAndSettle();
+      checkWords(tester, find.byType(Column), when);
+    });
+  }
+
+  everywhere("the routine form's menus keep their words whole", (
+    tester,
+    screen,
+    scale,
+  ) async {
+    await show(tester, "new routine", screen, scale);
+    final menus = find.byWidgetPredicate((widget) => widget is DropdownButton);
+    expect(menus, findsNWidgets(3));
+    for (var i = 0; i < 3; i++) {
+      await tester.ensureVisible(menus.at(i));
+      await tester.pumpAndSettle();
+      await tester.tap(menus.at(i));
+      await tester.pumpAndSettle();
+      final items = find.byWidgetPredicate(
+        (widget) => "${widget.runtimeType}".startsWith("_DropdownMenu<"),
+      );
+      expect(items, findsOne);
+      // A chat's own title may end in an ellipsis.
+      expect(splitWords(tester, items), isEmpty, reason: "menu $i");
+      expect(tester.takeException(), isNull, reason: "menu $i");
+      Navigator.of(tester.element(items)).pop();
+      await tester.pumpAndSettle();
+    }
+  });
+
+  everywhere("the routine form's switch stands where its words fit", (
+    tester,
+    screen,
+    scale,
+  ) async {
+    await show(tester, "new routine", screen, scale);
+    tester.takeException();
+    final title = find.text("Skip approvals for this routine");
+    final toggle = find.byType(Switch);
+    await tester.ensureVisible(title);
+    await tester.pumpAndSettle();
+
+    final words = tester.getRect(title);
+    final below = screen.size.width == 320 && scale == largest;
+    expect(splitWords(tester, title), isEmpty);
+    expect(
+      tester.getRect(toggle),
+      below
+          ? isA<Rect>()
+                .having((at) => at.top, "top", greaterThan(words.bottom))
+                .having((at) => at.left, "left", closeTo(words.left, 1))
+          : isA<Rect>().having(
+              (at) => at.left,
+              "left",
+              greaterThanOrEqualTo(words.right),
+            ),
+    );
+
+    // The row is one control, which its words work too.
+    expect(
+      tester.getSemantics(title).label,
+      startsWith("Skip approvals for this routine"),
+    );
+    expect(
+      tester.getSemantics(title),
+      isSemantics(hasToggledState: true, isToggled: false, hasTapAction: true),
+    );
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+  });
 
   for (final MapEntry(key: (name, width), value: places) in standard.entries) {
     testWidgets(
