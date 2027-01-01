@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
 import { startApp, until } from "../test/app";
+import { weeklyFigure } from "../test/credits";
 
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
 vi.mock("../lib/client", async (actual) => {
@@ -17,6 +18,11 @@ vi.mock("../lib/client", async (actual) => {
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
+/** The weekly credits' bar, in percent. */
+const bar = (target: Element) =>
+  target.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow") ??
+  undefined;
+
 async function open(scenario: FakeScenario, fragment = "") {
   const app = await startApp(scenario, `/credits${fragment}`);
   await until(() =>
@@ -28,34 +34,31 @@ async function open(scenario: FakeScenario, fragment = "") {
 describe("the Credits overview on the fake", () => {
   beforeEach(() => vi.resetModules());
 
-  it("puts the plan and the balance before closed details", async () => {
+  it("puts the plan, the balance and its parts before closed details", async () => {
     const { click, shows, target, text } = await open("signed_in");
     await shows("15,345 credits left");
-    await shows("Weekly credits refill");
-    await shows("$25 a month");
-    await shows("Renews on");
-    await shows("Buy credits");
+    await until(() =>
+      expect(
+        [...target.querySelectorAll(".top, .overview, .part")].map((part) =>
+          words(part)?.replace(/(Refills|Renews on) [^.]+/, "$1 <time>"),
+        ),
+      ).toEqual([
+        "Plan Active $25 a month Renews on <time>.",
+        "15,345 credits left",
+        "Weekly credits 3,000 of 5,000 left Refills <time>.",
+        "Extra credits 12,345 Used after weekly credits. " +
+          "They carry over from week to week. Buy extra credits",
+      ]),
+    );
+    // The bar shows what is left.
+    expect(bar(target)).toBe("60");
     await until(() =>
       expect(
         [...target.querySelectorAll("details > summary")].map(words),
-      ).toEqual([
-        "Credit breakdown",
-        "Manage plan",
-        "Payment methods",
-        "Model prices",
-        "Activity",
-      ]),
+      ).toEqual(["Manage plan", "Payment methods", "Model prices", "Activity"]),
     );
-    expect(text()).not.toContain("12,345 credits saved");
     expect(text()).not.toContain("1,000 credits are worth $1");
     expect(text()).not.toContain("Credits update after charges post.");
-    click("Credit breakdown");
-    await shows(
-      "3,000 weekly credits left. Unused weekly credits expire at the refill.",
-    );
-    await shows(
-      "12,345 credits saved. Saved credits carry over and are used after weekly credits.",
-    );
     click("Model prices");
     await shows("1,000 credits are worth $1");
     const rows = [...target.querySelectorAll("tbody tr")].map((tr) =>
@@ -77,11 +80,13 @@ describe("the Credits overview on the fake", () => {
   });
 
   it("keeps the Free amount and offer concise", async () => {
-    const { click, shows, text } = await open("free_day_left");
+    const { click, shows, target, text } = await open("free_day_left");
     await shows("62 credits left");
     await shows("Back to 100");
     await shows("5,000 credits a week and your own cloud computer.");
-    expect(text()).not.toContain("Credit breakdown");
+    expect(text()).not.toContain("Weekly credits");
+    expect(text()).not.toContain("Extra credits");
+    expect(bar(target)).toBeUndefined();
     click("Start plan");
     await shows("How do you want to pay?");
   });
@@ -108,7 +113,7 @@ describe("the Credits overview on the fake", () => {
       "15,345 credits left",
       "Ends on",
       "Your chats stay.",
-      "Buy credits",
+      null,
       true,
     ],
     [
@@ -116,7 +121,7 @@ describe("the Credits overview on the fake", () => {
       "15,345 credits left",
       "Free until",
       "Your chats stay.",
-      "Buy credits",
+      null,
       true,
     ],
     [
@@ -142,7 +147,7 @@ describe("the Credits overview on the fake", () => {
     async (scenario, balance, state, detail, action, refills) => {
       const { target } = await open(scenario);
       expect(words(target.querySelector(".overview .left"))).toBe(balance);
-      const card = target.querySelector(".purchase")!;
+      const card = target.querySelector(".top")!;
       expect(words(card)).toContain(state);
       expect(words(card)).toContain(detail);
       if (scenario === "plan_apple_retrying") {
@@ -150,12 +155,129 @@ describe("the Credits overview on the fake", () => {
       } else {
         expect(words(card)).toContain("$25 a month");
       }
-      expect([...card.querySelectorAll("button")].map(words)).toEqual([action]);
-      expect(
-        words(target.querySelector(".overview"))?.includes(
-          "Weekly credits refill",
-        ),
-      ).toBe(refills);
+      expect([...card.querySelectorAll("button")].map(words)).toEqual(
+        action ? [action] : [],
+      );
+      const buy = target.querySelector(".extra button");
+      expect(words(buy)).toBe(refills ? "Buy extra credits" : undefined);
+      expect(words(target)?.includes("Refills ")).toBe(refills);
+    },
+  );
+
+  it.each([
+    ["signed_in", "Active", "ok"],
+    ["plan_due_card", "Payment due", "warn"],
+    ["plan_paused", "Paused", "warn"],
+    ["plan_lapsed", "Ended", ""],
+    ["free_trial", "Free", ""],
+    ["plan_none", "No plan", ""],
+  ] as const)(
+    "says the plan's status in %s: %s",
+    async (scenario, status, tone) => {
+      const { target } = await open(scenario);
+      const pill = target.querySelector(".top h2 .pill")!;
+      expect(words(pill)).toBe(status);
+      const tones = ["ok", "warn", "bad"];
+      expect(tones.filter((t) => pill.classList.contains(t))).toEqual(
+        tone ? [tone] : [],
+      );
+    },
+  );
+
+  it("heads each panel with its fact, and supports it below", async () => {
+    const { target } = await open("signed_in");
+    const parts = [...target.querySelectorAll(".part")].map((part) =>
+      [...part.children].map((row) => [
+        row.className.split(" ")[0],
+        words(row),
+      ]),
+    );
+    expect(parts).toEqual([
+      [
+        ["fact", "Weekly credits 3,000 of 5,000 left"],
+        ["support", expect.stringMatching(/^Refills /)],
+      ],
+      [
+        ["fact", "Extra credits 12,345"],
+        ["support", expect.stringMatching(/^Used after .* Buy extra credits$/)],
+      ],
+    ]);
+  });
+
+  it.each([
+    ["signed_in", "3,000"],
+    ["plan_extra_in_use", "0"],
+    ["plan_used_up", "0"],
+    ["plan_due_card", "3,000"],
+  ] as const)(
+    "leads the week's figure with what is left in %s",
+    async (scenario, left) => {
+      const { target } = await open(scenario);
+      expect(weeklyFigure(target)).toEqual({
+        left,
+        total: "of 5,000 left",
+        heard: `${left} of 5,000 left`,
+      });
+    },
+  );
+
+  const standings = [
+    ["plan_no_extra", "3,000 credits left", "3,000 of 5,000 left", "60", "0"],
+    [
+      "plan_extra_in_use",
+      "8,765 credits left",
+      "0 of 5,000 left",
+      "0",
+      "8,765",
+    ],
+    ["plan_week_spent", "Out of credits", "0 of 5,000 left", "0", "0"],
+    [
+      "plan_used_up",
+      "Out of credits You owe 1,234 credits.",
+      "0 of 5,000 left",
+      "0",
+      "0",
+    ],
+    [
+      "no_credit",
+      "Out of credits You owe 420 credits.",
+      "0 of 5,000 left",
+      "0",
+      "0",
+    ],
+  ] as const;
+
+  it.each(standings)(
+    "shows the balance and its parts for %s",
+    async (scenario, overview, weekly, percent, extra) => {
+      const { target } = await open(scenario);
+      expect(words(target.querySelector(".overview"))).toBe(overview);
+      const facts = [...target.querySelectorAll(".part > .fact")];
+      expect(facts.map(words)).toEqual([
+        `Weekly credits ${weekly}`,
+        `Extra credits ${extra}`,
+      ]);
+      expect(bar(target)).toBe(percent);
+    },
+  );
+
+  it.each([
+    ["plan_paused", "once the plan is paid"],
+    ["plan_none", "with a plan"],
+    ["plan_lapsed", "with a plan"],
+    ["computer_deleted", "with a plan"],
+    ["plan_apple_retrying", "with a plan"],
+  ] as const)(
+    "keeps the extra credits for a plan in %s",
+    async (scenario, when) => {
+      const { target } = await open(scenario);
+      expect([...target.querySelectorAll(".part h2")].map(words)).toEqual([
+        "Extra credits",
+      ]);
+      expect(words(target.querySelector(".part:has(.waits)"))).toBe(
+        `Extra credits 12,345 Extra credits are kept, and work again ${when}.`,
+      );
+      expect(bar(target)).toBeUndefined();
     },
   );
 
@@ -167,7 +289,7 @@ describe("the Credits overview on the fake", () => {
     "agrees on the held plan price in %s",
     async (scenario, price) => {
       const { click, shows, target } = await open(scenario);
-      const card = words(target.querySelector(".purchase"))!;
+      const card = words(target.querySelector(".top"))!;
       if (price === null) expect(card).not.toContain("a month");
       else expect(card).toContain(`${price} a month`);
 
@@ -186,7 +308,7 @@ describe("the Credits overview on the fake", () => {
   it("opens the credit purchase directly from chat's action", async () => {
     const { shows, target } = await open("plan_week_spent", "#buy-credits");
     await shows("Out of credits");
-    await shows("Weekly credits refill");
+    await shows("Used up. Refills");
     await shows("From $10 to $1,000");
     expect(document.activeElement).toBe(target.querySelector(".extra input"));
   });

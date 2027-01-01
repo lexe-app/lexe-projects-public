@@ -75,7 +75,7 @@ describe("buying credits", () => {
       offered: true,
       credits: credits(),
     });
-    click("Buy credits");
+    click("Buy extra credits");
     const amount = target.querySelector<HTMLInputElement>(
       "input[inputmode=decimal]",
     );
@@ -104,7 +104,7 @@ describe("buying credits", () => {
       offered: true,
       credits: credits(),
     });
-    click("Buy credits");
+    click("Buy extra credits");
     pick(target, "invoice");
     expect(control("Show the invoice")).toBeTruthy();
     pick(target, "card");
@@ -120,7 +120,7 @@ describe("buying credits", () => {
       offered: true,
       credits: credits(),
     });
-    control("Buy credits").click();
+    control("Buy extra credits").click();
     flushSync();
     fill("input[inputmode=decimal]", "5");
     const button = control("Pay with Alby Hub") as HTMLButtonElement;
@@ -144,7 +144,7 @@ describe("buying credits", () => {
         methods: { ...base.methods, top_up: { kind: "card" } },
       },
     });
-    click("Buy credits");
+    click("Buy extra credits");
     expect(radios(target)[1]).toEqual(["Visa ending in 4242", true]);
   });
 
@@ -183,11 +183,11 @@ describe("buying credits", () => {
       offered: true,
       credits: credits(),
     });
-    click("Buy credits");
+    click("Buy extra credits");
     fill("input[inputmode=decimal]", "70");
     click("Cancel");
     expect(text()).not.toContain("Amount");
-    click("Buy credits");
+    click("Buy extra credits");
     expect(
       target.querySelector<HTMLInputElement>("input[inputmode=decimal]")?.value,
     ).toBe("25");
@@ -199,7 +199,7 @@ describe("buying credits", () => {
       plan: duePlan(DEC_4, { paused: true }),
     });
     const { text } = render(ExtraCredits, { credits: paused, offered: false });
-    expect(text()).not.toContain("Buy credits");
+    expect(text()).not.toContain("Buy extra credits");
   });
 
   it("shows nothing with none left and none to buy", () => {
@@ -207,6 +207,6 @@ describe("buying credits", () => {
       offered: false,
       credits: credits({ plan: null, balance_micro: 0 }),
     });
-    expect(target.querySelector("section")).toBeNull();
+    expect(target.querySelector(".extra")).toBeNull();
   });
 });

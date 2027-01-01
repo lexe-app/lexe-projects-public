@@ -2,13 +2,15 @@
  * The Plan panel's words: the plan on offer; where a plan stands, and what
  * is due; when it ended, and what restarting it costs; and its two
  * settings, the payment method and the renewal. One plan, a month at a
- * time: the cloud computer, its storage, and credits each
- * week, shown as a bar, what is left and a reset time.
+ * time: the cloud computer, its storage, and credits each week. And the
+ * lines under the weekly and the extra credits, at the top of Credits.
  */
 
 import type {
   AllowanceView,
   ComebackView,
+  CreditsPlan,
+  CreditsRefill,
   CreditsSummary,
   CreditsView,
   DueView,
@@ -16,14 +18,10 @@ import type {
   OfferView,
   PlanFailureView,
 } from "../../wasm/lexe_bot_wasm.js";
-import {
-  day,
-  dayAndTime,
-  dayAndTimeOnOneLine,
-  dayOnOneLine,
-  time,
-} from "../lib/format";
+import { day, dayAndTimeOnOneLine, dayOnOneLine, time } from "../lib/format";
 import { planPayer, renews } from "./methods";
+import { refillWhen } from "./simple";
+import { extraActive } from "./topUp";
 import { reason } from "./wallet";
 
 /** The day `at` (unix seconds) falls on, kept on one line: `Jan 5, 2027`. */
@@ -85,7 +83,7 @@ export function planOffer(offer: OfferView): PlanOffer {
     includes: [
       "Your own cloud computer, storage included",
       `${offer.allowance} each week. We use these credits before your ` +
-        "saved credits. Unused weekly credits don't roll over.",
+        "extra credits. Unused weekly credits don't roll over.",
     ],
   };
 }
@@ -183,6 +181,34 @@ export function summaryPlanPrice(
 ): string | null {
   const price = summary?.plan_price;
   return price?.kind === "usd" ? price.amount : null;
+}
+
+/** A plan's status in a word or two, and the tone of its pill. */
+export function planStatus(plan: CreditsPlan): {
+  word: string;
+  tone: "" | "ok" | "warn";
+} {
+  switch (plan.kind) {
+    case "free":
+      return { word: "Free", tone: "" };
+    case "no_plan":
+      return { word: "No plan", tone: "" };
+    case "renews":
+    case "ends":
+    case "complimentary":
+      return { word: "Active", tone: "ok" };
+    case "payment_due":
+      return plan.paused
+        ? { word: "Paused", tone: "warn" }
+        : { word: "Payment due", tone: "warn" };
+    case "apple_retrying":
+      return { word: "Paused", tone: "warn" };
+    case "ended":
+    case "broken":
+      return { word: "Ended", tone: "" };
+    case "unknown":
+      return { word: "Unknown", tone: "" };
+  }
 }
 
 /** A plan's payment that is due, as its card says it. */
@@ -436,22 +462,37 @@ export function freeTimeLine(
 }
 
 /**
- * The line under this week's credits' bar: how much is left,
- * or what is owed past them, and when they reset, by day and time in the
- * user's zone.
+ * The line under this week's credits' bar: that they are used up or what is
+ * owed past them, and when they refill, if `refill` promises it. Null where
+ * there is nothing to say.
  */
-export function allowanceLine(allowance: AllowanceView, now = Date.now()) {
-  const at = allowance.resets_at * 1000;
-  const reset = dayAndTime(at, { now });
-  if (allowance.over) {
-    return (
-      `Over by ${allowance.over}, paid first from next week's credits · ` +
-      reset
-    );
+export function weeklyLine(
+  { over, used_up }: AllowanceView,
+  refill: CreditsRefill | null,
+  now = Date.now(),
+): string | null {
+  const said: string[] = [];
+  if (over) said.push(`Over by ${over}, paid first from next week's credits.`);
+  else if (used_up) said.push("Used up.");
+  if (refill?.kind === "weekly") {
+    said.push(`Refills ${refillWhen(refill.at, now)}.`);
   }
-  return allowance.used_up
-    ? `Used up · resets ${reset}`
-    : `${allowance.left} of ${allowance.size} credits left · resets ${reset}`;
+  return said.join(" ") || null;
+}
+
+/**
+ * The line under the extra credits: when they are used, what they pay for on
+ * Free, or when they can be used again. Null on Free if the core doesn't say.
+ * Twin of `extraAbout` in app/lib/credits.dart.
+ */
+export function extraLine(credits: CreditsView): string | null {
+  if (extraActive(credits)) {
+    return "Used after weekly credits. They carry over from week to week.";
+  }
+  if (credits.free) return credits.free.balance;
+  return credits.plan?.standing.kind === "due"
+    ? "Extra credits are kept, and work again once the plan is paid."
+    : "Extra credits are kept, and work again with a plan.";
 }
 
 /** The days from `now`'s date to `at`'s (both unix ms), in the local zone. */

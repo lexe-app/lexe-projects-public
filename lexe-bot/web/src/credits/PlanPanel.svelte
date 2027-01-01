@@ -34,7 +34,6 @@ import {
 import {
   APP_STORE_METHOD,
   APPLE_SUBSCRIPTIONS,
-  allowanceLine,
   appleRenews,
   appleRetryCard,
   dueCard,
@@ -243,7 +242,6 @@ async function switchRenewal(on: boolean) {
       {/if}
     </div>
   {:else}
-    {@const allowance = credits.plan?.allowance ?? null}
     <div class="stands">
       <p class="headline">{headline(credits)}</p>
       {#if card}
@@ -285,21 +283,6 @@ async function switchRenewal(on: boolean) {
         </div>
       {/if}
       <p class="soft">{termsLine(credits)}</p>
-      {#if allowance}
-        <div class="allowance">
-          <div
-            class={["meter", allowance.used_up && "warn"]}
-            role="progressbar"
-            aria-label="Weekly credits"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={allowance.percent_used}
-          >
-            <span style:width="{allowance.percent_used}%"></span>
-          </div>
-          <p class="hint">{allowanceLine(allowance)}</p>
-        </div>
-      {/if}
     </div>
 
     <div class="settings">
@@ -413,8 +396,8 @@ async function switchRenewal(on: boolean) {
     line-height: 1.25;
   }
 
-  /* Where it stands: the headline, a failed payment, the terms and the
-   * week's credits, as one group. */
+  /* Where it stands: the headline, a failed payment and the terms, as
+   * one group. */
   .stands {
     display: flex;
     flex-direction: column;
@@ -423,13 +406,6 @@ async function switchRenewal(on: boolean) {
 
   .stands > .callout {
     margin: var(--space-2) 0 var(--space-1);
-  }
-
-  .allowance {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    margin-top: var(--space-3);
   }
 
   .offer {

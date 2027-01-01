@@ -144,7 +144,7 @@ describe("entryAmount", () => {
     });
   });
 
-  it("says what saved credits paid beside what they bought", () => {
+  it("says what extra credits paid beside what they bought", () => {
     const topUp = entry({
       kind: "top_up",
       micro: 25_000_000,
@@ -205,7 +205,7 @@ describe("entryAmount", () => {
     expect(entryAmount(allowance, now).under).toBe("from weekly credits");
     const both = entry({ from: { kind: "both", credits: "144 credits" } });
     expect(entryAmount(both, now).under).toBe(
-      "from weekly credits, and 144 credits from saved credits",
+      "from weekly credits, and 144 credits from extra credits",
     );
     const credits = entry({ from: { kind: "credits" } });
     expect(entryAmount(credits, now)).toEqual({
@@ -260,7 +260,7 @@ describe("the credit history on the fake", () => {
     });
     const split = first.entries.find((e) => e.from?.kind === "both");
     expect(entryAmount(split!).under).toMatch(
-      /^from weekly credits, and (under 1 credit|[\d,]+ credits?) from saved credits$/,
+      /^from weekly credits, and (under 1 credit|[\d,]+ credits?) from extra credits$/,
     );
 
     // The rows stay while the next page loads, which follows them.

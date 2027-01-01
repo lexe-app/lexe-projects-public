@@ -68,7 +68,7 @@ export function entryWhen(entry: CreditEntryView, now = Date.now()): string {
 /** What a row says where its amount stands, beside it and under it. */
 export interface EntryAmount {
   amount: string;
-  /** What saved credits bought paid. */
+  /** What extra credits bought paid. */
   paid: string | null;
   under: string | null;
 }
@@ -115,7 +115,7 @@ function drawnFrom(from: DrawnFrom | null): string | null {
     case "allowance":
       return "from weekly credits";
     case "both":
-      return `from weekly credits, and ${from.credits} from saved credits`;
+      return `from weekly credits, and ${from.credits} from extra credits`;
     default:
       return null;
   }

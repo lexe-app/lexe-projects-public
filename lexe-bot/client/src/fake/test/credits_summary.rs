@@ -138,6 +138,7 @@ async fn active_credits_summaries() {
                 why: WhyOut::BelowZero,
             },
         ),
+        (PlanNoExtra, 3_000, 3_000, 0, 0, Normal),
         (PlanExtraInUse, 8_765, 0, 8_765, 0, Normal),
         (PlanRenewalOff, 15_345, 3_000, 12_345, 0, Normal),
         (PlanComped, 15_345, 3_000, 12_345, 0, Normal),

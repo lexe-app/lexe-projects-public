@@ -158,3 +158,24 @@ export function creditSummary(
     ...change,
   };
 }
+
+/**
+ * The figure that heads the weekly credits under `target`: what is left, the
+ * total beside it, and the one phrase that a screen reader hears.
+ */
+export function weeklyFigure(target: Element) {
+  const words = (node: Node | null | undefined) =>
+    node?.textContent?.replace(/\s+/g, " ").trim();
+  const figure = [...target.querySelectorAll(".fact")]
+    .find((fact) => words(fact.querySelector("h2")) === "Weekly credits")
+    ?.querySelector("p");
+  const heard = figure?.cloneNode(true) as Element | undefined;
+  for (const hidden of heard?.querySelectorAll("[aria-hidden=true]") ?? []) {
+    hidden.remove();
+  }
+  return {
+    left: words(figure?.firstChild),
+    total: words(figure?.querySelector("small")),
+    heard: words(heard),
+  };
+}

@@ -98,7 +98,7 @@ describe("where payments show and what follows them, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { target, click, shows, flushSync } = await credits("methods");
-    click("Buy credits");
+    click("Buy extra credits");
     // Coinos, picked for extra credits before, pays at once.
     click("Pay $25 with Coinos");
     await shows("Paid. 25,000 credits were added.");

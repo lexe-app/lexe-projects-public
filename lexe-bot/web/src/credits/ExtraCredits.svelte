@@ -62,10 +62,15 @@ function act(choice: Choice) {
 </script>
 
 {#if offered || open}
-  <section class="extra" aria-label="Buy credits" bind:this={section}>
+  <div class="extra" bind:this={section}>
     {#if offered && !open}
-      <button type="button" bind:this={buyButton} onclick={openForm}>
-        Buy credits
+      <button
+        type="button"
+        class="secondary open"
+        bind:this={buyButton}
+        onclick={openForm}
+      >
+        Buy extra credits
       </button>
     {/if}
 
@@ -107,13 +112,15 @@ function act(choice: Choice) {
         />
       </form>
     {/if}
-  </section>
+  </div>
 {/if}
 
 <style>
-  button {
-    width: 100%;
-    min-height: 2.75rem;
+  /* Small, as it supports the amount above it. */
+  .open {
+    height: 2.25rem;
+    min-height: 2.25rem;
+    font-size: var(--fs-sm);
   }
 
   .buy {

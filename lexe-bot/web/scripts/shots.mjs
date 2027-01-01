@@ -509,7 +509,7 @@ const PAGES = {
     path: "/credits",
     show: async (ctx) => {
       await ctx.page
-        .getByRole("button", { name: "Buy credits", exact: true })
+        .getByRole("button", { name: "Buy extra credits", exact: true })
         .click();
       await waitShot(ctx, "Pay a Lightning invoice", "form");
     },
@@ -1125,7 +1125,9 @@ async function planFromWallet(ctx, text, step) {
 
 /** Tops up the suggested amount by the button named `name`. */
 async function topUp({ page }, name) {
-  await page.getByRole("button", { name: "Buy credits", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Buy extra credits", exact: true })
+    .click();
   await page.getByRole("button", { name }).click();
 }
 
@@ -1248,7 +1250,9 @@ async function payThenTopUp(ctx) {
   const paid = page.getByText(/^Paid\./);
   await startPlan(ctx, () => paid, "paid");
   await page.getByRole("button", { name: "Done" }).click();
-  await page.getByRole("button", { name: "Buy credits", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Buy extra credits", exact: true })
+    .click();
   await page.getByText("25,000 credits", { exact: true }).waitFor();
   await shot("top-up");
   await page.getByRole("button", { name: "Continue to Stripe" }).click();
@@ -2106,7 +2110,10 @@ async function creditsSimple(out) {
               }
               if (scene.name === "paid") {
                 await main
-                  .getByRole("button", { name: "Buy credits", exact: true })
+                  .getByRole("button", {
+                    name: "Buy extra credits",
+                    exact: true,
+                  })
                   .click();
                 await main.locator(".extra input:focus").waitFor();
               }

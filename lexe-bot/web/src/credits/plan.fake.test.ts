@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "../test/fake";
 import {
-  allowanceLine,
   dueCard,
   endedWords,
   headline,
@@ -12,6 +11,7 @@ import {
   renewalLine,
   restartHint,
   termsLine,
+  weeklyLine,
 } from "./plan";
 
 describe("the Plan panel's words on the fake", () => {
@@ -152,7 +152,7 @@ describe("the Plan panel's words on the fake", () => {
         includes: [
           "Your own cloud computer, storage included",
           "5,000 credits each week. We use these credits before your " +
-            "saved credits. Unused weekly credits don't roll over.",
+            "extra credits. Unused weekly credits don't roll over.",
         ],
       });
     });
@@ -161,15 +161,16 @@ describe("the Plan panel's words on the fake", () => {
   it("shows an active plan's weekly credits", {
     timeout: 30_000,
   }, async () => {
-    const used = (await credits("signed_in")).plan?.allowance;
-    expect(allowanceLine(used!)).toMatch(
-      /^3,000 of 5,000 credits left · resets /,
+    const line = async (scenario: FakeScenario) => {
+      const { plan, summary } = await credits(scenario);
+      return weeklyLine(plan!.allowance!, summary!.refill);
+    };
+    expect(await line("signed_in")).toMatch(/^Refills [^.]+\.$/);
+    expect(await line("no_credit")).toMatch(/^Used up\. Refills .+\.$/);
+    expect(await line("plan_used_up")).toMatch(
+      /^Over by 1,234 credits, paid first from next week's credits\. Refills /,
     );
-    const up = (await credits("no_credit")).plan?.allowance;
-    expect(allowanceLine(up!)).toMatch(/^Used up · resets /);
-    const over = (await credits("plan_used_up")).plan?.allowance;
-    expect(allowanceLine(over!)).toMatch(
-      /^Over by 1,234 credits, paid first from next week's credits · \w/,
-    );
+    // No refill is promised while a payment is due.
+    expect(await line("plan_due_card")).toBeNull();
   });
 });

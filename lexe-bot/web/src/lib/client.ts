@@ -87,6 +87,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   update_refused: "Signed in, where Work laptop refuses its update",
   plan_none: "Signed in, with no plan",
   plan_week_spent: "Signed in, with the week's credits used up and no debt",
+  plan_no_extra: "Signed in, with weekly credits left and no extra credits",
   plan_used_up: "Signed in, owing 1,234 credits past the week's allowance",
   plan_lapsed: "Signed in, with the plan ended 40 days ago, renewal off",
   plan_cancelled: "Signed in, with the plan cancelled",

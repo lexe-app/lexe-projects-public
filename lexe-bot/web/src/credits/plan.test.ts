@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type {
   AppleRenewal,
   CreditsView,
@@ -12,16 +12,17 @@ import {
   creditSummary,
   creditsView,
   duePlan,
+  freeView,
   planView,
   VISA,
   walletView,
 } from "../test/credits";
 import {
-  allowanceLine,
   appleRenews,
   appleRetryCard,
   dueCard,
   endedWords,
+  extraLine,
   freeTimeLine,
   headline,
   lastPlanLine,
@@ -33,6 +34,7 @@ import {
   restartHint,
   retryWhen,
   termsLine,
+  weeklyLine,
 } from "./plan";
 
 const now = Date.UTC(2026, 10, 14, 12);
@@ -94,7 +96,7 @@ describe("the plan on offer", () => {
   const includes = [
     "Your own cloud computer, storage included",
     "5,000 credits each week. We use these credits before your " +
-      "saved credits. Unused weekly credits don't roll over.",
+      "extra credits. Unused weekly credits don't roll over.",
   ];
 
   it("costs a month", () => {
@@ -525,37 +527,73 @@ describe("the end of a free plan", () => {
 });
 
 describe("this week's credits", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  const at = new Date(2026, 10, 20, 17).getTime() / 1000;
+  const now = new Date(2026, 10, 14).getTime();
+  const weekly = { kind: "weekly", at } as const;
   const allowance = {
     size: "5,000",
     left: "3,000",
     percent_used: 40,
     used_up: false,
     over: null,
-    resets_at: new Date(2026, 10, 20, 17).getTime() / 1000,
+    resets_at: at,
   };
-  const local = new Date(2026, 10, 14).getTime();
+  const used = { ...allowance, left: "0", used_up: true, percent_used: 100 };
+  const over = { ...used, over: "1,234 credits" };
 
-  it("says what is left, or that they're used up, and when they reset", () => {
-    expect(allowanceLine(allowance, local)).toMatch(
-      /^3,000 of 5,000 credits left · resets Nov 20, 5:00 PM$/,
+  it("says when they refill, and that they are used up", () => {
+    expect(weeklyLine(allowance, weekly, now)).toBe(
+      "Refills Nov 20 at 5:00 PM.",
     );
-    const used = { ...allowance, left: "0", used_up: true, percent_used: 100 };
-    expect(allowanceLine(used, local)).toBe("Used up · resets Nov 20, 5:00 PM");
+    expect(weeklyLine(used, weekly, now)).toBe(
+      "Used up. Refills Nov 20 at 5:00 PM.",
+    );
   });
 
   it("says what is owed past them, paid from next week's", () => {
-    const over = { ...allowance, used_up: true, over: "1,234 credits" };
-    expect(allowanceLine(over, local)).toBe(
-      "Over by 1,234 credits, paid first from next week's credits · " +
-        "Nov 20, 5:00 PM",
+    expect(weeklyLine(over, weekly, now)).toBe(
+      "Over by 1,234 credits, paid first from next week's credits. " +
+        "Refills Nov 20 at 5:00 PM.",
     );
   });
 
-  it("says its reset as the browser's language joins a day and a time", () => {
-    vi.stubGlobal("navigator", { language: "vi" });
-    expect(allowanceLine(allowance, local)).toBe(
-      "3,000 of 5,000 credits left · resets 17:00 20 thg 11",
+  it("promises no refill that the summary doesn't", () => {
+    expect(weeklyLine(allowance, null, now)).toBeNull();
+    expect(weeklyLine(used, null, now)).toBe("Used up.");
+  });
+});
+
+describe("the extra credits' line", () => {
+  const line = (change: Partial<CreditsView>) =>
+    extraLine(creditsView(null, change));
+  const kept = "Extra credits are kept, and work again";
+
+  it("says when they are used while the plan runs, grace included", () => {
+    const used =
+      "Used after weekly credits. They carry over from week to week.";
+    expect(line({ plan: activePlan(DEC_4) })).toBe(used);
+    expect(line({ plan: duePlan(DEC_4) })).toBe(used);
+  });
+
+  it("says on Free what the core says of them, if anything", () => {
+    const balance = "Your cloud computer runs on them.";
+    expect(line({ free: { ...freeView, balance } })).toBe(balance);
+    expect(line({ free: freeView })).toBeNull();
+  });
+
+  it("says they wait for the payment of a paused plan", () => {
+    expect(line({ plan: duePlan(DEC_4, { paused: true }) })).toBe(
+      `${kept} once the plan is paid.`,
     );
+  });
+
+  it("says they wait for a plan without one, or once it stopped", () => {
+    expect(line({ plan: null })).toBe(`${kept} with a plan.`);
+    for (const standing of [
+      { kind: "broken", on: DEC_4 },
+      { kind: "retrying", since: DEC_4, breaks_at: DEC_4 },
+    ] as const) {
+      expect(line({ plan: planView(standing) })).toBe(`${kept} with a plan.`);
+    }
   });
 });

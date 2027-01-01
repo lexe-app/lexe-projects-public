@@ -434,6 +434,8 @@ pub enum Scenario {
     PlanUsedUp,
     /// Signed in, at zero on the plan with a weekly refill ahead.
     PlanWeekSpent,
+    /// Signed in, with weekly credits left on the plan and no extra credits.
+    PlanNoExtra,
     /// Signed in, with the plan ended 40 days ago as its renewal was off:
     /// restarting it buys a month from now.
     PlanLapsed,
@@ -842,6 +844,7 @@ impl Client {
                     world.cards_only();
                 }
             }
+            Scenario::PlanNoExtra => world.balance_micro = 0,
             Scenario::PlanNone
             | Scenario::CheckoutPaid
             | Scenario::CheckoutFails
@@ -2740,6 +2743,7 @@ impl Ctx {
             | Scenario::PlanNone
             | Scenario::PlanUsedUp
             | Scenario::PlanWeekSpent
+            | Scenario::PlanNoExtra
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
             | Scenario::PlanApple
@@ -3037,6 +3041,7 @@ impl Ctx {
             | Scenario::PlanNone
             | Scenario::PlanUsedUp
             | Scenario::PlanWeekSpent
+            | Scenario::PlanNoExtra
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
             | Scenario::PlanApple
@@ -14702,6 +14707,7 @@ mod test {
             ("plan_none", Scenario::PlanNone),
             ("plan_used_up", Scenario::PlanUsedUp),
             ("plan_week_spent", Scenario::PlanWeekSpent),
+            ("plan_no_extra", Scenario::PlanNoExtra),
             ("plan_lapsed", Scenario::PlanLapsed),
             ("plan_cancelled", Scenario::PlanCancelled),
             ("plan_comped", Scenario::PlanComped),

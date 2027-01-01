@@ -124,9 +124,7 @@ describe("the free tier on the fake", () => {
     flushSync();
     expect(location.pathname).toBe("/credits");
     await until(() =>
-      expect(target.querySelector(".purchase")?.textContent).toContain(
-        "Start plan",
-      ),
+      expect(target.querySelector(".top")?.textContent).toContain("Start plan"),
     );
   });
 
@@ -233,14 +231,15 @@ describe("the free tier on the fake", () => {
     expect(app.composer()).not.toBeNull();
   });
 
-  it("includes the trial's saved credits in the total", {
+  it("includes the trial's extra credits in the total", {
     timeout: 30_000,
   }, async () => {
-    const { at, click, shows } = await start("free_trial", "/credits");
+    const { at, shows, target } = await start("free_trial", "/credits");
     await shows("2,462 credits left");
     await shows(at("Daily credits go back to 100 <time>"));
-    click("Credit breakdown");
-    await shows("2,400 credits saved.");
+    await shows("Extra credits 2,400 Your cloud computer runs on them.");
+    // The free tier has no weekly credits, so no bar.
+    expect(target.querySelector("[role=progressbar]")).toBeNull();
   });
 
   it("runs the cheapest model, the others a plan's", async () => {

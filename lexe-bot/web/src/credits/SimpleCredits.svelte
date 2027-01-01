@@ -2,25 +2,25 @@
 import { type Snippet, tick } from "svelte";
 import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
 import { now } from "../lib/clock.svelte";
-import { dayAndTime, plural } from "../lib/format";
+import { plural } from "../lib/format";
 import { hasPrices } from "../lib/models";
 import { router, takeFragment } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
-import { openSettings, settingsDestination } from "../settings/open";
-import { ADD_EMAIL } from "../settings/sections";
 import Icon from "../ui/Icon.svelte";
 import ExtraCredits from "./ExtraCredits.svelte";
 import MethodsPanel from "./MethodsPanel.svelte";
 import ModelPrices from "./ModelPrices.svelte";
 import PlanPanel from "./PlanPanel.svelte";
+import PlanTop from "./PlanTop.svelte";
 import { flowPlace, isOpen, paymentPlace, places } from "./places.svelte";
-import { date, summaryPlanPrice } from "./plan";
+import { extraLine, weeklyLine } from "./plan";
 import {
   balanceLine,
   cloudComputerNotice,
   outReason,
   refillLine,
 } from "./simple";
+import { extraActive } from "./topUp";
 
 let { credits, activity }: { credits: CreditsView; activity: Snippet } =
   $props();
@@ -29,14 +29,37 @@ const summary = $derived(credits.summary);
 const plan = $derived(summary?.plan);
 const free = $derived(plan?.kind === "free");
 const noPlan = $derived(plan?.kind === "no_plan");
-const price = $derived(summaryPlanPrice(summary));
-const refill = $derived(summary ? refillLine(summary, now()) : null);
-const files = $derived(plan && "files_at" in plan ? plan.files_at : null);
+/** The plan's weekly credits, which say their own refill. */
+const weekly = $derived(credits.plan?.allowance ?? null);
+const weeklyPercent = $derived(weekly ? 100 - weekly.percent_used : 0);
+const weeklySays = $derived(
+  weekly && weeklyLine(weekly, summary?.refill ?? null, now()),
+);
+const extraSays = $derived(extraLine(credits));
+const refill = $derived(
+  summary?.refill?.kind === "daily" ? refillLine(summary, now()) : null,
+);
+/** Why the account is out, unless the page says it in another place. */
+const reason = $derived.by(() => {
+  if (summary?.standing.kind !== "out") return null;
+  const { why } = summary.standing;
+  if (why === "day_spent" && refill) return null;
+  if (why === "used_up" && weekly) return null;
+  if (why === "below_zero" && summary.owed > 0) return null;
+  return outReason(summary, now());
+});
 const manage = $derived(plan ? !free && !noPlan : !!credits.plan);
-const canStart = $derived(summary?.action === "see_plan");
 const canBuy = $derived(summary?.action === "buy_credits");
 const review = $derived(summary?.action === "review_payment");
+/** The extra credits can't be used until there is a plan. */
+const waits = $derived(summary?.standing.kind === "out" && !weekly);
+/** A purchase under way shows even once no other may start. */
+const buying = $derived(extraActive(credits) && isOpen("extra", credits));
+const extra = $derived(
+  !!summary && (summary.saved > 0 || canBuy || buying),
+);
 
+const id = $props.id();
 let planOpen = $state(false);
 let methodsOpen = $state(false);
 let planRow = $state<HTMLElement>();
@@ -79,20 +102,19 @@ async function openPlan(choose: boolean) {
   {text}<Icon name="chevron-down" size={16} />
 {/snippet}
 
-{#if summary && plan}
+{#if summary}
+  <PlanTop {summary} {openPlan} />
+
   <div class="overview">
     <p class="left">{balanceLine(summary)}</p>
-    {#if summary.standing.kind === "out" &&
-      summary.standing.why !== "day_spent" &&
-      summary.standing.why !== "used_up"}
-      <p class="refill">{outReason(summary, now())}</p>
+    {#if summary.owed > 0}
+      <p class="refill warn">You owe {plural(summary.owed, "credit")}.</p>
+    {/if}
+    {#if reason}
+      <p class="refill">{reason}</p>
     {/if}
     {#if refill}
       <p class="refill">{refill}</p>
-    {:else if summary.standing.kind === "out" &&
-      (summary.standing.why === "day_spent" ||
-        summary.standing.why === "used_up")}
-      <p class="refill">{outReason(summary, now())}</p>
     {/if}
     {#if summary.trial_waiting !== null}
       <p class="explain">
@@ -107,110 +129,52 @@ async function openPlan(choose: boolean) {
     {/if}
   </div>
 
-  <section class="card purchase" aria-label="Plan">
-    {#if free}
-      <div class="plan-line">
-        <h2>Free</h2>
-        <p>$0</p>
-      </div>
-    {/if}
-
-    {#if !free || canStart}
-      <div class:offer={free} class="plan-content">
-        <div class="plan-line">
-          <h2>Plan</h2>
-          {#if price}
-            <p>{price} a month</p>
-          {/if}
-        </div>
-
-        {#if free || noPlan}
-          <p class="explain">
-            {plural(summary.plan_weekly_credits, "credit")}
-            a week and your own cloud computer.
-          </p>
-        {:else if plan.kind === "renews"}
-          <p class="explain">Renews on {date(plan.at)}.</p>
-        {:else if plan.kind === "ends"}
-          <p class="explain">Ends on {date(plan.at)}.</p>
-        {:else if plan.kind === "complimentary"}
-          <p class="explain">Free until {date(plan.until)}.</p>
-        {:else if plan.kind === "payment_due"}
-          <div class="notice">
-            <p>
-              {plan.failed_price
-                ? `Your ${plan.failed_price} payment failed.`
-                : "Your plan payment is due."}
-            </p>
-            <p>
-              {plan.paused
-                ? `Paused since ${date(plan.since)}.`
-                : `Chat works until ${dayAndTime(plan.grace_until * 1000)}.`}
+  {#if weekly || extra}
+    <div class="parts">
+      {#if weekly}
+        <section class="part" aria-labelledby="{id}-weekly">
+          <div class="fact">
+            <h2 id="{id}-weekly">Weekly credits</h2>
+            <p class:warn={weekly.used_up}>
+              {weekly.left} <small>of {weekly.size} left</small>
             </p>
           </div>
-        {:else if plan.kind === "apple_retrying"}
-          <p class="notice">
-            Apple has been retrying your payment since {date(plan.since)}.
-          </p>
-        {:else if plan.kind === "ended" || plan.kind === "broken"}
-          <p class="explain">Ended on {date(plan.at)}.</p>
-        {:else if plan.kind === "unknown"}
-          <p class="explain">The plan status is unavailable.</p>
-        {/if}
-
-        {#if files !== null && (plan.kind !== "payment_due" || plan.paused)}
-          <p class="notice">
-            Cloud files may be deleted from {date(files)}. Your chats stay.
-          </p>
-        {/if}
-
-        {#if review || canStart}
-          <button
-            type="button"
-            class="purchase-action"
-            onclick={() => openPlan(canStart)}
-          >
-            {review ? "Review payment" : manage ? "Restart plan" : "Start plan"}
-          </button>
-        {/if}
-
-        <ExtraCredits {credits} offered={canBuy} bind:this={purchase} />
-      </div>
-    {/if}
-    {#if summary.action === "add_email"}
-      <a
-        class="button purchase-action"
-        href={settingsDestination("account", ADD_EMAIL)}
-        onclick={(e) => openSettings(e, "account", { id: ADD_EMAIL })}
-      >
-        Add email
-      </a>
-    {/if}
-  </section>
+          <div class="support">
+            <div
+              class="meter"
+              role="progressbar"
+              aria-labelledby="{id}-weekly"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={weeklyPercent}
+            >
+              <span style:width="{weeklyPercent}%"></span>
+            </div>
+            {#if weeklySays}<p>{weeklySays}</p>{/if}
+          </div>
+        </section>
+      {/if}
+      {#if extra}
+        <section class="part" aria-labelledby="{id}-extra">
+          <div class="fact">
+            <h2 id="{id}-extra">Extra credits</h2>
+            <p class:waits>{summary.saved.toLocaleString("en")}</p>
+          </div>
+          <div class={["support buy", { buying }]}>
+            {#if extraSays}<p>{extraSays}</p>{/if}
+            <ExtraCredits
+              {credits}
+              offered={canBuy}
+              bind:this={purchase}
+            />
+          </div>
+        </section>
+      {/if}
+    </div>
+  {/if}
 {/if}
 
 <div class="details">
-  {#if summary && (manage || summary.saved > 0 || summary.owed > 0)}
-    <details>
-      <summary>{@render label("Credit breakdown")}</summary>
-      <div class="inside explain">
-        {#if manage}
-          <p>
-            {plural(summary.weekly_left, "weekly credit")}
-            left. Unused weekly credits expire at the refill.
-          </p>
-        {/if}
-        <p>
-          {plural(summary.saved, "credit")}
-          saved. Saved credits carry over and are used after weekly credits.
-        </p>
-        {#if summary.owed > 0}
-          <p>You owe {plural(summary.owed, "credit")}.</p>
-        {/if}
-      </div>
-    </details>
-  {/if}
-
   <details bind:open={planOpen}>
     <summary bind:this={planRow}>
       {@render label(manage ? "Manage plan" : "Plan details")}
@@ -242,6 +206,7 @@ async function openPlan(choose: boolean) {
 <style>
 .overview {
   padding: var(--space-3) 0 var(--space-2);
+  text-wrap: pretty;
 }
 
 .left {
@@ -258,44 +223,101 @@ async function openPlan(choose: boolean) {
   color: var(--text-2);
 }
 
-.plan-line {
+/* The two parts of the balance, each headed by its fact. */
+.parts {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.part {
+  min-width: 0;
+  /* The header's ground ends at the corners. */
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.fact {
   display: flex;
+  gap: var(--space-3);
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-3) 50%, var(--surface));
+}
+
+.fact h2,
+.fact p {
   color: var(--text-strong);
-}
-
-.plan-line h2 {
-  font-size: var(--fs-base);
+  font-size: var(--fs-xl);
   font-weight: var(--fw-strong);
+  letter-spacing: -0.015em;
 }
 
-.plan-line p {
-  font-weight: var(--fw-label);
+.fact p {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.card.purchase {
+/* The week's total, beside what is left of it. */
+.fact small {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  letter-spacing: normal;
+}
+
+/* Credits that can't be used until there is a plan. */
+.fact .waits {
+  color: var(--text-muted);
+}
+
+.refill.warn,
+.fact .warn {
+  color: var(--warn-text);
+}
+
+/* What supports the fact: smaller and quieter. */
+.support {
   display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
-}
-
-.plan-content {
-  display: grid;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.offer {
   gap: var(--space-2);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border);
+  padding: var(--space-4);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  text-wrap: pretty;
 }
 
-.purchase-action {
-  min-height: 2.75rem;
+/* A track that shows on a panel, so that an empty bar reads as one. */
+.meter {
+  height: 0.375rem;
+  background: var(--border);
+}
+
+/* The line, and the button at its end where there is room. */
+.buy:not(.buying) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.buy:not(.buying) > p {
+  flex: 1 1 14rem;
+}
+
+/* The form stands apart from the line over it. */
+.buying {
+  gap: var(--space-4);
+}
+
+@media (max-width: 40rem) {
+  .fact h2,
+  .fact p {
+    font-size: var(--fs-lg);
+  }
 }
 
 .explain {
@@ -303,12 +325,9 @@ async function openPlan(choose: boolean) {
   font-size: var(--fs-sm);
 }
 
-.notice {
-  color: var(--warn-text);
-  font-size: var(--fs-sm);
-}
-
+/* Further from the credits than their parts are from each other. */
 .details {
+  margin-top: var(--space-3);
   border-top: 1px solid var(--border);
 }
 
