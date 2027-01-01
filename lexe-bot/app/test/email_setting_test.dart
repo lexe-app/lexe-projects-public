@@ -37,8 +37,9 @@ import 'fixtures.dart';
 import 'settings_fixture.dart' show openSettingsForTest, overviewSettings;
 
 const hint =
-    "You sign in with this email. Each sign-in with the email takes a code "
-    "from your inbox.";
+    "An email lets you sign in with your password and a code from your inbox. "
+    "We also send security notices and, on request, a link to reset your "
+    "account and clear your chats.";
 
 const undeliverable =
     "Mail to this address isn't getting through. Change the address, or "
@@ -188,12 +189,12 @@ void main() {
     expect(find.text(hint), findsOneWidget);
   });
 
-  testWidgets("shows None with Add", (tester) async {
+  testWidgets("explains why to add an email", (tester) async {
     final t = TestStore()..signIn();
     await pumpSettings(tester, t.store);
     expect(find.text("None"), findsOneWidget);
     expect(find.text("Add"), findsOneWidget);
-    expect(find.text(hint), findsNothing);
+    expect(find.text(hint), findsOneWidget);
     expect(find.text("Remove"), findsNothing);
   });
 

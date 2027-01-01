@@ -645,12 +645,6 @@ class _EmailSettingState extends State<EmailSetting> {
             color: p.warning,
           )
         : null;
-    final line = current != null && !this.editing
-        ? const Description(
-            "You sign in with this email. Each sign-in with the email "
-            "takes a code from your inbox.",
-          )
-        : null;
     final inset = InCard.margin(
       context,
       const EdgeInsets.symmetric(horizontal: Space.s400),
@@ -664,7 +658,15 @@ class _EmailSettingState extends State<EmailSetting> {
             padding: inset.copyWith(top: Space.s200, bottom: Space.s200),
             child: refused,
           ),
-        if (line != null) Padding(padding: inset, child: line),
+        if (!this.editing)
+          Padding(
+            padding: inset,
+            child: const Description(
+              "An email lets you sign in with your password and a code from "
+              "your inbox. We also send security notices and, on request, "
+              "a link to reset your account and clear your chats.",
+            ),
+          ),
         Padding(
           padding: inset.copyWith(top: Space.s300, bottom: Space.s300),
           child: actions,
