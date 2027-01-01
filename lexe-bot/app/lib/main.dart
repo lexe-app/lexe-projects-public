@@ -11,6 +11,7 @@ import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/code_link.dart' show CodeLinks;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/logger.dart' as logger;
+import 'package:lexe_bot/send_key.dart' show SendKey;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/transfers.dart' show PlatformSaver;
 import 'package:lexe_bot/updater.dart'
@@ -44,6 +45,7 @@ Future<void> main() async {
       dataDir: dataDir,
       cacheDir: cacheDir.path,
       appearance: Appearance.open(dataDir),
+      sendKey: SendKey.open(dataDir),
       updater: await cfg.openUpdater(dataDir),
       carried: SparkleUpdater.takeDrafts(dataDir),
     ),
@@ -57,6 +59,7 @@ class _Main extends StatefulWidget {
     required this.dataDir,
     required this.cacheDir,
     required this.appearance,
+    required this.sendKey,
     required this.updater,
     required this.carried,
   });
@@ -64,6 +67,7 @@ class _Main extends StatefulWidget {
   final String dataDir;
   final String cacheDir;
   final Appearance appearance;
+  final SendKey sendKey;
   final Updater? updater;
 
   /// The drafts that a restart into an update carried.
@@ -101,6 +105,7 @@ class _MainState extends State<_Main> {
     key: ObjectKey(this.store),
     store: this.store,
     appearance: this.widget.appearance,
+    sendKey: this.widget.sendKey,
     codeLinks: this.codeLinks,
     onRestart: this.restart,
     updater: this.widget.updater,

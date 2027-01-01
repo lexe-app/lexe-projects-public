@@ -199,9 +199,9 @@ class _OverviewCard extends StatelessWidget {
   bool shows(BuildContext context, rs.SettingsItem item) => switch (item) {
     rs.KeepBrowserUnlockedSettingsItem() ||
     rs.MacDownloadSettingsItem() ||
-    rs.NotificationsSettingsItem() ||
-    // TODO(ai): Remove once the app has the setting.
-    rs.SendWithSettingsItem() => false,
+    rs.NotificationsSettingsItem() => false,
+    // A phone's Enter always breaks the line.
+    rs.SendWithSettingsItem() => isDesktop,
     rs.ShareFeedbackSettingsItem() =>
       this.routes.store.sendFeedback != null &&
           !isDesktop &&
@@ -214,6 +214,7 @@ class _OverviewCard extends StatelessWidget {
     rs.AppearanceSettingsItem() => _appearanceLabel(
       Appearance.of(context).value,
     ),
+    rs.SendWithSettingsItem() => SendKey.at(context).label(),
     rs.TimeZoneSettingsItem(:final zone?) => zoneName(zone),
     rs.TimeZoneSettingsItem() => switch (app_rs.localTimeZone()) {
       final zone? => "${zoneName(zone)} · This device",

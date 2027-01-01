@@ -57,6 +57,7 @@ import 'package:lexe_bot/route/routines.dart' show RoutinesContent, editRoutine;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/route/verification.dart'
     show verificationIntro, verificationParts;
+import 'package:lexe_bot/send_key.dart' show SendKey, SendWith;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
@@ -405,6 +406,21 @@ class _AppearanceSetting extends StatelessWidget {
       ],
       value: appearance.value,
       onPick: appearance.choose,
+    );
+  }
+}
+
+/// The key that sends a message on this device.
+class _SendKeySetting extends StatelessWidget {
+  const _SendKeySetting();
+
+  @override
+  Widget build(BuildContext context) {
+    final sendKey = SendKey.of(context);
+    return OptionList(
+      options: [for (final choice in SendWith.values) (choice, choice.label())],
+      value: sendKey.value,
+      onPick: sendKey.choose,
     );
   }
 }

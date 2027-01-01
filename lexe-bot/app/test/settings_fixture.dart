@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsButton, openSettings;
+import 'package:lexe_bot/send_key.dart' show SendKey, SendKeyScope, SendWith;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 
@@ -148,23 +149,26 @@ Future<void> showSettings(
     appearance: Appearance(
       theme?.brightness == Brightness.dark ? ThemeMode.dark : ThemeMode.light,
     ),
-    child: MaterialApp(
-      key: UniqueKey(),
-      theme: theme ?? LxTheme.light(),
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(textScaler: TextScaler.linear(scale)),
-        child: child!,
-      ),
-      home: Scaffold(
-        body: Builder(
-          builder: (context) => SettingsButton(
-            store: store,
-            onPressed: () => unawaited(
-              open == null
-                  ? openSettings(context, store, onChat: (_) {})
-                  : open(context),
+    child: SendKeyScope(
+      sendKey: SendKey(SendWith.enter),
+      child: MaterialApp(
+        key: UniqueKey(),
+        theme: theme ?? LxTheme.light(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => SettingsButton(
+              store: store,
+              onPressed: () => unawaited(
+                open == null
+                    ? openSettings(context, store, onChat: (_) {})
+                    : open(context),
+              ),
             ),
           ),
         ),

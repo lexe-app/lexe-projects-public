@@ -20,6 +20,7 @@ import 'package:lexe_bot/level.dart' show modelExposure;
 import 'package:lexe_bot/privacy.dart'
     show SendHold, modelChoiceUnavailable, teeRequired;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
+import 'package:lexe_bot/send_key.dart' show SendKey, sendsMessage;
 import 'package:lexe_bot/store.dart'
     show
         AttachedFile,
@@ -144,7 +145,8 @@ bool sendMessage(
 }
 
 /// The composer for `chat`, or for a new chat. It grows with its text. On a
-/// desktop, Enter sends and Shift+Enter breaks the line; Escape stops a turn.
+/// desktop, Enter sends or breaks the line, as [sendsMessage] says; Escape
+/// stops a turn.
 /// While a turn runs and the composer is empty, its button stops the turn.
 ///
 /// Its attach button picks files, which upload at once and show as chips
@@ -714,20 +716,16 @@ class ComposerState extends State<Composer> {
     if (isDesktop) this.focusNode.requestFocus();
   }
 
-  /// On a desktop: Enter sends, unless an input method is composing;
-  /// Shift+Enter falls through to the field, which breaks the line.
+  /// On a desktop: the key that sends does; an Enter that doesn't falls
+  /// through to the field, which breaks the line.
   KeyEventResult onKey(FocusNode node, KeyEvent event) {
     if (!isDesktop || event is KeyUpEvent) return KeyEventResult.ignored;
-    final key = event.logicalKey;
-    final enter =
-        key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.numpadEnter;
-    final composing = this.controller.value.composing.isValid;
-    if (enter && !HardwareKeyboard.instance.isShiftPressed && !composing) {
+    if (sendsMessage(event, this.controller.value, SendKey.at(this.context))) {
       this.send();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.escape && this.widget.run != null) {
+    if (event.logicalKey == LogicalKeyboardKey.escape &&
+        this.widget.run != null) {
       this.stop();
       return KeyEventResult.handled;
     }
@@ -1306,7 +1304,9 @@ class _ComposerButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final shortcut = isApple ? "Return" : "Enter";
+    final shortcut = SendKey.at(
+      context,
+    ).label(enter: isApple ? "Return" : "Enter");
     return IconButton.filled(
       tooltip: this.stops
           ? (isDesktop ? "Stop (Esc)" : "Stop")

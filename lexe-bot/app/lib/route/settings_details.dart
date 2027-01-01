@@ -150,8 +150,7 @@ class _SettingsRoutes {
         await this.push(context, this.creditsPage);
       case rs.KeepBrowserUnlockedSettingsItem() ||
           rs.MacDownloadSettingsItem() ||
-          rs.NotificationsSettingsItem() ||
-          rs.SendWithSettingsItem():
+          rs.NotificationsSettingsItem():
         break;
       case rs.ApprovalSettingsItem() ||
           rs.AppearanceSettingsItem() ||
@@ -170,6 +169,7 @@ class _SettingsRoutes {
           rs.PrivacySettingsItem() ||
           rs.RecoveryCodeSettingsItem() ||
           rs.SendingSettingsItem() ||
+          rs.SendWithSettingsItem() ||
           rs.SharedLinksSettingsItem() ||
           rs.TimeZoneSettingsItem() ||
           rs.VerificationSettingsItem():
@@ -376,6 +376,7 @@ class _SettingsRoutes {
             const Description("Shared links are unavailable."),
         ],
         rs.AppearanceSettingsItem() => [const _AppearanceSetting()],
+        rs.SendWithSettingsItem() => [const _SendKeySetting()],
         rs.CopiesOfFilesSettingsItem() => [
           _FileCacheSetting(cache: account.fileCache, dispatch: store.dispatch),
         ],
@@ -403,7 +404,6 @@ class _SettingsRoutes {
         rs.LockSettingsItem() ||
         rs.MacDownloadSettingsItem() ||
         rs.NotificationsSettingsItem() ||
-        rs.SendWithSettingsItem() ||
         rs.ShareFeedbackSettingsItem() ||
         rs.SignOutSettingsItem() => const [],
       };
@@ -420,6 +420,7 @@ class _SettingsRoutes {
       rs.PrivacySettingsItem() ||
       rs.RecoveryCodeSettingsItem() ||
       rs.SendingSettingsItem() ||
+      rs.SendWithSettingsItem() ||
       rs.TimeZoneSettingsItem() => true,
       _ => false,
     },

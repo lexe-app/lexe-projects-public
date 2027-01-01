@@ -92,6 +92,7 @@ import 'package:lexe_bot/files.dart'
     show isHighSurrogate, textPieces, writtenFile;
 import 'package:lexe_bot/memory.dart' show memoryTools;
 import 'package:lexe_bot/report.dart' show report;
+import 'package:lexe_bot/send_key.dart' show SendKey, sendsMessage;
 import 'package:lexe_bot/store.dart' show BlockList, ClientStore, ReportReply;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
@@ -1584,6 +1585,16 @@ class _EditMessageState extends State<EditMessage> {
     this.widget.onSend(this.controller.text.trim());
   }
 
+  /// An Enter that doesn't send falls through to the field, which breaks the
+  /// line.
+  KeyEventResult onKey(FocusNode _, KeyEvent event) {
+    if (!sendsMessage(event, this.controller.value, SendKey.at(this.context))) {
+      return KeyEventResult.ignored;
+    }
+    this.send();
+    return KeyEventResult.handled;
+  }
+
   void onChanged(String _) => this.setState(() => this.pasteRefused = false);
 
   void onPaste(String _) => this.setState(() => this.pasteRefused = true);
@@ -1594,8 +1605,6 @@ class _EditMessageState extends State<EditMessage> {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): this.widget.onCancel,
-        if (isDesktop)
-          const SingleActivator(LogicalKeyboardKey.enter): this.send,
       },
       child: Container(
         decoration: BoxDecoration(
@@ -1612,20 +1621,25 @@ class _EditMessageState extends State<EditMessage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            TextField(
-              controller: this.controller,
-              autofocus: true,
-              onChanged: this.onChanged,
-              inputFormatters: [OverCapPaste(this.onPaste)],
-              minLines: 1,
-              maxLines: 12,
-              style: _bubbleStyle(context),
-              decoration: const InputDecoration(
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                contentPadding: EdgeInsets.symmetric(vertical: Space.s200),
+            Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: this.onKey,
+              child: TextField(
+                controller: this.controller,
+                autofocus: true,
+                onChanged: this.onChanged,
+                inputFormatters: [OverCapPaste(this.onPaste)],
+                minLines: 1,
+                maxLines: 12,
+                style: _bubbleStyle(context),
+                decoration: const InputDecoration(
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: EdgeInsets.symmetric(vertical: Space.s200),
+                ),
               ),
             ),
             if (this.tooLong || this.pasteRefused)

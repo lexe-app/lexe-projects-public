@@ -41,6 +41,7 @@ import 'package:lexe_bot/route/signed_out.dart'
         UnlockPage,
         UpdateReadyPage,
         UpdateRequiredPage;
+import 'package:lexe_bot/send_key.dart' show SendKey, SendKeyScope, SendWith;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
 import 'package:lexe_bot/updater.dart' show UpdateReady, Updater;
@@ -53,15 +54,20 @@ class LexeBotApp extends StatelessWidget {
     super.key,
     required this.store,
     Appearance? appearance,
+    SendKey? sendKey,
     this.codeLinks,
     this.onRestart,
     this.updater,
-  }) : this.appearance = appearance ?? Appearance(ThemeMode.system);
+  }) : this.appearance = appearance ?? Appearance(ThemeMode.system),
+       this.sendKey = sendKey ?? SendKey(SendWith.enter);
 
   final ClientStore store;
 
   /// The theme, as chosen on this device.
   final Appearance appearance;
+
+  /// The key that sends a message, as chosen on this device.
+  final SendKey sendKey;
 
   /// The codes that mails' links bring.
   final CodeLinks? codeLinks;
@@ -75,35 +81,38 @@ class LexeBotApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => AppearanceScope(
     appearance: this.appearance,
-    child: CodeLinksScope(
-      links: this.codeLinks,
-      child: ValueListenableBuilder(
-        valueListenable: this.appearance,
-        builder: (context, themeMode, _) => MaterialApp(
-          title: cfg.appName,
-          debugShowCheckedModeBanner: false,
-          theme: LxTheme.light(),
-          darkTheme: LxTheme.dark(),
-          themeMode: themeMode,
-          // The system bars' style on a page with no app bar to say it, as
-          // the landing page. A new Android activity starts with another.
-          builder: (context, child) => AnnotatedRegion(
-            value: Theme.of(context).appBarTheme.systemOverlayStyle!,
-            child: _TitleBarInset(
-              child: switch (this.updater) {
-                null => child!,
-                final updater => UpdateGate(
-                  store: this.store,
-                  updater: updater,
-                  child: child!,
-                ),
-              },
+    child: SendKeyScope(
+      sendKey: this.sendKey,
+      child: CodeLinksScope(
+        links: this.codeLinks,
+        child: ValueListenableBuilder(
+          valueListenable: this.appearance,
+          builder: (context, themeMode, _) => MaterialApp(
+            title: cfg.appName,
+            debugShowCheckedModeBanner: false,
+            theme: LxTheme.light(),
+            darkTheme: LxTheme.dark(),
+            themeMode: themeMode,
+            // The system bars' style on a page with no app bar to say it, as
+            // the landing page. A new Android activity starts with another.
+            builder: (context, child) => AnnotatedRegion(
+              value: Theme.of(context).appBarTheme.systemOverlayStyle!,
+              child: _TitleBarInset(
+                child: switch (this.updater) {
+                  null => child!,
+                  final updater => UpdateGate(
+                    store: this.store,
+                    updater: updater,
+                    child: child!,
+                  ),
+                },
+              ),
             ),
-          ),
-          home: SessionGate(
-            store: this.store,
-            onRestart: this.onRestart,
-            updater: this.updater,
+            home: SessionGate(
+              store: this.store,
+              onRestart: this.onRestart,
+              updater: this.updater,
+            ),
           ),
         ),
       ),
