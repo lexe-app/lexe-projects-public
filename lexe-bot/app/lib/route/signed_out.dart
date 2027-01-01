@@ -2197,6 +2197,7 @@ class _LosePassword extends StatelessWidget {
       dense: true,
       tilePadding: EdgeInsets.zero,
       childrenPadding: const EdgeInsets.only(bottom: Space.s200),
+      expandedAlignment: AlignmentDirectional.topStart,
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
       shape: const Border(),
       collapsedShape: const Border(),

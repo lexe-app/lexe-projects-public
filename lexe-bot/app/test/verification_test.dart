@@ -400,10 +400,13 @@ void main() {
       expect(text(line), findsOneWidget);
     }
     expect(text("9393"), findsNothing);
-    await tester.tap(text("Measurements"));
+    final measurements = text("Measurements");
+    await tester.tap(measurements);
     await tester.pumpAndSettle();
-    expect(text("Release digest"), findsOneWidget);
-    expect(find.widgetWithText(SelectableText, "d0d0"), findsOneWidget);
+    final left = tester.getTopLeft(measurements).dx;
+    expect(tester.getTopLeft(text("Release digest")).dx, left);
+    final digest = find.widgetWithText(SelectableText, "d0d0");
+    expect(tester.getTopLeft(digest).dx, left);
   });
 
   testWidgets("links to Tinfoil's release beside its line", (tester) async {

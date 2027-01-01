@@ -729,9 +729,9 @@ void main() {
       ]);
     });
 
-    testWidgets("tool groups fit and open at 320 pt with large text", (
-      tester,
-    ) async {
+    final toolLayouts = ValueVariant({(390.0, 1.0), (320.0, 3.12)});
+    testWidgets("tool names start at their group headings", (tester) async {
+      final (width, scale) = toolLayouts.currentValue!;
       final connector = heyConnector(
         toolGroups: const [
           ConnectorToolGroupView(
@@ -777,19 +777,24 @@ void main() {
           ),
         ],
       );
-      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await show(tester, home(connectors: [connector]), width: 320);
+      await show(tester, home(connectors: [connector]), width: width);
       expect(find.text("mcp.hey.com · 5 tools"), findsOneWidget);
-      const headings = ["Reads (2)", "Writes (1)", "Sends (1)", "Other (1)"];
+      const groups = {
+        "Reads (2)": ["Search mail", "List contacts"],
+        "Writes (1)": ["Add a to-do"],
+        "Sends (1)": ["Send a draft"],
+        "Other (1)": ["other_tool"],
+      };
       final tiles = find.byType(ExpansionTile);
       expect(
         tester
             .widgetList<ExpansionTile>(tiles)
             .map((tile) => (tile.title as Text).data),
-        headings,
+        groups.keys,
       );
-      for (final heading in headings) {
+      for (final heading in groups.keys) {
         expect(
           find.bySemanticsLabel(RegExp(RegExp.escape(heading))),
           findsOneWidget,
@@ -800,25 +805,27 @@ void main() {
         );
         final rect = tester.getRect(control);
         expect(rect.height, greaterThanOrEqualTo(44));
-        expect(rect.right, lessThanOrEqualTo(320));
+        expect(rect.right, lessThanOrEqualTo(width));
       }
-      expect(find.text("Search mail"), findsNothing);
-      expect(find.text("Add a to-do"), findsNothing);
-      expect(find.text("Send a draft"), findsNothing);
-      expect(find.text("other_tool"), findsNothing);
+      for (final name in groups.values.expand((names) => names)) {
+        expect(find.text(name), findsNothing);
+      }
 
-      await tap(tester, "Reads (2)");
-      final search = find.text("Search mail");
-      final contacts = find.text("List contacts");
-      expect(search, findsOneWidget);
-      expect(contacts, findsOneWidget);
+      for (final MapEntry(key: heading, value: names) in groups.entries) {
+        final title = find.text(heading);
+        await tester.ensureVisible(title);
+        await tap(tester, heading);
+        final left = tester.getTopLeft(title).dx;
+        for (final name in names) {
+          expect(tester.getTopLeft(find.text(name)).dx, left);
+        }
+      }
       expect(
-        tester.getTopLeft(search).dy,
-        lessThan(tester.getTopLeft(contacts).dy),
+        tester.getTopLeft(find.text("Search mail")).dy,
+        lessThan(tester.getTopLeft(find.text("List contacts")).dy),
       );
-      expect(find.text("Send a draft"), findsNothing);
       expect(tester.takeException(), isNull);
-    });
+    }, variant: toolLayouts);
 
     testWidgets("one known kind still has a closed group", (tester) async {
       const tasks = ConnectorView(

@@ -208,9 +208,13 @@ void main() {
           "number, plan and credits, but lose the chats and files. Anyone who "
           "can read that mailbox can reset your account too.";
       expect(find.text(reset), findsNothing);
-      await tester.tap(find.text("What if I lose my password?"));
+      final question = find.text("What if I lose my password?");
+      await tester.tap(question);
       await tester.pumpAndSettle();
-      expect(find.text(reset), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text(reset)).dx,
+        tester.getTopLeft(question).dx,
+      );
       expect(field("Confirm password"), findsOneWidget);
       expect(find.text("Continue"), findsOneWidget);
       await tester.enterText(field("Email"), "new@example.com");
