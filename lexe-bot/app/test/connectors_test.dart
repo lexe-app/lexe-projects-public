@@ -57,6 +57,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WaitingOfferState;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/connections.dart'
     show AddressStep, flowLine, stepTitle;
@@ -1361,59 +1362,78 @@ void main() {
       expect(launcher.opened.length, 1);
     });
 
-    testWidgets("another account can be named at 320 points with large text", (
-      tester,
-    ) async {
-      final store = await fakeOn(tester, "connectors_connected");
-      HomeView cloud() =>
-          store.homes.value.firstWhere((home) => home.kind == HomeKind.cloud);
-      await showSettings(
+    for (final size in [const Size(320, 900), const Size(390, 844)]) {
+      final width = size.width.toInt();
+      testWidgets("names another account at $width pt with largest text", (
         tester,
-        store,
-        size: const Size(320, 900),
-        scale: 3.118,
-      );
-      await tester.tap(settingsEntry);
-      await tester.pump();
-      await waitForSettingsRoute(tester);
-      await openSettingsRow(tester, "HEY");
-      await untilShown(tester, find.text("Add another account"));
-      await press(tester, find.text("Add another account"));
-      final input = find.widgetWithText(TextField, "Account name");
-      await untilShown(tester, input);
-      expect(tester.takeException(), isNull);
-      Future<void> submit(String name) async {
-        await tester.ensureVisible(input);
-        await tester.enterText(input, name);
+      ) async {
+        final store = await fakeOn(tester, "connectors_connected");
+        HomeView cloud() =>
+            store.homes.value.firstWhere((home) => home.kind == HomeKind.cloud);
+        await showSettings(tester, store, size: size, scale: 3.118);
+        await tester.tap(settingsEntry);
         await tester.pump();
-        final agree = find.text("Agree and continue");
-        await tester.ensureVisible(agree);
-        await tester.tap(agree);
-      }
+        await waitForSettingsRoute(tester);
+        await openSettingsRow(tester, "HEY");
+        await untilShown(tester, find.text("Add another account"));
+        await press(tester, find.text("Add another account"));
+        final label = find.text("Account name");
+        final input = find.byType(TextField);
+        await untilShown(tester, input);
+        await tester.ensureVisible(input);
+        await tester.pump();
+        expect(tester.getSemantics(input).label, "Account name");
+        expect(tester.takeException(), isNull);
+        Future<void> submit(String name) async {
+          await tester.ensureVisible(input);
+          await tester.enterText(input, name);
+          await tester.pump();
+          final agree = find.text("Agree and continue");
+          await tester.ensureVisible(agree);
+          await tester.tap(agree);
+        }
 
-      await submit("hey");
-      await untilShown(tester, find.textContaining("Choose a different name"));
-      expect(tester.widget<TextField>(input).controller?.text, "hey");
+        await submit("hey");
+        final error = find.text(
+          "Another connector is named hey. Choose a different name.",
+        );
+        await untilShown(tester, error);
+        await tester.pumpAndSettle();
+        expect(error, findsOneWidget);
+        expect(tester.widget<TextField>(input).controller?.text, "hey");
+        final labelText = tester.renderObject<RenderParagraph>(label);
+        expect(labelText.didExceedMaxLines, isFalse);
+        expect(
+          tester.getBottomLeft(label).dy,
+          lessThan(tester.getTopLeft(input).dy),
+        );
+        final gap =
+            tester.getTopLeft(error).dy - tester.getBottomLeft(input).dy;
+        expect(gap, inInclusiveRange(0, 8));
+        expect(error.hitTestable(), findsOneWidget);
+        final errorData = tester.getSemantics(error).getSemanticsData();
+        expect(errorData.flagsCollection.isLiveRegion, isTrue);
 
-      await submit("HEY   work");
-      await waitFor(
-        tester,
-        () => cloud().connectors.any(
-          (account) =>
-              account.name == "HEY work" &&
-              account.state is ConnectedConnectorStateView,
-        ),
-      );
-      expect(launcher.opened, hasLength(1));
-      await press(tester, back);
-      await untilShown(tester, find.text("HEY work"));
-      expect(find.text("HEY"), findsOneWidget);
-      await openSettingsRow(tester, "HEY work");
-      await untilShown(tester, find.text("Add another account"));
-      expect(find.text("Sign in again"), findsNothing);
-      expect(find.text("Disconnect"), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        await submit("HEY   work");
+        await waitFor(
+          tester,
+          () => cloud().connectors.any(
+            (account) =>
+                account.name == "HEY work" &&
+                account.state is ConnectedConnectorStateView,
+          ),
+        );
+        expect(launcher.opened, hasLength(1));
+        await press(tester, back);
+        await untilShown(tester, find.text("HEY work"));
+        expect(find.text("HEY"), findsOneWidget);
+        await openSettingsRow(tester, "HEY work");
+        await untilShown(tester, find.text("Add another account"));
+        expect(find.text("Sign in again"), findsNothing);
+        expect(find.text("Disconnect"), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets("another account offer names the work account before sign-in", (
       tester,

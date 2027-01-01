@@ -838,6 +838,7 @@ class _ServiceForm extends StatefulWidget {
 }
 
 class _ServiceFormState extends State<_ServiceForm> {
+  final GlobalKey accountNameKey = GlobalKey();
   final GlobalKey<_StepState> stepKey = GlobalKey<_StepState>();
   late final Typed typed = switch (this.widget.step) {
     ServiceStep(:final typed) || AddressStep(:final typed) => typed,
@@ -866,6 +867,20 @@ class _ServiceFormState extends State<_ServiceForm> {
 
   /// Whether the user chose to paste a token in place of a sign-in.
   late bool byToken = this.typed.token != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (this.widget.step case ServiceStep(
+      asksAccountName: true,
+      refused: String(),
+    )) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final field = this.accountNameKey.currentContext;
+        if (field != null) unawaited(Scrollable.ensureVisible(field));
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -954,9 +969,12 @@ class _ServiceFormState extends State<_ServiceForm> {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final tokenAt = this.widget.tokenAt;
+    final step = this.widget.step;
+    final namesAccount = step is ServiceStep && step.asksAccountName;
+    final refused = step.refused;
     final box = _Box(
       rows: [
-        if (this.widget.step case ServiceStep(:final about))
+        if (step case ServiceStep(:final about))
           _ServiceRow(about: about, does: this.widget.does)
         else
           Column(
@@ -995,12 +1013,29 @@ class _ServiceFormState extends State<_ServiceForm> {
               Text(this.widget.does, style: _lineStyle(p)),
             ],
           ),
-        if (this.widget.step case ServiceStep(asksAccountName: true))
-          TextField(
-            controller: this.name,
-            textInputAction: TextInputAction.go,
-            onSubmitted: this.submit,
-            decoration: const InputDecoration(labelText: "Account name"),
+        if (namesAccount)
+          Column(
+            key: this.accountNameKey,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.s100,
+            children: [
+              MergeSemantics(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: Space.s100,
+                  children: [
+                    Text("Account name", style: _lineStyle(p)),
+                    TextField(
+                      controller: this.name,
+                      textInputAction: TextInputAction.go,
+                      onSubmitted: this.submit,
+                    ),
+                  ],
+                ),
+              ),
+              if (refused != null)
+                Semantics(liveRegion: true, child: ErrorLine(refused)),
+            ],
           ),
         if (tokenAt != null) this.tokenRow(tokenAt),
       ],
@@ -1012,7 +1047,7 @@ class _ServiceFormState extends State<_ServiceForm> {
         byToken: this.byToken,
         box: box,
         reveal: this.widget.reveal,
-        refused: this.widget.step.refused,
+        refused: namesAccount ? null : refused,
         agree: this.intent == null ? null : this.agree,
         cancel: this.widget.cancel,
       ),
