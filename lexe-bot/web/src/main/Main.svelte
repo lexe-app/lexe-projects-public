@@ -279,31 +279,26 @@ function back() {
     border-right: 1px solid var(--border);
   }
 
-  /* The divider, faintest beside the sidebar's glow. It eases there along a
-   * cosine over its whole height, so that no end of the ease shows. */
+  /* The divider, faintest beside the middle of the sidebar's glow. It eases
+   * there along a cosine that starts above the window and ends below it, as
+   * the glow is nearly as tall as the sidebar. */
   .side:not(.drawer) {
     border-image: linear-gradient(
-        var(--divider) 0%,
-        color-mix(in srgb, var(--divider-glow) 2.4%, var(--divider)) 4.6%,
-        color-mix(in srgb, var(--divider-glow) 9.5%, var(--divider)) 9.2%,
-        color-mix(in srgb, var(--divider-glow) 20.6%, var(--divider)) 13.8%,
-        color-mix(in srgb, var(--divider-glow) 34.5%, var(--divider)) 18.4%,
-        color-mix(in srgb, var(--divider-glow) 50%, var(--divider)) 23%,
-        color-mix(in srgb, var(--divider-glow) 65.5%, var(--divider)) 27.6%,
-        color-mix(in srgb, var(--divider-glow) 79.4%, var(--divider)) 32.2%,
-        color-mix(in srgb, var(--divider-glow) 90.5%, var(--divider)) 36.8%,
-        color-mix(in srgb, var(--divider-glow) 97.6%, var(--divider)) 41.4%,
+        color-mix(in srgb, var(--divider-glow) 20.6%, var(--divider)) -6.8%,
+        color-mix(in srgb, var(--divider-glow) 34.5%, var(--divider)) 0.8%,
+        color-mix(in srgb, var(--divider-glow) 50%, var(--divider)) 8.3%,
+        color-mix(in srgb, var(--divider-glow) 65.5%, var(--divider)) 15.8%,
+        color-mix(in srgb, var(--divider-glow) 79.4%, var(--divider)) 23.4%,
+        color-mix(in srgb, var(--divider-glow) 90.5%, var(--divider)) 30.9%,
+        color-mix(in srgb, var(--divider-glow) 97.6%, var(--divider)) 38.5%,
         var(--divider-glow) 46%,
-        color-mix(in srgb, var(--divider-glow) 97.6%, var(--divider)) 51.4%,
-        color-mix(in srgb, var(--divider-glow) 90.5%, var(--divider)) 56.8%,
-        color-mix(in srgb, var(--divider-glow) 79.4%, var(--divider)) 62.2%,
-        color-mix(in srgb, var(--divider-glow) 65.5%, var(--divider)) 67.6%,
-        color-mix(in srgb, var(--divider-glow) 50%, var(--divider)) 73%,
-        color-mix(in srgb, var(--divider-glow) 34.5%, var(--divider)) 78.4%,
-        color-mix(in srgb, var(--divider-glow) 20.6%, var(--divider)) 83.8%,
-        color-mix(in srgb, var(--divider-glow) 9.5%, var(--divider)) 89.2%,
-        color-mix(in srgb, var(--divider-glow) 2.4%, var(--divider)) 94.6%,
-        var(--divider) 100%
+        color-mix(in srgb, var(--divider-glow) 97.6%, var(--divider)) 54.9%,
+        color-mix(in srgb, var(--divider-glow) 90.5%, var(--divider)) 63.7%,
+        color-mix(in srgb, var(--divider-glow) 79.4%, var(--divider)) 72.5%,
+        color-mix(in srgb, var(--divider-glow) 65.5%, var(--divider)) 81.4%,
+        color-mix(in srgb, var(--divider-glow) 50%, var(--divider)) 90.2%,
+        color-mix(in srgb, var(--divider-glow) 34.5%, var(--divider)) 99.1%,
+        color-mix(in srgb, var(--divider-glow) 20.6%, var(--divider)) 107.9%
       )
       0 1 0 0;
   }

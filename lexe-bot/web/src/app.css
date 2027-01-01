@@ -35,11 +35,12 @@
   --chat-fill: rgb(56 99 117 / 6%);
 
   /* Quiet gradients: the page's background glowing into the sidebar, the
-   * chat's shaded centre, and the sidebar's divider, whole at its ends and
-   * fainter beside the glow. So that the sidebar looks translucent, its glow
-   * is the chat's colour where the two meet: a quarter of `--chat-centre`'s
-   * strength, by the `--glow-at` of `.chat-page` and of `.sidebar`. */
-  --sidebar-glow: color-mix(in srgb, var(--text-muted) 1.75%, var(--bg));
+   * chat's shaded centre, and the sidebar's divider, fainter beside the glow.
+   * So that the sidebar looks translucent, its glow goes part of the way from
+   * the sidebar's colour to the chat's where the two meet. Its colour here is
+   * the page's with a little of the chat's shade, and the two shares add up
+   * to its opacity, 61%. */
+  --sidebar-glow: color-mix(in srgb, var(--text-muted) 1%, var(--bg) 60%);
   --chat-centre: color-mix(in srgb, var(--text-muted) 7%, transparent);
   --divider: color-mix(in srgb, var(--border) 74%, transparent);
   --divider-glow: color-mix(in srgb, var(--border) 53%, transparent);
@@ -149,7 +150,7 @@
   --scrim: var(--lx-clear-b-600);
   --chat-fill: var(--surface-2);
 
-  --sidebar-glow: color-mix(in srgb, var(--bg) 60%, transparent);
+  --sidebar-glow: color-mix(in srgb, var(--bg) 36.6%, transparent);
   --chat-centre: rgb(0 0 0 / 20%);
   --divider: color-mix(in srgb, var(--border) 66%, transparent);
   --divider-glow: color-mix(in srgb, var(--border) 56%, transparent);

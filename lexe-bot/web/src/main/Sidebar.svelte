@@ -410,7 +410,7 @@ with a mark for what the open sidebar says of Settings and the sync. -->
 
 <!-- The drawer, which has a Close, lies over a dimmed page: no glow. -->
 <nav
-  class={["sidebar", !onclose && "glow"]}
+  class={["sidebar", !onclose && "glowing"]}
   aria-label="Chats and homes"
   bind:this={root}
 >
@@ -889,19 +889,43 @@ with a mark for what the open sidebar says of Settings and the sync. -->
   }
 
   .sidebar {
-    --glow: var(--sidebar-glow);
-    --glow-at: 64% 36% at 100% 46%;
     /* Its width while open, within the page's divider. */
     --w-open: calc(var(--w-sidebar) - 1px);
     position: relative;
     height: 100%;
     min-height: 0;
     background-color: var(--bg-sidebar);
-    /* The glow keeps its size from the right edge, so that the strip shows
-       the slice of it that the open sidebar has there. */
+  }
+
+  /* The page's glow, from the middle of the right edge nearly to the left one.
+     Halfway it still has three quarters of its strength, so that it lights the
+     sidebar evenly rather than in a patch. The strip draws it at the open
+     sidebar's size too, and so shows the slice of it along the right edge. */
+  .glowing {
+    background-image: radial-gradient(
+      ellipse 96% 59% at 100% 46%,
+      var(--sidebar-glow) 0%,
+      color-mix(in srgb, var(--sidebar-glow) 99%, transparent) 10%,
+      color-mix(in srgb, var(--sidebar-glow) 96.1%, transparent) 20%,
+      color-mix(in srgb, var(--sidebar-glow) 91.2%, transparent) 30%,
+      color-mix(in srgb, var(--sidebar-glow) 84.4%, transparent) 40%,
+      color-mix(in srgb, var(--sidebar-glow) 75.8%, transparent) 50%,
+      color-mix(in srgb, var(--sidebar-glow) 65.4%, transparent) 60%,
+      color-mix(in srgb, var(--sidebar-glow) 53.2%, transparent) 70%,
+      color-mix(in srgb, var(--sidebar-glow) 39.1%, transparent) 80%,
+      color-mix(in srgb, var(--sidebar-glow) 22.7%, transparent) 90%,
+      transparent 100%
+    );
     background-position: right;
     background-repeat: no-repeat;
     background-size: var(--w-open) 100%;
+  }
+
+  /* On paper it would show as rings. */
+  @media print {
+    .glowing {
+      background-image: none;
+    }
   }
 
   .open {
