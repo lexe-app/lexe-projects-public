@@ -1,9 +1,9 @@
-//! The sealed log owns the share list. Only a Files action needs a session.
+//! Shared copies and publication from this device.
 
 use std::{cmp::Reverse, collections::BTreeSet};
 
 use lexe_bot_core::{
-    ids::{HomeId, NodeId},
+    ids::{AccountNumber, ChatId, HomeId, NodeId},
     log::{Request, StopShare},
     session::{ShareOutcome, ToHome},
     share::{ShareId, ShareRecord},
@@ -11,7 +11,7 @@ use lexe_bot_core::{
 use lexe_crypto::rng::SysRng;
 use secrecy::ExposeSecret;
 
-use super::AccountState;
+use super::{AccountState, helpers};
 use crate::{
     client::Effect,
     intent::Secret,
@@ -66,6 +66,10 @@ impl AccountState {
                     published_at: copy.published_at,
                     revision: copy.revision,
                     source,
+                    snapshot_chat: self
+                        .snapshot_sources
+                        .get(&copy.id)
+                        .map(ToString::to_string),
                     stopping,
                     stop_notice,
                 }
@@ -118,6 +122,110 @@ impl AccountState {
         self.heard(home)
             && !self.halted(home)
             && self.shares_files.contains(home)
+    }
+
+    pub(super) fn can_share_snapshots(&self, home: &HomeId) -> bool {
+        self.heard(home)
+            && !self.halted(home)
+            && self.shares_snapshots.contains(home)
+    }
+
+    pub(crate) fn review_snapshot(
+        &mut self,
+        chat: &str,
+        through: &str,
+        account: AccountNumber,
+        email: Option<&str>,
+    ) -> Result<(), ErrorView> {
+        let chat = self.held_chat(chat)?;
+        self.refuse_unpaired(&chat.home)?;
+        if self.open != Some(chat.id) || !self.can_share_snapshots(&chat.home) {
+            return Err(ErrorView::new(
+                ErrorKind::Other,
+                "Snapshot sharing is unavailable in this chat.",
+            ));
+        }
+        let through = helpers::parse_id(through)?;
+        let review = self
+            .snapshot(chat.id, chat.home, through, account, email)
+            .ok_or_else(|| {
+                ErrorView::new(
+                    ErrorKind::Other,
+                    "This message is no longer available to share.",
+                )
+            })?;
+        self.snapshot_review = Some(review);
+        Ok(())
+    }
+
+    pub(crate) fn select_snapshot_message(
+        &mut self,
+        review: &str,
+        message: &str,
+        included: bool,
+    ) {
+        if let Some(draft) = &mut self.snapshot_review
+            && review.parse::<NodeId>().ok() == Some(draft.id)
+        {
+            draft.select(message, included);
+        }
+    }
+
+    pub(crate) fn share_snapshot(&mut self, review: &str) -> Option<Effect> {
+        let id = review.parse().ok()?;
+        let draft = self
+            .snapshot_review
+            .as_ref()
+            .filter(|draft| draft.id == id)?;
+        let (chat, home) = (draft.chat, draft.home);
+        let available = self.open == Some(chat)
+            && self.model.chat(&chat).is_some()
+            && self.can_share_snapshots(&home)
+            && self.refuse_unpaired(&home).is_ok();
+        let draft = self.snapshot_review.as_mut()?;
+        let document = draft.start()?;
+        if !available {
+            draft.finish(Err(
+                "Snapshot sharing is unavailable in this chat.".to_owned()
+            ));
+            return None;
+        }
+        Some(Effect::PublishSnapshot {
+            chat,
+            home,
+            review: id,
+            document,
+        })
+    }
+
+    pub(crate) fn snapshot_finished(
+        &mut self,
+        review: NodeId,
+        result: Result<ShareId, String>,
+    ) {
+        if let Some(draft) = &mut self.snapshot_review
+            && draft.id == review
+        {
+            draft.finish(result);
+        }
+    }
+
+    pub(crate) fn close_snapshot(&mut self, review: &str) {
+        if self.snapshot_review.as_ref().is_some_and(|draft| {
+            review.parse::<NodeId>().ok() == Some(draft.id)
+        }) {
+            self.snapshot_review = None;
+        }
+    }
+
+    pub(crate) fn close_chat_snapshot(&mut self, chat: ChatId) {
+        if self
+            .snapshot_review
+            .as_ref()
+            .is_some_and(|draft| draft.chat == chat)
+        {
+            self.snapshot_review = None;
+        }
     }
 
     pub(crate) fn share_file(

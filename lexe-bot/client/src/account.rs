@@ -48,6 +48,7 @@ use lexe_bot_core::{
         ComputerState, ConnectionsState, DeltaField, DiskUse, Run, RunState,
         SandboxState, SeenMark, ToClient, ToHome,
     },
+    share::ShareId,
     text,
     version::{self, Software},
 };
@@ -72,6 +73,7 @@ use crate::{
     new_chat::Replay,
     search::Search,
     secrets::SecretChanges,
+    snapshot::SnapshotReview,
     update::Update,
     verification::{EnclaveCheckView, EnclaveChecks, Verification},
     view::{
@@ -429,6 +431,10 @@ pub(crate) struct AccountState {
     enforces_tee_only: BTreeSet<HomeId>,
     shares_files: BTreeSet<HomeId>,
     file_shares: BTreeMap<HomeId, shares::FileShare>,
+    pub(crate) shares_snapshots: BTreeSet<HomeId>,
+    // The fake keeps this association until the sealed record carries it.
+    pub(crate) snapshot_sources: BTreeMap<ShareId, ChatId>,
+    snapshot_review: Option<SnapshotReview>,
     /// The latest accepted local model choice for each chat.
     model_selections: BTreeMap<ChatId, selection::LoggedSelection>,
     /// Choices that should turn off the warning once confirmed.
@@ -1062,6 +1068,9 @@ impl AccountState {
             enforces_tee_only: BTreeSet::new(),
             shares_files: BTreeSet::new(),
             file_shares: BTreeMap::new(),
+            shares_snapshots: BTreeSet::new(),
+            snapshot_sources: BTreeMap::new(),
+            snapshot_review: None,
             model_selections: BTreeMap::new(),
             suppress_model_warnings: BTreeMap::new(),
             homes_without_computer: BTreeSet::new(),
@@ -2013,6 +2022,7 @@ impl AccountState {
     fn forget_chat(&mut self, chat: ChatId) {
         self.titles.clear();
         self.close_chat_page(chat);
+        self.close_chat_snapshot(chat);
         self.forget_live(chat);
         self.turn_ends.remove(&chat);
         self.model_selections.remove(&chat);
@@ -2028,6 +2038,7 @@ impl AccountState {
     pub fn session_ended(&mut self, home: HomeId, now: u64) {
         self.files_session_ended(home, now);
         self.file_shares_session_ended(home);
+        self.shares_snapshots.remove(&home);
         self.secrets_session_ended(home);
         self.live_calls.session_ended(home);
         self.unheard.remove(&home);
@@ -3101,6 +3112,11 @@ impl AccountState {
                 browser: self.is_cloud(&chat.home) && self.called_browser(chat),
                 bot,
                 level: self.chat_level(chat).map(PrivacyLevelView::of),
+                snapshot: self
+                    .snapshot_review
+                    .as_ref()
+                    .filter(|review| review.chat == id)
+                    .map(SnapshotReview::view),
             });
         }
         let settings = self.settings();
@@ -3153,6 +3169,7 @@ impl AccountState {
             browser: false,
             bot,
             level: level.map(PrivacyLevelView::of),
+            snapshot: None,
         })
     }
 
@@ -5002,6 +5019,7 @@ impl AccountState {
                         .enforces_tee_only
                         .contains(&home.home),
                     shares_files: self.can_share_files(&home.home),
+                    shares_snapshots: self.can_share_snapshots(&home.home),
                     file_share: self.file_share_view(&home.home),
                 })
             })

@@ -672,7 +672,10 @@ fn account_rows(
         ),
         SettingsRow::action(Credits { balance }, "Credits"),
     ];
-    if !account.shares.is_empty() || homes.iter().any(|home| home.shares_files)
+    if !account.shares.is_empty()
+        || homes
+            .iter()
+            .any(|home| home.shares_files || home.shares_snapshots)
     {
         rows.push(SettingsRow::action(
             SharedLinks {

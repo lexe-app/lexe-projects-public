@@ -781,6 +781,24 @@ pub enum Intent {
         home: String,
         path: String,
     },
+    /// Freezes the displayed branch through the given text message.
+    ReviewSnapshot {
+        chat: String,
+        through: String,
+    },
+    /// Changes a tick in the review, keeping at least one message selected.
+    SelectSnapshotMessage {
+        review: String,
+        message: String,
+        included: bool,
+    },
+    /// Publishes the exact Markdown of the open review on the person's press.
+    ShareSnapshot {
+        review: String,
+    },
+    CloseSnapshot {
+        review: String,
+    },
     /// Asks the creator to stop the exact copy shown in Shared links.
     StopShare {
         id: Secret,

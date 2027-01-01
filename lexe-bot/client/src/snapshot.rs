@@ -1,34 +1,66 @@
 //! Build a preview and a fixed copy from selected chat messages.
 
-use std::{borrow::Cow, collections::BTreeSet};
+use std::borrow::Cow;
 
 use lexe_bot_core::{
-    ids::{AccountNumber, ChatId, NodeId},
+    ids::{AccountNumber, ChatId, HomeId, NodeId},
     log::{Node, Payload},
-    share::{Document, Metadata},
+    share::{Document, Metadata, ShareId},
 };
+use lexe_crypto::rng::SysRng;
 
 use crate::{
     account::AccountState,
     export::{ASSISTANT_SPEAKER, Markdown, USER_SPEAKER, message_count},
+    intent::Secret,
+    view::{SnapshotMessageView, SnapshotReviewView, SnapshotStatus},
 };
 
 const TITLE: &str = "Chat snapshot";
 const FILE_NAME: &str = "chat-snapshot.md";
 
-pub(crate) struct SnapshotSelection {
-    /// The last eligible message in the selection, on the displayed branch.
-    pub through: NodeId,
-    /// Messages the person unticked, which can include `through`.
-    pub omitted: BTreeSet<NodeId>,
+pub(crate) struct SnapshotReview {
+    pub id: NodeId,
+    pub chat: ChatId,
+    pub home: HomeId,
+    messages: Vec<SnapshotMessage>,
+    preview: ChatSnapshotView,
+    status: SnapshotStatus,
+}
+
+struct SnapshotMessage {
+    at: u64,
+    text: String,
+    view: SnapshotMessageView,
 }
 
 /// The exact Markdown source the person reviews before sharing.
+#[derive(Clone)]
 pub(crate) struct ChatSnapshotView {
     text: String,
 }
 
 impl ChatSnapshotView {
+    fn new<'a>(
+        messages: impl Iterator<Item = (u64, &'a str, &'a str)>,
+    ) -> Self {
+        let mut written = Vec::new();
+        let mut body = Markdown::default();
+        for (at, speaker, text) in messages {
+            written.push(at);
+            body.line(&format!("## {speaker}"));
+            body.quote(text);
+        }
+        let mut file = Markdown::default();
+        file.line(&format!("# {TITLE}"));
+        let count = message_count(&written);
+        file.line(&format!("{count}."));
+        file.append(body);
+        Self {
+            text: file.into_text(),
+        }
+    }
+
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
@@ -45,50 +77,119 @@ impl ChatSnapshotView {
     }
 }
 
+impl SnapshotReview {
+    fn render(messages: &[SnapshotMessage]) -> ChatSnapshotView {
+        let selected = messages.iter().filter(|message| message.view.included);
+        ChatSnapshotView::new(selected.map(|message| {
+            (
+                message.at,
+                message.view.speaker.as_str(),
+                message.text.as_str(),
+            )
+        }))
+    }
+
+    pub fn view(&self) -> SnapshotReviewView {
+        SnapshotReviewView {
+            id: self.id.to_string(),
+            messages: self
+                .messages
+                .iter()
+                .map(|message| message.view.clone())
+                .collect(),
+            text: self.preview.text().to_owned(),
+            status: self.status.clone(),
+        }
+    }
+
+    pub fn select(&mut self, message: &str, included: bool) {
+        if !self.editable() {
+            return;
+        }
+        let count = self.messages.iter().filter(|m| m.view.included).count();
+        if !included && count <= 1 {
+            return;
+        }
+        if let Some(message) =
+            self.messages.iter_mut().find(|m| m.view.id == message)
+            && message.view.included != included
+        {
+            message.view.included = included;
+            self.preview = Self::render(&self.messages);
+        }
+    }
+
+    pub fn start(&mut self) -> Option<Document> {
+        if !self.editable() {
+            return None;
+        }
+        self.status = SnapshotStatus::Sharing;
+        Some(self.preview.clone().into_document())
+    }
+
+    pub fn finish(&mut self, result: Result<ShareId, String>) {
+        if self.status == SnapshotStatus::Sharing {
+            self.status = match result {
+                Ok(id) => SnapshotStatus::Shared {
+                    id: Secret::new(id.as_str()),
+                },
+                Err(why) => SnapshotStatus::Failed { why },
+            };
+        }
+    }
+
+    fn editable(&self) -> bool {
+        matches!(
+            self.status,
+            SnapshotStatus::Reviewing | SnapshotStatus::Failed { .. }
+        )
+    }
+}
+
 impl AccountState {
-    /// Builds a snapshot if the endpoint is still on the displayed branch
-    /// and the selection contains at least one message.
+    /// Freezes the eligible messages through `through` on the displayed branch.
     pub(crate) fn snapshot(
         &self,
-        chat: &ChatId,
-        selection: &SnapshotSelection,
+        chat: ChatId,
+        home: HomeId,
+        through: NodeId,
         account: AccountNumber,
         email: Option<&str>,
-    ) -> Option<ChatSnapshotView> {
-        let path = self.model.path(chat);
-        let last = path.iter().position(|node| node.id == selection.through)?;
+    ) -> Option<SnapshotReview> {
+        let path = self.model.path(&chat);
+        let last = path.iter().position(|node| node.id == through)?;
         self.snapshot_message(path[last])?;
 
         let grouped = account.to_string();
         let digits = account.get().to_string();
         let email = email.filter(|email| !email.is_empty());
         let email = email.map(str::to_ascii_lowercase);
-        let mut written = Vec::new();
-        let mut body = Markdown::default();
-        for node in &path[..=last] {
-            if selection.omitted.contains(&node.id) {
-                continue;
-            }
-            let Some((speaker, text)) = self.snapshot_message(node) else {
-                continue;
-            };
-            written.push(node.at);
-            body.line(&format!("## {speaker}"));
-            let text =
-                redact_account(text, [&grouped, &digits], email.as_deref());
-            body.quote(&text);
-        }
-        if written.is_empty() {
-            return None;
-        }
-
-        let mut file = Markdown::default();
-        file.line(&format!("# {TITLE}"));
-        let count = message_count(&written);
-        file.line(&format!("{count}."));
-        file.append(body);
-        Some(ChatSnapshotView {
-            text: file.into_text(),
+        let messages = path[..=last]
+            .iter()
+            .filter_map(|node| {
+                let (speaker, text) = self.snapshot_message(node)?;
+                let text =
+                    redact_account(text, [&grouped, &digits], email.as_deref());
+                Some(SnapshotMessage {
+                    at: node.at,
+                    view: SnapshotMessageView {
+                        id: node.id.to_string(),
+                        speaker: speaker.to_owned(),
+                        excerpt: excerpt(&text),
+                        included: true,
+                    },
+                    text: text.into_owned(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let preview = SnapshotReview::render(&messages);
+        Some(SnapshotReview {
+            id: NodeId::from_rng(&mut SysRng::new()),
+            chat,
+            home,
+            messages,
+            preview,
+            status: SnapshotStatus::Reviewing,
         })
     }
 
@@ -104,6 +205,14 @@ impl AccountState {
                 Some((ASSISTANT_SPEAKER, text)),
             _ => None,
         }
+    }
+}
+
+fn excerpt(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(200) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
     }
 }
 

@@ -18,19 +18,14 @@ const NUMBER: u64 = 1_234_567_894;
 const EMAIL: &str = "owner@example.test";
 const OLD_SHARE_ID: &str = "a228a7768efa4aa18966ea119e7c4f76";
 
-fn selection(through: u8) -> SnapshotSelection {
-    SnapshotSelection {
-        through: id(through),
-        omitted: BTreeSet::new(),
-    }
+fn review(log: &Log, through: u8) -> Option<SnapshotReview> {
+    let account = AccountNumber::new(NUMBER).unwrap();
+    log.state
+        .snapshot(chat(), home(), id(through), account, Some(EMAIL))
 }
 
-fn snapshot(
-    log: &Log,
-    selection: &SnapshotSelection,
-) -> Option<ChatSnapshotView> {
-    let account = AccountNumber::new(NUMBER).unwrap();
-    log.state.snapshot(&chat(), selection, account, Some(EMAIL))
+fn snapshot(log: &Log, through: u8) -> Option<ChatSnapshotView> {
+    review(log, through).map(|review| review.preview)
 }
 
 fn reply(log: &mut Log, node: u8, text: &str) {
@@ -188,7 +183,7 @@ fn fixture() -> Log {
 }
 
 fn assert_default_omits(excluded: &[&str]) {
-    let view = snapshot(&fixture(), &selection(6)).unwrap();
+    let view = snapshot(&fixture(), 6).unwrap();
     let text = view.text();
     assert!(text.contains("How do I make tea?"));
     assert!(text.contains("Steep it for **three minutes**."));
@@ -257,7 +252,7 @@ fn selecting_every_message_keeps_private_data_out() {
     let copy_id = OLD_SHARE_ID.parse().unwrap();
     let copy = log.state.model.share(&copy_id).unwrap();
     let link = copy.link().to_url();
-    let view = snapshot(&log, &selection(7)).unwrap();
+    let view = snapshot(&log, 7).unwrap();
     assert!(
         view.text()
             .contains("A later reply with (account detail omitted)")
@@ -282,7 +277,7 @@ fn selecting_every_message_keeps_private_data_out() {
 
 #[test]
 fn preview_is_the_exact_document_text() {
-    let view = snapshot(&fixture(), &selection(6)).unwrap();
+    let view = snapshot(&fixture(), 6).unwrap();
     let preview = view.text().as_bytes().to_vec();
     let document = view.into_document();
     assert_eq!(document.data, preview);
@@ -294,35 +289,38 @@ fn preview_is_the_exact_document_text() {
 #[test]
 fn same_input_gives_the_same_document() {
     let log = fixture();
-    let selection = selection(6);
-    let first = snapshot(&log, &selection).unwrap().into_document();
-    let second = snapshot(&log, &selection).unwrap().into_document();
+    let first = snapshot(&log, 6).unwrap().into_document();
+    let second = snapshot(&log, 6).unwrap().into_document();
     assert!(first == second);
 }
 
 #[test]
 fn appending_replies_leaves_the_document_fixed() {
     let mut log = fixture();
-    let selection = selection(7);
-    let before = snapshot(&log, &selection).unwrap().into_document();
+    let mut review = review(&log, 7).unwrap();
+    let before = review.view();
     reply(&mut log, 9, "New reply");
-    let after = snapshot(&log, &selection).unwrap().into_document();
-    assert!(before == after);
+    assert_eq!(review.view(), before);
+    review.select(&id(6).to_string(), false);
+    let shown = review.view();
+    assert!(!shown.text.contains("New reply"));
+    let document = review.start().unwrap();
+    assert_eq!(document.data, shown.text.as_bytes());
+    assert!(review.start().is_none());
 }
 
 #[test]
 fn unticking_messages_keeps_their_text_out() {
     let log = fixture();
-    let mut selection = selection(6);
-    selection.omitted.insert(id(6));
-    let view = snapshot(&log, &selection).unwrap();
+    let mut review = review(&log, 6).unwrap();
+    review.select(&id(6).to_string(), false);
     assert_eq!(
-        view.text(),
+        review.preview.text(),
         "# Chat snapshot\n\n1 message, 2026-11-30.\n\n## You\n\n\
          > How do I make tea?\n",
     );
-    selection.omitted.insert(id(1));
-    assert!(snapshot(&log, &selection).is_none());
+    review.select(&id(1).to_string(), false);
+    assert!(review.view().messages[0].included);
 }
 
 #[test]
@@ -336,7 +334,7 @@ fn an_endpoint_off_the_displayed_branch_is_refused() {
             re: None,
         },
     );
-    assert!(snapshot(&log, &selection(6)).is_none());
+    assert!(snapshot(&log, 6).is_none());
 }
 
 #[test]
@@ -345,7 +343,7 @@ fn message_markdown_cannot_escape_its_speaker() {
     let message = "# Message heading\r\n\r## You\n\n```text\nunclosed";
     reply(&mut log, 1, message);
     reply(&mut log, 2, "The next message");
-    let view = snapshot(&log, &selection(2)).unwrap();
+    let view = snapshot(&log, 2).unwrap();
 
     let mut quote_depth = 0;
     let mut headings = Vec::new();

@@ -4099,6 +4099,7 @@ class ChatView {
   final bool browser;
   final BotView? bot;
   final PrivacyLevelView? level;
+  final SnapshotReviewView? snapshot;
   const ChatView({
     required this.id,
     required this.home,
@@ -4119,6 +4120,7 @@ class ChatView {
     required this.browser,
     this.bot,
     this.level,
+    this.snapshot = null,
   });
   @override
   operator ==(other) =>
@@ -4142,7 +4144,8 @@ class ChatView {
           held == other.held &&
           browser == other.browser &&
           bot == other.bot &&
-          level == other.level;
+          level == other.level &&
+          snapshot == other.snapshot;
   @override
   get hashCode => (
     id,
@@ -4164,6 +4167,7 @@ class ChatView {
     browser,
     bot,
     level,
+    snapshot,
   ).hashCode;
 }
 
@@ -4269,6 +4273,11 @@ class FfiConverterChatView {
     );
     final level = level_lifted.value;
     new_offset += level_lifted.bytesRead;
+    final snapshot_lifted = FfiConverterOptionalSnapshotReviewView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final snapshot = snapshot_lifted.value;
+    new_offset += snapshot_lifted.bytesRead;
     return LiftRetVal(
       ChatView(
         id: id,
@@ -4290,6 +4299,7 @@ class FfiConverterChatView {
         browser: browser,
         bot: bot,
         level: level,
+        snapshot: snapshot,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -4320,6 +4330,7 @@ class FfiConverterChatView {
         FfiConverterBool.allocationSize(value.browser) +
         FfiConverterOptionalBotView.allocationSize(value.bot) +
         FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
+        FfiConverterOptionalSnapshotReviewView.allocationSize(value.snapshot) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -4404,6 +4415,10 @@ class FfiConverterChatView {
       value.level,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalSnapshotReviewView.write(
+      value.snapshot,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -4431,6 +4446,7 @@ class FfiConverterChatView {
         FfiConverterBool.allocationSize(value.browser) +
         FfiConverterOptionalBotView.allocationSize(value.bot) +
         FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
+        FfiConverterOptionalSnapshotReviewView.allocationSize(value.snapshot) +
         0;
   }
 }
@@ -7741,6 +7757,7 @@ class HomeView {
   final bool lacksEffort;
   final bool enforcesTeeOnly;
   final bool sharesFiles;
+  final bool sharesSnapshots;
   final FileShareView? fileShare;
   const HomeView({
     required this.id,
@@ -7765,6 +7782,7 @@ class HomeView {
     this.lacksEffort = false,
     this.enforcesTeeOnly = false,
     this.sharesFiles = false,
+    this.sharesSnapshots = false,
     this.fileShare = null,
   });
   @override
@@ -7793,6 +7811,7 @@ class HomeView {
           lacksEffort == other.lacksEffort &&
           enforcesTeeOnly == other.enforcesTeeOnly &&
           sharesFiles == other.sharesFiles &&
+          sharesSnapshots == other.sharesSnapshots &&
           fileShare == other.fileShare;
   @override
   get hashCode => (
@@ -7818,6 +7837,7 @@ class HomeView {
     lacksEffort,
     enforcesTeeOnly,
     sharesFiles,
+    sharesSnapshots,
     fileShare,
   ).hashCode;
 }
@@ -7939,6 +7959,11 @@ class FfiConverterHomeView {
     );
     final sharesFiles = sharesFiles_lifted.value;
     new_offset += sharesFiles_lifted.bytesRead;
+    final sharesSnapshots_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final sharesSnapshots = sharesSnapshots_lifted.value;
+    new_offset += sharesSnapshots_lifted.bytesRead;
     final fileShare_lifted = FfiConverterOptionalFileShareView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -7968,6 +7993,7 @@ class FfiConverterHomeView {
         lacksEffort: lacksEffort,
         enforcesTeeOnly: enforcesTeeOnly,
         sharesFiles: sharesFiles,
+        sharesSnapshots: sharesSnapshots,
         fileShare: fileShare,
       ),
       new_offset - buf.offsetInBytes,
@@ -7998,6 +8024,7 @@ class FfiConverterHomeView {
         FfiConverterBool.allocationSize(value.lacksEffort) +
         FfiConverterBool.allocationSize(value.enforcesTeeOnly) +
         FfiConverterBool.allocationSize(value.sharesFiles) +
+        FfiConverterBool.allocationSize(value.sharesSnapshots) +
         FfiConverterOptionalFileShareView.allocationSize(value.fileShare) +
         0;
     final buf = Uint8List(total_length);
@@ -8095,6 +8122,10 @@ class FfiConverterHomeView {
       value.sharesFiles,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.sharesSnapshots,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterOptionalFileShareView.write(
       value.fileShare,
       Uint8List.view(buf.buffer, new_offset),
@@ -8125,6 +8156,7 @@ class FfiConverterHomeView {
         FfiConverterBool.allocationSize(value.lacksEffort) +
         FfiConverterBool.allocationSize(value.enforcesTeeOnly) +
         FfiConverterBool.allocationSize(value.sharesFiles) +
+        FfiConverterBool.allocationSize(value.sharesSnapshots) +
         FfiConverterOptionalFileShareView.allocationSize(value.fileShare) +
         0;
   }
@@ -12286,6 +12318,7 @@ class ShareView {
   final int publishedAt;
   final int revision;
   final ShareSourceView? source;
+  final String? snapshotChat;
   final bool stopping;
   final String? stopNotice;
   const ShareView({
@@ -12296,6 +12329,7 @@ class ShareView {
     required this.publishedAt,
     required this.revision,
     this.source,
+    this.snapshotChat = null,
     required this.stopping,
     this.stopNotice,
   });
@@ -12310,6 +12344,7 @@ class ShareView {
           publishedAt == other.publishedAt &&
           revision == other.revision &&
           source == other.source &&
+          snapshotChat == other.snapshotChat &&
           stopping == other.stopping &&
           stopNotice == other.stopNotice;
   @override
@@ -12321,6 +12356,7 @@ class ShareView {
     publishedAt,
     revision,
     source,
+    snapshotChat,
     stopping,
     stopNotice,
   ).hashCode;
@@ -12368,6 +12404,11 @@ class FfiConverterShareView {
     );
     final source = source_lifted.value;
     new_offset += source_lifted.bytesRead;
+    final snapshotChat_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final snapshotChat = snapshotChat_lifted.value;
+    new_offset += snapshotChat_lifted.bytesRead;
     final stopping_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -12387,6 +12428,7 @@ class FfiConverterShareView {
         publishedAt: publishedAt,
         revision: revision,
         source: source,
+        snapshotChat: snapshotChat,
         stopping: stopping,
         stopNotice: stopNotice,
       ),
@@ -12403,6 +12445,7 @@ class FfiConverterShareView {
         FfiConverterUInt64.allocationSize(value.publishedAt) +
         FfiConverterUInt64.allocationSize(value.revision) +
         FfiConverterOptionalShareSourceView.allocationSize(value.source) +
+        FfiConverterOptionalString.allocationSize(value.snapshotChat) +
         FfiConverterBool.allocationSize(value.stopping) +
         FfiConverterOptionalString.allocationSize(value.stopNotice) +
         0;
@@ -12441,6 +12484,10 @@ class FfiConverterShareView {
       value.source,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalString.write(
+      value.snapshotChat,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterBool.write(
       value.stopping,
       Uint8List.view(buf.buffer, new_offset),
@@ -12460,8 +12507,215 @@ class FfiConverterShareView {
         FfiConverterUInt64.allocationSize(value.publishedAt) +
         FfiConverterUInt64.allocationSize(value.revision) +
         FfiConverterOptionalShareSourceView.allocationSize(value.source) +
+        FfiConverterOptionalString.allocationSize(value.snapshotChat) +
         FfiConverterBool.allocationSize(value.stopping) +
         FfiConverterOptionalString.allocationSize(value.stopNotice) +
+        0;
+  }
+}
+
+class SnapshotMessageView {
+  final String id;
+  final String speaker;
+  final String excerpt;
+  final bool included;
+  const SnapshotMessageView({
+    required this.id,
+    required this.speaker,
+    required this.excerpt,
+    required this.included,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SnapshotMessageView &&
+          id == other.id &&
+          speaker == other.speaker &&
+          excerpt == other.excerpt &&
+          included == other.included;
+  @override
+  get hashCode => (id, speaker, excerpt, included).hashCode;
+}
+
+class FfiConverterSnapshotMessageView {
+  static SnapshotMessageView lift(RustBuffer buf) {
+    return FfiConverterSnapshotMessageView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SnapshotMessageView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final id_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    final speaker_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final speaker = speaker_lifted.value;
+    new_offset += speaker_lifted.bytesRead;
+    final excerpt_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final excerpt = excerpt_lifted.value;
+    new_offset += excerpt_lifted.bytesRead;
+    final included_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final included = included_lifted.value;
+    new_offset += included_lifted.bytesRead;
+    return LiftRetVal(
+      SnapshotMessageView(
+        id: id,
+        speaker: speaker,
+        excerpt: excerpt,
+        included: included,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(SnapshotMessageView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.id) +
+        FfiConverterString.allocationSize(value.speaker) +
+        FfiConverterString.allocationSize(value.excerpt) +
+        FfiConverterBool.allocationSize(value.included) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SnapshotMessageView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.speaker,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.excerpt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.included,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(SnapshotMessageView value) {
+    return FfiConverterString.allocationSize(value.id) +
+        FfiConverterString.allocationSize(value.speaker) +
+        FfiConverterString.allocationSize(value.excerpt) +
+        FfiConverterBool.allocationSize(value.included) +
+        0;
+  }
+}
+
+class SnapshotReviewView {
+  final String id;
+  final List<SnapshotMessageView> messages;
+  final String text;
+  final SnapshotStatus status;
+  const SnapshotReviewView({
+    required this.id,
+    required this.messages,
+    required this.text,
+    required this.status,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SnapshotReviewView &&
+          id == other.id &&
+          _uniffiDeepEquals(messages, other.messages) &&
+          text == other.text &&
+          status == other.status;
+  @override
+  get hashCode => (id, _uniffiDeepHash(messages), text, status).hashCode;
+}
+
+class FfiConverterSnapshotReviewView {
+  static SnapshotReviewView lift(RustBuffer buf) {
+    return FfiConverterSnapshotReviewView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SnapshotReviewView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final id_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    final messages_lifted = FfiConverterSequenceSnapshotMessageView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final messages = messages_lifted.value;
+    new_offset += messages_lifted.bytesRead;
+    final text_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final text = text_lifted.value;
+    new_offset += text_lifted.bytesRead;
+    final status_lifted = FfiConverterSnapshotStatus.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final status = status_lifted.value;
+    new_offset += status_lifted.bytesRead;
+    return LiftRetVal(
+      SnapshotReviewView(
+        id: id,
+        messages: messages,
+        text: text,
+        status: status,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(SnapshotReviewView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.id) +
+        FfiConverterSequenceSnapshotMessageView.allocationSize(value.messages) +
+        FfiConverterString.allocationSize(value.text) +
+        FfiConverterSnapshotStatus.allocationSize(value.status) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SnapshotReviewView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceSnapshotMessageView.write(
+      value.messages,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSnapshotStatus.write(
+      value.status,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(SnapshotReviewView value) {
+    return FfiConverterString.allocationSize(value.id) +
+        FfiConverterSequenceSnapshotMessageView.allocationSize(value.messages) +
+        FfiConverterString.allocationSize(value.text) +
+        FfiConverterSnapshotStatus.allocationSize(value.status) +
         0;
   }
 }
@@ -15924,6 +16178,30 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 112:
+        final lifted = ReviewSnapshotIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 113:
+        final lifted = SelectSnapshotMessageIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 114:
+        final lifted = ShareSnapshotIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 115:
+        final lifted = CloseSnapshotIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 116:
         final lifted = StopShareIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -22070,6 +22348,237 @@ class ShareFileIntent extends Intent {
   get hashCode => (home, path).hashCode;
 }
 
+class ReviewSnapshotIntent extends Intent {
+  final String chat;
+  final String through;
+  const ReviewSnapshotIntent({required this.chat, required this.through});
+  ReviewSnapshotIntent._(String this.chat, String this.through);
+  static LiftRetVal<ReviewSnapshotIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final chat_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final chat = chat_lifted.value;
+    new_offset += chat_lifted.bytesRead;
+    final through_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final through = through_lifted.value;
+    new_offset += through_lifted.bytesRead;
+    return LiftRetVal(ReviewSnapshotIntent._(chat, through), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(chat) +
+        FfiConverterString.allocationSize(through) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 112);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      chat,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      through,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ReviewSnapshotIntent &&
+          chat == other.chat &&
+          through == other.through;
+  @override
+  get hashCode => (chat, through).hashCode;
+}
+
+class SelectSnapshotMessageIntent extends Intent {
+  final String review;
+  final String message;
+  final bool included;
+  const SelectSnapshotMessageIntent({
+    required this.review,
+    required this.message,
+    required this.included,
+  });
+  SelectSnapshotMessageIntent._(
+    String this.review,
+    String this.message,
+    bool this.included,
+  );
+  static LiftRetVal<SelectSnapshotMessageIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final review_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final review = review_lifted.value;
+    new_offset += review_lifted.bytesRead;
+    final message_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final message = message_lifted.value;
+    new_offset += message_lifted.bytesRead;
+    final included_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final included = included_lifted.value;
+    new_offset += included_lifted.bytesRead;
+    return LiftRetVal(
+      SelectSnapshotMessageIntent._(review, message, included),
+      new_offset,
+    );
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(review) +
+        FfiConverterString.allocationSize(message) +
+        FfiConverterBool.allocationSize(included) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 113);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      review,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      message,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      included,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SelectSnapshotMessageIntent &&
+          review == other.review &&
+          message == other.message &&
+          included == other.included;
+  @override
+  get hashCode => (review, message, included).hashCode;
+}
+
+class ShareSnapshotIntent extends Intent {
+  final String review;
+  const ShareSnapshotIntent({required this.review});
+  ShareSnapshotIntent._(String this.review);
+  static LiftRetVal<ShareSnapshotIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final review_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final review = review_lifted.value;
+    new_offset += review_lifted.bytesRead;
+    return LiftRetVal(ShareSnapshotIntent._(review), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(review) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 114);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      review,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ShareSnapshotIntent && review == other.review;
+  @override
+  get hashCode => review.hashCode;
+}
+
+class CloseSnapshotIntent extends Intent {
+  final String review;
+  const CloseSnapshotIntent({required this.review});
+  CloseSnapshotIntent._(String this.review);
+  static LiftRetVal<CloseSnapshotIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final review_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final review = review_lifted.value;
+    new_offset += review_lifted.bytesRead;
+    return LiftRetVal(CloseSnapshotIntent._(review), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(review) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 115);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      review,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is CloseSnapshotIntent && review == other.review;
+  @override
+  get hashCode => review.hashCode;
+}
+
 class StopShareIntent extends Intent {
   final Secret id;
   final int revision;
@@ -22106,7 +22615,7 @@ class StopShareIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 112);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 116);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       id,
@@ -39562,6 +40071,224 @@ class FfiConverterSignupPolicy {
   }
 }
 
+sealed class SnapshotStatus {
+  const SnapshotStatus();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterSnapshotStatus {
+  static SnapshotStatus lift(RustBuffer buffer) {
+    return FfiConverterSnapshotStatus.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<SnapshotStatus> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = ReviewingSnapshotStatus.read(subview);
+        return LiftRetVal<SnapshotStatus>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = SharingSnapshotStatus.read(subview);
+        return LiftRetVal<SnapshotStatus>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = SharedSnapshotStatus.read(subview);
+        return LiftRetVal<SnapshotStatus>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 4:
+        final lifted = FailedSnapshotStatus.read(subview);
+        return LiftRetVal<SnapshotStatus>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(SnapshotStatus value) {
+    return value.lower();
+  }
+
+  static int allocationSize(SnapshotStatus value) {
+    return value.allocationSize();
+  }
+
+  static int write(SnapshotStatus value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class ReviewingSnapshotStatus extends SnapshotStatus {
+  const ReviewingSnapshotStatus();
+  ReviewingSnapshotStatus._();
+  static LiftRetVal<ReviewingSnapshotStatus> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(ReviewingSnapshotStatus._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is ReviewingSnapshotStatus;
+  @override
+  get hashCode => 0;
+}
+
+class SharingSnapshotStatus extends SnapshotStatus {
+  const SharingSnapshotStatus();
+  SharingSnapshotStatus._();
+  static LiftRetVal<SharingSnapshotStatus> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(SharingSnapshotStatus._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is SharingSnapshotStatus;
+  @override
+  get hashCode => 0;
+}
+
+class SharedSnapshotStatus extends SnapshotStatus {
+  final Secret id;
+  const SharedSnapshotStatus({required this.id});
+  SharedSnapshotStatus._(Secret this.id);
+  static LiftRetVal<SharedSnapshotStatus> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final id_lifted = FfiConverterSecret.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    return LiftRetVal(SharedSnapshotStatus._(id), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterSecret.allocationSize(id) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterSecret.write(
+      id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is SharedSnapshotStatus && id == other.id;
+  @override
+  get hashCode => id.hashCode;
+}
+
+class FailedSnapshotStatus extends SnapshotStatus {
+  final String why;
+  const FailedSnapshotStatus({required this.why});
+  FailedSnapshotStatus._(String this.why);
+  static LiftRetVal<FailedSnapshotStatus> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final why_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final why = why_lifted.value;
+    new_offset += why_lifted.bytesRead;
+    return LiftRetVal(FailedSnapshotStatus._(why), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(why) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      why,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FailedSnapshotStatus && why == other.why;
+  @override
+  get hashCode => why.hashCode;
+}
+
 sealed class SyncState {
   const SyncState();
   RustBuffer lower();
@@ -47050,6 +47777,52 @@ class FfiConverterOptionalShareSourceView {
   }
 }
 
+class FfiConverterOptionalSnapshotReviewView {
+  static SnapshotReviewView? lift(RustBuffer buf) {
+    return FfiConverterOptionalSnapshotReviewView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<SnapshotReviewView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterSnapshotReviewView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<SnapshotReviewView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([SnapshotReviewView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterSnapshotReviewView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(SnapshotReviewView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalSnapshotReviewView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalSnapshotReviewView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(SnapshotReviewView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterSnapshotReviewView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalString {
   static String? lift(RustBuffer buf) {
     return FfiConverterOptionalString.read(buf.asUint8List()).value;
@@ -49475,6 +50248,53 @@ class FfiConverterSequenceShareView {
   }
 
   static RustBuffer lower(List<ShareView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceSnapshotMessageView {
+  static List<SnapshotMessageView> lift(RustBuffer buf) {
+    return FfiConverterSequenceSnapshotMessageView.read(
+      buf.asUint8List(),
+    ).value;
+  }
+
+  static LiftRetVal<List<SnapshotMessageView>> read(Uint8List buf) {
+    List<SnapshotMessageView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterSnapshotMessageView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<SnapshotMessageView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterSnapshotMessageView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<SnapshotMessageView> value) {
+    return value
+            .map((l) => FfiConverterSnapshotMessageView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<SnapshotMessageView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

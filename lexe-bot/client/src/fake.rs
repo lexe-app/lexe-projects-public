@@ -197,6 +197,7 @@ use lexe_bot_core::{
         ConnectorTarget, DeltaField, DiskUse, ListedConnector, Run, RunState,
         SandboxState, SecretOutcome, ToClient, ToHome,
     },
+    share::{Document, ShareId},
     text,
     version::Software,
 };
@@ -765,6 +766,10 @@ pub enum Scenario {
     PrivacyStacked,
     /// Cloud shares files. Work laptop has a shared copy but is offline.
     SharedLinks,
+    /// Cloud can publish chat snapshots.
+    ChatSnapshots,
+    /// Cloud offers chat snapshots but publication fails.
+    ChatSnapshotFails,
     /// A direct laptop can switch an existing TEE chat outside a TEE.
     PrivacyModelChoice,
 }
@@ -1049,6 +1054,8 @@ impl Client {
             Scenario::MemoryFull => world.memory_full(now),
             Scenario::MemoryOff => world.turn_memory_off(now),
             Scenario::SharedLinks => world.shared_links(now),
+            Scenario::ChatSnapshots | Scenario::ChatSnapshotFails =>
+                world.chat_snapshots(now),
             Scenario::FilesAsleep => kept = world.files_opened(now),
             Scenario::MailConnected | Scenario::SendAuto => {
                 let cloud = world.wake_cloud();
@@ -1309,6 +1316,7 @@ struct World {
     /// Each writer's count of its records.
     counts: BTreeMap<WriterId, u64>,
     homes: BTreeMap<HomeId, FakeHome>,
+    snapshots: BTreeMap<ShareId, (ChatId, Document)>,
     /// The client's records, in order, on their way to the log.
     uploads: Vec<Record>,
     /// The server isn't reached yet, in [`Scenario::SyncConnecting`], so
@@ -1460,6 +1468,7 @@ impl CodeFlow {
 /// A fake `lexebot`.
 struct FakeHome {
     shares_files: bool,
+    shares_snapshots: bool,
     offline: bool,
     enforces_tee_only: bool,
     selects_model: bool,
@@ -1630,6 +1639,14 @@ impl Backend for FakeBackend {
                 // forgetting what was streamed and the home's replay of it.
                 return ctx.session_message(home, message);
             }
+            Effect::PublishSnapshot {
+                chat,
+                home,
+                review,
+                document,
+            } => Box::pin(async move {
+                ctx.publish_snapshot(chat, home, review, document).await
+            }),
             // Sent if the home's session is open and the log has the
             // request, as with a home. A task, as the log's read of the
             // request, which holds the world, may ask for it.
@@ -2763,6 +2780,8 @@ impl Ctx {
             | Scenario::PrivacyLock
             | Scenario::PrivacyStacked
             | Scenario::SharedLinks
+            | Scenario::ChatSnapshots
+            | Scenario::ChatSnapshotFails
             | Scenario::PrivacyModelChoice
             | Scenario::PlanComped
             | Scenario::ResumeRefused
@@ -3061,6 +3080,8 @@ impl Ctx {
             | Scenario::PrivacyLock
             | Scenario::PrivacyStacked
             | Scenario::SharedLinks
+            | Scenario::ChatSnapshots
+            | Scenario::ChatSnapshotFails
             | Scenario::PrivacyModelChoice
             | Scenario::PlanComped
             | Scenario::ResumeRefused
@@ -4179,6 +4200,7 @@ impl Ctx {
         world.home(home).session = true;
         let status = world.home(home).status();
         let connections = world.home(home).connections();
+        let shares_snapshots = world.home(home).shares_snapshots;
         let mut cancels = Vec::new();
         let (open, start, secret, start_over, stops) = self
             .client
@@ -4188,6 +4210,9 @@ impl Ctx {
                 client.update_account(|account| {
                     let state = &mut account.state;
                     state.session_opened(home);
+                    if shares_snapshots {
+                        state.shares_snapshots.insert(home);
+                    }
                     let open = state
                         .open
                         .filter(|chat| state.chat_home(chat) == Some(home));
@@ -5104,8 +5129,14 @@ impl Ctx {
                 self.select_model(home, re, named);
             }
             Request::StopShare { intent: Some(stop) }
-                if self.scenario == Scenario::SharedLinks =>
+                if matches!(
+                    self.scenario,
+                    Scenario::SharedLinks
+                        | Scenario::ChatSnapshots
+                        | Scenario::ChatSnapshotFails
+                ) =>
             {
+                self.lock().snapshots.remove(&stop.id);
                 self.write(
                     home,
                     Body::ShareStopped {
@@ -7242,6 +7273,7 @@ impl World {
             epoch: 0,
             counts: BTreeMap::new(),
             homes: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
             uploads: Vec::new(),
             connecting: false,
             device: Device::with_writer(WriterId::from_array([0xd0; 16])),
@@ -9660,10 +9692,18 @@ impl World {
             state.home_states.insert(home.id, home.home_state());
             state.next_wakes.insert(home.id, None);
             if home.session {
+                if home.shares_snapshots {
+                    state.shares_snapshots.insert(home.id);
+                }
                 state.on_message(home.id, home.status(), 0);
                 state.on_message(home.id, home.connections(), 0);
             }
         }
+        state.snapshot_sources.extend(
+            self.snapshots
+                .iter()
+                .map(|(id, (chat, _))| (id.clone(), *chat)),
+        );
         let deleted = self
             .homes
             .values()
@@ -9728,6 +9768,7 @@ impl FakeHome {
             },
             runs: BTreeMap::new(),
             shares_files: false,
+            shares_snapshots: false,
             offline: false,
             enforces_tee_only: false,
             selects_model: false,
@@ -12590,6 +12631,7 @@ mod test {
     mod render_cost;
     mod searches;
     mod settings;
+    mod snapshots;
     #[cfg(feature = "tape")]
     mod tap;
 
@@ -14816,6 +14858,8 @@ mod test {
             ("privacy_lock", Scenario::PrivacyLock),
             ("privacy_stacked", Scenario::PrivacyStacked),
             ("shared_links", Scenario::SharedLinks),
+            ("chat_snapshots", Scenario::ChatSnapshots),
+            ("chat_snapshot_fails", Scenario::ChatSnapshotFails),
             ("privacy_model_choice", Scenario::PrivacyModelChoice),
         ];
         for (name, scenario) in names {

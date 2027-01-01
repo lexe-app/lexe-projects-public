@@ -274,6 +274,10 @@ pub struct ShareView {
     pub published_at: u64,
     pub revision: u64,
     pub source: Option<ShareSourceView>,
+    /// The originating chat of a snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub snapshot_chat: Option<String>,
     /// This device asked the creator to revoke and is waiting for replay.
     pub stopping: bool,
     /// What stopping waits for if the creator is out of reach.
@@ -287,6 +291,45 @@ pub struct ShareView {
 pub struct ShareSourceView {
     pub chat: String,
     pub call: String,
+}
+
+/// The frozen selection and exact Markdown being reviewed for publication.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct SnapshotReviewView {
+    pub id: String,
+    pub messages: Vec<SnapshotMessageView>,
+    pub text: String,
+    pub status: SnapshotStatus,
+}
+
+/// One eligible message in the snapshot's selection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct SnapshotMessageView {
+    pub id: String,
+    pub speaker: String,
+    pub excerpt: String,
+    pub included: bool,
+}
+
+/// Publication of the snapshot currently in review.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SnapshotStatus {
+    Reviewing,
+    Sharing,
+    /// The copy is in `AccountView::shares`.
+    Shared {
+        id: Secret,
+    },
+    Failed {
+        why: String,
+    },
 }
 
 /// The last Files share this device asked the home to make.
@@ -1596,6 +1639,10 @@ pub struct ChatView {
     pub bot: Option<BotView>,
     /// Who can read it, as [`ChatSummary::level`] says.
     pub level: Option<PrivacyLevelView>,
+    /// This device's open snapshot review, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub snapshot: Option<SnapshotReviewView>,
 }
 
 /// A `set_effort` not yet answered, and what it asks for.
@@ -2903,6 +2950,10 @@ pub struct HomeView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub shares_files: bool,
+    /// This home offers publication of chat snapshots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "uniffi", uniffi(default))]
+    pub shares_snapshots: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub file_share: Option<FileShareView>,

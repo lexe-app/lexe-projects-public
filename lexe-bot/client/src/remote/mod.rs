@@ -486,6 +486,24 @@ impl Backend for Remote {
                     let _ = answer.send(sent.map_err(|e| e.view()));
                 })
             }
+            Effect::PublishSnapshot {
+                review,
+                chat,
+                home,
+                document,
+            } => {
+                // TODO(ai): Send on the paired session once homes advertise
+                // snapshot sharing.
+                drop((chat, home, document));
+                inner.update_account(|account| {
+                    account.state.snapshot_finished(
+                        review,
+                        Err("Snapshot sharing is unavailable in this chat."
+                            .to_owned()),
+                    );
+                });
+                return;
+            }
             Effect::Feedback { draft, answer } => {
                 let ctx = ctx.clone();
                 Box::pin(async move {

@@ -29,8 +29,8 @@ use lexe_bot_core::{
         PlanMethodRequest, ReportRequest, SaveCardRequest, TopUpRequest,
     },
     ids::{
-        AccountNumber, BlobHash, ChatId, Effort, HomeId, ModelId, RoutineId,
-        UploadId,
+        AccountNumber, BlobHash, ChatId, Effort, HomeId, ModelId, NodeId,
+        RoutineId, UploadId,
     },
     keys::AttachSecret,
     log::{
@@ -39,6 +39,7 @@ use lexe_bot_core::{
     },
     seal::MAX_BLOB_DATA_LEN,
     session::{MAX_FILE_CHUNK_LEN, ToHome},
+    share::Document,
     text,
 };
 use lexe_cloud_core::admission::DesktopWake;
@@ -125,6 +126,12 @@ pub(crate) enum Effect {
     Session {
         home: HomeId,
         message: ToHome,
+    },
+    PublishSnapshot {
+        chat: ChatId,
+        home: HomeId,
+        review: NodeId,
+        document: Document,
     },
     /// Sends the stop held for `chat` on `home`'s session, naming its
     /// request ([`AccountState::stop_due`]), if the session is open and the
@@ -2016,6 +2023,29 @@ impl Account {
                 let home = state.known_home(&home)?;
                 return Ok(vec![state.share_file(home, path)?]);
             }
+            Intent::ReviewSnapshot { chat, through } => {
+                state.review_snapshot(
+                    &chat,
+                    &through,
+                    self.number,
+                    self.email.as_deref(),
+                )?;
+                return Ok(Vec::new());
+            }
+            Intent::SelectSnapshotMessage {
+                review,
+                message,
+                included,
+            } => {
+                state.select_snapshot_message(&review, &message, included);
+                return Ok(Vec::new());
+            }
+            Intent::ShareSnapshot { review } =>
+                return Ok(state.share_snapshot(&review).into_iter().collect()),
+            Intent::CloseSnapshot { review } => {
+                state.close_snapshot(&review);
+                return Ok(Vec::new());
+            }
             Intent::StopShare { id, revision } => {
                 let (home, request) = state.stop_share(&id, revision)?;
                 (home, None, request)
@@ -2051,6 +2081,7 @@ impl Account {
                 let chat = state.known_chat(&chat)?;
                 if state.open == Some(chat) {
                     state.close_chat_page(chat);
+                    state.close_chat_snapshot(chat);
                     state.open = None;
                 }
                 let record =
@@ -2895,6 +2926,7 @@ impl AccountState {
         }
         if let Some(previous) = self.open {
             self.close_chat_page(previous);
+            self.close_chat_snapshot(previous);
         }
         self.open = chat;
         let Some((chat, home)) =

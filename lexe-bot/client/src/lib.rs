@@ -80,8 +80,6 @@ pub mod rfb;
 #[cfg(not(feature = "tape"))]
 mod rfb;
 mod search;
-// TODO(ai): Remove the allowance when a client exposes the preview.
-#[allow(dead_code)]
 mod snapshot;
 #[cfg(any(feature = "fake", feature = "tape"))]
 pub mod tape;

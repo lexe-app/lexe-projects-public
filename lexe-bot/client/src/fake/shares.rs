@@ -9,6 +9,29 @@ pub(super) const SHARED: &str =
     "The copy was shared and the person has the link.";
 
 impl World {
+    pub(super) fn chat_snapshots(&mut self, now: u64) {
+        let cloud = self.wake_cloud();
+        self.home(cloud).shares_snapshots = true;
+        let device = self.device.writer;
+        let mut seed = Seeder::new(self, cloud, now - 300_000);
+        seed.new_chat(
+            device,
+            "Help me plan a Saturday walk along the river.",
+            "Saturday river walk",
+        );
+        seed.assistant(None, "Start at **Kingfisher Park** and follow the riverside path to the old bridge.\n\n- Allow about two hours.\n- Bring water and a light jacket.\n- Check the path after heavy rain.");
+        seed.ack(Outcome::Done);
+        seed.send(device, "Where could we stop for lunch?");
+        seed.assistant(None, "There are picnic tables by the old bridge. If it rains, take the side street to the covered market and try the bakery.");
+        seed.ack(Outcome::Done);
+        seed.send(
+            device,
+            "Can you put that into a short plan I can send to everyone?",
+        );
+        seed.assistant(None, "Meet at **10 am at Kingfisher Park**. Walk along the river to the old bridge and have lunch there. If it rains, eat at the covered market. Bring water and a light jacket.");
+        seed.ack(Outcome::Done);
+    }
+
     pub(super) fn shared_links(&mut self, now: u64) {
         let cloud = self.wake_cloud();
         self.home(cloud).shares_files = true;
@@ -64,6 +87,46 @@ impl Seeder<'_> {
 }
 
 impl Ctx {
+    pub(super) async fn publish_snapshot(
+        &self,
+        chat: ChatId,
+        home: HomeId,
+        review: NodeId,
+        document: Document,
+    ) {
+        self.platform.sleep(Self::LATENCY).await;
+        let mut world = self.lock();
+        let fake = world.home(home);
+        let result = if self.scenario == Scenario::ChatSnapshotFails
+            || !fake.session
+            || !fake.shares_snapshots
+            || fake.model.chat(&chat).is_none_or(|chat| chat.home != home)
+        {
+            Err("Couldn't share this snapshot. Try again.".to_owned())
+        } else {
+            let copy = record(
+                home,
+                &document.metadata.file_name,
+                self.platform.now_ms(),
+                None,
+            );
+            let id = copy.id.clone();
+            world.snapshots.insert(id.clone(), (chat, document));
+            if let Some(client) = self.client.upgrade() {
+                client.update_unseen(|account| {
+                    account.state.snapshot_sources.insert(id.clone(), chat);
+                });
+            }
+            self.write_locked(&mut world, home.into(), Body::Share(copy));
+            Ok(id)
+        };
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                account.state.snapshot_finished(review, result)
+            });
+        }
+    }
+
     pub(super) fn share_approved(
         &self,
         home: HomeId,
