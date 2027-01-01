@@ -22,6 +22,7 @@ import {
 } from "./connections";
 import {
   againStep,
+  anotherStep,
   canConnectService,
   connectorLine,
   connectorSummary,
@@ -229,8 +230,21 @@ async function remove(connector: ConnectorView) {
             {/if}
           </div>
           {#if kind !== "removed"}
+            {@const canConnect = canConnectService(home)}
+            {@const another = kind === "connected" && home.connect.another_connector}
             <div class="actions">
-              {#if kind === "sign_in" && canConnectService(home)}
+              {#if another && canConnect}
+                {@const opener = `${id}-another-${connector.id}`}
+                <button
+                  type="button"
+                  id={opener}
+                  class="secondary sm"
+                  onclick={() => (step = anotherStep(connector, opener))}
+                >
+                  Add another account
+                </button>
+              {/if}
+              {#if canConnect && kind === "sign_in"}
                 {@const opener = `${id}-again-${connector.id}`}
                 <button
                   type="button"

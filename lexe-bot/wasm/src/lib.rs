@@ -254,6 +254,7 @@ impl Client {
         use lexe_bot_client::{config::Config, platform::web::WebPlatform};
         let config = Config {
             shows_connectors: SHOWS_CONNECTORS,
+            shows_another_connector: SHOWS_CONNECTORS,
             shows_shared_links: SHOWS_SHARED_LINKS,
             ..config
         };

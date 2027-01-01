@@ -18,6 +18,7 @@ beforeEach(() => {
   vi.stubGlobal("Notification", { permission: "default" });
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -25,6 +26,11 @@ afterEach(() => {
 const control = (id: string) => document.getElementById(id)!;
 const words = (node: Element | null) =>
   node?.textContent?.replace(/\s+/g, " ").trim();
+
+const settingsRow = (target: HTMLElement, label: string) =>
+  [...target.querySelectorAll<HTMLAnchorElement>(".overview a.setting")].find(
+    (row) => words(row.querySelector(".label")) === label,
+  );
 
 const order = [
   [
@@ -129,6 +135,121 @@ describe("the Settings overview", () => {
         "Sign out of this device?",
       ),
     );
+  });
+
+  it("names another connector account in Settings and shows both rows", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await startApp("connectors_connected", "/settings");
+    const row = (label: string) => settingsRow(app.target, label);
+    await until(() => expect(row("HEY")).toBeDefined());
+    row("HEY")!.click();
+    await app.shows("Add another account");
+    const button = (label: string) =>
+      [...app.target.querySelectorAll<HTMLButtonElement>("button")].find(
+        (item) => words(item) === label,
+      )!;
+    const opener = button("Add another account");
+    opener.focus();
+    opener.click();
+    app.flushSync();
+    expect(
+      document.activeElement?.getAttribute("aria-labelledby"),
+    ).toBeTruthy();
+    app.click("Cancel");
+    expect(document.activeElement).toBe(opener);
+    opener.click();
+    app.flushSync();
+    expect(button("Agree and continue").disabled).toBe(true);
+
+    const field = () =>
+      [...app.target.querySelectorAll<HTMLLabelElement>("label")].find(
+        (label) => words(label) === "Account name",
+      )!.control as HTMLInputElement;
+    const enter = (value: string) => {
+      const input = field();
+      input.focus();
+      app.fill("input[id$='-account-name']", value);
+      // The form's native Enter submission goes through the same handler.
+      input.form!.requestSubmit();
+      app.flushSync();
+    };
+    vi.spyOn(window, "open").mockReturnValue(null);
+    enter("hey");
+    await app.shows("Choose a different name.");
+    expect(field().value).toBe("hey");
+    enter("HEY   work");
+    await until(() =>
+      expect(
+        app.views.homes.some((home) =>
+          home.connectors.some(
+            (connector) =>
+              connector.name === "HEY work" &&
+              connector.state.kind === "connected",
+          ),
+        ),
+      ).toBe(true),
+    );
+    app.target.querySelector<HTMLAnchorElement>(".detail header a")!.click();
+    await until(() => {
+      expect(row("HEY")).toBeDefined();
+      expect(row("HEY work")).toBeDefined();
+    });
+    row("HEY work")!.click();
+    await app.shows("Add another account");
+    expect(
+      app.target.querySelector('[aria-label="Sign in to HEY work again"]'),
+    ).toBeNull();
+    expect(button("Disconnect").getAttribute("aria-label")).toBe(
+      "Disconnect HEY work",
+    );
+  });
+
+  it("shows two Google mail rows and disconnects each account on its own", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await startApp("two_mail_accounts", "/settings");
+    const row = (label: string) => settingsRow(app.target, label);
+    const back = () =>
+      app.target.querySelector<HTMLAnchorElement>(".detail header a")!.click();
+    const personal = "user@example.com";
+    const work = "work@example.com";
+    await until(() => {
+      expect(row(personal)).toBeDefined();
+      expect(row(work)).toBeDefined();
+    });
+
+    row("Connect a service")!.click();
+    await app.shows("Connect a new account");
+    expect(
+      app.target.querySelector('[aria-label="Connect a Google account"]'),
+    ).not.toBeNull();
+    back();
+    await until(() => expect(row(work)).toBeDefined());
+
+    for (const address of [work, personal]) {
+      row(address)!.click();
+      await app.shows(address);
+      app.click("Disconnect");
+      await until(() =>
+        expect(words(document.querySelector("dialog h2"))).toBe(
+          `Disconnect ${address}?`,
+        ),
+      );
+      const confirm = [
+        ...document.querySelectorAll<HTMLButtonElement>("dialog button"),
+      ].find((item) => words(item) === "Disconnect")!;
+      confirm.click();
+      const state = (named: string) =>
+        app.views.homes
+          .flatMap((home) => home.connections)
+          .find((connection) => connection.address === named)?.state.kind;
+      await app.shows("Disconnected");
+      await until(() => expect(state(address)).toBe("disconnected"));
+      if (address === work) expect(state(personal)).toBe("connected");
+      back();
+      await until(() => expect(row("Connect a service")).toBeDefined());
+    }
   });
 
   it("shows one checked radio in each option detail", {

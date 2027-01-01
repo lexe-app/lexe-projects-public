@@ -159,6 +159,31 @@ describe("connectors, on the fake", () => {
     });
   });
 
+  it("names another account in the offer before sign-in", {
+    timeout: 30_000,
+  }, async () => {
+    const { cloud, last, show, read, click, open } = await start(
+      "connector_another_waiting",
+    );
+    await open("Work mail at HEY");
+    await until(() => expect(last("connector_offer")).toBeDefined());
+    expect(show("offer").text).toMatch(/^Connect HEY work/);
+    click("Continue");
+    expect(read().text).toContain("Connect HEY work");
+    expect(read().text).not.toContain("Account name");
+    click("Agree and continue");
+    await until(() => {
+      expect(last("connector_offer")).toMatchObject({
+        state: { kind: "connected" },
+      });
+      expect(cloud().connectors.map(({ name }) => name)).toEqual([
+        "HEY",
+        "HEY work",
+      ]);
+    });
+    expect(show("offer").text).toBe("Connected HEY work");
+  });
+
   it("allows HEY's to-do tool always, until Ask again", {
     timeout: 30_000,
   }, async () => {

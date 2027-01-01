@@ -80,7 +80,7 @@ export function listedStep(
 export function againStep(
   connector: ConnectorView,
   opener: string,
-): ServiceStep {
+): Extract<ServiceStep, { kind: "service" }> {
   const { id, name, host, service } = connector;
   const about = {
     name,
@@ -90,6 +90,26 @@ export function againStep(
   };
   const target = { kind: "again", connector: id } as const;
   return { kind: "service", target, about, tokens: true, opener };
+}
+
+/** The step that asks how to name another account at this service. */
+export function anotherStep(
+  connector: ConnectorView,
+  opener: string,
+): ServiceStep {
+  return {
+    ...againStep(connector, opener),
+    target: { kind: "another", connector: connector.id, name: "" },
+  };
+}
+
+/** A Settings step still needs the name. An offer already has one. */
+export function asksAccountName(step: ServiceStep): boolean {
+  return (
+    step.kind === "service" &&
+    step.target.kind === "another" &&
+    !step.target.name
+  );
 }
 
 /** The step before connecting what `offer` names, by its sign-in alone. */
@@ -130,6 +150,7 @@ export function connectTitle(name: string, target: ConnectTarget): string {
 /** A step's heading. */
 export function serviceTitle(step: ServiceStep): string {
   if (step.kind === "address") return "Add a service by its address";
+  if (asksAccountName(step)) return "Add another account";
   return connectTitle(step.about.name, step.target);
 }
 

@@ -27,6 +27,7 @@ import {
   stepTitle,
 } from "./connections";
 import {
+  asksAccountName,
   listedStep,
   reachLine,
   type Step,
@@ -122,6 +123,7 @@ function asking(shown: ConnectStep): Grant[] {
 function ready(shown: Step): boolean {
   if (shown.kind === "provider") return asking(shown).length > 0;
   if (token !== null && !token.trim()) return false;
+  if (asksAccountName(shown) && !serverName.trim()) return false;
   return shown.kind === "service" || !!url.trim();
 }
 
@@ -148,7 +150,7 @@ function agree(e: SubmitEvent, shown: Step) {
   if (shown.kind === "provider") {
     connect(home, shown.provider, asking(shown), mode, refuse, firstChat);
   } else {
-    const target: ConnectTarget =
+    let target: ConnectTarget =
       shown.kind === "service"
         ? shown.target
         : {
@@ -156,7 +158,13 @@ function agree(e: SubmitEvent, shown: Step) {
             url: typed.url.trim(),
             name: typed.name.trim() || null,
           };
-    const name = shown.kind === "service" ? shown.about.name : undefined;
+    if (target.kind === "another" && !target.name) {
+      target = { ...target, name: typed.name.trim() };
+    }
+    const name =
+      shown.kind === "service" && target.kind !== "another"
+        ? shown.about.name
+        : undefined;
     connectConnector(home, target, typed.token, mode, refuse, name);
   }
 }
@@ -283,6 +291,19 @@ function cancel(opener: string) {
                 </p>
               </div>
               <p class="does">{serviceDoes(null)}</p>
+            </div>
+          {/if}
+          {#if asksAccountName(shown)}
+            <div class="row fields">
+              <div class="field">
+                <label for="{id}-account-name">Account name</label>
+                <input
+                  id="{id}-account-name"
+                  type="text"
+                  autocomplete="off"
+                  bind:value={serverName}
+                />
+              </div>
             </div>
           {/if}
           {#if at !== null}

@@ -10,8 +10,8 @@ import {
 import OfferFrame from "./OfferFrame.svelte";
 
 /**
- * The agent offers to connect a service to the chat's home, or to sign in
- * to a connector again: why, in the agent's words, and what the agent
+ * The agent offers to connect an account or to sign in to a connector
+ * again: why, in the agent's words, and what the agent
  * reaches through it; "Not now", and Continue, whose step before the
  * sign-in starts the home's flow; then how the offer ended.
  */
