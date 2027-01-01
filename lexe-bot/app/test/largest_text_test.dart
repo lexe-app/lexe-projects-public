@@ -13,7 +13,9 @@ import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/blocks.dart' show ErrorCallout, formatBytes;
 import 'package:lexe_bot/widget/credit_status.dart' show CreditLimit;
+import 'package:lexe_bot/widget/homes.dart' show computerDeleted;
 import 'package:lexe_bot/widget/payment.dart' show CreditButton;
+import 'package:lexe_bot/widget/verified.dart' show HostFailedLine;
 
 import 'composer_test.dart' show models, settingsNaming;
 import 'credit_views.dart' show creditsView;
@@ -23,6 +25,7 @@ import 'fixtures.dart';
 import 'phone_width_test.dart' show phone;
 import 'simple_credit_screens_test.dart'
     show linesOf, refillAt, spentComputer, spentNotice;
+import 'verified_test.dart' as verified show failed, settings;
 import 'welcome_test.dart' show opening, openingIn;
 
 const largest = 3.12;
@@ -540,6 +543,92 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
+
+    for (final (name, deleted, failed) in const [
+      ("a deleted computer", true, false),
+      ("a failed host", false, true),
+      ("a deleted computer and a failed host", true, true),
+    ]) {
+      for (final scale in const [2.0, 2.5, largest]) {
+        testWidgets(
+          "a new chat with no credit and $name shows its button whole at "
+          "${named(held)} and $scale text",
+          (tester) async {
+            await hold(tester, held, scale: scale);
+            final t = TestStore()..signIn();
+            if (deleted) {
+              t.apply(
+                rs.HomesUpdate(
+                  homes: cloudIn(
+                    rs.NoComputerHomeState(
+                      deletedAt: refillAt,
+                      next: rs.NextComputer.whenUsed,
+                    ),
+                  ),
+                ),
+              );
+            }
+            if (failed) t.apply(verified.settings(verified.failed));
+            t.store.credits.value = usedUp();
+            await tester.pumpWidget(page(t));
+            await tester.pumpAndSettle();
+
+            final limit = tester.widget<CreditLimit>(find.byType(CreditLimit));
+            expect(limit.height, isNotNull);
+            expectWholeButton(
+              tester,
+              find.widgetWithText(CreditButton, "Buy credits"),
+              clear(held),
+            );
+
+            // Each line of the notes comes whole into view as the page scrolls
+            // by less than a line, from beside the card.
+            final welcome = find.byType(NewChatWelcome);
+            final view = tester.getRect(welcome).intersect(clear(held));
+            final notes = [
+              if (deleted)
+                paragraphOf(tester, computerDeleted(t.store.selectedHome!)!),
+              if (failed)
+                tester.renderObject<RenderParagraph>(
+                  find
+                      .descendant(
+                        of: find.byType(HostFailedLine),
+                        matching: find.byType(RichText),
+                      )
+                      .last,
+                ),
+            ];
+            final unread = {
+              for (final (i, note) in notes.indexed)
+                for (var line = 0; line < linesOf(note).length; line++)
+                  (i, line),
+            };
+            final scroll = tester.state<ScrollableState>(
+              find
+                  .descendant(of: welcome, matching: find.byType(Scrollable))
+                  .first,
+            );
+            expect(showsThumb(tester), scroll.position.extentAfter > 0);
+            while (true) {
+              unread.removeWhere((at) {
+                final line = linesOf(notes[at.$1])[at.$2];
+                return line.top >= view.top - 0.1 &&
+                    line.bottom <= view.bottom + 0.1;
+              });
+              if (scroll.position.extentAfter == 0) break;
+              await tester.dragFrom(
+                Offset(10, view.center.dy),
+                const Offset(0, -40),
+              );
+              await tester.pumpAndSettle();
+            }
+            expect(unread, isEmpty);
+            expect(tester.takeException(), isNull);
+          },
+          variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+        );
+      }
+    }
 
     testWidgets(
       "See your credit fits whole above the credit card at ${named(held)}",

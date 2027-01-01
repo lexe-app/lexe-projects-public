@@ -1688,15 +1688,20 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
     final deleted = home == null || blocked.plan is rs.BrokenCreditsPlan
         ? null
         : computerDeleted(home);
+    final notes = [
+      if (deleted != null) Text(deleted, textAlign: TextAlign.center),
+      if (home != null && hostFailed(store.settings.value, home))
+        HostFailedLine(onTap: () => openVerification(context, store)),
+    ];
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 440),
       child: Column(
         spacing: Space.s200,
         children: [
-          if (deleted != null) Text(deleted, textAlign: TextAlign.center),
-          if (home != null && hostFailed(store.settings.value, home))
-            HostFailedLine(onTap: () => openVerification(context, store)),
+          // In large text the notes would push the card's button off screen.
+          if (height == null) ...notes,
           CreditLimit(summary: blocked, store: store, height: height),
+          if (height != null) ...notes,
           if (home != null)
             _HomeChooser(
               home: home,
