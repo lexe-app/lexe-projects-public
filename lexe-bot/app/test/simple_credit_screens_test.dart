@@ -4,7 +4,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show FontLoader, LogicalKeyboardKey, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/app_store.dart' show FakeAppStore;
@@ -17,6 +18,7 @@ import 'package:lexe_bot/route/chat.dart'
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/style.dart' show LxPalette, LxTheme, Space;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
+import 'package:lexe_bot/widget/components.dart' show LxLogo;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/credit_status.dart'
     show CreditLimit, CreditStatus;
@@ -62,6 +64,54 @@ Future<void> show(
         : Scaffold(body: ChatPane(store: t.store)),
   ),
 );
+
+Future<rs.CreditsSummary> showNewChatOnPhone(
+  WidgetTester tester,
+  Size size,
+) async {
+  await phone(tester, size: size);
+  await (FontLoader(
+    "Hubot Sans",
+  )..addFont(rootBundle.load("fonts/Hubot-Sans.ttf"))).load();
+  const safe = FakeViewPadding(top: 62, bottom: 34);
+  tester.view.padding = safe;
+  tester.view.viewPadding = safe;
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  final t = TestStore()..signIn();
+  final model = models.first;
+  t.apply(rs.SettingsUpdate(settings: settingsNaming(model.id)));
+  t.apply(
+    rs.ModelsUpdate(
+      models: [
+        rs.ModelView(
+          id: model.id,
+          name: model.name,
+          default_: true,
+          seesImages: model.seesImages,
+          level: rs.PrivacyLevelView.tee,
+          efforts: const ["low", "high"],
+        ),
+      ],
+    ),
+  );
+  final summary = creditSummary(
+    left: 15345,
+    refill: rs.WeeklyCreditsRefill(at: refillAt),
+  );
+  t.store.credits.value = creditsView(null, summary: summary);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: Scaffold(
+        body: SafeArea(
+          bottom: false,
+          child: ChatPane(store: t.store, leading: const BackButton()),
+        ),
+      ),
+    ),
+  );
+  return summary;
+}
 
 final someWeekly = rs.AllowanceView(
   left: "3,000",
@@ -992,6 +1042,71 @@ void main() {
   }
 
   for (final size in const [Size(390, 844), Size(320, 568)]) {
+    testWidgets(
+      "new phone chat shows a whole logo or none at ${size.width} points",
+      (tester) async {
+        await showNewChatOnPhone(tester, size);
+        final welcome = find.byType(NewChatWelcome);
+        final logo = find.descendant(
+          of: welcome,
+          matching: find.byType(LxLogo),
+        );
+        expect(logo, findsOne);
+
+        tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+        await tester.pumpAndSettle();
+        if (logo.evaluate().isNotEmpty) {
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.descendant(of: logo, matching: find.byType(RichText)),
+          );
+          final name = paragraph.text.toPlainText();
+          final start = name.indexOf("lexe.bot");
+          expect(start, greaterThanOrEqualTo(0));
+          expect(
+            paragraph.getBoxesForSelection(
+              TextSelection(baseOffset: start, extentOffset: start + 8),
+            ),
+            hasLength(1),
+          );
+          final bounds = tester.getRect(welcome);
+          final drawn = tester.getRect(logo);
+          expect(drawn.left, greaterThanOrEqualTo(bounds.left));
+          expect(drawn.right, lessThanOrEqualTo(bounds.right));
+          expect(drawn.top, greaterThanOrEqualTo(bounds.top));
+          expect(drawn.bottom, lessThanOrEqualTo(bounds.bottom));
+        }
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      "new phone chat shows a whole refill or none at ${size.width} points",
+      (tester) async {
+        final summary = await showNewChatOnPhone(tester, size);
+        const amount = "15,345 credits left";
+        final refill = refillLine(summary)!;
+        final label = find.textContaining(amount, findRichText: true);
+        RenderParagraph paragraph() =>
+            tester.renderObject<RenderParagraph>(label);
+        String shown() => paragraph().text
+            .toPlainText(includeSemanticsLabels: false)
+            .replaceAll("\u00a0", " ");
+        expect(shown(), anyOf("$amount · $refill", "$amount\n$refill"));
+
+        tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+        await tester.pumpAndSettle();
+        expect(shown(), amount);
+        expect(paragraph().didExceedMaxLines, isFalse);
+        expect(
+          find.bySemanticsLabel("$amount, w${refill.substring(1)}."),
+          findsOne,
+        );
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
     testWidgets(
       "open chat keeps room for messages at ${size.width} points",
       (tester) async {

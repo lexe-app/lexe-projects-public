@@ -521,10 +521,9 @@ class ChatPaneState extends State<ChatPane> {
                                           summary: summary,
                                           store: store,
                                           composer: composer,
-                                          maxLinesWithRefill:
-                                              chat != null && !isDesktop
-                                              ? 2
-                                              : null,
+                                          maxLinesWithRefill: isDesktop
+                                              ? null
+                                              : 2,
                                         ),
                                       )
                                     else
@@ -1534,25 +1533,39 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
             ],
           );
         }
-        return Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(Space.s600),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // The opening supplies its own ghost or tagged logo.
-                if (opening == null) ...[
-                  const LxLogo(size: Fonts.size800),
-                  const SizedBox(height: Space.s400),
-                  body,
-                ] else
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 520),
-                    child: body,
-                  ),
-              ],
-            ),
-          ),
+        return LayoutBuilder(
+          builder: (context, room) {
+            const padding = EdgeInsets.all(Space.s600);
+            final logoHeight = room.maxHeight - padding.vertical;
+            return Center(
+              child: SingleChildScrollView(
+                padding: padding,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // The opening supplies its own ghost or tagged logo.
+                    if (opening == null) ...[
+                      if (logoHeight >= Fonts.size800) ...[
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxHeight: logoHeight),
+                          child: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: LxLogo(size: Fonts.size800),
+                          ),
+                        ),
+                        const SizedBox(height: Space.s400),
+                      ],
+                      body,
+                    ] else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 520),
+                        child: body,
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
