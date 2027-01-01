@@ -25,7 +25,8 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/connections.dart' show listed, sentence;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
-import 'package:lexe_bot/widget/components.dart' show AddressText, PartTitle;
+import 'package:lexe_bot/widget/components.dart'
+    show AddressText, PartTitle, WholeWords;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
 
 const verificationIntro =
@@ -360,17 +361,23 @@ List<VerificationPart> verificationParts(VerificationView view) => [
     title: "Check for yourself",
     lines: [
       const _Paragraph(checkYourself),
-      for (final link in verificationLinks(view))
-        ListTile(
-          title: Text(link.label),
-          trailing: const Icon(LxIcons.openElsewhere, size: 18),
-          onTap: () => unawaited(openLink(link.url)),
-        ),
-      if (view.log case final log?)
-        _Closed("What this app trusts", [
-          ("Release log", log.name),
-          ("Public key", log.key),
-        ]),
+      // Each row has its own room above and below its words.
+      Column(
+        children: [
+          for (final link in verificationLinks(view))
+            ListTile(
+              title: Text(link.label),
+              trailing: const Icon(LxIcons.openElsewhere, size: 18),
+              minTileHeight: 44,
+              onTap: () => unawaited(openLink(link.url)),
+            ),
+          if (view.log case final log?)
+            _Closed("What this app trusts", [
+              ("Release log", log.name),
+              ("Public key", log.key),
+            ]),
+        ],
+      ),
     ],
   ),
 ];
@@ -486,12 +493,10 @@ class _FactRow extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                   ),
                 ),
-              if (measurements != null) ...[
-                const SizedBox(height: Space.s100),
+              if (measurements != null)
                 _Closed("Measurements", [
                   for (final m in measurements) (m.name, m.value),
-                ], measurements: true),
-              ],
+                ]),
             ],
           ),
         ),
@@ -503,26 +508,24 @@ class _FactRow extends StatelessWidget {
 /// A list of names and values, closed until opened: each value in a
 /// fixed-width face, selectable.
 class _Closed extends StatelessWidget {
-  const _Closed(this.title, this.entries, {this.measurements = false});
+  const _Closed(this.title, this.entries);
 
   final String title;
   final List<(String, String)> entries;
-
-  final bool measurements;
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     return ExpansionTile(
-      title: Text(
+      title: WholeWords(
         this.title,
         style: Fonts.fontUI.copyWith(
           color: p.fgSecondary,
           fontSize: Fonts.size200,
-          // As tall as the links above it.
-          height: this.measurements ? null : 1.5,
+          height: 1.5,
         ),
       ),
+      minTileHeight: 44,
       tilePadding: EdgeInsets.zero,
       childrenPadding: const EdgeInsets.only(bottom: Space.s200),
       expandedAlignment: AlignmentDirectional.topStart,

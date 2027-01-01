@@ -513,7 +513,11 @@ class _Box extends StatelessWidget {
         children: [
           for (final (i, row) in this.rows.indexed) ...[
             if (i > 0) Divider(height: 1, thickness: 1, color: p.border),
-            Padding(padding: _Box.padding, child: row),
+            // All of a row to tap takes the tap, so it pads itself.
+            if (row is _GrantRow)
+              row
+            else
+              Padding(padding: _Box.padding, child: row),
           ],
         ],
       ),
@@ -683,6 +687,7 @@ class _StepState extends State<_Step> {
               controlAffinity: ListTileControlAffinity.leading,
               contentPadding: EdgeInsets.zero,
               dense: true,
+              minTileHeight: InCard.of(context) ? 44 : null,
             ),
           ),
         if (this.widget.refused case final why?)
@@ -791,9 +796,10 @@ class _GrantRow extends StatelessWidget {
           ),
       ],
     );
-    if (ticked == null || tick == null) return row;
+    final padded = Padding(padding: _Box.padding, child: row);
+    if (ticked == null || tick == null) return padded;
     return MergeSemantics(
-      child: InkWell(onTap: () => tick(!ticked), child: row),
+      child: InkWell(onTap: () => tick(!ticked), child: padded),
     );
   }
 }
