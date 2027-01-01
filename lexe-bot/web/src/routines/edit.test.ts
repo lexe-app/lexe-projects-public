@@ -47,6 +47,8 @@ function routine(change: Partial<RoutineView> = {}): RoutineView {
     schedule: { kind: "cron", expr: "30 7 * * 1-5", tz: LOCAL_TZ },
     prompt: "Water the plants",
     name: null,
+    posts: { kind: "chat", id: "notes" },
+    chat_deleted: false,
     chat: "notes",
     enabled: false,
     done: false,
@@ -230,7 +232,9 @@ describe("the chat a routine posts to", () => {
       "The routine's chat was deleted, so each run posts to a new chat.",
     );
     submit();
-    expect(sent).toMatchObject([{ kind: "save_routine", id: "r", chat: null }]);
+    expect(sent).toMatchObject([
+      { kind: "save_routine", id: "r", posts: { kind: "fresh" } },
+    ]);
   });
 
   it("keeps a chat a first sync hasn't listed yet", () => {
@@ -249,7 +253,9 @@ describe("the chat a routine posts to", () => {
     ]);
     expect(posting.parentElement?.querySelector(".hint")).toBeNull();
     submit();
-    expect(sent).toMatchObject([{ kind: "save_routine", chat: "notes" }]);
+    expect(sent).toMatchObject([
+      { kind: "save_routine", posts: { kind: "chat", id: "notes" } },
+    ]);
   });
 
   it("reads a chat not listed as deleted, or loading in a first sync", () => {
@@ -297,7 +303,7 @@ describe("editing a routine", () => {
         schedule: before.schedule,
         prompt: "Water the plants and the herbs",
         name: null,
-        chat: "notes",
+        posts: { kind: "chat", id: "notes" },
         enabled: false,
         auto: true,
       },
@@ -428,10 +434,10 @@ describe("turning a routine on or off", () => {
     views.routines = [before];
     const { target } = render(RoutinesPage, {});
     target.querySelector<HTMLInputElement>(".switch input")!.click();
-    const { id, home, schedule, prompt, name, chat, auto } = before;
+    const { id, home, schedule, prompt, name, posts, auto } = before;
     const kind = "save_routine";
     expect(sent).toEqual([
-      { kind, id, home, schedule, prompt, name, chat, enabled: true, auto },
+      { kind, id, home, schedule, prompt, name, posts, enabled: true, auto },
     ]);
   });
 
@@ -443,7 +449,7 @@ describe("turning a routine on or off", () => {
       const { target } = render(RoutinesPage, {});
       target.querySelector<HTMLInputElement>(".switch input")!.click();
       expect(sent).toMatchObject([
-        { kind: "save_routine", id: "r", chat: null, enabled },
+        { kind: "save_routine", id: "r", posts: { kind: "fresh" }, enabled },
       ]);
     },
   );
@@ -458,7 +464,11 @@ describe("turning a routine on or off", () => {
     const { target } = render(RoutinesPage, {});
     target.querySelector<HTMLInputElement>(".switch input")!.click();
     expect(sent).toMatchObject([
-      { kind: "save_routine", chat: "notes", enabled: true },
+      {
+        kind: "save_routine",
+        posts: { kind: "chat", id: "notes" },
+        enabled: true,
+      },
     ]);
   });
 });
@@ -705,7 +715,7 @@ describe("a new routine", () => {
     submit();
     expect(sent[0]).toMatchObject({
       home: "laptop",
-      chat: "notes",
+      posts: { kind: "chat", id: "notes" },
       schedule: { expr: "0 9 * * 1" },
     });
 

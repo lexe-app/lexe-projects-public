@@ -402,7 +402,7 @@ async fn refuses_new_acts_on_a_halted_home() {
             },
             prompt: "Later".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: false,
             auto: false,
         },

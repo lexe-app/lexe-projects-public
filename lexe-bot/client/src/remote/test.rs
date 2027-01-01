@@ -148,8 +148,8 @@ use crate::{
         ErrorView, Grant, HomeConnectView, HomeState, LinkPurpose,
         MemoryEntryView, MemoryView, MissedView, NextComputer, NotKeptReason,
         NwcWallet, PairingState, PayMethod, PayWith, PaymentState,
-        PlanStanding, PortalView, RecoveryChange, RenewalView, RunView,
-        ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
+        PlanStanding, PortalView, RecoveryChange, RenewalView, RoutineChatView,
+        RunView, ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
         SignupPolicy, SyncState, TurnOutcome, WaitingView, WakeStep,
         WalletKind, WalletStanding, WalletView, WhyOut, credit_reason,
     },
@@ -7280,7 +7280,7 @@ async fn an_edited_routine_keeps_what_a_later_device_wrote() {
         },
         prompt: "Water the ferns".to_owned(),
         name: None,
-        chat: None,
+        posts: Some(RoutineChatView::Fresh),
         enabled: true,
         auto: false,
     });
@@ -7299,6 +7299,198 @@ async fn an_edited_routine_keeps_what_a_later_device_wrote() {
     servers_hold(&platform, "the edit", |s| asked(s).is_some()).await;
     later["prompt"] = json!("Water the ferns");
     assert_eq!(asked(&platform.servers()), Some(later));
+}
+
+/// A save writes where the routine posts as the form chose it, with what a
+/// later device wrote of its own chat. One that doesn't choose keeps what the
+/// client has by then: a chat its home recorded after the form showed the
+/// routine, and for a deleted chat, which a home refuses, a chat of its own.
+/// A new routine has to choose.
+#[tokio::test(start_paused = true)]
+async fn a_save_keeps_or_sets_where_a_routine_posts() {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    let home = cloud_home(&platform).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    log_holds(&platform, number, 1).await;
+    let chat = a_chat(&client, &platform, &mut watch, home).await;
+
+    let id = RoutineId::from_array([1; 16]);
+    // The home writes the routine with `chat` and `own_chat`.
+    let writes = |chat: Value, own_chat: Value| {
+        let routine = json!({
+            "id": id,
+            "home": home,
+            "schedule": {"kind": "cron", "expr": "0 9 * * *", "tz": "UTC"},
+            "prompt": "Water the plants",
+            "chat": chat,
+            "own_chat": own_chat,
+            "enabled": true,
+            "auto": false,
+            "deleted": false,
+        });
+        let routine = serde_json::from_value::<Routine>(routine).unwrap();
+        let body = Body::Routine { routine, re: None };
+        Writer::of(&client).write(&mut platform.servers(), home.into(), body);
+    };
+    let save = |id: Option<RoutineId>, posts: Option<RoutineChatView>| {
+        client.dispatch(Intent::SaveRoutine {
+            id: id.map(|id| id.to_string()),
+            home: home.to_string(),
+            schedule: ScheduleView::Cron {
+                expr: "0 9 * * *".to_owned(),
+                tz: "UTC".to_owned(),
+            },
+            prompt: "Water the ferns".to_owned(),
+            name: None,
+            posts,
+            enabled: true,
+            auto: false,
+        })
+    };
+    // The `chat` and `own_chat` of each save asked for, in order.
+    let writer = Writer::of(&client);
+    let asked = |servers: &Servers| {
+        let model = writer.read(servers);
+        let asked = model.pending(&home).filter_map(|p| match &p.request {
+            Request::Routine(routine) => {
+                let own_chat = serde_json::to_value(&routine.own_chat);
+                Some((routine.chat, own_chat.unwrap()))
+            }
+            _ => None,
+        });
+        asked.collect::<Vec<_>>()
+    };
+    let own = |name: Option<&str>| RoutineChatView::Own {
+        name: name.map(str::to_owned),
+    };
+    let in_chat = RoutineChatView::Chat {
+        id: chat.to_string(),
+    };
+
+    let plants = json!({"name": "Plants", "color": "teal"});
+    writes(Value::Null, plants.clone());
+    watch
+        .until("the routine", |w| {
+            w.routines.iter().any(|r| r.posts == own(Some("Plants")))
+        })
+        .await;
+    let cases = [
+        (None, None, plants),
+        (
+            Some(own(Some(" Herbs\n"))),
+            None,
+            json!({"name": "Herbs", "color": "teal"}),
+        ),
+        (Some(own(None)), None, json!({"color": "teal"})),
+        (Some(in_chat.clone()), Some(chat), Value::Null),
+        (None, Some(chat), Value::Null),
+        (Some(RoutineChatView::Fresh), None, Value::Null),
+        (None, None, Value::Null),
+        (Some(own(None)), None, json!({})),
+    ];
+    for (at, (posts, chat, own_chat)) in cases.into_iter().enumerate() {
+        let what = format!("save {at}, {posts:?}");
+        save(Some(id), posts);
+        servers_hold(&platform, &what, |s| asked(s).len() > at).await;
+        let last = asked(&platform.servers()).pop().unwrap();
+        assert_eq!(last, (chat, own_chat), "{what}");
+    }
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
+
+    save(None, None);
+    watch.until("the error", |w| !w.errors.is_empty()).await;
+    assert_eq!(watch.errors[0].message, "Choose where the routine posts");
+}
+
+/// A save that leaves where the routine posts keeps the chat its home
+/// recorded once the form showed it, and once that is deleted, asks for one
+/// of its own, as a home refuses a deleted chat.
+#[tokio::test(start_paused = true)]
+async fn a_save_keeps_the_chat_a_run_made_meanwhile() {
+    for deleted in [false, true] {
+        let (client, platform) = client();
+        let mut watch = Watch::new(&client);
+        sign_up(&client, &mut watch).await;
+        let home = cloud_home(&platform).await;
+        let number = *platform.servers().accounts.keys().next().unwrap();
+        log_holds(&platform, number, 1).await;
+        let writer = Writer::of(&client);
+        let asks = Routine {
+            id: RoutineId::from_array([1; 16]),
+            home,
+            schedule: Schedule::Cron {
+                expr: "0 9 * * *".to_owned(),
+                tz: "UTC".to_owned(),
+            }
+            .into(),
+            prompt: "Water the plants".to_owned(),
+            name: None,
+            chat: None,
+            own_chat: Some(Box::default()),
+            enabled: true,
+            auto: false,
+            deleted: false,
+            rest: Map::new(),
+        };
+        let writes = |routine: Routine| {
+            let body = Body::Routine { routine, re: None };
+            writer.write(&mut platform.servers(), home.into(), body);
+        };
+        writes(asks.clone());
+        watch.until("the routine", |w| !w.routines.is_empty()).await;
+        // What a form opened now shows.
+        let view = watch.routines[0].clone();
+        assert_eq!(view.posts, RoutineChatView::Own { name: None });
+
+        let chat = a_chat(&client, &platform, &mut watch, home).await;
+        writes(Routine {
+            chat: Some(chat),
+            own_chat: None,
+            ..asks
+        });
+        let posts = RoutineChatView::Chat {
+            id: chat.to_string(),
+        };
+        watch
+            .until("the chat", |w| w.routines[0].posts == posts)
+            .await;
+        if deleted {
+            client.dispatch(Intent::Delete {
+                chat: chat.to_string(),
+            });
+            watch
+                .until("the deletion", |w| w.routines[0].chat_deleted)
+                .await;
+        }
+
+        client.dispatch(Intent::SaveRoutine {
+            id: Some(view.id),
+            home: view.home,
+            schedule: view.schedule,
+            prompt: "Water the ferns".to_owned(),
+            name: None,
+            posts: None,
+            enabled: true,
+            auto: false,
+        });
+        let asked = |servers: &Servers| {
+            let model = writer.read(servers);
+            let mut pending = model.pending(&home);
+            pending.find_map(|pending| match &pending.request {
+                Request::Routine(routine) =>
+                    Some((routine.chat, routine.own_chat.clone())),
+                _ => None,
+            })
+        };
+        servers_hold(&platform, "the edit", |s| asked(s).is_some()).await;
+        let kept = match deleted {
+            false => (Some(chat), None),
+            true => (None, Some(Box::default())),
+        };
+        assert_eq!(asked(&platform.servers()), Some(kept));
+    }
 }
 
 /// A routine's name is shown as its home wrote it, and one the user gives
@@ -7343,7 +7535,7 @@ async fn a_routines_name_is_shown_and_saved_as_a_label() {
         schedule: view.schedule,
         prompt: view.prompt,
         name: Some(" Water\n the\u{202E} plants\u{200B} ".to_owned()),
-        chat: None,
+        posts: Some(RoutineChatView::Fresh),
         enabled: true,
         auto: false,
     });
@@ -9118,7 +9310,7 @@ async fn saving_a_routine_wakes_its_home() {
         },
         prompt: "Water the plants".to_owned(),
         name: None,
-        chat: None,
+        posts: Some(RoutineChatView::Fresh),
         enabled: true,
         auto: false,
     });
@@ -16108,7 +16300,7 @@ async fn only_the_users_use_makes_a_computer() {
         },
         prompt: "Water the plants".to_owned(),
         name: None,
-        chat: None,
+        posts: Some(RoutineChatView::Fresh),
         enabled: true,
         auto: false,
     });
@@ -16156,7 +16348,7 @@ async fn a_send_during_a_read_makes_a_computer() {
         },
         prompt: "Water the plants".to_owned(),
         name: None,
-        chat: None,
+        posts: Some(RoutineChatView::Fresh),
         enabled: true,
         auto: false,
     });
@@ -16853,7 +17045,7 @@ async fn a_wake_that_joined_one_a_sleep_ended_runs() {
                 },
                 prompt: "Water the plants".to_owned(),
                 name: None,
-                chat: None,
+                posts: Some(RoutineChatView::Fresh),
                 enabled: true,
                 auto: false,
             },

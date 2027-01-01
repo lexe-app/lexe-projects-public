@@ -34,8 +34,8 @@ use lexe_bot_core::{
     },
     keys::AttachSecret,
     log::{
-        Body, Gate, HomeKind as LogHomeKind, Mode, Payload, Record, Request,
-        Routine, Schedule, SendMode as LogSendMode,
+        Body, Gate, HomeKind as LogHomeKind, Mode, OwnChat, Payload, Record,
+        Request, Routine, Schedule, SendMode as LogSendMode,
     },
     seal::MAX_BLOB_DATA_LEN,
     session::{MAX_FILE_CHUNK_LEN, ToHome},
@@ -70,9 +70,9 @@ use crate::{
         CodeTask, ConnectBy, ConnectState, CreditHistoryView, CreditsChange,
         CreditsView, EmailChange, ErrorKind, ErrorView, ExportParts, HomeView,
         LinkView, ModelView, NwcWallet, PayWith, PaymentState, PictureView,
-        PortalView, RecoveryChange, RenewalView, RoutineView, ScheduleView,
-        SearchView, SendMode, SessionStep, SessionTask, SessionView,
-        SettingsView, SignupPolicy, settings::SettingsOverview,
+        PortalView, RecoveryChange, RenewalView, RoutineChatView, RoutineView,
+        ScheduleView, SearchView, SendMode, SessionStep, SessionTask,
+        SessionView, SettingsView, SignupPolicy, settings::SettingsOverview,
     },
 };
 
@@ -2379,7 +2379,7 @@ impl Account {
                 schedule,
                 prompt,
                 name,
-                chat,
+                posts,
                 enabled,
                 auto,
             } => {
@@ -2398,11 +2398,28 @@ impl Account {
                         return Err(ErrorView::new(ErrorKind::Other, error));
                     }
                 };
-                let chat = chat.map(|chat| state.known_chat(&chat));
-                let chat = chat.transpose()?;
-                let name = name.and_then(|name| {
-                    text::label(&name, Routine::MAX_NAME_CHARS)
-                });
+                let label = |name: Option<String>| {
+                    text::label(&name?, Routine::MAX_NAME_CHARS)
+                };
+                let (chat, own_chat) = match (posts, &old) {
+                    (None, None) => {
+                        let error = "Choose where the routine posts";
+                        return Err(ErrorView::new(ErrorKind::Other, error));
+                    }
+                    (None, Some(old)) => state.kept_chat(old),
+                    (Some(RoutineChatView::Fresh), _) => (None, None),
+                    (Some(RoutineChatView::Chat { id }), _) =>
+                        (Some(state.known_chat(&id)?), None),
+                    (Some(RoutineChatView::Own { name }), old) => {
+                        let old = old.as_ref().and_then(|r| r.own_chat.clone());
+                        let own = OwnChat {
+                            name: label(name),
+                            ..*old.unwrap_or_default()
+                        };
+                        (None, Some(Box::new(own)))
+                    }
+                };
+                let name = label(name);
                 let routine = match old {
                     // An edit writes back what the user didn't change as it
                     // was read: a schedule left as shown, and fields this
@@ -2415,6 +2432,7 @@ impl Account {
                         prompt,
                         name,
                         chat,
+                        own_chat,
                         enabled,
                         auto,
                         deleted: false,
@@ -2427,7 +2445,7 @@ impl Account {
                         prompt,
                         name,
                         chat,
-                        own_chat: None,
+                        own_chat,
                         enabled,
                         auto,
                         deleted: false,

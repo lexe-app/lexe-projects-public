@@ -6,6 +6,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ApprovalMode,
         AsleepHomeState,
         AtScheduleView,
+        ChatRoutineChatView,
         ChatSummary,
         ChatsUpdate,
         CheckingDepositView,
@@ -16,6 +17,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorKind,
         ErrorView,
         FailedHomeState,
+        FreshRoutineChatView,
         HomeFilesView,
         HomeKind,
         HomeView,
@@ -25,6 +27,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         NextComputer,
         NoComputerHomeState,
         OfflineHomeState,
+        RoutineChatView,
         RoutineView,
         RoutinesUpdate,
         RunRoutineIntent,
@@ -73,6 +76,10 @@ final saveButton = find.descendant(
   matching: find.byType(FilledButton),
 );
 
+/// Posting in `chat`, or with none, in a new chat each time.
+RoutineChatView postsIn(String? chat) =>
+    chat == null ? const FreshRoutineChatView() : ChatRoutineChatView(id: chat);
+
 RoutineView routine({
   String? name,
   String? chat,
@@ -92,6 +99,8 @@ RoutineView routine({
   schedule: schedule,
   prompt: "Water the plants",
   name: name,
+  posts: postsIn(chat),
+  chatDeleted: false,
   chat: chat,
   enabled: enabled,
   done: done,
@@ -1018,6 +1027,7 @@ void main() {
           home: auto.home,
           schedule: auto.schedule,
           prompt: auto.prompt,
+          posts: const FreshRoutineChatView(),
           enabled: true,
           auto: false,
         ),
@@ -1165,7 +1175,7 @@ void main() {
       expect(find.text("Work notes"), findsNothing);
       await tester.tap(find.text("Trip to Lisbon").last);
       await tester.pumpAndSettle();
-      expect((await save(t, tester)).chat, "b");
+      expect((await save(t, tester)).posts, postsIn("b"));
     });
 
     testWidgets("another home's chats are offered on that home alone", (
@@ -1183,7 +1193,7 @@ void main() {
       expect(find.text("A new chat each time"), findsOneWidget);
       await pick(tester, posting, "Work notes");
       final saved = await save(t, tester);
-      expect((saved.home, saved.chat), ("laptop", "w"));
+      expect((saved.home, saved.posts), ("laptop", postsIn("w")));
     });
 
     testWidgets("an edit shows its chat, keeps it, and stays on its home", (
@@ -1203,7 +1213,7 @@ void main() {
       // A routine stays on its home.
       final home = find.byType(DropdownButton<String>);
       expect(tester.widget<DropdownButton<String>>(home).onChanged, isNull);
-      expect((await save(t, tester)).chat, "b");
+      expect((await save(t, tester)).posts, postsIn("b"));
     });
 
     testWidgets("an edit moves it to a new chat each time", (tester) async {
@@ -1211,7 +1221,7 @@ void main() {
       final posts = routine(chat: "b");
       final t = await open(tester, [posts], chats, edit: posts);
       await pick(tester, posting, "A new chat each time");
-      expect((await save(t, tester)).chat, isNull);
+      expect((await save(t, tester)).posts, postsIn(null));
     });
 
     const deletedLine =
@@ -1231,7 +1241,7 @@ void main() {
       expect(find.text(deletedLine), findsOneWidget);
       await pick(tester, posting, "Look at my notes");
       expect(find.text(deletedLine), findsNothing);
-      expect((await save(t, tester)).chat, "a");
+      expect((await save(t, tester)).posts, postsIn("a"));
     });
 
     testWidgets("a save that leaves a deleted chat posts to a new chat each "
@@ -1242,7 +1252,7 @@ void main() {
       expect(find.text(deletedLine), findsOneWidget);
       final saved = await save(t, tester);
       expect(saved.id, posts.id);
-      expect(saved.chat, isNull);
+      expect(saved.posts, postsIn(null));
     });
 
     /// Taps the routine's switch, and returns what it sent.
@@ -1256,7 +1266,10 @@ void main() {
       final chats = [chat("b", "Trip to Lisbon", DateTime.now())];
       final posts = routine(chat: "b", enabled: false);
       final sent = await flip(await show(tester, [posts], chats), tester);
-      expect((sent.id, sent.chat, sent.enabled), (posts.id, "b", true));
+      expect(
+        (sent.id, sent.posts, sent.enabled),
+        (posts.id, postsIn("b"), true),
+      );
     });
 
     for (final enabled in [true, false]) {
@@ -1264,7 +1277,10 @@ void main() {
           "$enabled", (tester) async {
         final posts = routine(chat: "gone", enabled: !enabled);
         final sent = await flip(await show(tester, [posts], []), tester);
-        expect((sent.id, sent.chat, sent.enabled), (posts.id, null, enabled));
+        expect(
+          (sent.id, sent.posts, sent.enabled),
+          (posts.id, postsIn(null), enabled),
+        );
       });
     }
 
@@ -1276,7 +1292,7 @@ void main() {
       t.apply(syncing(const ConnectingSyncState(), firstSync: true));
       await tester.pump();
       final sent = await flip(t, tester);
-      expect((sent.chat, sent.enabled), ("unread", true));
+      expect((sent.posts, sent.enabled), (postsIn("unread"), true));
     });
 
     /// [open] on `edit` in a first sync, which hasn't listed its chat.
@@ -1308,7 +1324,7 @@ void main() {
       expect(find.text(deletedLine), findsNothing);
       final saved = await save(t, tester);
       expect(saved.id, posts.id);
-      expect(saved.chat, "unread");
+      expect(saved.posts, postsIn("unread"));
     });
 
     testWidgets("once the first sync ends, the chat it listed reads by its "
@@ -1325,7 +1341,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text("A chat still loading"), findsNothing);
-      expect((await save(t, tester)).chat, "unread");
+      expect((await save(t, tester)).posts, postsIn("unread"));
     });
 
     testWidgets("once the first sync ends, a chat the list lacks reads as "
@@ -1339,7 +1355,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text(deletedLine), findsOneWidget);
-      expect((await save(t, tester)).chat, isNull);
+      expect((await save(t, tester)).posts, postsIn(null));
     });
   });
 
@@ -1406,6 +1422,7 @@ void main() {
           home: cloud.id,
           schedule: const CronScheduleView(expr: "0 9 * * *", tz: "UTC"),
           prompt: "Water the plants",
+          posts: const FreshRoutineChatView(),
           enabled: true,
           auto: false,
         ),
@@ -1434,7 +1451,7 @@ void main() {
           home: routine().home,
           schedule: routine().schedule,
           prompt: routine().prompt,
-          chat: routine().chat,
+          posts: routine().posts,
           enabled: false,
           auto: routine().auto,
         ),

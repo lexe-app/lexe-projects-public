@@ -64,6 +64,8 @@ function routine(change: Partial<RoutineView> = {}): RoutineView {
     schedule: { kind: "cron", expr: "0 8 * * *", tz: "UTC" },
     prompt: "Check the price",
     name: null,
+    posts: { kind: "fresh" },
+    chat_deleted: false,
     chat: null,
     enabled: true,
     done: false,

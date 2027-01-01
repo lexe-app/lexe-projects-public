@@ -62,7 +62,7 @@ describe("the key with lexe.cloud on the fake", () => {
       schedule: { kind: "at", at: 0 },
       prompt: "Water the plants",
       name: null,
-      chat: null,
+      posts: { kind: "fresh" },
       enabled: true,
       auto: false,
     });

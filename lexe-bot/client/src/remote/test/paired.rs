@@ -265,7 +265,7 @@ async fn asks_nothing_of_a_home_until_paired() {
             },
             prompt: "Later".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: false,
             auto: false,
         },

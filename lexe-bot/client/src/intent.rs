@@ -14,8 +14,8 @@ use crate::{
     view::{
         ApprovalMode, AttachmentView, CodeTask, ConnectTarget,
         ConnectionProvider, DrawnOpening, GhostColor, GhostShape, Grant,
-        ModelChoiceView, NewBotView, NwcWallet, PayWith, ScheduleView,
-        SendMode,
+        ModelChoiceView, NewBotView, NwcWallet, PayWith, RoutineChatView,
+        ScheduleView, SendMode,
     },
 };
 
@@ -572,7 +572,11 @@ pub enum Intent {
         schedule: ScheduleView,
         prompt: String,
         name: Option<String>,
-        chat: Option<String>,
+        /// Where its runs post. None keeps where a routine posts as the
+        /// client has it now, which its home may have changed since a form
+        /// showed it; a new routine needs one. An `own` chat's name is kept
+        /// as the routine's is.
+        posts: Option<RoutineChatView>,
         enabled: bool,
         auto: bool,
     },

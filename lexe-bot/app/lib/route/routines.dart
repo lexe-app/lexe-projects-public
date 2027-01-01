@@ -8,15 +8,18 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ApprovalMode,
         AsleepHomeState,
         AtScheduleView,
+        ChatRoutineChatView,
         ChatSummary,
         CronScheduleView,
         DeleteRoutineIntent,
         FailedHomeState,
+        FreshRoutineChatView,
         HomeKind,
         HomeView,
         Intent,
         NoComputerHomeState,
         OfflineHomeState,
+        RoutineChatView,
         RoutineView,
         RunRoutineIntent,
         SaveRoutineIntent,
@@ -598,6 +601,10 @@ enum RoutineState {
       };
 }
 
+/// Posting in `chat`, or with none, in a new chat each time.
+RoutineChatView _postsIn(String? chat) =>
+    chat == null ? const FreshRoutineChatView() : ChatRoutineChatView(id: chat);
+
 /// Saves `routine` as it is, but on or off, and with a deleted chat as none,
 /// since a save can't name one.
 Intent _save(ClientStore store, RoutineView routine, {required bool enabled}) =>
@@ -607,10 +614,10 @@ Intent _save(ClientStore store, RoutineView routine, {required bool enabled}) =>
       schedule: routine.schedule,
       prompt: routine.prompt,
       name: routine.name,
-      chat: switch (routine.chat) {
+      posts: _postsIn(switch (routine.chat) {
         final chat? when !_isDeleted(store, chat) => chat,
         _ => null,
-      },
+      }),
       enabled: enabled,
       auto: routine.auto,
     );
@@ -1022,7 +1029,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
         schedule: schedule,
         prompt: prompt,
         name: name.isEmpty ? null : name,
-        chat: this.chatDeleted ? null : this.chat,
+        posts: _postsIn(this.chatDeleted ? null : this.chat),
         enabled: routine?.enabled ?? true,
         auto: this.auto,
       ),

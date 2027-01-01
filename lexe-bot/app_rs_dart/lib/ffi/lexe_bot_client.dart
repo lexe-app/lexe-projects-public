@@ -11367,6 +11367,8 @@ class RoutineView {
   final ScheduleView schedule;
   final String prompt;
   final String? name;
+  final RoutineChatView posts;
+  final bool chatDeleted;
   final String? chat;
   final bool enabled;
   final bool done;
@@ -11383,6 +11385,8 @@ class RoutineView {
     required this.schedule,
     required this.prompt,
     this.name,
+    required this.posts,
+    required this.chatDeleted,
     this.chat,
     required this.enabled,
     required this.done,
@@ -11403,6 +11407,8 @@ class RoutineView {
           schedule == other.schedule &&
           prompt == other.prompt &&
           name == other.name &&
+          posts == other.posts &&
+          chatDeleted == other.chatDeleted &&
           chat == other.chat &&
           enabled == other.enabled &&
           done == other.done &&
@@ -11420,6 +11426,8 @@ class RoutineView {
     schedule,
     prompt,
     name,
+    posts,
+    chatDeleted,
     chat,
     enabled,
     done,
@@ -11465,6 +11473,16 @@ class FfiConverterRoutineView {
     );
     final name = name_lifted.value;
     new_offset += name_lifted.bytesRead;
+    final posts_lifted = FfiConverterRoutineChatView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final posts = posts_lifted.value;
+    new_offset += posts_lifted.bytesRead;
+    final chatDeleted_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final chatDeleted = chatDeleted_lifted.value;
+    new_offset += chatDeleted_lifted.bytesRead;
     final chat_lifted = FfiConverterOptionalString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -11522,6 +11540,8 @@ class FfiConverterRoutineView {
         schedule: schedule,
         prompt: prompt,
         name: name,
+        posts: posts,
+        chatDeleted: chatDeleted,
         chat: chat,
         enabled: enabled,
         done: done,
@@ -11544,6 +11564,8 @@ class FfiConverterRoutineView {
         FfiConverterScheduleView.allocationSize(value.schedule) +
         FfiConverterString.allocationSize(value.prompt) +
         FfiConverterOptionalString.allocationSize(value.name) +
+        FfiConverterRoutineChatView.allocationSize(value.posts) +
+        FfiConverterBool.allocationSize(value.chatDeleted) +
         FfiConverterOptionalString.allocationSize(value.chat) +
         FfiConverterBool.allocationSize(value.enabled) +
         FfiConverterBool.allocationSize(value.done) +
@@ -11580,6 +11602,14 @@ class FfiConverterRoutineView {
     );
     new_offset += FfiConverterOptionalString.write(
       value.name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterRoutineChatView.write(
+      value.posts,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.chatDeleted,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterOptionalString.write(
@@ -11631,6 +11661,8 @@ class FfiConverterRoutineView {
         FfiConverterScheduleView.allocationSize(value.schedule) +
         FfiConverterString.allocationSize(value.prompt) +
         FfiConverterOptionalString.allocationSize(value.name) +
+        FfiConverterRoutineChatView.allocationSize(value.posts) +
+        FfiConverterBool.allocationSize(value.chatDeleted) +
         FfiConverterOptionalString.allocationSize(value.chat) +
         FfiConverterBool.allocationSize(value.enabled) +
         FfiConverterBool.allocationSize(value.done) +
@@ -20289,7 +20321,7 @@ class SaveRoutineIntent extends Intent {
   final ScheduleView schedule;
   final String prompt;
   final String? name;
-  final String? chat;
+  final RoutineChatView? posts;
   final bool enabled;
   final bool auto;
   const SaveRoutineIntent({
@@ -20298,7 +20330,7 @@ class SaveRoutineIntent extends Intent {
     required this.schedule,
     required this.prompt,
     this.name,
-    this.chat,
+    this.posts,
     required this.enabled,
     required this.auto,
   });
@@ -20308,7 +20340,7 @@ class SaveRoutineIntent extends Intent {
     ScheduleView this.schedule,
     String this.prompt,
     String? this.name,
-    String? this.chat,
+    RoutineChatView? this.posts,
     bool this.enabled,
     bool this.auto,
   );
@@ -20339,11 +20371,11 @@ class SaveRoutineIntent extends Intent {
     );
     final name = name_lifted.value;
     new_offset += name_lifted.bytesRead;
-    final chat_lifted = FfiConverterOptionalString.read(
+    final posts_lifted = FfiConverterOptionalRoutineChatView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
-    final chat = chat_lifted.value;
-    new_offset += chat_lifted.bytesRead;
+    final posts = posts_lifted.value;
+    new_offset += posts_lifted.bytesRead;
     final enabled_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -20361,7 +20393,7 @@ class SaveRoutineIntent extends Intent {
         schedule,
         prompt,
         name,
-        chat,
+        posts,
         enabled,
         auto,
       ),
@@ -20383,7 +20415,7 @@ class SaveRoutineIntent extends Intent {
         FfiConverterScheduleView.allocationSize(schedule) +
         FfiConverterString.allocationSize(prompt) +
         FfiConverterOptionalString.allocationSize(name) +
-        FfiConverterOptionalString.allocationSize(chat) +
+        FfiConverterOptionalRoutineChatView.allocationSize(posts) +
         FfiConverterBool.allocationSize(enabled) +
         FfiConverterBool.allocationSize(auto) +
         4;
@@ -20413,8 +20445,8 @@ class SaveRoutineIntent extends Intent {
       name,
       Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += FfiConverterOptionalString.write(
-      chat,
+    new_offset += FfiConverterOptionalRoutineChatView.write(
+      posts,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterBool.write(
@@ -20437,12 +20469,12 @@ class SaveRoutineIntent extends Intent {
           schedule == other.schedule &&
           prompt == other.prompt &&
           name == other.name &&
-          chat == other.chat &&
+          posts == other.posts &&
           enabled == other.enabled &&
           auto == other.auto;
   @override
   get hashCode =>
-      (id, home, schedule, prompt, name, chat, enabled, auto).hashCode;
+      (id, home, schedule, prompt, name, posts, enabled, auto).hashCode;
 }
 
 class DeleteRoutineIntent extends Intent {
@@ -37726,6 +37758,183 @@ class RefusedRecoveryChange extends RecoveryChange {
   get hashCode => error.hashCode;
 }
 
+sealed class RoutineChatView {
+  const RoutineChatView();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterRoutineChatView {
+  static RoutineChatView lift(RustBuffer buffer) {
+    return FfiConverterRoutineChatView.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<RoutineChatView> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = FreshRoutineChatView.read(subview);
+        return LiftRetVal<RoutineChatView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = ChatRoutineChatView.read(subview);
+        return LiftRetVal<RoutineChatView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = OwnRoutineChatView.read(subview);
+        return LiftRetVal<RoutineChatView>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(RoutineChatView value) {
+    return value.lower();
+  }
+
+  static int allocationSize(RoutineChatView value) {
+    return value.allocationSize();
+  }
+
+  static int write(RoutineChatView value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class FreshRoutineChatView extends RoutineChatView {
+  const FreshRoutineChatView();
+  FreshRoutineChatView._();
+  static LiftRetVal<FreshRoutineChatView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(FreshRoutineChatView._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is FreshRoutineChatView;
+  @override
+  get hashCode => 0;
+}
+
+class ChatRoutineChatView extends RoutineChatView {
+  final String id;
+  const ChatRoutineChatView({required this.id});
+  ChatRoutineChatView._(String this.id);
+  static LiftRetVal<ChatRoutineChatView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final id_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    return LiftRetVal(ChatRoutineChatView._(id), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(id) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is ChatRoutineChatView && id == other.id;
+  @override
+  get hashCode => id.hashCode;
+}
+
+class OwnRoutineChatView extends RoutineChatView {
+  final String? name;
+  const OwnRoutineChatView({this.name});
+  OwnRoutineChatView._(String? this.name);
+  static LiftRetVal<OwnRoutineChatView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final name_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    return LiftRetVal(OwnRoutineChatView._(name), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterOptionalString.allocationSize(name) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterOptionalString.write(
+      name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is OwnRoutineChatView && name == other.name;
+  @override
+  get hashCode => name.hashCode;
+}
+
 enum RunView {
   idle,
   queued,
@@ -46189,6 +46398,52 @@ class FfiConverterOptionalReleaseView {
     }
     buf[0] = 1;
     return FfiConverterReleaseView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalRoutineChatView {
+  static RoutineChatView? lift(RustBuffer buf) {
+    return FfiConverterOptionalRoutineChatView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<RoutineChatView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterRoutineChatView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<RoutineChatView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([RoutineChatView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterRoutineChatView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(RoutineChatView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalRoutineChatView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalRoutineChatView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(RoutineChatView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterRoutineChatView.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

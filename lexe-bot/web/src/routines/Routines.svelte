@@ -3,6 +3,7 @@ import { tick } from "svelte";
 import type {
   ChatSummary,
   Intent,
+  RoutineChatView,
   RoutineView,
   ScheduleView,
 } from "../../wasm/lexe_bot_wasm.js";
@@ -199,7 +200,7 @@ function save(e: SubmitEvent) {
     schedule,
     prompt: prompt.trim(),
     name: name.trim() || null,
-    chat: bot ? bot.id : chatDeleted ? null : chat || null,
+    posts: postsIn(bot ? bot.id : chatDeleted ? null : chat),
     auto,
   };
   if (!editing) {
@@ -220,6 +221,11 @@ function save(e: SubmitEvent) {
   stopEditing();
 }
 
+/** Posting in chat `id`, or with none, in a new chat each time. */
+function postsIn(id: string | null): RoutineChatView {
+  return id ? { kind: "chat", id } : { kind: "fresh" };
+}
+
 /**
  * Saves `routine` with `change`, the rest of it as it is, except that a
  * deleted chat is saved as none, since a save can't name one.
@@ -230,7 +236,8 @@ function saveRoutine(
 ) {
   const { id, home, schedule, prompt, name, enabled, auto } = routine;
   const chat = routine.chat && !isDeleted(routine.chat) ? routine.chat : null;
-  const kept = { id, home, schedule, prompt, name, chat, enabled, auto };
+  const posts = postsIn(chat);
+  const kept = { id, home, schedule, prompt, name, posts, enabled, auto };
   dispatch({ kind: "save_routine", ...kept, ...change });
 }
 

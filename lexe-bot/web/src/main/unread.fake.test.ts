@@ -46,7 +46,7 @@ describe("a reply the user hasn't seen, on the fake", () => {
       // A quick reply, which ends the turn without a call.
       prompt: "Say hello, quick",
       name: null,
-      chat: null,
+      posts: { kind: "fresh" },
       enabled: true,
       auto: false,
     });

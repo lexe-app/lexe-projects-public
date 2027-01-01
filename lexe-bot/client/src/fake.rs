@@ -181,8 +181,8 @@ use lexe_bot_core::{
         EntryId, EntryOp, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind,
         KeyHost, Memory, Mode, ModelTarget, Node, Outcome, Part, Payload,
         Privacy, PrivacyChange, Record, RecordRef, Request, Routine,
-        RoutineRun, Schedule, SecretUse, SendMode, Settings, SignedRecord,
-        Usage, UserSecret,
+        RoutineChat, RoutineRun, SameChat, Schedule, SecretUse, SendMode,
+        Settings, SignedRecord, Usage, UserSecret,
         model::{Model, PendingRequest},
     },
     order::Order,
@@ -5141,8 +5141,8 @@ impl Ctx {
         }
     }
 
-    /// Runs `routine` now, as `home` does when asked by request `re`: in a
-    /// new chat, as the fake runs every routine, written with its ack. One
+    /// Runs `routine` now, as `home` does when asked by request `re`, with
+    /// its ack: in the routine's chat if it has one, else in a new chat. One
     /// that is off runs as a try, which counts as no run.
     fn run_routine(&self, home: HomeId, re: RecordRef, routine: RoutineId) {
         let mut world = self.lock();
@@ -5150,15 +5150,29 @@ impl Ctx {
         let mut bodies = Vec::new();
         let outcome = match found {
             Some(found) if found.home == home => {
-                let request = Request::NewChat {
-                    chat: world.next_id(),
-                    text: found.prompt,
-                    attachments: Vec::new(),
-                    model: None,
-                    effort: None,
-                    names_effort: false,
-                    tz: None,
-                    opening: None,
+                let model = &world.home(home).model;
+                let chat = match helpers::posts_to(model, &found) {
+                    RoutineChat::Same(SameChat::Existing(chat)) => Some(chat),
+                    _ => None,
+                };
+                let request = match chat {
+                    Some(_) => Request::Send {
+                        text: found.prompt,
+                        attachments: Vec::new(),
+                        tz: None,
+                        after_stop: None,
+                        continues: false,
+                    },
+                    None => Request::NewChat {
+                        chat: world.next_id(),
+                        text: found.prompt,
+                        attachments: Vec::new(),
+                        model: None,
+                        effort: None,
+                        names_effort: false,
+                        tz: None,
+                        opening: None,
+                    },
                 };
                 let at = self.platform.now_ms();
                 let (run, trial) = match found.enabled {
@@ -5167,7 +5181,7 @@ impl Ctx {
                 };
                 bodies.push(Body::Request {
                     home,
-                    chat: None,
+                    chat,
                     request,
                     run,
                     trial,
@@ -5385,6 +5399,19 @@ impl Ctx {
             _ => false,
         };
         let first_chat = self.first_chat_reply(home, chat, &pending.request);
+        // The routine whose run makes the chat it is to keep, and the
+        // chat's name.
+        let keeps = pending.routine().and_then(|id| {
+            self.with_model(home, |model| {
+                let routine = model.routine(&id)?;
+                match helpers::posts_to(model, routine) {
+                    RoutineChat::Same(SameChat::New(name))
+                        if helpers::repeats(routine) =>
+                        Some((routine.clone(), name)),
+                    _ => None,
+                }
+            })
+        });
         let text = match pending.request {
             Request::NewChat {
                 text,
@@ -5400,18 +5427,29 @@ impl Ctx {
                 // leaves the chat where it is.
                 let picked = self.lock().turn_model(home, model.clone());
                 let level = self.level(home).max(picked.level);
+                let (keeps, name) = keeps.unzip();
                 self.write(
                     home,
                     Body::Chat {
                         chat,
                         home,
-                        title: helpers::title(&text),
+                        title: name
+                            .flatten()
+                            .unwrap_or_else(|| helpers::title(&text)),
                         model: Some(model.unwrap_or(picked.id)),
                         effort,
                         level: Some(level),
                         re: None,
                     },
                 );
+                if let Some(routine) = keeps {
+                    let routine = Routine {
+                        chat: Some(chat),
+                        own_chat: None,
+                        ..routine
+                    };
+                    self.write(home, Body::Routine { routine, re: None });
+                }
                 self.user_node(home, chat, re, &text, attachments, tz);
                 // For a `set_effort` that waited for the chat.
                 self.poke();
@@ -12394,6 +12432,16 @@ mod helpers {
         bare(code) == bare(MAILED_CODE)
     }
 
+    /// Whether `routine` runs more than once.
+    pub(super) fn repeats(routine: &Routine) -> bool {
+        matches!(*routine.schedule, Schedule::Cron { .. })
+    }
+
+    /// Where `routine` posts, as the home whose log is `model` has it.
+    pub(super) fn posts_to(model: &Model, routine: &Routine) -> RoutineChat {
+        routine.posts_to(|chat| model.chat(chat).is_some())
+    }
+
     /// A new chat's title, from its first message: the first few words of
     /// its first line, without the marks of its quotes and emphasis
     /// ([`text::title_line`]).
@@ -12516,10 +12564,10 @@ mod test {
             OrderStage, OrderView, OutputPart, PayMethod, PayWith,
             PaymentState, PaymentView, PictureView, PlaceCardView,
             PlanStanding, PortalView, PreviewNote, PreviewRow, PreviewSubject,
-            PreviewView, ProductView, RoutineView, RunView, SandboxView,
-            ScheduleView, SearchView, SendMode, SendView, SessionView,
-            SettingsView, ToolStatus, TurnOutcome, WaitingView, WalletKind,
-            WalletStanding, WhyOut, credit_reason,
+            PreviewView, ProductView, RoutineChatView, RoutineView, RunView,
+            SandboxView, ScheduleView, SearchView, SendMode, SendView,
+            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
+            WalletKind, WalletStanding, WhyOut, credit_reason,
         },
     };
 
@@ -14302,7 +14350,7 @@ mod test {
             schedule: ScheduleView::At { at: 0 },
             prompt: "Water the plants".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: true,
             auto: false,
         });
@@ -16243,7 +16291,7 @@ mod test {
             // A quick reply, which ends the turn without a call.
             prompt: "Say hello, quick".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: true,
             auto: false,
         });
@@ -16509,7 +16557,7 @@ mod test {
             },
             prompt: "Water the plants".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: true,
             auto: false,
         });
@@ -16554,7 +16602,7 @@ mod test {
             // A quick reply, which ends the turn without a call.
             prompt: "Say hello, quick".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: false,
             auto: false,
         });
@@ -16589,6 +16637,80 @@ mod test {
         assert!(ui.errors.is_empty(), "{:?}", ui.errors);
     }
 
+    /// The run of a routine that repeats, and whose chat was deleted, makes
+    /// one chat, which the routine then keeps, as does that of one that asks
+    /// for its own chat, called by the name it gives. The next run posts
+    /// there too.
+    #[tokio::test(start_paused = true)]
+    async fn a_routine_keeps_the_chat_its_run_made() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+        let save = Intent::SaveRoutine {
+            id: None,
+            home: cloud.unwrap().id.clone(),
+            schedule: ScheduleView::Cron {
+                expr: "0 9 * * *".to_owned(),
+                tz: "UTC".to_owned(),
+            },
+            // A quick reply, which ends the turn without a call.
+            prompt: "Say hello, quick".to_owned(),
+            name: None,
+            posts: Some(RoutineChatView::Own {
+                name: Some("Hellos".to_owned()),
+            }),
+            enabled: true,
+            auto: false,
+        };
+        client.dispatch(save);
+        ui.until("saved", |m| m.routines.iter().any(|r| !r.pending))
+            .await;
+        let id = ui.mirror.routines[0].id.clone();
+        let posts_in = |m: &Mirror| match &m.routines[0].posts {
+            RoutineChatView::Chat { id } => Some(id.clone()),
+            _ => None,
+        };
+        let chat = |m: &Mirror| {
+            let chat = posts_in(m)?;
+            m.chats.iter().find(|c| c.id == chat).cloned()
+        };
+        let mut made = Vec::new();
+        for title in ["Hellos", "Say hello, quick"] {
+            let before = ui.mirror.chats.len();
+            client.dispatch(Intent::RunRoutine { id: id.clone() });
+            ui.until("the routine's chat", |m| chat(m).is_some()).await;
+            let first = chat(&ui.mirror).unwrap();
+            assert_eq!(first.title, title);
+            assert!(!made.contains(&first.id));
+            let idle = |m: &Mirror| {
+                chat(m).is_some_and(|c| c.run == RunView::Idle && !c.pending)
+            };
+            ui.until("the first run's end", idle).await;
+
+            let ran = ui.mirror.routines[0].last_run;
+            client.dispatch(Intent::RunRoutine { id: id.clone() });
+            ui.until("the next run", |m| m.routines[0].last_run > ran)
+                .await;
+            ui.until("the next run's end", idle).await;
+            assert_eq!(posts_in(&ui.mirror), Some(first.id.clone()));
+            assert_eq!(ui.mirror.chats.len(), before + 1);
+
+            client.dispatch(Intent::Delete {
+                chat: first.id.clone(),
+            });
+            ui.until("the chat deleted", |m| {
+                let gone = RoutineChatView::Own { name: None };
+                m.routines[0].chat_deleted && m.routines[0].posts == gone
+            })
+            .await;
+            made.push(first.id);
+        }
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+    }
+
     /// A routine on the cloud home with no computer waits for a device.
     #[tokio::test(start_paused = true)]
     async fn a_routine_waits_for_a_new_computer() {
@@ -16606,7 +16728,7 @@ mod test {
             },
             prompt: "Water the plants".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: true,
             auto: false,
         });
@@ -16643,7 +16765,7 @@ mod test {
             },
             prompt: "Water the plants".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: true,
             auto: false,
         });
@@ -17950,7 +18072,7 @@ mod test {
             schedule: schedule.clone(),
             prompt: "Summarize the news".to_owned(),
             name: None,
-            chat: None,
+            posts: Some(RoutineChatView::Fresh),
             enabled: true,
             auto: true,
         });

@@ -33,9 +33,9 @@ use lexe_bot_core::{
     log::{
         About, BlobRef, Body, ConnectionProvider as LogProvider, Deposit,
         EntryId, EntryOp, Home, HomeKind as LogHomeKind, Lossless,
-        MAX_ATTACHMENTS, MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Payload,
-        Record, RecordRef, Request, Routine, Schedule, SendMode as LogSendMode,
-        Settings, SignedRecord,
+        MAX_ATTACHMENTS, MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, OwnChat,
+        Payload, Record, RecordRef, Request, Routine, RoutineChat, SameChat,
+        Schedule, SendMode as LogSendMode, Settings, SignedRecord,
         erase::Owed,
         model::{
             AboutEntry, Accepted, Change, Chat, Model, NotApplied,
@@ -2773,6 +2773,31 @@ impl AccountState {
         })
     }
 
+    /// Where `routine` posts, as far as this device knows. A chat is deleted
+    /// if neither the log nor a request for it has it, or once this device
+    /// deletes it. A first sync can't tell yet, so there none is.
+    fn posts_to(&self, routine: &Routine) -> RoutineChat {
+        routine.posts_to(|chat| {
+            let exists = self.chat_home(chat).is_some() && !self.deleting(chat);
+            self.first_sync || exists
+        })
+    }
+
+    /// The `chat` and `own_chat` with which a save leaves where `routine`
+    /// posts as it is. A home refuses a deleted chat, so a routine whose
+    /// chat was deleted asks for its own instead, which comes to the same.
+    pub fn kept_chat(
+        &self,
+        routine: &Routine,
+    ) -> (Option<ChatId>, Option<Box<OwnChat>>) {
+        let own_chat = routine.own_chat.clone();
+        match self.posts_to(routine) {
+            RoutineChat::Same(SameChat::New(_)) =>
+                (None, Some(own_chat.unwrap_or_default())),
+            _ => (routine.chat, own_chat),
+        }
+    }
+
     /// Starts deleting machine home `home`, whose name the user typed as
     /// `name`: its id, and the `home` record that retires it, unless the log
     /// has it retired already, as when an earlier deletion failed.
@@ -4869,6 +4894,9 @@ impl AccountState {
             .collect::<BTreeSet<_>>();
         let view = |(routine, pending): (&Routine, bool)| {
             let done = self.done(routine);
+            let posts = self.posts_to(routine);
+            let next_makes =
+                matches!(posts, RoutineChat::Same(SameChat::New(_)));
             RoutineView {
                 id: routine.id.to_string(),
                 home: routine.home.to_string(),
@@ -4882,6 +4910,8 @@ impl AccountState {
                 },
                 prompt: routine.prompt.clone(),
                 name: routine.name.clone(),
+                posts: posts.into(),
+                chat_deleted: next_makes && routine.chat.is_some(),
                 chat: routine.chat.map(|chat| chat.to_string()),
                 enabled: routine.enabled,
                 done,
@@ -6372,7 +6402,7 @@ mod test {
         view::{
             BlockContent, ConnectableProvider, ConnectableView,
             ConnectionProvider, CreditsAction, CreditsRefill, CreditsStanding,
-            Grant, PairingState, WakeStep, credit_reason,
+            Grant, PairingState, RoutineChatView, WakeStep, credit_reason,
         },
     };
 
@@ -8029,6 +8059,70 @@ mod test {
         log.write(home().into(), in_open_chat(2, Some(5)));
         log.write(other_device(), Body::Delete { chat: chat() });
         assert_eq!(routines_shown(&log), 1);
+    }
+
+    /// A routine shows where it posts, and whether its chat was deleted, by
+    /// another device or by this one, whose delete is on its way. A first
+    /// sync, which may not have read the chat yet, never says it was
+    /// deleted.
+    #[test]
+    fn a_routine_shows_where_it_posts() {
+        let in_chat = || match in_open_chat(1, None) {
+            Body::Routine { routine, .. } => routine,
+            _ => unreachable!("A routine"),
+        };
+        let own = |name: Option<&str>| {
+            Some(Box::new(OwnChat {
+                name: name.map(str::to_owned),
+                rest: Map::new(),
+            }))
+        };
+        let posts = |log: &mut Log, routine: Routine| {
+            log.write(home().into(), Body::Routine { routine, re: None });
+            shows(log)
+        };
+        fn shows(log: &Log) -> (RoutineChatView, bool) {
+            let view = log.state.routine_views(0).pop().expect("A routine");
+            (view.posts, view.chat_deleted)
+        }
+        let id = chat().to_string();
+        let existing = (RoutineChatView::Chat { id }, false);
+        let makes = |name: Option<&str>, deleted| {
+            let name = name.map(str::to_owned);
+            (RoutineChatView::Own { name }, deleted)
+        };
+
+        let mut log = started();
+        assert_eq!(posts(&mut log, in_chat()), existing);
+        let fresh = Routine {
+            chat: None,
+            ..in_chat()
+        };
+        let shown = posts(&mut log, fresh.clone());
+        assert_eq!(shown, (RoutineChatView::Fresh, false));
+        let asks = Routine {
+            own_chat: own(Some("Plants")),
+            ..fresh
+        };
+        assert_eq!(posts(&mut log, asks), makes(Some("Plants"), false));
+
+        // This device deletes the chat, then the log has the deletion.
+        posts(&mut log, in_chat());
+        let delete = Body::Delete { chat: chat() };
+        log.state.write(0, delete.clone(), &keys()).unwrap();
+        assert_eq!(shows(&log), makes(None, true));
+        let mut log = started();
+        posts(&mut log, in_chat());
+        log.write(other_device(), delete);
+        assert_eq!(shows(&log), makes(None, true));
+        let named = Routine {
+            own_chat: own(Some("Plants")),
+            ..in_chat()
+        };
+        assert_eq!(posts(&mut log, named), makes(Some("Plants"), true));
+
+        log.state.first_sync = true;
+        assert_eq!(shows(&log), existing);
     }
 
     /// The home makes the open chat a bot drawn as `ghost`, or with `None`

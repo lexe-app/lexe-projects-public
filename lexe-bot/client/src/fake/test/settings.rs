@@ -443,7 +443,7 @@ async fn key_attention_comes_and_goes_with_the_cloud_routine() {
         schedule: ScheduleView::At { at: 0 },
         prompt: "Water the plants".to_owned(),
         name: None,
-        chat: None,
+        posts: Some(RoutineChatView::Fresh),
         enabled: true,
         auto: false,
     });
@@ -484,7 +484,7 @@ async fn key_attention_comes_and_goes_with_the_cloud_routine() {
         schedule: routine.schedule.clone(),
         prompt: routine.prompt.clone(),
         name: routine.name.clone(),
-        chat: routine.chat.clone(),
+        posts: None,
         enabled: false,
         auto: routine.auto,
     });

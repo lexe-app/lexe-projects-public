@@ -2,7 +2,12 @@
 // chat opens.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show CronScheduleView, HomeKind, RunRoutineIntent, SaveRoutineIntent;
+    show
+        CronScheduleView,
+        FreshRoutineChatView,
+        HomeKind,
+        RunRoutineIntent,
+        SaveRoutineIntent;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
@@ -49,6 +54,7 @@ void main() {
         schedule: const CronScheduleView(expr: "0 9 * * *", tz: "UTC"),
         // A quick reply, which ends the turn without a call.
         prompt: "Say hello, quick",
+        posts: const FreshRoutineChatView(),
         enabled: true,
         auto: false,
       ),

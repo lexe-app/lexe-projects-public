@@ -51,7 +51,7 @@ describe("a cloud home's computer, deleted or new, on the fake", () => {
       schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC" },
       prompt: "Water the plants",
       name: null,
-      chat: null,
+      posts: { kind: "fresh" },
       enabled: true,
       auto: false,
     });

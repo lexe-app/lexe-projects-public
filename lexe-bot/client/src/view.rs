@@ -9,7 +9,7 @@ use lexe_bot_core::{
     api::{self, LinkResponse, ModelPrice, ModelsResponse, Renewal},
     enclave::PrivacyLevel,
     ghost::{self, Ghost},
-    log::{self, BlobRef},
+    log::{self, BlobRef, RoutineChat, SameChat},
     order::{Order, Stage},
     pictures::Picture,
     places::{Place, Rating},
@@ -957,7 +957,13 @@ pub struct RoutineView {
     pub prompt: String,
     /// What the person calls it, if it has a name.
     pub name: Option<String>,
-    /// The chat it posts to; `None` for a new chat each time.
+    pub posts: RoutineChatView,
+    /// The chat it posted to was deleted, so its next run makes another,
+    /// as `posts` says.
+    pub chat_deleted: bool,
+    /// The chat it posts to, deleted or not; `None` for a new chat each
+    /// time.
+    // TODO(ai): Remove once the web and the app read `posts`.
     pub chat: Option<String>,
     pub enabled: bool,
     /// It runs once, and has run, so it won't again: it waits for no
@@ -982,6 +988,33 @@ pub struct RoutineView {
     /// key, or the cloud home never opened, or it has no computer, so the
     /// routine waits for a device to connect.
     pub waits_for_device: bool,
+}
+
+/// Where a routine's runs post, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RoutineChatView {
+    /// Each in a new chat.
+    Fresh,
+    /// All in chat `id`, which a first sync may not have listed yet.
+    Chat { id: String },
+    /// All in one chat of its own, which its next run makes, titled `name`
+    /// if given.
+    Own { name: Option<String> },
+}
+
+impl From<RoutineChat> for RoutineChatView {
+    fn from(posts: RoutineChat) -> Self {
+        match posts {
+            RoutineChat::Fresh => Self::Fresh,
+            RoutineChat::Same(SameChat::Existing(chat)) => Self::Chat {
+                id: chat.to_string(),
+            },
+            RoutineChat::Same(SameChat::New(name)) => Self::Own { name },
+        }
+    }
 }
 
 /// A routine's run, or a try of it, that waits for the user to answer an
