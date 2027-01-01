@@ -2,7 +2,8 @@
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:intl/intl.dart' show NumberFormat;
-import 'package:lexe_bot/date_format.dart' show formatDay, formatTime;
+import 'package:lexe_bot/date_format.dart'
+    show formatDay, formatDayOnOneLine, formatTime;
 
 /// The notice when Cloud's computer is spent but chat can continue.
 const cloudComputerNotice =
@@ -17,7 +18,7 @@ String creditNumber(int count, {String locale = "en"}) =>
     NumberFormat.decimalPattern(locale).format(count);
 
 /// Gives the refill's local time, for example "tomorrow at 4:00 PM".
-String refillWhen(int at, {DateTime? now}) {
+String refillWhen(int at, {DateTime? now, bool keepDateTimeTogether = false}) {
   final ms = at * 1000;
   final refill = DateTime.fromMillisecondsSinceEpoch(ms);
   final today = (now ?? DateTime.now()).toLocal();
@@ -26,11 +27,15 @@ String refillWhen(int at, {DateTime? now}) {
       refill.year == day.year &&
       refill.month == day.month &&
       refill.day == day.day;
-  final time = formatTime(ms).replaceAll("\u202f", " ");
+  final plainTime = formatTime(ms).replaceAll("\u202f", " ");
+  final time = keepDateTimeTogether
+      ? plainTime.replaceAll(" ", "\u00a0")
+      : plainTime;
   if (sameDay(today)) return "at $time";
 
   final tomorrow = DateTime(today.year, today.month, today.day + 1);
-  final date = sameDay(tomorrow) ? "tomorrow" : formatDay(ms, now: today);
+  final formatDate = keepDateTimeTogether ? formatDayOnOneLine : formatDay;
+  final date = sameDay(tomorrow) ? "tomorrow" : formatDate(ms, now: today);
   return "$date at $time";
 }
 
@@ -74,21 +79,27 @@ String? weeklyLine(
 }
 
 /// Gives a promised refill, for example "Back to 100 at 4:00 PM".
-String? refillLine(rs.CreditsSummary summary, {DateTime? now}) {
+String? refillLine(
+  rs.CreditsSummary summary, {
+  DateTime? now,
+  bool keepDateTimeTogether = false,
+}) {
   final rs.CreditsSummary(:refill, :standing, :saved) = summary;
+  String when(int at) =>
+      refillWhen(at, now: now, keepDateTimeTogether: keepDateTimeTogether);
   switch (refill) {
     case null:
       return null;
     case rs.WeeklyCreditsRefill(:final at):
-      return "Weekly credits refill ${refillWhen(at, now: now)}";
+      return "Weekly credits refill ${when(at)}";
     case rs.DailyCreditsRefill(:final credits, :final at):
-      final when = refillWhen(at, now: now);
+      final time = when(at);
       if (standing case rs.OutCreditsStanding(why: rs.WhyOut.daySpent)) {
-        return "More $when";
+        return "More $time";
       }
       final amount = creditNumber(credits);
       final lead = saved > 0 ? "Daily credits go back to" : "Back to";
-      return "$lead $amount $when";
+      return "$lead $amount $time";
   }
 }
 

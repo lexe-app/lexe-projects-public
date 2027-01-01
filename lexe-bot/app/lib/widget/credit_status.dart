@@ -81,10 +81,11 @@ class CreditStatus extends StatelessWidget {
         maxLines: maxLines,
         ellipsis: maxLines == null ? null : "…",
       )..layout(maxWidth: width);
-      TextSpan span(String? refill) => TextSpan(
+      TextSpan span(String? refill, {bool stacked = false}) => TextSpan(
         children: [
           amountSpan,
-          if (refill != null) TextSpan(text: " · $refill"),
+          if (refill != null)
+            TextSpan(text: stacked ? "\n$refill" : " · $refill"),
         ],
       );
 
@@ -111,11 +112,19 @@ class CreditStatus extends StatelessWidget {
                 child: ListenableBuilder(
                   listenable: seconds,
                   builder: (context, _) {
-                    final refill = refillLine(this.summary);
+                    final refill = refillLine(
+                      this.summary,
+                      keepDateTimeTogether: true,
+                    );
                     var shown = span(refill);
                     int? maxLines;
                     if (refill != null) {
-                      final full = paint(shown);
+                      var full = paint(shown);
+                      if (full.maxIntrinsicWidth > width) {
+                        full.dispose();
+                        shown = span(refill, stacked: true);
+                        full = paint(shown);
+                      }
                       if (full.height > room.maxHeight) {
                         final shorter = paint(shown, maxLines: shortenedLines);
                         if (shorter.height <= room.maxHeight) {
@@ -127,14 +136,16 @@ class CreditStatus extends StatelessWidget {
                       }
                       full.dispose();
                     }
+                    final spokenRefill = refill?.replaceAll("\u00a0", " ");
                     return Text.rich(
                       shown,
                       style: style,
                       maxLines: maxLines,
                       overflow: maxLines == null ? null : TextOverflow.ellipsis,
-                      semanticsLabel: refill == null
+                      semanticsLabel: spokenRefill == null
                           ? "$amount."
-                          : "$amount, ${refill[0].toLowerCase()}${refill.substring(1)}.",
+                          : "$amount, ${spokenRefill[0].toLowerCase()}"
+                                "${spokenRefill.substring(1)}.",
                     );
                   },
                 ),

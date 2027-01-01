@@ -1,3 +1,5 @@
+import 'dart:ui' show BoxHeightStyle;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
@@ -8,10 +10,11 @@ import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/app_store.dart' show FakeAppStore;
 import 'package:lexe_bot/apple.dart' show ApplePurchases;
 import 'package:lexe_bot/credits_simple.dart' show refillLine;
-import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
+import 'package:lexe_bot/date_format.dart'
+    show formatDay, formatDayAndTime, formatTime;
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxTheme, Space;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/credit_status.dart'
     show CreditLimit, CreditStatus;
@@ -892,6 +895,98 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
+
+  for (final (width, scale) in const [
+    (320.0, 1.0),
+    (390.0, 1.0),
+    (320.0, 3.12),
+    (390.0, 3.12),
+    (1190.0, 1.0),
+  ]) {
+    testWidgets(
+      "composer refill wraps as a unit at $width pt and $scale text",
+      (tester) async {
+        await phone(tester, size: Size(width, 874));
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final hour = width == 320 ? 18 : 6;
+        final ms = DateTime(
+          now.year,
+          now.month,
+          now.day + 7,
+          hour,
+          59,
+        ).millisecondsSinceEpoch;
+        final summary = creditSummary(
+          left: 15345,
+          refill: rs.WeeklyCreditsRefill(at: ms ~/ 1000),
+        );
+        final t = TestStore()..signIn();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: LxTheme.light(),
+            home: Scaffold(
+              body: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Space.s300),
+                child: CreditStatus(
+                  summary: summary,
+                  store: t.store,
+                  composer: const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        const amount = "15,345 credits left";
+        final date = formatDay(ms, now: now);
+        final time = formatTime(ms).replaceAll("\u202f", " ");
+        final refill = "Weekly credits refill $date at $time";
+        final paragraph = tester.renderObject<RenderParagraph>(
+          find.textContaining(amount, findRichText: true),
+        );
+        final shown = paragraph.text
+            .toPlainText(includeSemanticsLabels: false)
+            .replaceAll("\u00a0", " ");
+        Set<double> linesOf(String words) {
+          final start = shown.indexOf(words);
+          expect(start, greaterThanOrEqualTo(0));
+          return paragraph
+              .getBoxesForSelection(
+                TextSelection(
+                  baseOffset: start,
+                  extentOffset: start + words.length,
+                ),
+                boxHeightStyle: BoxHeightStyle.max,
+              )
+              .map((box) => box.bottom)
+              .toSet();
+        }
+
+        final inline = width == 1190;
+        expect(shown, inline ? "$amount · $refill" : "$amount\n$refill");
+        expect(paragraph.didExceedMaxLines, isFalse);
+        final amountLines = linesOf(amount);
+        final refillLines = linesOf(refill);
+        if (inline) {
+          expect(linesOf(shown), hasLength(1));
+        } else {
+          expect(refillLines.first, greaterThan(amountLines.last));
+          expect(refillLines.length, scale == 1 ? 1 : greaterThan(1));
+        }
+        expect(linesOf(date), hasLength(1));
+        expect(linesOf(time), hasLength(1));
+        expect(
+          find.bySemanticsLabel(
+            "$amount, weekly credits refill $date at $time.",
+          ),
+          findsOne,
+        );
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
 
   testWidgets(
     "keeps the amount above a long draft at the largest text size",
