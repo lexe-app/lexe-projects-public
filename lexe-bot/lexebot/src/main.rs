@@ -250,7 +250,7 @@ async fn run(args: Args, start: Option<Start>) -> anyhow::Result<Exit> {
             return Running::run(start, &wiring, stop_signal()).await;
         }
         Command::Computer { listen } => {
-            logging::init("info");
+            logging::init_tool_server("info");
             agent::serve_computer(listen).await
         }
         Command::Login {

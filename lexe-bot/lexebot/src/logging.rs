@@ -31,6 +31,26 @@ const RECENT: usize = 1000;
 
 /// Logs at `RUST_LOG`'s levels, or `default`'s, and each panic as a line.
 pub fn init(default: &str) {
+    init_with(default, Panics::Whole);
+}
+
+/// The same for a cloud computer's tool server. It can't tell an incognito
+/// chat's call from any other, and the message of a panic in one could hold
+/// some of a command or its output, so no panic's message is logged.
+pub fn init_tool_server(default: &str) {
+    init_with(default, Panics::Place);
+}
+
+/// What the log says of a panic.
+#[derive(Copy, Clone)]
+enum Panics {
+    /// Where it happened, and its message.
+    Whole,
+    /// Only where it happened.
+    Place,
+}
+
+fn init_with(default: &str, panics: Panics) {
     let lines = LINES
         .get_or_init(|| {
             Lines(Arc::new(LinesInner {
@@ -46,26 +66,29 @@ pub fn init(default: &str) {
         .with_ansi(false)
         .with_writer(lines)
         .init();
-    log_panics();
+    log_panics(panics);
 }
 
 /// Has each panic, in any thread or task, logged once at error, with where
 /// it happened, its message and a backtrace if `RUST_BACKTRACE` asks for
 /// one, in place of the default hook's lines. A panic that no line would
-/// show, as under `RUST_LOG=off`, is left to the default hook.
-fn log_panics() {
+/// show, as under `RUST_LOG=off`, is left to the default hook, which says
+/// its message, unless `panics` forbids that.
+fn log_panics(panics: Panics) {
     let default = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         if incognito::running() {
             return;
         }
-        if !tracing::enabled!(Level::ERROR) {
-            return default(info);
-        }
+        let message = match panics {
+            Panics::Whole if !tracing::enabled!(Level::ERROR) =>
+                return default(info),
+            Panics::Whole => info.payload_as_str().unwrap_or("no message"),
+            Panics::Place => "its message isn't logged",
+        };
         let location = info
             .location()
             .map_or_else(|| "an unknown place".to_owned(), ToString::to_string);
-        let message = info.payload_as_str().unwrap_or("no message");
         let backtrace = Backtrace::capture();
         let backtrace = match backtrace.status() {
             BacktraceStatus::Captured => format!("\n{backtrace}"),
@@ -132,26 +155,15 @@ mod test {
 
     use super::*;
 
-    /// Set for [`a_panic_in_a_process_of_its_own`] to panic.
+    /// What the log of [`a_panic_in_a_process_of_its_own`], which panics
+    /// only if this is set, says of a panic.
     const PANICS: &str = "LEXEBOT_TEST_PANICS";
 
     /// A panic in any thread is logged once, at error, saying where it
-    /// happened and its message, and the default hook says nothing. It
-    /// panics in a process of its own, whose hook and log this sets.
+    /// happened and its message, and the default hook says nothing.
     #[test]
     fn a_panic_is_logged_once() {
-        let (_, path) = module_path!().split_once("::").unwrap();
-        let test = format!("{path}::a_panic_in_a_process_of_its_own");
-        let output = Command::new(env::current_exe().unwrap())
-            .args([test.as_str(), "--exact", "--ignored", "--nocapture"])
-            .env(PANICS, "1")
-            .env("RUST_LOG", "info")
-            .env("RUST_BACKTRACE", "0")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stdout}{stderr}");
+        let stderr = panicked("whole");
         let said = stderr
             .lines()
             .filter(|line| line.contains("Planted"))
@@ -164,20 +176,51 @@ mod test {
         assert!(line.ends_with(": Planted"), "{line}");
     }
 
-    /// Logs as `lexebot run` does, panics in a thread, and checks that the
-    /// panic is among the lines that `lexebot logs` reads, for
-    /// [`a_panic_is_logged_once`].
+    /// A tool server's says where, and nothing of its message.
     #[test]
-    #[ignore = "a_panic_is_logged_once runs it in a process of its own"]
+    fn a_tool_servers_panic_says_only_where() {
+        let stderr = panicked("place");
+        assert!(!stderr.contains("Planted"), "{stderr}");
+        let said = stderr.lines().filter(|line| line.contains("Panicked at "));
+        let said = said.collect::<Vec<_>>();
+        assert_eq!(said.len(), 1, "{stderr}");
+        assert!(said[0].contains("logging.rs:"), "{stderr}");
+    }
+
+    /// What a process of its own, whose log says `what` of a panic, writes
+    /// to standard error as it panics.
+    fn panicked(what: &str) -> String {
+        let (_, path) = module_path!().split_once("::").unwrap();
+        let test = format!("{path}::a_panic_in_a_process_of_its_own");
+        let output = Command::new(env::current_exe().unwrap())
+            .args([test.as_str(), "--exact", "--ignored", "--nocapture"])
+            .env(PANICS, what)
+            .env("RUST_LOG", "info")
+            .env("RUST_BACKTRACE", "0")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}{stderr}");
+        stderr.into_owned()
+    }
+
+    /// Logs as `lexebot` does, panics in a thread, and checks that the panic
+    /// is among the lines that `lexebot logs` reads, for [`panicked`].
+    #[test]
+    #[ignore = "the tests of panics run it in a process of its own"]
     fn a_panic_in_a_process_of_its_own() {
-        if env::var_os(PANICS).is_none() {
+        let Ok(what) = env::var(PANICS) else {
             return;
+        };
+        match what.as_str() {
+            "place" => init_tool_server("info"),
+            _ => init("info"),
         }
-        init("info");
         let panicked = thread::spawn(|| panic!("Planted")).join();
         assert!(panicked.is_err());
         let (recent, _) = subscribe().unwrap();
-        let said = recent.iter().filter(|line| line.contains("Planted"));
+        let said = recent.iter().filter(|line| line.contains("Panicked at "));
         assert_eq!(said.count(), 1, "{recent:#?}");
     }
 }
