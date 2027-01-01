@@ -14,6 +14,7 @@ import { dispatch, views } from "../lib/views.svelte";
 import { city } from "../settings/about";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
+import PostingTo from "./PostingTo.svelte";
 import {
   describeSchedule,
   makeSchedule,
@@ -56,7 +57,10 @@ let {
 } = $props();
 
 const id = $props.id();
-/** The most characters of a name, as the core's `Routine::MAX_NAME_CHARS`. */
+/**
+ * The most characters of a name, or of its own chat's, as the core's
+ * `Routine::MAX_NAME_CHARS`.
+ */
 const MAX_NAME = 60;
 let prompt = $state("");
 let name = $state("");
@@ -68,8 +72,13 @@ let time = $state(NEW_FIELDS.time);
 let days = $state.raw(NEW_FIELDS.days);
 let expr = $state(NEW_FIELDS.expr);
 let home = $state("");
-/** Where the person had the routine post, in this edit; null if untouched. */
+/**
+ * Where the person had the routine post, in this edit, a chat to make with
+ * its name as typed; null while that is as the routine has it.
+ */
 let picked = $state.raw<RoutineChatView | null>(null);
+/** How often the form was filled or emptied, for "Posting to" to start anew. */
+let filled = $state(0);
 let auto = $state(false);
 let checked = $state(false);
 /**
@@ -189,12 +198,47 @@ const chosen = $derived(
 const posts = $derived<RoutineChatView>(
   chosen ?? edited?.posts ?? { kind: "fresh" },
 );
-/** "Posting to"'s value for where the form has the routine post. */
-const posting = $derived(posts.kind === "chat" ? posts.id : posts.kind);
-/** The chat posted to isn't offered, as a first sync hasn't listed it. */
-const loading = $derived(posts.kind === "chat" && !offers(posts.id));
-/** The routine's chat was deleted, and the form leaves that as it is. */
-const chatDeleted = $derived(!chosen && !!edited?.chat_deleted);
+/** The routine's chat, if it isn't offered, as a first sync hasn't listed it. */
+const loading = $derived(
+  edited?.posts.kind === "chat" && !offers(edited.posts.id)
+    ? edited.posts.id
+    : null,
+);
+/**
+ * The routine is to have a chat of its own, with no name given, which its
+ * home then titles by the message alone.
+ */
+const ownUnnamed = $derived(
+  edited?.posts.kind === "own" && !edited.posts.name,
+);
+/** The name a chat made for the routine gets if none is typed. */
+const defaultChatName = $derived(
+  (!ownUnnamed && name.trim()) || prompt.trim().split("\n", 1)[0].trim(),
+);
+/** Where a save says the routine posts; null if that is as it was. */
+const changedPosts = $derived.by<RoutineChatView | null>(() => {
+  if (!chosen) return null;
+  let posts = chosen;
+  if (posts.kind === "own") {
+    const typed = posts.name?.trim();
+    const name = typed || (ownUnnamed ? null : defaultChatName);
+    posts = { kind: "own", name };
+  }
+  return postsAlready(posts) ? null : posts;
+});
+
+/** Whether the routine the form edits has `posts` already. */
+function postsAlready(posts: RoutineChatView): boolean {
+  const detail = (p: RoutineChatView) =>
+    p.kind === "chat" ? p.id : p.kind === "own" ? p.name : null;
+  const own = edited?.posts;
+  return own?.kind === posts.kind && detail(own) === detail(posts);
+}
+
+/** Takes a pick in "Posting to". One back at the routine's own is none. */
+function pick(posts: RoutineChatView) {
+  picked = postsAlready(posts) ? null : posts;
+}
 
 /** How often each of `labels` occurs. */
 function counts(labels: string[]): Map<string, number> {
@@ -221,7 +265,9 @@ function save(e: SubmitEvent) {
       id: null,
       home: homeId,
       enabled: true,
-      posts: bot ? { kind: "chat", id: bot.id } : posts,
+      posts: bot
+        ? { kind: "chat", id: bot.id }
+        : (changedPosts ?? { kind: "fresh" }),
       ...change,
     });
     stopAdding();
@@ -229,7 +275,7 @@ function save(e: SubmitEvent) {
   }
   // It may have been turned on or off since the edit began, so save the
   // routine as it is now.
-  if (edited) saveRoutine(edited, { ...change, posts: chosen });
+  if (edited) saveRoutine(edited, { ...change, posts: changedPosts });
   stopEditing();
 }
 
@@ -278,6 +324,7 @@ async function edit(routine: RoutineView, button: HTMLElement) {
   });
   home = routine.home;
   picked = null;
+  filled += 1;
   auto = routine.auto;
   checked = false;
   await tick();
@@ -298,6 +345,7 @@ function clear() {
   ({ repeat, date, time, days, expr } = NEW_FIELDS);
   home = "";
   picked = null;
+  filled += 1;
   auto = false;
   checked = false;
 }
@@ -534,7 +582,8 @@ function run(routine: RoutineView) {
             disabled={!!editing}
             onchange={(e) => {
               home = e.currentTarget.value;
-              picked = null;
+              // A chat is its home's alone.
+              if (picked?.kind === "chat") picked = null;
             }}
           >
             {#each views.homes as option (option.id)}
@@ -542,41 +591,18 @@ function run(routine: RoutineView) {
             {/each}
           </select>
         </div>
-        <div class="field">
-          <label for="{id}-chat">Posting to</label>
-          <select
-            id="{id}-chat"
-            value={posting}
-            aria-describedby={chatDeleted ? `${id}-chat-hint` : undefined}
-            onchange={(e) => {
-              const { value } = e.currentTarget;
-              picked =
-                value === "fresh"
-                  ? { kind: "fresh" }
-                  : { kind: "chat", id: value };
-            }}
-          >
-            <option value="fresh">A new chat each time</option>
-            {#each chatChoices as option (option.id)}
-              <option value={option.id}>{option.label}</option>
-            {/each}
-            <!-- It shows, but can't be chosen again. -->
-            {#if posts.kind === "own"}
-              <option value="own" disabled>
-                A new chat just for this routine
-              </option>
-            {:else if loading}
-              <option value={posting} disabled>A chat still loading</option>
-            {/if}
-          </select>
-          {#if chatDeleted}
-            <p id="{id}-chat-hint" class="hint">
-              The routine's chat was deleted, so its next run makes a new
-              one.
-            </p>
-          {/if}
-        </div>
       </div>
+      {#key filled}
+        <PostingTo
+          {posts}
+          chats={chatChoices}
+          {loading}
+          chatDeleted={!!edited?.chat_deleted}
+          defaultName={defaultChatName}
+          maxName={MAX_NAME}
+          onpick={pick}
+        />
+      {/key}
     {/if}
     <div>
       <label class="check">

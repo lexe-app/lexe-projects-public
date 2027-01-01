@@ -86,21 +86,21 @@ describe("a routine whose chat was deleted, on the fake", () => {
     const own = "in a new chat just for this routine";
     await app.shows(own);
 
-    /** Opens the form, and reads the chat it shows, and its note. */
+    const create = "Create a new chat for this routine";
+    /** Opens the form, and reads where it has the routine post, and its note. */
     const form = () => {
       const edit = "[aria-label='Edit routine']";
       target.querySelector<HTMLElement>(edit)!.click();
       app.flushSync();
-      const select = target.querySelector<HTMLSelectElement>(
-        "form select[id$='-chat']",
-      )!;
-      const [option] = select.selectedOptions;
+      const chosen = target.querySelectorAll("form fieldset input:checked");
+      const words = [...chosen].map((radio) =>
+        radio.closest("label")?.textContent?.trim(),
+      );
       const note = target.querySelector("form [id$='-chat-hint']");
-      const words = option?.textContent?.trim();
       app.click("Cancel");
-      return [words, note !== null];
+      return [words.at(-1), note !== null];
     };
-    expect(form()).toEqual(["A new chat just for this routine", true]);
+    expect(form()).toEqual([create, true]);
 
     target.querySelector<HTMLInputElement>(".switch input")!.click();
     await until(() => {
@@ -109,6 +109,34 @@ describe("a routine whose chat was deleted, on the fake", () => {
     });
     app.flushSync();
     expect(app.text()).toContain(own);
-    expect(form()).toEqual(["A new chat just for this routine", false]);
+    expect(form()).toEqual([create, false]);
+  });
+});
+
+describe("a routine with a chat to create, on the fake", () => {
+  it("posts in the one its first run makes, by the name given", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await startApp("signed_in", "/routines");
+    const { views, target } = app;
+    await until(() => expect(views.chats.length).toBeGreaterThan(0));
+    app.click("New routine");
+    app.fill("form textarea", "Water the plants");
+    const same = [...target.querySelectorAll("form fieldset label")].find((l) =>
+      l.textContent?.includes("The same chat"),
+    )!;
+    same.querySelector("input")!.click();
+    app.flushSync();
+    app.fill("form [id$='-chat-name']", "Garden");
+    app.submit();
+    await app.shows('in a new chat just for this routine, "Garden"');
+    const routine = () =>
+      views.routines.find((r) => r.prompt === "Water the plants")!;
+    await until(() => expect(routine().pending).toBe(false));
+
+    app.dispatch({ kind: "run_routine", id: routine().id });
+    await app.shows("on Cloud, in Garden");
+    const made = views.chats.find(({ title }) => title === "Garden");
+    expect(routine().posts).toEqual({ kind: "chat", id: made?.id });
   });
 });

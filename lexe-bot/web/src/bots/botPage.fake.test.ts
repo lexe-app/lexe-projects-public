@@ -139,6 +139,7 @@ describe("a bot's page, on the fake", () => {
     // The bot's home and chat are the routine's, so the form asks neither.
     expect(target.querySelector("select[id$='-home']")).toBeNull();
     expect(target.querySelector("select[id$='-chat']")).toBeNull();
+    expect(text()).not.toContain("Posting to");
     expect(text()).toContain("It runs on Cloud, and posts in Shopper.");
 
     const prompt = target.querySelector("textarea")!;
