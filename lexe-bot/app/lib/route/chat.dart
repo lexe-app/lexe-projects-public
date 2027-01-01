@@ -360,158 +360,182 @@ class ChatPaneState extends State<ChatPane> {
                       (chat == null || blocked == null)) {
                     return const SizedBox.shrink();
                   }
-                  final composer = Composer(
-                    key: this.composer,
-                    store: store,
-                    chat: chat?.id,
-                    opening: chat == null && !inFirstSync(store.session.value)
-                        ? drawnOpening(home)
-                        : null,
-                    run: stops ? chat.run : null,
-                    onChat: this.widget.onChat,
-                    onSend: () => this.list.currentState?.toBottom(),
-                    // Focus makes a new computer for a home whose
-                    // computer was deleted, so the composer there
-                    // waits for the user to focus it.
-                    autofocus: isDesktop && home?.state is! NoComputerHomeState,
-                  );
                   return SafeArea(
                     top: false,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(
-                        Space.s300,
-                        Space.s200,
-                        Space.s300,
-                        Space.s300,
-                      ),
-                      child: LayoutBuilder(
-                        builder: (context, room) => SingleChildScrollView(
-                          primary: false,
-                          reverse: true,
-                          child: ReadableWidth(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (wait != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(
-                                      bottom: Space.s200,
+                    child: LayoutBuilder(
+                      builder: (context, room) {
+                        final compactReply =
+                            chat != null &&
+                            !isDesktop &&
+                            Composer.replyHintWraps(
+                              context,
+                              room.maxWidth - 2 * Space.s300,
+                            );
+                        final padding = EdgeInsets.fromLTRB(
+                          Space.s300,
+                          compactReply ? Space.s100 : Space.s200,
+                          Space.s300,
+                          compactReply ? Space.s200 : Space.s300,
+                        );
+                        final composer = Composer(
+                          key: this.composer,
+                          store: store,
+                          chat: chat?.id,
+                          opening:
+                              chat == null && !inFirstSync(store.session.value)
+                              ? drawnOpening(home)
+                              : null,
+                          run: stops ? chat.run : null,
+                          onChat: this.widget.onChat,
+                          onSend: () => this.list.currentState?.toBottom(),
+                          compactReply: compactReply,
+                          // Focus makes a new computer for a home whose
+                          // computer was deleted, so the composer there
+                          // waits for the user to focus it.
+                          autofocus:
+                              isDesktop && home?.state is! NoComputerHomeState,
+                        );
+                        return Padding(
+                          padding: padding,
+                          child: SingleChildScrollView(
+                            primary: false,
+                            // Show the warning first when the controls scroll.
+                            reverse: !compactReply || blocked == null,
+                            child: ReadableWidth(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (wait != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: Space.s200,
+                                      ),
+                                      child: CreditCallout(
+                                        message: wait,
+                                        onCredits: () =>
+                                            openCredits(context, store),
+                                      ),
                                     ),
-                                    child: CreditCallout(
-                                      message: wait,
-                                      onCredits: () =>
-                                          openCredits(context, store),
+                                  if (unreachable != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: Space.s200,
+                                      ),
+                                      child: SizedBox(
+                                        width: double.infinity,
+                                        child: ErrorCallout(
+                                          child: UnreachableNotice(
+                                            name: home!.name,
+                                            words: unreachable,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                if (unreachable != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(
-                                      bottom: Space.s200,
+                                  if (failed != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: Space.s200,
+                                      ),
+                                      child: SizedBox(
+                                        width: double.infinity,
+                                        child: ErrorCallout(
+                                          child: FailedWakeNotice(
+                                            name: home!.name,
+                                            why: failed.message,
+                                            onWake:
+                                                offeredWake(home, credits) ==
+                                                    null
+                                                ? null
+                                                : () => store.dispatch(
+                                                    rs.WakeIntent(
+                                                      home: home.id,
+                                                    ),
+                                                  ),
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                    child: SizedBox(
+                                  if (note != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: Space.s200,
+                                      ),
+                                      child: SizedBox(
+                                        width: double.infinity,
+                                        child: Text(
+                                          note,
+                                          style: Fonts.fontUI.copyWith(
+                                            color: LxPalette.of(
+                                              context,
+                                            ).fgSecondary,
+                                            fontSize: Fonts.size100,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  if (home case HomeView(
+                                    :final id,
+                                    state: HaltedHomeState(:final halt),
+                                  ))
+                                    SizedBox(
                                       width: double.infinity,
                                       child: ErrorCallout(
-                                        child: UnreachableNotice(
-                                          name: home!.name,
-                                          words: unreachable,
+                                        child: HaltNotice(
+                                          home: id,
+                                          halt: halt,
+                                          dispatch: store.dispatch,
                                         ),
-                                      ),
-                                    ),
-                                  ),
-                                if (failed != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(
-                                      bottom: Space.s200,
-                                    ),
-                                    child: SizedBox(
-                                      width: double.infinity,
-                                      child: ErrorCallout(
-                                        child: FailedWakeNotice(
-                                          name: home!.name,
-                                          why: failed.message,
-                                          onWake:
-                                              offeredWake(home, credits) == null
-                                              ? null
-                                              : () => store.dispatch(
-                                                  rs.WakeIntent(home: home.id),
-                                                ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                if (note != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(
-                                      bottom: Space.s200,
-                                    ),
-                                    child: SizedBox(
-                                      width: double.infinity,
-                                      child: Text(
-                                        note,
-                                        style: Fonts.fontUI.copyWith(
-                                          color: LxPalette.of(
-                                            context,
-                                          ).fgSecondary,
-                                          fontSize: Fonts.size100,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                if (home case HomeView(
-                                  :final id,
-                                  state: HaltedHomeState(:final halt),
-                                ))
-                                  SizedBox(
-                                    width: double.infinity,
-                                    child: ErrorCallout(
-                                      child: HaltNotice(
-                                        home: id,
-                                        halt: halt,
-                                        dispatch: store.dispatch,
-                                      ),
-                                    ),
-                                  )
-                                else if (chat != null && blocked != null)
-                                  CreditLimit(
-                                    summary: blocked,
-                                    store: store,
-                                    onStop: stops
-                                        ? () => store.dispatch(
-                                            rs.StopIntent(chat: chat.id),
-                                          )
-                                        : null,
-                                  )
-                                else if (composes) ...[
-                                  if (chat != null &&
-                                      summary != null &&
-                                      cloudComputerSpent(home, summary))
-                                    CloudComputerNotice(
-                                      store: store,
-                                      showPlan:
-                                          summary.action ==
-                                          rs.CreditsAction.seePlan,
-                                    ),
-                                  if (summary != null &&
-                                      summary.standing
-                                          is! rs.OutCreditsStanding)
-                                    ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        maxHeight: room.maxHeight,
-                                      ),
-                                      child: CreditStatus(
-                                        summary: summary,
-                                        store: store,
-                                        composer: composer,
                                       ),
                                     )
-                                  else
-                                    composer,
+                                  else if (chat != null && blocked != null)
+                                    CreditLimit(
+                                      summary: blocked,
+                                      store: store,
+                                      onStop: stops
+                                          ? () => store.dispatch(
+                                              rs.StopIntent(chat: chat.id),
+                                            )
+                                          : null,
+                                    )
+                                  else if (composes) ...[
+                                    if (chat != null &&
+                                        summary != null &&
+                                        cloudComputerSpent(home, summary))
+                                      CloudComputerNotice(
+                                        store: store,
+                                        showPlan:
+                                            summary.action ==
+                                            rs.CreditsAction.seePlan,
+                                      ),
+                                    if (summary != null &&
+                                        summary.standing
+                                            is! rs.OutCreditsStanding)
+                                      ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxHeight: max(
+                                            0.0,
+                                            room.maxHeight - padding.vertical,
+                                          ),
+                                        ),
+                                        child: CreditStatus(
+                                          summary: summary,
+                                          store: store,
+                                          composer: composer,
+                                          maxLinesWithRefill:
+                                              chat != null && !isDesktop
+                                              ? 2
+                                              : null,
+                                        ),
+                                      )
+                                    else
+                                      composer,
+                                  ],
                                 ],
-                              ],
+                              ),
                             ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
                     ),
                   );
                 },

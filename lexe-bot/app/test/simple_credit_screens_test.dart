@@ -12,9 +12,11 @@ import 'package:lexe_bot/apple.dart' show ApplePurchases;
 import 'package:lexe_bot/credits_simple.dart' show refillLine;
 import 'package:lexe_bot/date_format.dart'
     show formatDay, formatDayAndTime, formatTime;
-import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
+import 'package:lexe_bot/route/chat.dart'
+    show ChatHeader, ChatPane, NewChatWelcome;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
-import 'package:lexe_bot/style.dart' show LxTheme, Space;
+import 'package:lexe_bot/style.dart' show LxPalette, LxTheme, Space;
+import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/credit_status.dart'
     show CreditLimit, CreditStatus;
@@ -23,11 +25,12 @@ import 'package:lexe_bot/widget/payment.dart' show CreditButton;
 import 'package:lexe_bot/widget/plan.dart' show PlanPanel;
 
 import 'apple_test.dart' show appleOffer, openApple, planProduct;
-import 'composer_test.dart' show models;
+import 'composer_test.dart' show models, settingsNaming;
+import 'connections_test.dart' show offerBlock;
 import 'credit_views.dart' show activePlan, creditsView;
 import 'credits_simple_test.dart' show creditSummary;
 import 'fake.dart' show drawUntil, startFake, untilShown;
-import 'fixtures.dart' show TestStore, cloudIn, userBlock;
+import 'fixtures.dart' show TestStore, cloudIn, cloudWith, homes, userBlock;
 import 'phone_width_test.dart' show phone;
 import 'readable_text.dart' show expectReadableText;
 import 'storefront_test.dart' show inStore;
@@ -982,6 +985,209 @@ void main() {
           ),
           findsOne,
         );
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  for (final size in const [Size(390, 844), Size(320, 568)]) {
+    testWidgets(
+      "open chat keeps room for messages at ${size.width} points",
+      (tester) async {
+        await phone(tester, size: size);
+        const safe = FakeViewPadding(top: 62, bottom: 34);
+        tester.view.padding = safe;
+        tester.view.viewPadding = safe;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final model = models.first;
+        final t = TestStore()..signIn();
+        t.apply(rs.SettingsUpdate(settings: settingsNaming(model.id)));
+        t.apply(rs.HomesUpdate(homes: [cloudWith(homes.first.files)]));
+        t.apply(
+          rs.ModelsUpdate(
+            models: [
+              rs.ModelView(
+                id: model.id,
+                name: model.name,
+                default_: true,
+                seesImages: model.seesImages,
+                level: rs.PrivacyLevelView.tee,
+                efforts: const ["low", "high"],
+              ),
+            ],
+          ),
+        );
+        t.openChat([
+          userBlock("u", "Did Hatch reply to my work email?"),
+          offerBlock(why: "To look for Hatch's reply in your work mail"),
+        ]);
+        t.apply(
+          rs.ChatUpdate(
+            chat: rs.ChatView(
+              id: "a",
+              home: "cloud",
+              title: "Work mail at HEY",
+              run: rs.RunView.waitingApproval,
+              modelQuiet: false,
+              pending: false,
+              held: false,
+              browser: false,
+              level: rs.PrivacyLevelView.tee,
+              model: model.id,
+            ),
+          ),
+        );
+        final refillAt =
+            DateTime(
+              now.year,
+              now.month,
+              now.day + 7,
+              7,
+              24,
+            ).millisecondsSinceEpoch ~/
+            1000;
+        final summary = creditSummary(
+          left: 15345,
+          refill: rs.WeeklyCreditsRefill(at: refillAt),
+        );
+        t.store.credits.value = creditsView(null, summary: summary);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: LxTheme.light(),
+            home: Scaffold(
+              body: SafeArea(
+                bottom: false,
+                child: ChatPane(store: t.store, leading: const BackButton()),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        const amount = "15,345 credits left";
+        final refill = refillLine(summary)!;
+        final balance = find.textContaining(amount, findRichText: true);
+        final plain = tester
+            .renderObject<RenderParagraph>(balance)
+            .text
+            .toPlainText(includeSemanticsLabels: false)
+            .replaceAll("\u00a0", " ");
+        expect(plain, anyOf("$amount · $refill", "$amount\n$refill"));
+        expect(find.text("Reply to lexe.bot"), findsOne);
+
+        tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+        await tester.pumpAndSettle();
+        final messageHeight = tester.getSize(find.byType(BlockListView)).height;
+        final belowHeader =
+            size.height - tester.getBottomLeft(find.byType(ChatHeader)).dy;
+        final composer = find.byType(Composer);
+        debugPrint(
+          "At ${size.width} × ${size.height}: "
+          "messages $messageHeight / $belowHeader, "
+          "credits ${tester.getSize(balance).height}, "
+          "composer ${tester.getSize(composer).height}",
+        );
+        expect(messageHeight, greaterThanOrEqualTo(belowHeader * 0.4));
+        expect(
+          tester
+              .renderObject<RenderParagraph>(balance)
+              .text
+              .toPlainText(includeSemanticsLabels: false),
+          amount,
+        );
+        expect(
+          find.bySemanticsLabel("$amount, w${refill.substring(1)}."),
+          findsOne,
+        );
+        final controls = find.byType(CreditStatus);
+        final visible = tester.getRect(controls);
+        expect(visible.bottom, lessThanOrEqualTo(size.height - safe.bottom));
+        expect(
+          tester.getRect(composer).bottom,
+          lessThanOrEqualTo(visible.bottom),
+        );
+        final field = tester.state<EditableTextState>(
+          find.byType(EditableText),
+        );
+        expect(
+          tester.getSize(find.byType(TextField)).height,
+          greaterThanOrEqualTo(field.renderEditable.preferredLineHeight),
+        );
+        for (final text in tester.renderObjectList<RenderParagraph>(
+          find.descendant(of: controls, matching: find.byType(RichText)),
+        )) {
+          expect(text.didExceedMaxLines, isFalse);
+          final bounds = text.localToGlobal(Offset.zero) & text.size;
+          expect(bounds.top, greaterThanOrEqualTo(visible.top));
+          expect(bounds.bottom, lessThanOrEqualTo(visible.bottom));
+        }
+        for (final label in [
+          "Attach files",
+          "Model: ${model.name}",
+          "Reasoning effort: Default",
+          "Stop",
+        ]) {
+          expect(find.byTooltip(label).hitTestable(), findsOne);
+        }
+        expect(tester.takeException(), isNull);
+
+        final low = find.text("Only 8 credits left", findRichText: true);
+        t.store.credits.value = creditsView(
+          null,
+          summary: creditSummary(
+            left: 8,
+            standing: const rs.LowCreditsStanding(),
+            refill: summary.refill,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final warning = tester.renderObject<RenderParagraph>(low);
+        final amountSpan =
+            warning.text.getSpanForPosition(const TextPosition(offset: 0))!
+                as TextSpan;
+        expect(
+          amountSpan.style?.color,
+          LxPalette.of(tester.element(low)).fgWarning,
+        );
+        expect(warning.didExceedMaxLines, isFalse);
+        expect(low.hitTestable(), findsOne);
+
+        t.store.credits.value = creditsView(
+          null,
+          summary: creditSummary(
+            left: 0,
+            standing: const rs.OutCreditsStanding(why: rs.WhyOut.usedUp),
+            refill: summary.refill,
+            action: buy,
+          ),
+        );
+        await tester.pumpAndSettle();
+        const outWords = "Out of credits.";
+        final out = find.text("$outWords $refill.");
+        final outParagraph = tester.renderObject<RenderParagraph>(out);
+        expect(outParagraph.didExceedMaxLines, isFalse);
+        final outViewport = tester.getRect(
+          find.ancestor(of: out, matching: find.byType(SingleChildScrollView)),
+        );
+        final warningBounds = outParagraph.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: outWords.length),
+        );
+        expect(warningBounds, isNotEmpty);
+        for (final bounds in warningBounds) {
+          expect(
+            outParagraph.localToGlobal(bounds.toRect().topLeft).dy,
+            greaterThanOrEqualTo(outViewport.top),
+          );
+          expect(
+            outParagraph.localToGlobal(bounds.toRect().bottomLeft).dy,
+            lessThanOrEqualTo(outViewport.bottom),
+          );
+        }
+        final buyCredits = find.text("Buy credits");
+        await tester.ensureVisible(buyCredits);
+        await tester.pumpAndSettle();
+        expect(buyCredits.hitTestable(), findsOne);
+        expect(find.byType(Composer), findsNothing);
         expect(tester.takeException(), isNull);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),

@@ -43,6 +43,7 @@ class CreditStatus extends StatelessWidget {
     required this.summary,
     required this.store,
     required this.composer,
+    this.maxLinesWithRefill,
   });
 
   final rs.CreditsSummary summary;
@@ -50,6 +51,9 @@ class CreditStatus extends StatelessWidget {
 
   /// The composer below the balance, which can scroll when space is tight.
   final Widget composer;
+
+  /// Shows the balance alone if the refill would exceed this line count.
+  final int? maxLinesWithRefill;
 
   static const _padding = EdgeInsets.symmetric(horizontal: Space.s200);
   static const _target = 44.0;
@@ -125,7 +129,11 @@ class CreditStatus extends StatelessWidget {
                         shown = span(refill, stacked: true);
                         full = paint(shown);
                       }
-                      if (full.height > room.maxHeight) {
+                      final lineLimit = this.maxLinesWithRefill;
+                      if (lineLimit != null &&
+                          full.computeLineMetrics().length > lineLimit) {
+                        shown = span(null);
+                      } else if (full.height > room.maxHeight) {
                         final shorter = paint(shown, maxLines: shortenedLines);
                         if (shorter.height <= room.maxHeight) {
                           maxLines = shortenedLines;

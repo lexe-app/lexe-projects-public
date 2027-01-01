@@ -40,7 +40,8 @@ import 'package:lexe_bot/widget/components.dart'
         hideTextSelectionOverlay,
         isApple,
         isDesktop,
-        phoneIconTarget;
+        phoneIconTarget,
+        textWidths;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste;
 import 'package:lexe_bot/widget/model_switch.dart'
@@ -170,6 +171,7 @@ class Composer extends StatefulWidget {
     required this.run,
     this.opening,
     this.autofocus = false,
+    this.compactReply = false,
     this.onChat,
     this.onSend,
     this.pickFiles = openFiles,
@@ -186,6 +188,16 @@ class Composer extends StatefulWidget {
   /// The turn's run, while the composer's button can stop it.
   final rs.RunView? run;
   final bool autofocus;
+
+  /// Places the reply field and its icon buttons on one row.
+  final bool compactReply;
+
+  static const _fieldInset = Space.s200 + 2;
+  static const _replyHint = "Reply to lexe.bot";
+
+  static bool replyHintWraps(BuildContext context, double composerWidth) =>
+      textWidths(context, _replyHint, style: Fonts.fontBody).line >
+      composerWidth - 2 * (Space.s200 + _fieldInset);
 
   final ValueChanged<String?>? onChat;
 
@@ -751,11 +763,28 @@ class ComposerState extends State<Composer> {
   Widget composer(BuildContext context) {
     final p = LxPalette.of(context);
     final files = this.files;
+    final compact = this.widget.compactReply;
     final empty = this.controller.text.trim().isEmpty && files.isEmpty;
     final stops = this.widget.run != null && empty;
-    final hint = this.widget.chat == null
-        ? "Ask lexe.bot to do something"
-        : "Reply to lexe.bot";
+    final hint = switch (this.widget.chat) {
+      null => "Ask lexe.bot to do something",
+      _ when compact => "Reply",
+      _ => Composer._replyHint,
+    };
+    final attach = IconButton(
+      tooltip: "Attach files",
+      onPressed: () => unawaited(this.attach()),
+      color: p.fgSecondary,
+      icon: const Icon(LxIcons.attach, size: 20),
+    );
+    final send = _ComposerButton(
+      stops: stops,
+      muted: this.widget.run == rs.RunView.waitingApproval,
+      enabled: stops || (this.draftReady && this.hold == null),
+      onPressed: stops ? this.stop : this.send,
+    );
+    final field = this.field(context, hint: hint, compact: compact);
+    final pickers = this.pickers(compact: compact);
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -771,17 +800,21 @@ class ComposerState extends State<Composer> {
         ],
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          Space.s200,
-          Space.s100,
-          Space.s200,
-          Space.s200,
-        ),
+        padding: compact
+            ? const EdgeInsets.symmetric(horizontal: Space.s200)
+            : const EdgeInsets.fromLTRB(
+                Space.s200,
+                Space.s100,
+                Space.s200,
+                Space.s200,
+              ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Space.s200 + 2),
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 0 : Composer._fieldInset,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -801,7 +834,13 @@ class ComposerState extends State<Composer> {
                     const SizedBox(height: Space.s200),
                     ErrorLine(why),
                   ],
-                  this.field(context, hint: hint),
+                  Row(
+                    children: [
+                      if (compact) attach,
+                      Expanded(child: field),
+                      if (compact) send,
+                    ],
+                  ),
                   for (final notice in [
                     ?this.modelNotice(context),
                     if (this.hold case final hold?
@@ -819,7 +858,17 @@ class ComposerState extends State<Composer> {
                 ],
               ),
             ),
-            this.bar(context, stops: stops),
+            if (compact)
+              pickers
+            else
+              Row(
+                children: [
+                  attach,
+                  Expanded(child: pickers),
+                  const SizedBox(width: Space.s200),
+                  send,
+                ],
+              ),
           ],
         ),
       ),
@@ -956,7 +1005,11 @@ class ComposerState extends State<Composer> {
   }
 
   /// The field, at the box's full width.
-  Widget field(BuildContext context, {required String hint}) {
+  Widget field(
+    BuildContext context, {
+    required String hint,
+    required bool compact,
+  }) {
     final p = LxPalette.of(context);
     return Focus(
       onKeyEvent: this.onKey,
@@ -973,7 +1026,10 @@ class ComposerState extends State<Composer> {
           keyboardType: TextInputType.multiline,
           textInputAction: TextInputAction.newline,
           textCapitalization: TextCapitalization.sentences,
-          style: Fonts.fontBody.copyWith(color: p.foreground),
+          style: Fonts.fontBody.copyWith(
+            color: p.foreground,
+            height: compact ? kTextHeightNone : null,
+          ),
           decoration: InputDecoration(
             hintText: hint,
             maintainHintSize: false,
@@ -981,20 +1037,17 @@ class ComposerState extends State<Composer> {
             border: InputBorder.none,
             enabledBorder: InputBorder.none,
             focusedBorder: InputBorder.none,
-            contentPadding: const EdgeInsets.only(
-              top: Space.s300,
-              bottom: Space.s100,
-            ),
+            contentPadding: compact
+                ? EdgeInsets.zero
+                : const EdgeInsets.only(top: Space.s300, bottom: Space.s100),
           ),
         ),
       ),
     );
   }
 
-  /// Under the field: the attach button and the pickers, then Send or Stop.
-  /// The pickers stack when the text needs more room than one line allows.
-  Widget bar(BuildContext context, {required bool stops}) {
-    final p = LxPalette.of(context);
+  /// The model and effort menus below the draft.
+  Widget pickers({required bool compact}) {
     final store = this.widget.store;
     final id = this.widget.chat;
     final model = store.modelOf(id);
@@ -1041,64 +1094,53 @@ class ComposerState extends State<Composer> {
         ),
       ),
     };
+    final efforts = store.effortsOf(model, home);
     Widget effortPicker(PickPlacement placement) => EffortPicker(
       placement: placement,
-      efforts: store.effortsOf(model, home),
+      efforts: efforts,
       effort: store.effortOf(id),
       waits: store.effortWaits(id),
       onSelected: (pick) => this.pickEffort(pick, id),
     );
-    return Row(
-      children: [
-        IconButton(
-          tooltip: "Attach files",
-          onPressed: () => unawaited(this.attach()),
-          color: p.fgSecondary,
-          icon: const Icon(LxIcons.attach, size: 20),
-        ),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, room) {
-              if (isDesktop) {
-                return OverflowBar(
-                  overflowAlignment: OverflowBarAlignment.start,
-                  children: [
-                    modelPicker(PickPlacement.regular),
-                    effortPicker(PickPlacement.regular),
-                  ],
-                );
-              }
-              final scale = MediaQuery.textScalerOf(
-                context,
-              ).scale(Fonts.size100);
-              // Leave room for a useful model name beside the effort.
-              if (room.maxWidth >= 240 && scale <= Fonts.size100) {
-                return Row(
-                  children: [
-                    Flexible(child: modelPicker(PickPlacement.inline)),
-                    effortPicker(PickPlacement.inline),
-                  ],
-                );
-              }
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  modelPicker(PickPlacement.top),
-                  effortPicker(PickPlacement.bottom),
-                ],
-              );
-            },
-          ),
-        ),
-        const SizedBox(width: Space.s200),
-        _ComposerButton(
-          stops: stops,
-          muted: this.widget.run == rs.RunView.waitingApproval,
-          enabled: stops || (this.draftReady && hold == null),
-          onPressed: stops ? this.stop : this.send,
-        ),
-      ],
+    return LayoutBuilder(
+      builder: (context, room) {
+        if (isDesktop) {
+          return OverflowBar(
+            overflowAlignment: OverflowBarAlignment.start,
+            children: [
+              modelPicker(PickPlacement.regular),
+              effortPicker(PickPlacement.regular),
+            ],
+          );
+        }
+        if (compact) {
+          return Row(
+            children: [
+              Flexible(child: modelPicker(PickPlacement.compact)),
+              if (efforts.isNotEmpty)
+                Flexible(child: effortPicker(PickPlacement.compact)),
+            ],
+          );
+        }
+        final scale = MediaQuery.textScalerOf(context).scale(Fonts.size100);
+        // Leave room for a useful model name beside the effort.
+        if (room.maxWidth >= 240 && scale <= Fonts.size100) {
+          return Row(
+            children: [
+              Flexible(child: modelPicker(PickPlacement.inline)),
+              effortPicker(PickPlacement.inline),
+            ],
+          );
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            modelPicker(PickPlacement.top),
+            effortPicker(PickPlacement.bottom),
+          ],
+        );
+      },
     );
   }
 }

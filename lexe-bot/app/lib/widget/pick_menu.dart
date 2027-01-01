@@ -7,14 +7,14 @@ import 'package:flutter/material.dart';
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show Spinner, hideTextSelectionOverlay;
+    show Spinner, hideTextSelectionOverlay, textWidths;
 
 /// What a [PickMenu] waits on while it can't be opened: a pick on its way,
 /// which it names already, or what it can't name yet.
 enum PickWaits { named, unnamed }
 
 /// The phone composer's one-row pills, or its two rows with adjacent labels.
-enum PickPlacement { regular, inline, top, bottom }
+enum PickPlacement { regular, inline, top, bottom, compact }
 
 /// A quiet pill naming what is picked, whose menu changes it. The menu opens
 /// upward, so neither the screen's edge nor the keyboard under the composer
@@ -33,6 +33,7 @@ class PickMenu extends StatefulWidget {
     this.waits,
     this.touchTarget = false,
     this.placement = PickPlacement.regular,
+    this.shortLabel,
     required this.children,
   });
 
@@ -52,6 +53,9 @@ class PickMenu extends StatefulWidget {
 
   /// Where this pill goes in the composer's controls.
   final PickPlacement placement;
+
+  /// Names the menu when the picked choice won't fit in a compact pill.
+  final String? shortLabel;
 
   /// The menu's items, mostly [PickRow]s.
   final List<Widget> children;
@@ -195,9 +199,13 @@ class _PickMenuState extends State<PickMenu> {
               PickPlacement.bottom => AlignmentDirectional.topStart,
               _ => Alignment.center,
             },
-            padding: phone
-                ? const EdgeInsets.symmetric(horizontal: 6, vertical: 2)
-                : const EdgeInsets.symmetric(horizontal: Space.s200),
+            padding: switch (placement) {
+              PickPlacement.regular => const EdgeInsets.symmetric(
+                horizontal: Space.s200,
+              ),
+              PickPlacement.compact => EdgeInsets.zero,
+              _ => const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            },
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(LxRadius.r200),
             ),
@@ -210,17 +218,10 @@ class _PickMenuState extends State<PickMenu> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Flexible(
-                child: Semantics(
-                  label: label,
-                  excludeSemantics: true,
-                  child: Opacity(
-                    opacity: unnamed ? 0 : 1,
-                    child: Text(
-                      this.widget.picked,
-                      maxLines: placement == PickPlacement.inline ? 1 : 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+                child: this.pillText(
+                  label,
+                  unnamed: unnamed,
+                  placement: placement,
                 ),
               ),
               const SizedBox(width: 2),
@@ -241,6 +242,34 @@ class _PickMenuState extends State<PickMenu> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget pillText(
+    String label, {
+    required bool unnamed,
+    required PickPlacement placement,
+  }) {
+    final picked = this.widget.picked;
+    return Semantics(
+      label: label,
+      excludeSemantics: true,
+      child: Opacity(
+        opacity: unnamed ? 0 : 1,
+        child: placement == PickPlacement.compact
+            ? LayoutBuilder(
+                builder: (context, room) => Text(
+                  textWidths(context, picked).line <= room.maxWidth
+                      ? picked
+                      : this.widget.shortLabel ?? this.widget.label,
+                ),
+              )
+            : Text(
+                picked,
+                maxLines: placement == PickPlacement.inline ? 1 : 2,
+                overflow: TextOverflow.ellipsis,
+              ),
       ),
     );
   }

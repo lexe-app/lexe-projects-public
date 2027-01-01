@@ -46,6 +46,7 @@ class EffortPicker extends StatelessWidget {
     return PickMenu(
       placement: this.placement,
       label: label,
+      shortLabel: "Effort",
       picked: nameOf(picked),
       caption: label,
       waits: this.waits,
