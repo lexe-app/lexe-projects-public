@@ -137,12 +137,19 @@ const firstSync = $derived(
   views.session?.kind === "ready" && views.session.account.sync.first_sync,
 );
 
+/**
+ * Whether chat `id` was deleted: the list lacks it, and no first sync runs,
+ * in which it may only be unread yet.
+ */
+function isDeleted(id: string): boolean {
+  return !firstSync && !views.chats.some((c) => c.id === id);
+}
+
 function chatTitle(id: string | null): string {
   if (!id) return "a new chat each time";
+  if (isDeleted(id)) return "a deleted chat";
   const listed = views.chats.find((c) => c.id === id);
-  return (
-    listed?.title ?? (firstSync ? "a chat still loading" : "a deleted chat")
-  );
+  return listed?.title ?? "a chat still loading";
 }
 
 /**
@@ -213,12 +220,16 @@ function save(e: SubmitEvent) {
   stopEditing();
 }
 
-/** Saves `routine` with `change`, the rest of it as it is. */
+/**
+ * Saves `routine` with `change`, the rest of it as it is, except that a
+ * deleted chat is saved as none, since a save can't name one.
+ */
 function saveRoutine(
   routine: RoutineView,
   change: Partial<Extract<Intent, { kind: "save_routine" }>>,
 ) {
-  const { id, home, schedule, prompt, name, chat, enabled, auto } = routine;
+  const { id, home, schedule, prompt, name, enabled, auto } = routine;
+  const chat = routine.chat && !isDeleted(routine.chat) ? routine.chat : null;
   const kept = { id, home, schedule, prompt, name, chat, enabled, auto };
   dispatch({ kind: "save_routine", ...kept, ...change });
 }

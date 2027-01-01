@@ -1245,6 +1245,40 @@ void main() {
       expect(saved.chat, isNull);
     });
 
+    /// Taps the routine's switch, and returns what it sent.
+    Future<SaveRoutineIntent> flip(TestStore t, WidgetTester tester) async {
+      await tester.tap(find.byType(Switch));
+      await tester.pump();
+      return t.dispatched.whereType<SaveRoutineIntent>().single;
+    }
+
+    testWidgets("its switch keeps its chat", (tester) async {
+      final chats = [chat("b", "Trip to Lisbon", DateTime.now())];
+      final posts = routine(chat: "b", enabled: false);
+      final sent = await flip(await show(tester, [posts], chats), tester);
+      expect((sent.id, sent.chat, sent.enabled), (posts.id, "b", true));
+    });
+
+    for (final enabled in [true, false]) {
+      testWidgets("its switch sends no chat for a deleted one, turned on: "
+          "$enabled", (tester) async {
+        final posts = routine(chat: "gone", enabled: !enabled);
+        final sent = await flip(await show(tester, [posts], []), tester);
+        expect((sent.id, sent.chat, sent.enabled), (posts.id, null, enabled));
+      });
+    }
+
+    testWidgets("its switch keeps a chat a first sync hasn't listed", (
+      tester,
+    ) async {
+      final posts = routine(chat: "unread", enabled: false);
+      final t = await show(tester, [posts], []);
+      t.apply(syncing(const ConnectingSyncState(), firstSync: true));
+      await tester.pump();
+      final sent = await flip(t, tester);
+      expect((sent.chat, sent.enabled), ("unread", true));
+    });
+
     /// [open] on `edit` in a first sync, which hasn't listed its chat.
     Future<TestStore> openSyncing(
       WidgetTester tester,

@@ -434,6 +434,33 @@ describe("turning a routine on or off", () => {
       { kind, id, home, schedule, prompt, name, chat, enabled: true, auto },
     ]);
   });
+
+  it.each([true, false])(
+    "sends no chat for a deleted one, turned on: %s",
+    (enabled) => {
+      views.chats = [];
+      views.routines = [routine({ enabled: !enabled })];
+      const { target } = render(RoutinesPage, {});
+      target.querySelector<HTMLInputElement>(".switch input")!.click();
+      expect(sent).toMatchObject([
+        { kind: "save_routine", id: "r", chat: null, enabled },
+      ]);
+    },
+  );
+
+  it("keeps a chat a first sync hasn't listed yet", () => {
+    views.chats = [];
+    views.session = {
+      kind: "ready",
+      account: { sync: { state: { kind: "connecting" }, first_sync: true } },
+    } as unknown as SessionView;
+    views.routines = [routine()];
+    const { target } = render(RoutinesPage, {});
+    target.querySelector<HTMLInputElement>(".switch input")!.click();
+    expect(sent).toMatchObject([
+      { kind: "save_routine", chat: "notes", enabled: true },
+    ]);
+  });
 });
 
 describe("running a routine now", () => {

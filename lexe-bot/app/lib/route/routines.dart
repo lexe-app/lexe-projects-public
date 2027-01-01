@@ -154,7 +154,7 @@ class RoutinesContent extends StatelessWidget {
                 this.onChat(chat);
               },
               onEnable: (enabled) =>
-                  store.dispatch(_save(routine, enabled: enabled)),
+                  store.dispatch(_save(store, routine, enabled: enabled)),
               onRun: () => store.dispatch(RunRoutineIntent(id: routine.id)),
               onDelete: () => _confirmDelete(context, store, routine),
             ),
@@ -185,15 +185,18 @@ bool asksFirst(SettingsView? settings, Iterable<RoutineView> routines) =>
       (routine) => routine.enabled && !routine.done && !routine.auto,
     );
 
-/// The chat a routine runs in, for the user. A first sync lists only the
-/// chats made here until it ends.
+/// Whether `chat` was deleted: the list lacks it, and no first sync runs,
+/// which lists only the chats made here until it ends.
+bool _isDeleted(ClientStore store, String chat) =>
+    !inFirstSync(store.session.value) &&
+    !store.chats.value.any((c) => c.id == chat);
+
+/// The chat a routine runs in, for the user.
 String _chatTitle(ClientStore store, String? chat) {
   if (chat == null) return "a new chat each time";
+  if (_isDeleted(store, chat)) return "a deleted chat";
   final summary = store.chats.value.where((c) => c.id == chat).firstOrNull;
-  if (summary != null) return summary.title;
-  return inFirstSync(store.session.value)
-      ? "a chat still loading"
-      : "a deleted chat";
+  return summary?.title ?? "a chat still loading";
 }
 
 /// A home's `chats` as a routine's form offers them, each labelled by its
@@ -595,17 +598,22 @@ enum RoutineState {
       };
 }
 
-/// Saves `routine` as it is, but on or off.
-Intent _save(RoutineView routine, {required bool enabled}) => SaveRoutineIntent(
-  id: routine.id,
-  home: routine.home,
-  schedule: routine.schedule,
-  prompt: routine.prompt,
-  name: routine.name,
-  chat: routine.chat,
-  enabled: enabled,
-  auto: routine.auto,
-);
+/// Saves `routine` as it is, but on or off, and with a deleted chat as none,
+/// since a save can't name one.
+Intent _save(ClientStore store, RoutineView routine, {required bool enabled}) =>
+    SaveRoutineIntent(
+      id: routine.id,
+      home: routine.home,
+      schedule: routine.schedule,
+      prompt: routine.prompt,
+      name: routine.name,
+      chat: switch (routine.chat) {
+        final chat? when !_isDeleted(store, chat) => chat,
+        _ => null,
+      },
+      enabled: enabled,
+      auto: routine.auto,
+    );
 
 Future<void> _confirmDelete(
   BuildContext context,
