@@ -23,6 +23,9 @@ const MAX_TIMEOUT_SECS: f64 = 2_147_483.647;
 
 pub struct ShellTool;
 
+/// `shell`, each of whose commands is a private one ([`Exec::private`]).
+pub struct PrivateShellTool;
+
 impl ShellTool {
     /// The line that ends a non-zero exit's result, which the client reads.
     fn exited(code: impl Display) -> String {
@@ -92,8 +95,93 @@ impl Tool for ShellTool {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
+        let exec = Exec {
+            env: cx.env().to_vec(),
+            ..Exec::default()
+        };
+        Self::execute(exec, &input, cx).await
+    }
+}
+
+#[async_trait]
+impl Tool for PrivateShellTool {
+    fn name(&self) -> &str {
+        ShellTool.name()
+    }
+
+    fn description(&self) -> &str {
+        "Execute a bash command that leaves nothing behind. It starts in the \
+         home directory, unless the prompt names another folder for \
+         commands, and reads what you can read, but it can't change, make or \
+         delete a file there. It writes only to /tmp, which is in memory, \
+         starts empty for each command, and is gone when the command ends, \
+         with every process it started. So do the work that shares a \
+         temporary file in one command, and run nothing in the background \
+         for later. To keep a file the user asked for, print what it holds \
+         and use the write tool. A program that must install something or \
+         save its settings fails here. Returns stdout and stderr. Output is \
+         truncated to last 2000 lines or 50KB (whichever is hit first). \
+         Optionally provide a timeout in seconds. The exit status is \
+         reported for you: a command that exits non-zero has the line \
+         \"Command exited with code N\" after its output, and one that exits \
+         0 has no such line."
+    }
+
+    fn schema(&self) -> Value {
+        ShellTool.schema()
+    }
+
+    fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
+        ShellTool.gate(mode, input)
+    }
+
+    fn needs_computer(&self) -> bool {
+        ShellTool.needs_computer()
+    }
+
+    fn runs_programs(&self) -> bool {
+        ShellTool.runs_programs()
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        ShellTool.snippet()
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        let exec = Exec {
+            env: Self::ENV
+                .map(|(name, dir)| (name.to_owned(), dir.to_owned()))
+                .to_vec(),
+            private: true,
+            ..Exec::default()
+        };
+        ShellTool::execute(exec, &input, cx).await
+    }
+}
+
+impl PrivateShellTool {
+    /// Where programs put what they would keep elsewhere.
+    const ENV: [(&str, &str); 4] = [
+        ("TMPDIR", "/tmp"),
+        ("XDG_CACHE_HOME", "/tmp"),
+        ("XDG_RUNTIME_DIR", "/tmp"),
+        ("XDG_STATE_HOME", "/tmp"),
+    ];
+}
+
+impl ShellTool {
+    /// Runs the command that `input` gives as `exec` says.
+    async fn execute(
+        exec: Exec,
+        input: &Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
         let Input { command, timeout } =
-            args::read(self, &input).map_err(ToolError::Failed)?;
+            args::read(&Self, input).map_err(ToolError::Failed)?;
         let duration = match timeout {
             None => None,
             Some(secs) if secs.is_finite() && secs > 0.0 =>
@@ -105,9 +193,8 @@ impl Tool for ShellTool {
         };
         let exec = Exec {
             argv: vec!["bash".to_owned(), "-c".to_owned(), command],
-            env: cx.env().to_vec(),
             timeout: duration,
-            ..Exec::default()
+            ..exec
         };
         let mut events = cx.computer().await?.exec(exec).await?;
 
@@ -264,6 +351,38 @@ mod test {
         let shown = format!("{:?}", execs[0]);
         assert!(shown.contains(r#"env: ["STRIPE_KEY"]"#), "{shown}");
         assert!(!shown.contains("sk_test"), "{shown}");
+    }
+
+    /// A private shell's command is a private one, whose programs are told
+    /// of no place but `/tmp`, and a computer without a sandbox refuses it.
+    #[test]
+    fn a_private_command_says_so() {
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let input = json!({ "command": "ls", "timeout": 2 });
+        run(&PrivateShellTool, &computer, input.clone()).0.unwrap();
+        run(&ShellTool, &computer, input).0.unwrap();
+        let execs = computer.execs();
+        assert!(execs[0].private && !execs[1].private);
+        assert!(execs[0].env.iter().all(|(_, dir)| dir == "/tmp"));
+        let same = Exec {
+            env: Vec::new(),
+            private: false,
+            ..execs[0].clone()
+        };
+        assert_eq!(same, execs[1]);
+    }
+
+    #[tokio::test]
+    async fn a_computer_without_a_sandbox_runs_no_private_command() {
+        let home = tempfile::tempdir().unwrap();
+        let computer = LocalComputer::new(home.path().to_owned());
+        let mut sink = RecordingSink::default();
+        let item = NodeId::from_array([1; 16]);
+        let mut cx = ToolContext::new(&computer, &mut sink, item);
+        let input = json!({ "command": "echo hi > a.txt" });
+        let refused = PrivateShellTool.run(input, &mut cx).await.unwrap_err();
+        assert!(refused.to_string().contains("only a sandbox"), "{refused}");
+        assert!(!home.path().join("a.txt").exists());
     }
 
     /// The description says the exit status is reported, in the line the

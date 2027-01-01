@@ -18,6 +18,7 @@ use lexe_bot_core::session::ComputerState;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub mod local;
+mod private;
 mod protocol;
 pub mod remote;
 pub mod server;
@@ -237,6 +238,11 @@ pub struct Exec {
     pub stdin: Vec<u8>,
     /// Killed after this long.
     pub timeout: Option<Duration>,
+    /// Whether it leaves nothing on the computer: it changes no file but in
+    /// temporary folders of its own, `/tmp` among them, which are in memory,
+    /// start empty and end with it, as does each process it started. A
+    /// computer that can't run it so refuses it.
+    pub private: bool,
 }
 
 /// An environment as a `Debug` shows it: the names alone, as a value may be
@@ -347,6 +353,7 @@ impl fmt::Debug for Exec {
             .field("env", &EnvNames(&self.env))
             .field("stdin", &self.stdin)
             .field("timeout", &self.timeout)
+            .field("private", &self.private)
             .finish()
     }
 }

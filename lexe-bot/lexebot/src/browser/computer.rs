@@ -62,6 +62,7 @@ where
             env: exec.env,
             stdin: exec.stdin,
             timeout: exec.timeout,
+            private: false,
         };
         if let Some(scratch) = &self.scratch {
             scratch.confine(&mut exec);

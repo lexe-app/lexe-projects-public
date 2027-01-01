@@ -62,6 +62,18 @@ impl Whitelist {
         decider.map_or(unplaced, |place| place.kind.reach())
     }
 
+    /// The same places, none of which the agent changes.
+    pub fn read_only(&self) -> Self {
+        let places = self.places.iter().map(|place| Place {
+            path: place.path.clone(),
+            kind: place.kind.read_only(),
+        });
+        Self {
+            roots: self.roots.clone(),
+            places: places.collect(),
+        }
+    }
+
     /// Whether a root holds `real`.
     pub fn governs(&self, real: &Path) -> bool {
         self.roots.iter().any(|root| real.starts_with(root))
@@ -87,6 +99,14 @@ impl PlaceKind {
         match self {
             Self::Tool(reach) | Self::Shared(reach) => reach,
             Self::Guarded => Reach::None,
+        }
+    }
+
+    fn read_only(self) -> Self {
+        match self {
+            Self::Tool(reach) => Self::Tool(reach.min(Reach::Read)),
+            Self::Shared(reach) => Self::Shared(reach.min(Reach::Read)),
+            Self::Guarded => Self::Guarded,
         }
     }
 }

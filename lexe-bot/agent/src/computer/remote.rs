@@ -14,7 +14,7 @@ use tokio::{net::TcpStream, sync::watch};
 
 use crate::computer::{
     self, Computer, ComputerError, Connection, DirEntry, Disk, Exec,
-    ExecStream, FileRead, FileStat,
+    ExecStream, FileRead, FileStat, private,
     protocol::{self, Call, Reply},
 };
 
@@ -94,6 +94,13 @@ impl Computer for RemoteComputer {
     async fn exec(&self, cmd: Exec) -> Result<ExecStream, ComputerError> {
         let cmd = Exec {
             cwd: cmd.cwd.map(|cwd| self.expand_home(&cwd)),
+            // Not for the tool server to do, as an older one would run the
+            // command as any other.
+            argv: match cmd.private {
+                true => private::argv(cmd.argv),
+                false => cmd.argv,
+            },
+            private: false,
             ..cmd
         };
         let mut stream = self.call(&Call::from(cmd)).await?;

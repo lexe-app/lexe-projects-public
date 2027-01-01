@@ -64,6 +64,8 @@ async fn answer(
                 env,
                 stdin,
                 timeout: timeout_ms.map(Duration::from_millis),
+                // The client wraps a private command in one that makes it so.
+                private: false,
             };
             return exec_call(stream, computer, exec).await;
         }

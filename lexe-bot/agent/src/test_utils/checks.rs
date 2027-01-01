@@ -69,7 +69,7 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
         cwd: Some(PathBuf::from("sub")),
         env: vec![("GREETING".to_owned(), "hello".to_owned())],
         stdin: b"piped".to_vec(),
-        timeout: None,
+        ..Exec::default()
     };
     let (stdout, _, status) = computer.exec(exec).await.unwrap().output().await;
     let stdout = String::from_utf8(stdout).unwrap();

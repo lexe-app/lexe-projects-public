@@ -98,6 +98,12 @@ pub trait Wrapper: fmt::Debug + Send + Sync {
     /// the sandbox, the command's program and arguments following them.
     fn argv(&self) -> Result<Vec<String>, String>;
 
+    /// The same for a private command ([`Exec::private`]), or why it has no
+    /// such sandbox.
+    fn private_argv(&self) -> Result<Vec<String>, String> {
+        Err("this computer can't keep a command in memory".to_owned())
+    }
+
     /// What that program's process does to itself before it runs, if
     /// anything. It runs between `fork` and `exec`, so it must be
     /// async-signal-safe.
@@ -200,12 +206,16 @@ impl Computer for LocalComputer {
                 ComputerError::NotFound(cwd.clone()),
             _ => ComputerError::Other(format!("Can't run {program}: {e}")),
         };
-        let wrapper = match &bounds.sandbox {
-            Some(sandbox) => sandbox.argv().map_err(|why| {
-                ComputerError::Other(format!("Can't run {program}: {why}"))
-            })?,
-            None => Vec::new(),
+        let wrapper = match (&bounds.sandbox, cmd.private) {
+            (Some(sandbox), false) => sandbox.argv(),
+            (Some(sandbox), true) => sandbox.private_argv(),
+            (None, false) => Ok(Vec::new()),
+            (None, true) =>
+                Err("only a sandbox keeps a command in memory".to_owned()),
         };
+        let wrapper = wrapper.map_err(|why| {
+            ComputerError::Other(format!("Can't run {program}: {why}"))
+        })?;
         let confine = bounds
             .sandbox
             .as_ref()
