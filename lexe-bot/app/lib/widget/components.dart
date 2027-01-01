@@ -286,7 +286,7 @@ ButtonStyle forGoodFilled(LxPalette p) => FilledButton.styleFrom(
 );
 
 /// An alert with room for its text and controls at accessibility text sizes.
-class AppAlertDialog extends StatelessWidget {
+class AppAlertDialog extends StatefulWidget {
   const AppAlertDialog({
     super.key,
     required this.actions,
@@ -315,66 +315,130 @@ class AppAlertDialog extends StatelessWidget {
     return usesLargeText(context) && keyboard > 0 && height - keyboard < 540;
   }
 
-  /// The least room in which the actions stay in view under the content, at
-  /// large text and at less: two rows of them can fill a smaller one.
-  static const double _roomForLarge = 280;
-  static const double _room = 200;
+  @override
+  State<AppAlertDialog> createState() => _AppAlertDialogState();
+}
+
+class _AppAlertDialogState extends State<AppAlertDialog> {
+  /// The actions' height once laid out, as wide under the content as in it.
+  double actionsHeight = 0;
+
+  /// The room under which pinned actions give up theirs around them, at large
+  /// text.
+  static const double _tight = 280;
+
+  /// The room that a field of two lines needs, with its label over it.
+  static double _fieldRoom(BuildContext context) {
+    final theme = Theme.of(context);
+    double line(TextStyle? style) =>
+        textHeight(context, "", style: style, maxWidth: double.infinity);
+    return line(Fonts.fontUI.copyWith(fontSize: Fonts.size100)) +
+        Space.s100 +
+        2 * line(theme.textTheme.bodyLarge) +
+        (theme.inputDecorationTheme.contentPadding?.vertical ?? 0);
+  }
+
+  /// The room at each side of the content, in line with the title's, which an
+  /// [AlertDialog] narrows from 24 to 8 as the text doubles.
+  static double _side(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return 24 - 16 * (scale.clamp(1, 2) - 1);
+  }
+
+  /// Keeps the focused field in view, with its label where both fit.
+  bool _reveal(ScrollMetricsNotification notification) {
+    final enlarged = MediaQuery.textScalerOf(this.context).scale(1) > 1;
+    final keyboard = MediaQuery.viewInsetsOf(this.context).bottom;
+    if (!enlarged || keyboard == 0 || notification.depth != 0) return false;
+
+    // The dialog keeps shrinking after Flutter first reveals the caret.
+    final field = FocusManager.instance.primaryFocus?.context;
+    if (field == null ||
+        field.findAncestorWidgetOfExactType<EditableText>() == null ||
+        field.findAncestorStateOfType<_AppAlertDialogState>() != this) {
+      return false;
+    }
+    var shown = field;
+    field.visitAncestorElements((element) {
+      if (element.widget is! WordedField) return element != this.context;
+      final height = element.size?.height ?? double.infinity;
+      if (height <= notification.metrics.viewportDimension) shown = element;
+      return false;
+    });
+    unawaited(Scrollable.ensureVisible(shown, alignment: 0.5));
+    return false;
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final largeText = usesLargeText(context);
-    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    return NotificationListener<ScrollMetricsNotification>(
-      onNotification: (notification) {
-        if (!largeText || keyboard == 0 || notification.depth != 0) {
-          return false;
-        }
-        // The dialog keeps shrinking after Flutter first reveals the caret.
-        final field = FocusManager.instance.primaryFocus?.context;
-        if (field != null &&
-            field.findAncestorWidgetOfExactType<EditableText>() != null &&
-            field.findAncestorWidgetOfExactType<AppAlertDialog>() == this) {
-          unawaited(Scrollable.ensureVisible(field, alignment: 0.5));
-        }
-        return false;
-      },
-      // Clears the keyboard as a Dialog would, but out here, so that what
-      // the dialog shows goes by the room it has while the keyboard moves.
-      child: AnimatedPadding(
-        padding: MediaQuery.viewInsetsOf(context),
-        duration: const Duration(milliseconds: 100),
-        curve: Curves.decelerate,
-        child: MediaQuery.removeViewInsets(
-          context: context,
-          removeLeft: true,
-          removeTop: true,
-          removeRight: true,
-          removeBottom: true,
-          child: LayoutBuilder(
-            builder: (context, constraints) => this._dialog(
-              context,
-              largeText: largeText,
-              short:
-                  constraints.maxHeight < (largeText ? _roomForLarge : _room),
+  Widget build(BuildContext context) =>
+      NotificationListener<ScrollMetricsNotification>(
+        onNotification: this._reveal,
+        // Clears the keyboard as a Dialog would, but out here, so that what
+        // the dialog shows goes by the room it has while the keyboard moves.
+        child: AnimatedPadding(
+          padding: MediaQuery.viewInsetsOf(context),
+          duration: const Duration(milliseconds: 100),
+          curve: Curves.decelerate,
+          child: MediaQuery.removeViewInsets(
+            context: context,
+            removeLeft: true,
+            removeTop: true,
+            removeRight: true,
+            removeBottom: true,
+            child: LayoutBuilder(
+              builder: (context, constraints) =>
+                  this._dialog(context, constraints.maxHeight),
             ),
           ),
         ),
+      );
+
+  /// The dialog in `room`, its height with the margins around it.
+  Widget _dialog(BuildContext context, double room) {
+    final largeText = AppAlertDialog.usesLargeText(context);
+    final pinned = this.widget.pinActions;
+    final insetPadding =
+        this.widget.insetPadding ??
+        (largeText
+            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
+            // Pinned actions may fill the room above a keyboard.
+            : pinned
+            ? const EdgeInsets.symmetric(horizontal: 40, vertical: 4)
+            : const EdgeInsets.symmetric(horizontal: 40, vertical: 24));
+    final actionsPadding = largeText
+        ? pinned && room < _tight
+              ? const EdgeInsets.symmetric(horizontal: 12)
+              : const EdgeInsets.fromLTRB(12, 4, 12, 8)
+        : const EdgeInsets.fromLTRB(24, 0, 24, 24);
+
+    // Under the content, the actions must leave it room for a field.
+    final left =
+        room -
+        insetPadding.vertical -
+        actionsPadding.vertical -
+        this.actionsHeight;
+    final scrollActions = !pinned && left < _fieldRoom(context);
+    final actions = Measured(
+      onHeight: (height) {
+        if (!this.mounted || height == this.actionsHeight) return;
+        this.setState(() => this.actionsHeight = height);
+      },
+      child: OverflowBar(
+        alignment: MainAxisAlignment.end,
+        spacing: 8,
+        overflowAlignment: OverflowBarAlignment.end,
+        overflowDirection:
+            this.widget.actionsOverflowDirection ?? VerticalDirection.down,
+        overflowSpacing: this.widget.actionsOverflowButtonSpacing ?? 0,
+        children: [
+          for (final action in this.widget.actions)
+            _RoomyButtons.action(context, action),
+        ],
       ),
     );
-  }
-
-  Widget _dialog(
-    BuildContext context, {
-    required bool largeText,
-    required bool short,
-  }) {
-    final scrollActions = short && !this.pinActions;
-    final actions = [
-      for (final action in this.actions) _RoomyButtons.action(context, action),
-    ];
     return _RoomyButtons(
       child: AlertDialog(
-        title: this.title,
+        title: this.widget.title,
         titleTextStyle: largeText
             ? DialogTheme.of(
                 context,
@@ -383,43 +447,34 @@ class AppAlertDialog extends StatelessWidget {
         titlePadding: largeText
             ? const EdgeInsets.fromLTRB(24, 16, 24, 0)
             : null,
+        // Its sides are below, apart for the content and for the actions.
         contentPadding: largeText
-            ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
-            : null,
-        insetPadding:
-            this.insetPadding ??
-            (largeText
-                ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
-                // Pinned actions may fill the room above a keyboard.
-                : this.pinActions
-                ? const EdgeInsets.symmetric(horizontal: 40, vertical: 4)
-                : null),
-        actionsPadding: largeText
-            ? EdgeInsets.fromLTRB(12, short ? 0 : 4, 12, short ? 0 : 8)
-            : null,
+            ? const EdgeInsets.symmetric(vertical: 12)
+            : const EdgeInsets.only(top: 16, bottom: 24),
+        insetPadding: insetPadding,
+        actionsPadding: actionsPadding,
         scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _HeightUnasked(child: this.content),
-            if (scrollActions) ...[
-              const SizedBox(height: Space.s300),
-              OverflowBar(
-                alignment: MainAxisAlignment.end,
-                spacing: 8,
-                overflowAlignment: OverflowBarAlignment.end,
-                overflowDirection:
-                    this.actionsOverflowDirection ?? VerticalDirection.down,
-                overflowSpacing: this.actionsOverflowButtonSpacing ?? 0,
-                children: actions,
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: _side(context)),
+              child: _HeightUnasked(child: this.widget.content),
+            ),
+            if (scrollActions)
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  actionsPadding.left,
+                  Space.s300,
+                  actionsPadding.right,
+                  0,
+                ),
+                child: actions,
               ),
-            ],
           ],
         ),
-        actions: scrollActions ? null : actions,
-        actionsOverflowButtonSpacing: this.actionsOverflowButtonSpacing,
-        actionsOverflowDirection: this.actionsOverflowDirection,
+        actions: scrollActions ? null : [actions],
       ),
     );
   }
@@ -473,6 +528,37 @@ class _RoomyButtons extends StatelessWidget {
         child: this.child,
       ),
     );
+  }
+}
+
+/// `child`, whose height `onHeight` hears after each frame that changed it.
+class Measured extends SingleChildRenderObjectWidget {
+  const Measured({super.key, required this.onHeight, required super.child});
+
+  final ValueChanged<double> onHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      RenderMeasured(this.onHeight);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderMeasured renderObject) =>
+      renderObject.onHeight = this.onHeight;
+}
+
+class RenderMeasured extends RenderProxyBox {
+  RenderMeasured(this.onHeight);
+
+  ValueChanged<double> onHeight;
+  double? told;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final height = this.size.height;
+    if (height == this.told) return;
+    this.told = height;
+    WidgetsBinding.instance.addPostFrameCallback((_) => this.onHeight(height));
   }
 }
 

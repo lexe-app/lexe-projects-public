@@ -45,7 +45,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WakeIntent;
 import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:lexe_bot/date_format.dart' show formatWhenAgo;
@@ -86,6 +85,7 @@ import 'package:lexe_bot/widget/components.dart'
         DialogWords,
         ErrorLine,
         ErrorWithButton,
+        Measured,
         Spinner,
         WarningCallout,
         confirmForGood,
@@ -1310,7 +1310,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
             left: 0,
             right: 0,
             bottom: 0,
-            child: _Measured(
+            child: Measured(
               onHeight: this.keepRoom,
               child: SafeArea(
                 top: false,
@@ -1959,37 +1959,6 @@ class _Raised extends StatelessWidget {
       ),
       child: this.child,
     );
-  }
-}
-
-/// `child`, whose height `onHeight` hears after each frame that changed it.
-class _Measured extends SingleChildRenderObjectWidget {
-  const _Measured({required this.onHeight, required super.child});
-
-  final ValueChanged<double> onHeight;
-
-  @override
-  RenderObject createRenderObject(BuildContext context) =>
-      _RenderMeasured(this.onHeight);
-
-  @override
-  void updateRenderObject(BuildContext context, _RenderMeasured renderObject) =>
-      renderObject.onHeight = this.onHeight;
-}
-
-class _RenderMeasured extends RenderProxyBox {
-  _RenderMeasured(this.onHeight);
-
-  ValueChanged<double> onHeight;
-  double? told;
-
-  @override
-  void performLayout() {
-    super.performLayout();
-    final height = this.size.height;
-    if (height == this.told) return;
-    this.told = height;
-    WidgetsBinding.instance.addPostFrameCallback((_) => this.onHeight(height));
   }
 }
 
