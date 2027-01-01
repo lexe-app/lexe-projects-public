@@ -18,6 +18,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/pick_menu.dart' show PickRow;
 
 import 'composer_test.dart' show settingsNaming, settle;
 import 'effort_test.dart' show flash, kimi, models, pickEffort, qwen, shows;
@@ -28,9 +29,9 @@ import 'settings_fixture.dart' show openSettingsForTest, withSettingsRows;
 const title = "Effort for new chats";
 const modelTitle = "Model for new chats";
 
-final Finder menu = find.byType(
-  DropdownButton<({bool lastUsed, String? level})>,
-);
+final anchor = find.byType(MenuAnchor);
+final menu = find.descendant(of: anchor, matching: find.byType(InkWell));
+final choices = find.byType(PickRow);
 
 /// The menu's loading circle, which it has while it waits.
 final Finder circle = find.descendant(of: menu, matching: find.byType(Spinner));
@@ -75,12 +76,14 @@ List<String> shown(WidgetTester tester) {
 /// Whether the menu is open: its rows are a route over the page's.
 bool isOpen(WidgetTester tester) => rows(tester).isNotEmpty;
 
+final controlSemantics = find.descendant(
+  of: anchor,
+  matching: find.byType(MergeSemantics),
+);
+
 /// The open menu's rows, in order.
 List<String> rows(WidgetTester tester) {
-  final names = find.descendant(
-    of: find.byType(DropdownMenuItem<({bool lastUsed, String? level})>),
-    matching: find.byType(Text),
-  );
+  final names = find.descendant(of: choices, matching: find.byType(Text));
   final rows = [
     for (final name in names.evaluate())
       (
@@ -104,9 +107,9 @@ Future<void> choose(WidgetTester tester, String name) async {
 /// Where the menu and what is in it are: its box, and its arrow's or loading
 /// circle's.
 (Rect, Rect) boxes(WidgetTester tester) {
-  final mark = waits()
-      ? find.ancestor(of: circle, matching: find.byType(SizedBox)).first
-      : arrow;
+  final mark = find
+      .ancestor(of: waits() ? circle : arrow, matching: find.byType(SizedBox))
+      .first;
   return (tester.getRect(menu), tester.getRect(mark));
 }
 
@@ -167,7 +170,7 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(shown(tester), ["Last used"]);
       expect(
-        tester.getSemantics(menu),
+        tester.getSemantics(controlSemantics),
         isSemantics(
           label: "$title\nLast used",
           isButton: true,
@@ -196,19 +199,28 @@ void main() {
     }
   });
 
-  testWidgets("open at its first choice, leaves its title whole", (
+  testWidgets("opens below its field and scrolls to the remaining choices", (
     tester,
   ) async {
-    await pumpSettings(tester, settingsNaming(flash.id));
-    final over = tester.getRect(find.text(title).last);
+    final t = await pumpSettings(
+      tester,
+      settingsNaming(flash.id),
+      size: const Size(390, 285),
+    );
+    final field = tester.getRect(menu);
     await tester.tap(menu);
     await settle(tester);
-    // The open menu's box, which its list of rows fills.
-    final rows = find.byType(
-      DropdownMenuItem<({bool lastUsed, String? level})>,
-    );
-    final open = find.ancestor(of: rows.first, matching: find.byType(ListView));
-    expect(tester.getRect(open).top, greaterThanOrEqualTo(over.bottom));
+    final scroll = find
+        .ancestor(of: choices.first, matching: find.byType(Scrollable))
+        .first;
+    expect(tester.getRect(scroll).top, greaterThanOrEqualTo(field.bottom));
+    expect(find.text("Last used").last.hitTestable(), findsOne);
+    expect(find.text("Xhigh").hitTestable(), findsNothing);
+    await tester.drag(scroll, const Offset(0, -180));
+    await settle(tester);
+    await tester.tap(find.text("Xhigh").hitTestable());
+    await settle(tester);
+    expect(t.dispatched, const [FixNewChatEffortIntent(effort: "xhigh")]);
   });
 
   testWidgets("is absent where the model for new chats takes no effort", (
@@ -291,7 +303,7 @@ void main() {
     // A screen reader hears the choice and that it waits, with nothing to
     // press.
     expect(
-      tester.getSemantics(menu),
+      tester.getSemantics(controlSemantics),
       isSemantics(
         label: "$title\nHigh\nLoading",
         isButton: true,

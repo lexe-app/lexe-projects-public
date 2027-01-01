@@ -57,6 +57,7 @@ rs.SettingsUpdate overviewSettings({
   List<rs.SettingsRow>? rows,
   List<rs.SettingsAttention> attention = const [],
   rs.AboutView about = aboutNothing,
+  rs.PrivacyView? privacy,
   rs.VerificationView verification = unverified,
 }) => rs.SettingsUpdate(
   settings: rs.SettingsView(
@@ -65,6 +66,7 @@ rs.SettingsUpdate overviewSettings({
     send: sendAsk,
     memory: true,
     about: about,
+    privacy: privacy,
     deposit: const rs.CheckingDepositView(),
     earlierDeposits: const [],
     verification: verification,
@@ -116,8 +118,10 @@ rs.SettingsView withSettingsRows(
 final settingsEntry = find.byType(SettingsButton);
 final back = find.widgetWithText(TextButton, "Settings");
 
-Finder row(String text) =>
-    find.ancestor(of: find.text(text), matching: find.byType(InkWell)).first;
+Finder _rows(String text) =>
+    find.ancestor(of: find.text(text), matching: find.byType(InkWell));
+
+Finder row(String text) => _rows(text).first;
 
 Future<void> press(WidgetTester tester, Finder target) async {
   await tester.ensureVisible(target);
@@ -189,8 +193,9 @@ Future<void> waitForSettingsRoute(WidgetTester tester) async {
 }
 
 Future<void> openSettingsRow(WidgetTester tester, String label) async {
-  final target = row(label);
-  await untilShown(tester, target);
+  final matches = _rows(label);
+  await untilShown(tester, matches);
+  final target = matches.first;
   await tester.ensureVisible(target);
   await tester.tap(target);
   await tester.pump();

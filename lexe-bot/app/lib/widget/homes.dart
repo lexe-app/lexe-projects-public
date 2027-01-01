@@ -47,7 +47,7 @@ import 'package:lexe_bot/widget/components.dart'
         Spinner,
         UsageBar,
         WarningCallout,
-        cardPadding,
+        WholeWords,
         cardTitleStyle,
         confirmForGood,
         hintStyle,
@@ -401,43 +401,22 @@ class HomeTile extends StatelessWidget {
 
     final inCard = InCard.of(context);
     final titleStyle = cardTitleStyle(context);
-    // In a card, one line of the name, and the room above and below the line.
-    final nameHeight =
-        MediaQuery.textScalerOf(context).scale(titleStyle.fontSize!) *
-        titleStyle.height!;
-    const nameGap = Space.s200;
-    // Centers what is beside the name on its line, whatever is under it.
-    Widget beside(Widget child) => inCard
-        ? SizedBox(
-            height: nameHeight + 2 * nameGap,
-            child: Center(widthFactor: 1, child: child),
-          )
-        : child;
-
     final halt = haltOf(home);
-    final status = Text(
-      homeStatus(home, this.credits),
-      textAlign: inCard ? TextAlign.end : null,
-      // As the credit line says it.
-      style: (inCard ? hintStyle(context) : const TextStyle()).copyWith(
-        color: outOfCreditLine(home, this.credits) == null ? null : p.error,
-        letterSpacing: inCard ? 0 : null,
-      ),
-    );
-    final name = Row(
-      mainAxisSize: inCard ? MainAxisSize.min : MainAxisSize.max,
-      children: [
-        Flexible(child: Text(home.name, overflow: TextOverflow.ellipsis)),
-        HomeDot(state: home.state),
-      ],
-    );
+    final status = homeStatus(home, this.credits);
+    final statusStyle = (inCard ? hintStyle(context) : const TextStyle())
+        .copyWith(
+          color: outOfCreditLine(home, this.credits) == null ? null : p.error,
+          letterSpacing: inCard ? 0 : null,
+        );
+    final icon = Icon(homeIcon(home), size: 20, color: p.fgSecondary);
+    final dot = HomeDot(state: home.state);
     // What the tile says under the home's name, each with the gap above it.
     final lines = [
       // A halted home's notice stands in place of the rest.
       if (halt != null)
         (0.0, HaltNotice(home: home.id, halt: halt, dispatch: this.dispatch))
       else ...[
-        if (!inCard) (0.0, status),
+        if (!inCard) (0.0, Text(status, style: statusStyle)),
         if (unreachableWords(home) case final words?) (Space.s100, Text(words)),
       ],
       if (this.note case final note?) (Space.s100, Text(note)),
@@ -465,77 +444,89 @@ class HomeTile extends StatelessWidget {
       if (action != null) (Space.s200, action),
     ];
 
-    // Its highlight is ink, which the nearest Material paints. The page's
-    // doesn't repaint when the tile moves, as when the lines above it
-    // change, and the sidebar's color hides it, so the tile has its own.
+    if (inCard) {
+      final lineHeight =
+          MediaQuery.textScalerOf(context).scale(titleStyle.fontSize!) *
+          titleStyle.height!;
+      Widget onFirstLine(Widget child) => SizedBox(
+        height: lineHeight,
+        child: Center(widthFactor: 1, child: child),
+      );
+
+      final name = Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Flexible(child: WholeWords(home.name, style: titleStyle)),
+          onFirstLine(dot),
+        ],
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: Space.s200,
+            children: [
+              onFirstLine(icon),
+              Expanded(
+                child: OverflowBar(
+                  alignment: MainAxisAlignment.spaceBetween,
+                  spacing: Space.s300,
+                  overflowSpacing: Space.s100,
+                  children: [
+                    name,
+                    if (halt == null) WholeWords(status, style: statusStyle),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          DefaultTextStyle.merge(
+            style: hintStyle(context),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final (gap, line) in lines)
+                  Padding(
+                    padding: EdgeInsets.only(top: gap),
+                    child: line,
+                  ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
     return Material(
       type: MaterialType.transparency,
       child: ListTile(
         selected: home.selected,
         selectedTileColor: p.foreground.withValues(alpha: 0.05),
         selectedColor: p.foreground,
-        shape: inCard
-            ? const RoundedRectangleBorder()
-            : RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(LxRadius.r200),
-              ),
-        contentPadding: EdgeInsets.symmetric(
-          horizontal: inCard ? cardPadding : Space.s300,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LxRadius.r200),
         ),
-        // The name's own room is the rest of the card's padding.
-        minVerticalPadding: inCard ? cardPadding - nameGap : null,
-        titleAlignment: inCard ? ListTileTitleAlignment.top : null,
-        titleTextStyle: inCard ? titleStyle : null,
-        subtitleTextStyle: inCard ? hintStyle(context) : null,
-        horizontalTitleGap: inCard ? Space.s300 : null,
-        minLeadingWidth: inCard ? 0 : null,
-        // A desktop's density would take some of the gaps beside the title.
-        visualDensity: inCard
-            ? VisualDensity(vertical: Theme.of(context).visualDensity.vertical)
-            : null,
-        leading: beside(Icon(homeIcon(home), size: 20, color: p.fgSecondary)),
-        title: inCard
-            ? Padding(
-                padding: const EdgeInsets.symmetric(vertical: nameGap),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: Space.s400,
-                  children: [
-                    Flexible(child: name),
-                    if (halt == null)
-                      Flexible(
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(minHeight: nameHeight),
-                          child: Align(
-                            alignment: Alignment.centerRight,
-                            widthFactor: 1,
-                            heightFactor: 1,
-                            child: status,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              )
-            : name,
+        contentPadding: const EdgeInsets.symmetric(horizontal: Space.s300),
+        leading: icon,
+        title: Row(
+          children: [
+            Flexible(child: Text(home.name, overflow: TextOverflow.ellipsis)),
+            dot,
+          ],
+        ),
         subtitle: lines.isEmpty
             ? null
-            : Padding(
-                padding: EdgeInsets.only(bottom: inCard ? nameGap : 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final (i, (gap, line)) in lines.indexed)
-                      Padding(
-                        // The first is as far from the name as its room.
-                        padding: EdgeInsets.only(
-                          top: inCard && i == 0 ? 0 : gap,
-                        ),
-                        child: line,
-                      ),
-                  ],
-                ),
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final (gap, line) in lines)
+                    Padding(
+                      padding: EdgeInsets.only(top: gap),
+                      child: line,
+                    ),
+                ],
               ),
       ),
     );
@@ -842,7 +833,7 @@ class _TileButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => OutlinedButton(
     onPressed: this.busy ? null : this.onPressed,
-    style: smallOutlined(),
+    style: smallOutlined(touchTarget: InCard.of(context)),
     child: this.busy
         ? Row(
             mainAxisSize: MainAxisSize.min,

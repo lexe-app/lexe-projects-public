@@ -194,9 +194,9 @@ class _OverviewCard extends StatelessWidget {
     rs.AppearanceSettingsItem() => _appearanceLabel(
       Appearance.of(context).value,
     ),
-    rs.TimeZoneSettingsItem(:final zone?) => city(zone),
+    rs.TimeZoneSettingsItem(:final zone?) => zoneName(zone),
     rs.TimeZoneSettingsItem() => switch (app_rs.localTimeZone()) {
-      final zone? => "${city(zone)} · This device",
+      final zone? => "${zoneName(zone)} · This device",
       null => row.value,
     },
     rs.CreditsSettingsItem(:final balance?) => [
@@ -215,7 +215,6 @@ class _OverviewCard extends StatelessWidget {
       final view? => homeIcon(view),
       null => null,
     },
-    rs.ConnectionSettingsItem() => LxIcons.mail,
     rs.ConnectorSettingsItem() => LxIcons.plug,
     rs.ConnectServiceSettingsItem() ||
     rs.AddComputerSettingsItem() => LxIcons.add,
@@ -271,6 +270,7 @@ class _OverviewCard extends StatelessWidget {
               label: row.label,
               value: this.value(context, row),
               leading: this.icon(row.item),
+              leadingSpace: this.card.kind == rs.SettingsCardKind.connections,
               trailing: switch (row.item) {
                 rs.LockSettingsItem() ||
                 rs.SignOutSettingsItem() ||
@@ -307,7 +307,7 @@ class _SettingsHeading extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(14, 12, 14, 5),
     child: Semantics(
       header: true,
-      child: Text(
+      child: WholeWords(
         this.text,
         style: Fonts.fontUI.copyWith(
           color: this.subdued ? LxPalette.of(context).fgSecondary : null,
@@ -327,7 +327,9 @@ class _SettingsLine extends StatefulWidget {
     required this.onTap,
     this.value,
     this.leading,
+    this.leadingSpace = false,
     this.trailing = LxIcons.chevronRight,
+    this.inset = 14,
     this.warning = false,
     this.copy = false,
   });
@@ -341,8 +343,14 @@ class _SettingsLine extends StatefulWidget {
   /// An optional icon before the label.
   final IconData? leading;
 
+  /// Keeps labels lined up with other rows that have an icon.
+  final bool leadingSpace;
+
   /// The affordance at the end of the row.
   final IconData? trailing;
+
+  /// The horizontal padding inside the row.
+  final double inset;
 
   /// Highlights the row and announces that it needs attention.
   final bool warning;
@@ -409,12 +417,17 @@ class _SettingsLineState extends State<_SettingsLine> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 44),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: EdgeInsets.symmetric(
+                horizontal: this.widget.inset,
+                vertical: 8,
+              ),
               child: Row(
                 spacing: Space.s200,
                 children: [
                   if (this.widget.leading case final leading?)
-                    Icon(leading, size: 16, color: warning ? p.warning : null),
+                    Icon(leading, size: 16, color: warning ? p.warning : null)
+                  else if (this.widget.leadingSpace)
+                    const SizedBox(width: 16),
                   Expanded(child: this.words(context, label, value, largeText)),
                   if (this.widget.trailing case final trailing?)
                     Icon(trailing, size: 16, color: p.fgSecondary),
@@ -445,27 +458,45 @@ class _SettingsLineState extends State<_SettingsLine> {
     String? value,
     bool largeText,
   ) {
-    final name = Text(label);
+    final name = WholeWords(label);
     if (value == null || value.isEmpty) return name;
     final quiet = TextStyle(color: LxPalette.of(context).fgSecondary);
     return LayoutBuilder(
       builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final labelWidths = textWidths(context, label);
+        final valueWord = textWidths(context, value, style: quiet).word;
+        const gap = Space.s200;
         // A text lane under 245 points is too narrow to share with the value.
-        if (constraints.maxWidth < 245 || largeText) {
+        if (width < 245 ||
+            largeText ||
+            labelWidths.word + gap + valueWord > width) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               name,
-              Text(value, style: quiet),
+              WholeWords(value, style: quiet),
             ],
           );
         }
         return Row(
-          spacing: Space.s200,
+          spacing: gap,
           children: [
-            Expanded(child: name),
-            Flexible(
-              child: Text(value, style: quiet, textAlign: TextAlign.end),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: min(labelWidths.line, width - gap - valueWord),
+              ),
+              child: name,
+            ),
+            Expanded(
+              child: Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: WholeWords(
+                  value,
+                  style: quiet,
+                  textAlign: TextAlign.end,
+                ),
+              ),
             ),
           ],
         );
@@ -526,9 +557,10 @@ class _SettingsFrame extends StatelessWidget {
                   ),
                   Expanded(
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.only(
+                      padding: EdgeInsetsDirectional.only(
                         top: Space.s300,
                         bottom: Space.s600,
+                        end: isDesktop ? Space.s400 : 0,
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -536,7 +568,7 @@ class _SettingsFrame extends StatelessWidget {
                         children: [
                           Semantics(
                             header: true,
-                            child: Text(
+                            child: WholeWords(
                               this.title,
                               style: Fonts.fontHeadline.copyWith(
                                 fontSize: 24,

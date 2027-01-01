@@ -1774,7 +1774,7 @@ Future<void> shootConnections(
   await t.back();
   await t.openSettings();
   await t.openSetting("Cloud");
-  final connections = find.widgetWithText(TextButton, "Connections");
+  final connections = find.widgetWithText(InkWell, "Connections");
   await t.scrollSettingsTo(connections);
   await h.tap(connections);
   await h.until(find.text("Connections on Cloud"));

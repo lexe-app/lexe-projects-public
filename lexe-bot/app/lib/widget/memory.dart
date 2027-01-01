@@ -636,11 +636,13 @@ class _RowButton extends StatelessWidget {
       child: this.child,
     );
     if (!padded) return button;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      excludeFromSemantics: true,
-      onTap: this.child.onPressed,
-      child: button,
+    return MergeSemantics(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        onTap: this.child.onPressed,
+        child: button,
+      ),
     );
   }
 }

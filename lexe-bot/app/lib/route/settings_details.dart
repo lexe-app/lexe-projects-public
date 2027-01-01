@@ -54,8 +54,9 @@ class _SettingsRoutes {
   Future<void> detail(
     BuildContext context,
     String title,
-    List<Widget> Function(BuildContext, AccountView, SettingsView) body,
-  ) => this.push(
+    List<Widget> Function(BuildContext, AccountView, SettingsView) body, {
+    bool card = false,
+  }) => this.push(
     context,
     (_) => ListenableBuilder(
       listenable: Listenable.merge([
@@ -69,11 +70,18 @@ class _SettingsRoutes {
         final session = this.store.session.value;
         final settings = this.store.settings.value;
         final content = switch ((session, settings)) {
-          (ReadySessionView(:final account), final settings?) => body(
-            context,
-            account,
-            settings,
-          ),
+          (ReadySessionView(:final account), final settings?) => [
+            if (card)
+              _SettingsDetailCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: Space.s300,
+                  children: body(context, account, settings),
+                ),
+              )
+            else
+              ...body(context, account, settings),
+          ],
           (ReadySessionView(), null) => const [
             Spinner(label: _loadingSettings),
           ],
@@ -231,136 +239,161 @@ class _SettingsRoutes {
     rs.SettingsItem item, {
     String? memoryOf,
     _HomeDetailFocus? homeFocus,
-  }) => this.detail(context, title, (context, account, settings) {
-    final store = this.store;
-    return switch (item) {
-      rs.ModelSettingsItem(:final model) => this.model(
-        context,
-        title,
-        settings,
-        model,
-      ),
-      rs.EffortSettingsItem(:final levels) => [
-        _EffortSetting(
-          settings: settings,
-          efforts: this.currentEfforts(settings, levels),
-          waits: store.effortWaits(null),
-          dispatch: store.dispatch,
+  }) => this.detail(
+    context,
+    title,
+    (context, account, settings) {
+      final store = this.store;
+      return switch (item) {
+        rs.ModelSettingsItem(:final model) => this.model(
+          context,
+          title,
+          settings,
+          model,
         ),
-      ],
-      rs.ApprovalSettingsItem() || rs.SendingSettingsItem() => [
-        _ApprovalSettings(
-          store: store,
-          settings: settings,
-          asking: stillAsking(store.homes.value),
-          item: item,
-        ),
-      ],
-      rs.MemorySettingsItem() => this.memory(settings, memoryOf),
-      rs.PrivacySettingsItem() => [
-        if (store.privacyControls case final prefs?)
-          _PrivacySettings(store: store, prefs: prefs, memory: settings.memory)
-        else
-          const Description("Privacy settings are unavailable."),
-      ],
-      rs.BotsAndRoutinesSettingsItem() => [
-        ...this.away(settings),
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: OutlinedButton.icon(
-            onPressed: () => editRoutine(context, store, null),
-            icon: const Icon(LxIcons.add),
-            label: const Text("New routine"),
+        rs.EffortSettingsItem(:final levels) => [
+          _EffortSetting(
+            settings: settings,
+            efforts: this.currentEfforts(settings, levels),
+            waits: store.effortWaits(null),
+            dispatch: store.dispatch,
           ),
-        ),
-        RoutinesContent(store: store, onChat: this.onChat),
-      ],
-      rs.NameSettingsItem() || rs.TimeZoneSettingsItem() => [
-        AboutYou(
-          about: settings.about,
-          dispatch: store.dispatch,
-          deviceZone: app_rs.localTimeZone(),
-          fields: item is rs.NameSettingsItem
-              ? AboutFields.name
-              : AboutFields.timeZone,
-        ),
-      ],
-      rs.ConnectionSettingsItem(:final home) ||
-      rs.ConnectorSettingsItem(:final home) => [
-        if (store.home(home) case final view?) ...[
-          Description("On ${view.name}"),
-          _SettingsDetailCard(
-            child: HomeConnections(
-              home: view,
-              settings: settings,
+        ],
+        rs.ApprovalSettingsItem() || rs.SendingSettingsItem() => [
+          _ApprovalSettings(
+            store: store,
+            settings: settings,
+            asking: stillAsking(store.homes.value),
+            item: item,
+          ),
+        ],
+        rs.MemorySettingsItem() => this.memory(settings, memoryOf),
+        rs.PrivacySettingsItem() => [
+          if (store.privacyControls case final prefs?)
+            _PrivacySettings(
               store: store,
-              selection: item,
+              prefs: prefs,
+              memory: settings.memory,
+            )
+          else
+            const Description("Privacy settings are unavailable."),
+        ],
+        rs.BotsAndRoutinesSettingsItem() => [
+          ...this.away(settings),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              onPressed: () => editRoutine(context, store, null),
+              icon: const Icon(LxIcons.add),
+              label: const Text("New routine"),
             ),
           ),
-        ] else
-          const Description(_homeUnavailable),
-      ],
-      rs.ConnectServiceSettingsItem() => [
-        _ConnectService(routes: this, item: item),
-      ],
-      rs.HomeSettingsItem(:final home) => [
-        if (store.home(home) case final view?)
-          _SettingsHomeDetail(routes: this, home: view, focus: homeFocus)
-        else
-          const Description(_homeUnavailable),
-      ],
-      rs.RecoveryCodeSettingsItem() => [
-        RecoveryCodeSetting(store: store, account: account),
-      ],
-      rs.EmailSettingsItem() => [EmailSetting(store: store, account: account)],
-      rs.PasswordSettingsItem() => [
-        ChangePasswordForm(store: store, changing: account.changingPassword),
-      ],
-      rs.SharedLinksSettingsItem() => [
-        if (settings.overview?.cards.any(
-              (card) => card.rows.any(
-                (row) => row.item is rs.SharedLinksSettingsItem,
+          RoutinesContent(store: store, onChat: this.onChat),
+        ],
+        rs.NameSettingsItem() || rs.TimeZoneSettingsItem() => [
+          AboutYou(
+            about: settings.about,
+            dispatch: store.dispatch,
+            deviceZone: app_rs.localTimeZone(),
+            fields: item is rs.NameSettingsItem
+                ? AboutFields.name
+                : AboutFields.timeZone,
+          ),
+        ],
+        rs.ConnectionSettingsItem(:final home) ||
+        rs.ConnectorSettingsItem(:final home) => [
+          if (store.home(home) case final view?) ...[
+            Description("On ${view.name}"),
+            _SettingsDetailCard(
+              child: HomeConnections(
+                home: view,
+                settings: settings,
+                store: store,
+                selection: item,
               ),
-            ) ??
-            false)
-          _SettingsDetailCard(
-            child: _SharedLinks(store: store, shares: account.shares),
-          )
-        else
-          const Description("Shared links are unavailable."),
-      ],
-      rs.AppearanceSettingsItem() => [const _AppearanceSetting()],
-      rs.CopiesOfFilesSettingsItem() => [
-        _FileCacheSetting(cache: account.fileCache, dispatch: store.dispatch),
-      ],
-      rs.VerificationSettingsItem() => [
-        const Description(verificationIntro),
-        if (store.privacyControls?.inForce.teeOnly == false)
-          const Description(
-            "These model checks apply to TEE models. $_outsideTeeReaders",
-          ),
-        ...this.away(settings),
-        for (final part in verificationParts(settings.verification))
-          _SettingsDetailCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: Space.s200,
-              children: [PartHeading(part.title), ...part.lines],
             ),
-          ),
-      ],
-      rs.AccountNumberSettingsItem() ||
-      rs.AddComputerSettingsItem() ||
-      rs.CreditsSettingsItem() ||
-      rs.DeleteAccountSettingsItem() ||
-      rs.KeepBrowserUnlockedSettingsItem() ||
-      rs.LockSettingsItem() ||
-      rs.MacDownloadSettingsItem() ||
-      rs.NotificationsSettingsItem() ||
-      rs.ShareFeedbackSettingsItem() ||
-      rs.SignOutSettingsItem() => const [],
-    };
-  });
+          ] else
+            const Description(_homeUnavailable),
+        ],
+        rs.ConnectServiceSettingsItem() => [
+          _ConnectService(routes: this, item: item),
+        ],
+        rs.HomeSettingsItem(:final home) => [
+          if (store.home(home) case final view?)
+            _SettingsHomeDetail(routes: this, home: view, focus: homeFocus)
+          else
+            const Description(_homeUnavailable),
+        ],
+        rs.RecoveryCodeSettingsItem() => [
+          RecoveryCodeSetting(store: store, account: account),
+        ],
+        rs.EmailSettingsItem() => [
+          EmailSetting(store: store, account: account),
+        ],
+        rs.PasswordSettingsItem() => [
+          ChangePasswordForm(store: store, changing: account.changingPassword),
+        ],
+        rs.SharedLinksSettingsItem() => [
+          if (settings.overview?.cards.any(
+                (card) => card.rows.any(
+                  (row) => row.item is rs.SharedLinksSettingsItem,
+                ),
+              ) ??
+              false)
+            _SettingsDetailCard(
+              child: _SharedLinks(store: store, shares: account.shares),
+            )
+          else
+            const Description("Shared links are unavailable."),
+        ],
+        rs.AppearanceSettingsItem() => [const _AppearanceSetting()],
+        rs.CopiesOfFilesSettingsItem() => [
+          _FileCacheSetting(cache: account.fileCache, dispatch: store.dispatch),
+        ],
+        rs.VerificationSettingsItem() => [
+          const Description(verificationIntro),
+          if (store.privacyControls?.inForce.teeOnly == false)
+            const Description(
+              "These model checks apply to TEE models. $_outsideTeeReaders",
+            ),
+          ...this.away(settings),
+          for (final part in verificationParts(settings.verification))
+            _SettingsDetailCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: Space.s200,
+                children: [PartHeading(part.title), ...part.lines],
+              ),
+            ),
+        ],
+        rs.AccountNumberSettingsItem() ||
+        rs.AddComputerSettingsItem() ||
+        rs.CreditsSettingsItem() ||
+        rs.DeleteAccountSettingsItem() ||
+        rs.KeepBrowserUnlockedSettingsItem() ||
+        rs.LockSettingsItem() ||
+        rs.MacDownloadSettingsItem() ||
+        rs.NotificationsSettingsItem() ||
+        rs.ShareFeedbackSettingsItem() ||
+        rs.SignOutSettingsItem() => const [],
+      };
+    },
+    card: switch (item) {
+      rs.ApprovalSettingsItem() ||
+      rs.AppearanceSettingsItem() ||
+      rs.CopiesOfFilesSettingsItem() ||
+      rs.EffortSettingsItem() ||
+      rs.EmailSettingsItem() ||
+      rs.ModelSettingsItem() ||
+      rs.NameSettingsItem() ||
+      rs.PasswordSettingsItem() ||
+      rs.PrivacySettingsItem() ||
+      rs.RecoveryCodeSettingsItem() ||
+      rs.SendingSettingsItem() ||
+      rs.TimeZoneSettingsItem() => true,
+      _ => false,
+    },
+  );
 
   /// Reads the latest projected effort choices while the detail stays open.
   List<String> currentEfforts(SettingsView settings, List<String> initial) =>
@@ -449,7 +482,9 @@ class _SettingsRoutes {
 
   /// Shows the memory switch and each home's notes or editor.
   List<Widget> memory(SettingsView settings, String? memoryOf) => [
-    _MemorySwitch(store: this.store, settings: settings),
+    _SettingsDetailCard(
+      child: _MemorySwitch(store: this.store, settings: settings),
+    ),
     for (final home in this.store.homes.value)
       if (!removing(home))
         _SettingsDetailCard(
@@ -471,17 +506,13 @@ class _SettingsRoutes {
                       : null,
                 ),
               ),
-              Builder(
-                builder: (context) => Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton(
-                    onPressed: () => this.openDetail(
-                      context,
-                      home.name,
-                      rs.HomeSettingsItem(home: home.id),
-                    ),
-                    child: Text("About ${home.name}"),
-                  ),
+              _SettingsLine(
+                label: "About ${home.name}",
+                inset: 0,
+                onTap: (context) => this.openDetail(
+                  context,
+                  home.name,
+                  rs.HomeSettingsItem(home: home.id),
                 ),
               ),
             ],
@@ -510,7 +541,7 @@ class _Away extends StatelessWidget {
         const SizedBox(height: Space.s300),
         OutlinedButton(
           onPressed: this.onWake,
-          style: smallOutlined(),
+          style: smallOutlined(touchTarget: true),
           child: Text(wake),
         ),
       ],
@@ -592,6 +623,7 @@ class _SettingsHomeDetail extends StatelessWidget {
               label: "New chats go here",
               value: home.selected ? "On" : "Off",
               trailing: home.selected ? LxIcons.check : null,
+              inset: 0,
               onTap: (_) async {
                 if (!home.selected) {
                   store.dispatch(rs.SelectHomeIntent(home: home.id));
@@ -604,24 +636,22 @@ class _SettingsHomeDetail extends StatelessWidget {
               dispatch: store.dispatch,
             ),
             if (showsConnections(home))
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton(
-                  onPressed: () => this.routes.detail(
-                    context,
-                    "Connections on ${home.name}",
-                    (_, _, settings) => [
-                      if (store.home(home.id) case final view?)
-                        _SettingsDetailCard(
-                          child: HomeConnections(
-                            home: view,
-                            settings: settings,
-                            store: store,
-                          ),
+              _SettingsLine(
+                label: "Connections",
+                inset: 0,
+                onTap: (context) => this.routes.detail(
+                  context,
+                  "Connections on ${home.name}",
+                  (_, _, settings) => [
+                    if (store.home(home.id) case final view?)
+                      _SettingsDetailCard(
+                        child: HomeConnections(
+                          home: view,
+                          settings: settings,
+                          store: store,
                         ),
-                    ],
-                  ),
-                  child: const Text("Connections"),
+                      ),
+                  ],
                 ),
               ),
             if (home.deletion != null)
@@ -632,6 +662,7 @@ class _SettingsHomeDetail extends StatelessWidget {
                       showRemoveHomeDialog(context, store, home.id),
                   style: TextButton.styleFrom(
                     foregroundColor: LxPalette.of(context).error,
+                    padding: EdgeInsets.zero,
                   ),
                   child: const Text("Remove this home"),
                 ),

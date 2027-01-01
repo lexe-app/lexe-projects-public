@@ -20,8 +20,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxTheme, Space;
 import 'package:lexe_bot/transfers.dart' show ClientFileCalls;
+import 'package:lexe_bot/widget/components.dart' show InCard;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
@@ -191,6 +192,12 @@ void main() {
 
     final label = find.text(title);
     final shown = find.text("DeepSeek V4.1 Flash (1017)");
+    final card = find.byWidgetPredicate(
+      (w) => w is Padding && w.child is InCard,
+    );
+    final edge = tester.getTopLeft(card).dx;
+    expect(tester.getTopLeft(label).dx, edge);
+    expect(tester.getTopLeft(shown).dx, edge + Space.s400);
     expect(
       tester.getTopLeft(shown).dy,
       greaterThanOrEqualTo(tester.getBottomLeft(label).dy),

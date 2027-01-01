@@ -778,6 +778,63 @@ TextStyle hintStyle(BuildContext context, {bool intro = false}) {
   );
 }
 
+/// A paragraph's longest unbroken word and its width without wrapping.
+({double word, double line}) textWidths(
+  BuildContext context,
+  String text, {
+  TextStyle? style,
+}) {
+  final painter = TextPainter(
+    text: TextSpan(
+      text: text,
+      style: DefaultTextStyle.of(context).style.merge(style),
+    ),
+    textDirection: Directionality.of(context),
+    locale: Localizations.maybeLocaleOf(context),
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout();
+  final widths = (
+    word: painter.minIntrinsicWidth,
+    line: painter.maxIntrinsicWidth,
+  );
+  painter.dispose();
+  return widths;
+}
+
+/// Wraps at word boundaries, reducing the type only when a word cannot fit
+/// even on a line of its own.
+class WholeWords extends StatelessWidget {
+  const WholeWords(this.text, {super.key, this.style, this.textAlign});
+
+  final String text;
+  final TextStyle? style;
+  final TextAlign? textAlign;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final style = DefaultTextStyle.of(context).style.merge(this.style);
+      final width = constraints.maxWidth;
+      final word = textWidths(context, this.text, style: this.style).word;
+      final size = style.fontSize;
+      return Text(
+        this.text,
+        style: style,
+        textAlign: this.textAlign,
+        textScaler: size == null || width >= word || width <= 0
+            ? null
+            : TextScaler.linear(
+                MediaQuery.textScalerOf(context).scale(size) /
+                    size *
+                    // Leave room for the paragraph's pixel rounding.
+                    (width - 1).clamp(0, width) /
+                    word,
+              ),
+      );
+    },
+  );
+}
+
 /// A card's button, smaller than a page's: the answers to an approval, and
 /// the ways to connect mail or calendar.
 final ButtonStyle smallButton = ButtonStyle(
@@ -796,7 +853,7 @@ final ButtonStyle smallButton = ButtonStyle(
 /// [smallButton], or in a card [smallOutlined], the one size of small button
 /// there.
 ButtonStyle smallButtonOf(BuildContext context) =>
-    InCard.of(context) ? smallOutlined() : smallButton;
+    InCard.of(context) ? smallOutlined(touchTarget: true) : smallButton;
 
 /// A small, steady spinner.
 class Spinner extends StatelessWidget {
@@ -916,10 +973,15 @@ class UsageBar extends StatelessWidget {
 }
 
 /// A small outlined button's style, for an action beside a line of text.
-ButtonStyle smallOutlined() => OutlinedButton.styleFrom(
-  minimumSize: _smallSize,
-  padding: _smallPadding,
-  visualDensity: VisualDensity.compact,
+ButtonStyle smallOutlined({
+  bool touchTarget = false,
+}) => OutlinedButton.styleFrom(
+  minimumSize: touchTarget ? const Size(56, 44) : _smallSize,
+  padding: touchTarget
+      ? const EdgeInsets.symmetric(horizontal: Space.s300, vertical: Space.s400)
+      : _smallPadding,
+  visualDensity: touchTarget ? VisualDensity.standard : VisualDensity.compact,
+  tapTargetSize: touchTarget ? MaterialTapTargetSize.shrinkWrap : null,
   textStyle: Fonts.fontButton.copyWith(fontSize: Fonts.size100),
 );
 
@@ -1845,6 +1907,7 @@ class OptionList<T extends Object> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
+    final inCard = InCard.of(context);
     // The box's corners, inside its outline.
     const corner = Radius.circular(LxRadius.r300 - 1);
     final last = this.options.length - 1;
@@ -1861,7 +1924,7 @@ class OptionList<T extends Object> extends StatelessWidget {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: InCard.of(context) ? Space.s300 : Space.s200,
+        spacing: inCard ? Space.s300 : Space.s200,
         children: [
           if (this.lead case final lead?) Description(lead),
           RadioGroup<T>(
@@ -1870,10 +1933,12 @@ class OptionList<T extends Object> extends StatelessWidget {
               if (option != null) this.onPick(option);
             },
             child: Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: p.border),
-                borderRadius: BorderRadius.circular(LxRadius.r300),
-              ),
+              decoration: inCard
+                  ? null
+                  : BoxDecoration(
+                      border: Border.all(color: p.border),
+                      borderRadius: BorderRadius.circular(LxRadius.r300),
+                    ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

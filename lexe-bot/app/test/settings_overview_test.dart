@@ -2,6 +2,7 @@ import 'dart:ui' show CheckedState;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
@@ -10,12 +11,15 @@ import 'package:lexe_bot/route/add_computer.dart' show AddComputerPage;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/settings.dart'
     show openSettings, openVerification;
-import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
+import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme, Space;
 import 'package:lexe_bot/widget/chats.dart' show ChatsList;
+import 'package:lexe_bot/widget/components.dart' show InCard, WholeWords;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
-import 'fixtures.dart' show TestStore, homes;
+import 'fixtures.dart' show TestStore, homeAt, homes;
+import 'phone_width_test.dart' show phone;
+import 'privacy_test.dart' show prefs;
 import 'readable_text.dart' show expectReadableText;
 import 'routines_test.dart' show routine;
 import 'settings_fixture.dart'
@@ -267,66 +271,99 @@ List<String> orderedRows() => [
 
 const savedNote = "My plants need water on Mondays.";
 
-rs.HomeView picturedHome(rs.HomeView home, {bool connected = false}) =>
-    rs.HomeView(
-      id: home.id,
-      kind: home.kind,
-      name: home.name,
-      selected: home.selected,
-      connections: home.id == "cloud"
-          ? [
-              rs.ConnectionView(
-                id: "google",
+const cardDetails = [
+  "Name",
+  "Time zone",
+  "Model for new chats",
+  "Effort for new chats",
+  "Before it changes things",
+  "Send mail and invites",
+  "Privacy",
+  "Appearance",
+  "Copies of files",
+  "Email",
+  "Recovery code",
+  "Password",
+  "Memory",
+];
+
+rs.HomeView picturedHome(
+  rs.HomeView home, {
+  bool connected = false,
+  bool cloudMemory = false,
+}) => rs.HomeView(
+  id: home.id,
+  kind: home.kind,
+  name: home.name,
+  selected: home.selected,
+  connections: home.id == "cloud"
+      ? [
+          rs.ConnectionView(
+            id: "google",
+            provider: rs.ConnectionProvider.google,
+            address: "First Google account",
+            grants: [rs.Grant.mail],
+            state: connected
+                ? const rs.ConnectedConnectionState()
+                : const rs.BrokenConnectionState(why: "Access expired"),
+            alsoOn: [],
+          ),
+        ]
+      : const [],
+  connectors: home.id == "laptop"
+      ? const [
+          rs.ConnectorView(
+            id: "calendar",
+            name: "Calendar",
+            host: "calendar.invalid",
+            state: rs.SignInConnectorStateView(why: "Access expired"),
+            tools: [],
+            removing: false,
+          ),
+        ]
+      : const [],
+  connect: home.id == "cloud"
+      ? const rs.HomeConnectView(
+          can: rs.ReadyConnectableView(
+            providers: [
+              rs.ConnectableProvider(
                 provider: rs.ConnectionProvider.google,
-                address: "First Google account",
-                grants: [rs.Grant.mail],
-                state: connected
-                    ? const rs.ConnectedConnectionState()
-                    : const rs.BrokenConnectionState(why: "Access expired"),
-                alsoOn: [],
+                grants: [rs.Grant.mail, rs.Grant.calendar],
               ),
-            ]
-          : const [],
-      connectors: home.id == "laptop"
-          ? const [
-              rs.ConnectorView(
-                id: "calendar",
-                name: "Calendar",
-                host: "calendar.invalid",
-                state: rs.SignInConnectorStateView(why: "Access expired"),
-                tools: [],
-                removing: false,
+              rs.ConnectableProvider(
+                provider: rs.ConnectionProvider.dropbox,
+                grants: [rs.Grant.files],
               ),
-            ]
-          : const [],
-      connect: home.id == "cloud"
-          ? const rs.HomeConnectView(
-              can: rs.ReadyConnectableView(
-                providers: [
-                  rs.ConnectableProvider(
-                    provider: rs.ConnectionProvider.google,
-                    grants: [rs.Grant.mail, rs.Grant.calendar],
-                  ),
-                ],
-              ),
-            )
-          : home.connect,
-      newChat: home.newChat,
-      files: home.files,
-      memory: home.id == "laptop"
-          ? rs.MemoryView(
-              text: savedNote,
-              entries: const [rs.MemoryEntryView(id: "m", text: savedNote)],
-              len: savedNote.length,
-              maxLen: 8000,
-            )
-          : home.memory,
-      secrets: home.secrets,
-      state: home.state,
-      sandbox: home.id == "laptop"
-          ? const rs.OffSandboxView(why: "Unavailable", asks: ["Run a command"])
-          : null,
-    );
+            ],
+          ),
+          listed: [
+            rs.ListedConnectorView(
+              key: "ticktick",
+              name: "TickTick",
+              host: "mcp.ticktick.com",
+              runBy: "TickTick",
+              what: "Tasks",
+            ),
+          ],
+        )
+      : home.connect,
+  newChat: home.newChat,
+  files: home.files,
+  memory: home.id == "laptop" || cloudMemory
+      ? rs.MemoryView(
+          text: savedNote,
+          entries: const [rs.MemoryEntryView(id: "m", text: savedNote)],
+          len: savedNote.length,
+          maxLen: 8000,
+          canEdit: cloudMemory,
+        )
+      : home.memory,
+  secrets: home.secrets,
+  state: home.state,
+  sandbox: home.id == "laptop"
+      ? const rs.OffSandboxView(why: "Unavailable", asks: ["Run a command"])
+      : null,
+);
 
 TestStore picturedStore({List<rs.SettingsAttention> attention = const []}) =>
     TestStore()
@@ -356,7 +393,275 @@ void expectDetailFits(WidgetTester tester, Finder page, String label) {
   }
 }
 
+/// Checks rendered lines, including content below the fold on a Settings page.
+void expectWholeWords(WidgetTester tester, String page) {
+  final words = RegExp(r"[\p{L}\p{M}\p{N}]+", unicode: true);
+  final faults = <String>[];
+  for (final paragraph in tester.renderObjectList<RenderParagraph>(
+    find.byType(RichText),
+  )) {
+    final text = paragraph.text.toPlainText();
+    if (paragraph.didExceedMaxLines || text.endsWith("…")) {
+      faults.add('Shortened "$text"');
+    }
+    for (final word in words.allMatches(text)) {
+      final lines = paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: word.start, extentOffset: word.end),
+          )
+          .map((box) => box.top.round())
+          .toSet();
+      if (lines.length > 1) {
+        faults.add('Split "${word.group(0)}" in "$text"');
+      }
+    }
+  }
+  expect(faults, isEmpty, reason: page);
+}
+
+void expectPadding(
+  WidgetTester tester,
+  String label,
+  Map<String, double> padding,
+) {
+  final target = find.widgetWithText(OutlinedButton, label).first;
+  final button = tester.getRect(target);
+  final words = tester.getRect(
+    find.descendant(of: target, matching: find.text(label)),
+  );
+  expect(button.height, greaterThanOrEqualTo(44), reason: label);
+  final above = words.top - button.top;
+  expect(above, closeTo(button.bottom - words.bottom, 0.1), reason: label);
+  expect(above, closeTo(padding.putIfAbsent(label, () => above), 0.1));
+}
+
 void main() {
+  testWidgets("Cloud has one card edge and no selection tint; its links "
+      "have chevrons and 44-point targets", (tester) async {
+    final t = picturedStore();
+    await show(tester, t, size: const Size(390, 844));
+    await press(tester, settingsEntry);
+    await press(tester, row("Cloud"));
+    final tile = find.byType(HomeTile);
+    expect(tester.widget<HomeTile>(tile).home.selected, isTrue);
+    expect(find.text("On"), findsOne);
+    expect(
+      find.descendant(
+        of: tile,
+        matching: find.byWidgetPredicate((w) => w is ListTile && w.selected),
+      ),
+      findsNothing,
+    );
+    final glyph = find.descendant(
+      of: tile,
+      matching: find.byIcon(LxIcons.cloud),
+    );
+    final name = find.descendant(of: tile, matching: find.text("Cloud"));
+    final state = find.descendant(of: tile, matching: find.text("Asleep"));
+    final edge = tester.getTopLeft(glyph).dx;
+    expect(
+      tester.getTopLeft(name).dx,
+      tester.getTopRight(glyph).dx + Space.s200,
+    );
+    expect(tester.getTopRight(state).dx, tester.getTopRight(tile).dx);
+    for (final label in ["New chats go here", "Secrets", "Connections"]) {
+      expect(tester.getTopLeft(find.text(label)).dx, edge, reason: label);
+    }
+    for (final button in ["Wake now", "Add a secret"]) {
+      expect(
+        tester.getTopLeft(find.widgetWithText(OutlinedButton, button)).dx,
+        edge,
+        reason: button,
+      );
+    }
+
+    Finder link(String label) {
+      final target = row(label);
+      expect(tester.getSize(target).height, greaterThanOrEqualTo(44));
+      expect(
+        find.descendant(
+          of: target,
+          matching: find.byIcon(LxIcons.chevronRight),
+        ),
+        findsOne,
+      );
+      return target;
+    }
+
+    await press(tester, link("Connections"));
+    expect(find.text("Connections on Cloud"), findsOne);
+    await press(tester, back);
+    await press(tester, back);
+    await press(tester, row("Memory"));
+    expect(tester.getTopLeft(find.text("About Cloud")).dx, edge);
+    await press(tester, link("About Cloud"));
+    expect(find.byType(HomeTile), findsOne);
+  });
+
+  testWidgets("account is iconless on the same edge as service and add", (
+    tester,
+  ) async {
+    await show(tester, picturedStore(), size: const Size(390, 844));
+    await press(tester, settingsEntry);
+    Finder icons(String label) =>
+        find.descendant(of: row(label), matching: find.byType(Icon));
+    final edge = tester.getTopLeft(find.text("Google account")).dx;
+    for (final (label, leading) in [
+      ("Google account", null),
+      ("Calendar", LxIcons.plug),
+      ("Connect a service", LxIcons.add),
+    ]) {
+      expect(tester.getTopLeft(find.text(label)).dx, edge);
+      expect(tester.widgetList<Icon>(icons(label)).map((icon) => icon.icon), [
+        ?leading,
+        LxIcons.chevronRight,
+      ]);
+    }
+  });
+
+  testWidgets("values end at the chevron or start below the label", (
+    tester,
+  ) async {
+    const model = "Last used · A model with a long name";
+    const effort = "Last used · High";
+    final t = picturedStore();
+    for (final (width, scale) in [(390.0, 1.0), (320.0, 1.0), (390.0, 3.118)]) {
+      await show(tester, t, size: Size(width, 844), scale: scale);
+      await press(tester, settingsEntry);
+      for (final (label, value) in [
+        ("Model for new chats", model),
+        ("Effort for new chats", effort),
+      ]) {
+        final box = tester.getRect(find.text(value));
+        if (width == 390 && scale == 1) {
+          final chevron = find.descendant(
+            of: row(label),
+            matching: find.byIcon(LxIcons.chevronRight),
+          );
+          final text = tester.renderObject<RenderParagraph>(find.text(value));
+          expect(box.right, tester.getRect(chevron).left - Space.s200);
+          expect(text.textAlign, TextAlign.end);
+        } else {
+          final name = tester.getRect(find.text(label));
+          expect(box.left, name.left);
+          expect(box.top, greaterThanOrEqualTo(name.bottom));
+        }
+      }
+    }
+  });
+
+  testWidgets(
+    "desktop Settings leaves a gutter before the scrollbar",
+    (tester) async {
+      await show(tester, picturedStore());
+      await press(tester, settingsEntry);
+      final viewport = tester.getRect(find.byType(SingleChildScrollView));
+      final card = tester.getRect(
+        find.byKey(const ValueKey(rs.SettingsCardKind.account)),
+      );
+      expect(viewport.right - card.right, greaterThanOrEqualTo(Space.s400));
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.macOS}),
+  );
+
+  testWidgets("the overview names a chosen zone as the detail does", (
+    tester,
+  ) async {
+    const zone = "America/Los_Angeles";
+    final t = TestStore()
+      ..signIn()
+      ..apply(
+        overviewSettings(
+          about: const rs.AboutView(maxNameChars: 60, tz: zone),
+          rows: const [
+            rs.SettingsRow(
+              item: rs.TimeZoneSettingsItem(zone: zone),
+              label: "Time zone",
+            ),
+          ],
+        ),
+      );
+    await show(tester, t);
+    await press(tester, settingsEntry);
+    expect(find.text("Pacific Time"), findsOne);
+    await press(tester, row("Time zone"));
+    expect(
+      find.textContaining(RegExp(r"^It's .* in Pacific Time\.$")),
+      findsOne,
+    );
+  });
+
+  testWidgets("Verification explains who can read chats outside a TEE", (
+    tester,
+  ) async {
+    final t = TestStore()
+      ..signIn()
+      ..apply(
+        rs.HomesUpdate(
+          homes: [
+            homeAt(rs.HomeKind.cloud, rs.PrivacyLevelView.zdr, enforces: true),
+          ],
+        ),
+      )
+      ..apply(overviewSettings(cards: pictured, privacy: prefs(locked: false)));
+    await show(tester, t);
+    await press(tester, settingsEntry);
+    await press(tester, row("What this device checked"));
+    expect(
+      find.text(
+        "These model checks apply to TEE models. "
+        "The model’s host can read the chat when it runs outside a TEE.",
+      ),
+      findsOne,
+    );
+  });
+
+  for (final dark in [false, true]) {
+    testWidgets(
+      "detail cards keep readable text in ${dark ? 'dark' : 'light'}",
+      (tester) async {
+        final t = TestStore()
+          ..signIn()
+          ..apply(
+            rs.HomesUpdate(
+              homes: [
+                homeAt(
+                  rs.HomeKind.cloud,
+                  rs.PrivacyLevelView.tee,
+                  enforces: true,
+                ),
+              ],
+            ),
+          )
+          ..apply(overviewSettings(cards: pictured, privacy: prefs()));
+        await show(tester, t, dark: dark);
+        await press(tester, settingsEntry);
+        for (final label in cardDetails) {
+          await press(tester, row(label));
+          final cards = find.byType(InCard);
+          expect(cards, findsWidgets, reason: label);
+          final heading = find.byWidgetPredicate(
+            (w) => w is WholeWords && w.text == label,
+          );
+          expect(heading, findsOne, reason: label);
+          expect(
+            find.descendant(of: cards, matching: heading),
+            findsNothing,
+            reason: label,
+          );
+          if (label == "Memory") {
+            expect(
+              find.descendant(of: cards, matching: find.byType(Switch)),
+              findsOne,
+            );
+          }
+          expectReadableText(tester);
+          await press(tester, back);
+        }
+      },
+    );
+  }
+
   testWidgets(
     "Change starts with the existing grants and sends only the chosen grants",
     (tester) async {
@@ -817,4 +1122,73 @@ void main() {
       );
     }
   }
+
+  testWidgets("outlined actions keep their padding and Settings keeps whole "
+      "words at both phone widths and text sizes", (tester) async {
+    final semantics = tester.ensureSemantics();
+    final t = picturedStore()
+      ..apply(
+        rs.HomesUpdate(
+          homes: [
+            picturedHome(homes.first, connected: true, cloudMemory: true),
+            picturedHome(homes.last),
+          ],
+        ),
+      );
+    final padding = <String, double>{};
+    for (final width in [390.0, 320.0]) {
+      final size = Size(width, 844);
+      await phone(tester, size: size);
+      for (final scale in [1.0, 3.118]) {
+        await show(tester, t, size: size, scale: scale);
+        await press(tester, settingsEntry);
+        expectWholeWords(tester, "Overview at $width × $scale");
+        for (final (label, buttons) in [
+          ("Cloud", ["Wake now", "Add a secret"]),
+          ("Memory", ["Add a memory"]),
+          ("Google account", ["Change", "Disconnect"]),
+          ("Connect a service", ["Connect"]),
+        ]) {
+          await press(tester, row(label));
+          expectWholeWords(tester, "$label at $width × $scale");
+          if (label == "Cloud" && width == 320 && scale == 3.118) {
+            final tile = find.byType(HomeTile);
+            final glyph = tester.getRect(
+              find.descendant(of: tile, matching: find.byIcon(LxIcons.cloud)),
+            );
+            final name = tester.getRect(
+              find.descendant(of: tile, matching: find.text("Cloud")),
+            );
+            final state = tester.getRect(find.text("Asleep"));
+            expect(glyph.center.dy, closeTo(name.center.dy, 1));
+            expect(state.left, name.left);
+            expect(state.top, greaterThanOrEqualTo(name.bottom));
+          }
+          if (label == "Connect a service") {
+            await press(tester, row("Cloud"));
+            expectWholeWords(tester, "Providers on Cloud at $width × $scale");
+          }
+          for (final button in buttons) {
+            expectPadding(tester, button, padding);
+          }
+          if (label == "Memory" && scale == 1) {
+            for (final action in ["Edit", "Delete"]) {
+              final button = find.widgetWithText(TextButton, action);
+              await tester.ensureVisible(button);
+              await tester.pumpAndSettle();
+              final node = tester.getSemantics(find.bySemanticsLabel(action));
+              expect(
+                node.rect.height,
+                greaterThanOrEqualTo(44),
+                reason: action,
+              );
+            }
+          }
+          await press(tester, back);
+          if (label == "Connect a service") await press(tester, back);
+        }
+      }
+    }
+    semantics.dispose();
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
 }

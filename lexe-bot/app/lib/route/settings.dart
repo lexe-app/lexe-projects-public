@@ -1,4 +1,5 @@
 import 'dart:async' show StreamSubscription, unawaited;
+import 'dart:math' show min;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as app_rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
@@ -36,9 +37,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WorkingDepositView;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show FocusSemanticEvent;
-import 'package:flutter/services.dart'
-    show HardwareKeyboard, KeyEvent, LogicalKeyboardKey;
-import 'package:lexe_bot/about.dart' show city;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:lexe_bot/about.dart' show zoneName;
 import 'package:lexe_bot/appearance.dart' show Appearance;
 import 'package:lexe_bot/connections.dart'
     show listed, sentence, showsConnections;
@@ -74,13 +74,16 @@ import 'package:lexe_bot/widget/components.dart'
         PasswordField,
         PasswordVerdict,
         Spinner,
+        WholeWords,
         announce,
         bareAccountNumber,
         confirmForGood,
         copyText,
+        hintStyle,
         isDesktop,
         smallButton,
-        smallOutlined;
+        smallOutlined,
+        textWidths;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
 import 'package:lexe_bot/widget/effort.dart' show EffortPicker;
 import 'package:lexe_bot/widget/feedback.dart' show shareFeedback;
@@ -102,7 +105,8 @@ import 'package:lexe_bot/widget/mailed_code.dart'
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 import 'package:lexe_bot/widget/models.dart'
     show ModelChoice, openModelPrices, pricesItem;
-import 'package:lexe_bot/widget/pick_menu.dart' show PickCaption, PickWaits;
+import 'package:lexe_bot/widget/pick_menu.dart'
+    show PickCaption, PickRow, PickWaits;
 import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 import 'package:lexe_bot/widget/shared_link.dart' show CopyLink;
 import 'package:lexe_bot/widget/sync.dart' show erasesEntries;
@@ -155,7 +159,7 @@ class _Version extends StatelessWidget {
     if (settings == null) return const SizedBox.shrink();
     return FiveTaps(
       onFive: this.onFive,
-      child: Text(
+      child: WholeWords(
         settings.version,
         style: Fonts.fontUI.copyWith(
           color: LxPalette.of(context).fgSecondary,
@@ -356,7 +360,7 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
     // Under its title, which names it: why, then a button, as the password's
     // part has.
     return Padding(
-      padding: _partPadding,
+      padding: InCard.margin(context, _partPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -373,7 +377,7 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
               this.setState(() => this.taken = null);
               openReplaceRecoveryCode(context, this.widget.store);
             },
-            style: smallOutlined(),
+            style: smallOutlined(touchTarget: true),
             child: Text(
               first ? "Make a recovery code" : "Replace recovery code",
             ),
@@ -605,13 +609,13 @@ class _EmailSettingState extends State<EmailSetting> {
         children: [
           OutlinedButton(
             onPressed: this.open,
-            style: smallOutlined(),
+            style: smallOutlined(touchTarget: true),
             child: Text(current == null ? "Add" : "Change"),
           ),
           if (current != null)
             OutlinedButton(
               onPressed: this.remove,
-              style: smallOutlined(),
+              style: smallOutlined(touchTarget: true),
               child: const Text("Remove"),
             ),
         ],
@@ -632,14 +636,17 @@ class _EmailSettingState extends State<EmailSetting> {
         : null;
     final address = Text(current ?? "None");
 
-    const inset = EdgeInsets.symmetric(horizontal: Space.s400);
+    final inset = InCard.margin(
+      context,
+      const EdgeInsets.symmetric(horizontal: Space.s400),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ListTile(title: address),
         if (refused != null)
           Padding(
-            padding: inset.copyWith(bottom: Space.s200),
+            padding: inset.copyWith(top: Space.s200, bottom: Space.s200),
             child: refused,
           ),
         if (line != null) Padding(padding: inset, child: line),
@@ -982,7 +989,10 @@ class _PrivacySettings extends StatelessWidget {
     };
     void edit(rs.PrivacyChangeView change) =>
         this.store.setPrivacy(prefs, change);
-    const margin = EdgeInsets.symmetric(horizontal: Space.s400);
+    final margin = InCard.margin(
+      context,
+      const EdgeInsets.symmetric(horizontal: Space.s400),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Space.s200,
@@ -1141,10 +1151,7 @@ class _PrivacySettings extends StatelessWidget {
                 selectedItemBuilder: (_) => [
                   for (final item in items)
                     switch (item.child) {
-                      ModelChoice(:final model) => Text(
-                        model.name,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      ModelChoice(:final model) => Text(model.name),
                       PickCaption() => const SizedBox.shrink(),
                       final child => child,
                     },
@@ -1287,8 +1294,11 @@ class _MenuField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: Space.s200),
-    child: ListTile(title: this.menu),
+    padding: const EdgeInsetsDirectional.only(end: Space.s200),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: this.menu,
+    ),
   );
 }
 
@@ -1305,7 +1315,7 @@ typedef _EffortChoice = ({bool lastUsed, String? level});
 /// While it waits, it can't be opened, and a loading circle takes its
 /// arrow's place. It keeps its size and the focus, and names no choice
 /// until the settings are read.
-class _EffortSetting extends StatelessWidget {
+class _EffortSetting extends StatefulWidget {
   const _EffortSetting({
     required this.settings,
     required this.efforts,
@@ -1322,96 +1332,124 @@ class _EffortSetting extends StatelessWidget {
   final PickWaits? waits;
   final void Function(rs.Intent) dispatch;
 
+  @override
+  State<_EffortSetting> createState() => _EffortSettingState();
+}
+
+class _EffortSettingState extends State<_EffortSetting> {
   static const _EffortChoice _lastUsed = (lastUsed: true, level: null);
+  final MenuController menu = MenuController();
+  final FocusNode focus = FocusNode();
+  EdgeInsets reserved = const EdgeInsets.all(Space.s200);
+
+  @override
+  void dispose() {
+    this.focus.dispose();
+    super.dispose();
+  }
+
+  void toggle(BuildContext field) {
+    if (this.widget.waits != null) return;
+    if (this.menu.isOpen) {
+      this.menu.close();
+      return;
+    }
+    final overlay = Overlay.of(field).context;
+    final box = field.findRenderObject()! as RenderBox;
+    final bottom = box
+        .localToGlobal(
+          box.size.bottomLeft(Offset.zero),
+          ancestor: overlay.findRenderObject(),
+        )
+        .dy;
+    final view = MediaQuery.of(overlay);
+    this.setState(() {
+      this.reserved = EdgeInsets.fromLTRB(
+        Space.s200,
+        bottom,
+        Space.s200,
+        view.padding.bottom + view.viewInsets.bottom + Space.s200,
+      );
+    });
+    this.menu.open();
+  }
+
+  void pick(_EffortChoice choice) {
+    if (this.widget.waits != null) return;
+    this.widget.dispatch(
+      choice.lastUsed
+          ? const rs.UnfixNewChatEffortIntent()
+          : rs.FixNewChatEffortIntent(effort: choice.level),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final settings = this.settings;
-    final waits = this.waits;
-    final level = this.efforts.contains(settings.effort)
+    final settings = this.widget.settings;
+    final waits = this.widget.waits;
+    final level = this.widget.efforts.contains(settings.effort)
         ? settings.effort
         : null;
-    final names = <(_EffortChoice, String)>[
-      (_lastUsed, "Last used"),
-      for (final level in [null, ...this.efforts])
-        ((lastUsed: false, level: level), EffortPicker.nameOf(level)),
-    ];
-    // One node, which a screen reader calls by the title.
-    final menu = MergeSemantics(
-      child: Semantics(
-        label: _effortTitle,
-        child: _Unpressable(
-          unpressable: waits != null,
-          child: DropdownButton<_EffortChoice>(
-            value: settings.effortFixed
-                ? (lastUsed: false, level: level)
-                : _lastUsed,
-            isExpanded: true,
-            // As tall as the model's.
-            itemHeight: null,
-            underline: const SizedBox.shrink(),
-            // In the arrow's box. A screen reader hears that it waits.
-            icon: waits == null
-                ? null
-                : const SizedBox.square(
-                    dimension: 24,
-                    child: Center(child: Spinner(label: "Loading")),
-                  ),
-            onChanged: (choice) {
-              if (choice == null || waits != null) return;
-              this.dispatch(
-                choice.lastUsed
-                    ? const rs.UnfixNewChatEffortIntent()
-                    : rs.FixNewChatEffortIntent(effort: choice.level),
-              );
-            },
-            // Unnamed, the name keeps its room.
-            selectedItemBuilder: (context) => [
-              for (final (_, name) in names)
-                Opacity(
-                  opacity: waits == PickWaits.unnamed ? 0 : 1,
-                  child: Text(name),
+    final chosen = settings.effortFixed
+        ? (lastUsed: false, level: level)
+        : _lastUsed;
+    final names = <_EffortChoice, String>{
+      _lastUsed: "Last used",
+      for (final level in [null, ...this.widget.efforts])
+        (lastUsed: false, level: level): EffortPicker.nameOf(level),
+    };
+    return LayoutBuilder(
+      builder: (context, constraints) => MenuAnchor(
+        controller: this.menu,
+        childFocusNode: this.focus,
+        reservedPadding: this.reserved,
+        crossAxisUnconstrained: false,
+        style: MenuStyle(
+          alignment: AlignmentDirectional.bottomStart,
+          minimumSize: WidgetStatePropertyAll(Size(constraints.maxWidth, 0)),
+        ),
+        menuChildren: [
+          for (final entry in names.entries)
+            PickRow(
+              checked: entry.key == chosen,
+              onPick: () => this.pick(entry.key),
+              child: Text(entry.value),
+            ),
+        ],
+        builder: (field, _, _) => MergeSemantics(
+          child: Semantics(
+            label: _effortTitle,
+            button: true,
+            onTap: waits == null ? () => this.toggle(field) : null,
+            child: InkWell(
+              focusNode: this.focus,
+              onTap: () => this.toggle(field),
+              excludeFromSemantics: true,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Opacity(
+                        opacity: waits == PickWaits.unnamed ? 0 : 1,
+                        child: Text(names[chosen]!),
+                      ),
+                    ),
+                    SizedBox.square(
+                      dimension: 24,
+                      child: waits == null
+                          ? const Icon(Icons.arrow_drop_down, size: 24)
+                          : const Center(child: Spinner(label: "Loading")),
+                    ),
+                  ],
                 ),
-            ],
-            items: [
-              for (final (choice, name) in names)
-                DropdownMenuItem(value: choice, child: Text(name)),
-            ],
+              ),
+            ),
           ),
         ),
       ),
     );
-    return _MenuField(menu: menu);
   }
-}
-
-/// Keeps `child` from a press while `unpressable`, by a pointer and by the
-/// keys that press what has the focus. The child keeps its look, and the
-/// focus, which disabling it would take.
-class _Unpressable extends StatelessWidget {
-  const _Unpressable({required this.unpressable, required this.child});
-
-  final bool unpressable;
-  final Widget child;
-
-  /// Whether `event` presses what has the focus.
-  static bool _presses(KeyEvent event) =>
-      WidgetsApp.defaultShortcuts.entries.any(
-        (shortcut) =>
-            (shortcut.value is ActivateIntent ||
-                shortcut.value is ButtonActivateIntent) &&
-            shortcut.key.accepts(event, HardwareKeyboard.instance),
-      );
-
-  @override
-  Widget build(BuildContext context) => Focus(
-    canRequestFocus: false,
-    skipTraversal: true,
-    onKeyEvent: (_, event) => this.unpressable && _presses(event)
-        ? KeyEventResult.handled
-        : KeyEventResult.ignored,
-    child: IgnorePointer(ignoring: this.unpressable, child: this.child),
-  );
 }
 
 /// Which calls wait for approval, and whether mail and invites do.
@@ -1490,16 +1528,52 @@ class _MemorySwitch extends StatelessWidget {
   final SettingsView settings;
 
   @override
-  Widget build(BuildContext context) => SwitchListTile.adaptive(
-    title: const Text("Remember across chats"),
-    subtitle: const Description(
-      "When this setting is off, new chats start without the "
-      "memory, and your agent adds nothing to the memory. The "
-      "memory stays until you clear it.",
-    ),
-    value: this.settings.memory,
-    onChanged: (memory) => this.store.setSettings(memory: memory),
-  );
+  Widget build(BuildContext context) {
+    const title = "Remember across chats";
+    const description =
+        "When this setting is off, new chats start without the "
+        "memory, and your agent adds nothing to the memory. The "
+        "memory stays until you clear it.";
+    const label = Text(title, style: Fonts.fontUI);
+    const detail = Description(description);
+    final value = this.settings.memory;
+    void change(bool memory) => this.store.setSettings(memory: memory);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final titleWidth = textWidths(context, title, style: Fonts.fontUI).word;
+        final detailWidth = textWidths(
+          context,
+          description,
+          style: hintStyle(context),
+        ).word;
+        // Leave room for either platform's switch and the tile's title gap.
+        final textRoom = constraints.maxWidth - 80;
+        if (titleWidth <= textRoom && detailWidth <= textRoom) {
+          return SwitchListTile.adaptive(
+            title: label,
+            subtitle: detail,
+            value: value,
+            onChanged: change,
+          );
+        }
+        return MergeSemantics(
+          child: InkWell(
+            onTap: () => change(!value),
+            canRequestFocus: false,
+            excludeFromSemantics: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                label,
+                detail,
+                Switch.adaptive(value: value, onChanged: change),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 /// The lines under "While you're away", which say no more and no less than
@@ -1688,7 +1762,7 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
               this.open = true;
               this.outcome = null;
             }),
-            style: smallOutlined(),
+            style: smallOutlined(touchTarget: true),
             child: const Text("Change password"),
           ),
           if (this.outcome case PasswordChangedUpdate(error: null))

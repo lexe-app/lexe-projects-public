@@ -27,6 +27,7 @@ import 'package:lexe_bot/widget/components.dart'
     show
         Description,
         DoneNote,
+        InCard,
         OptionList,
         SectionLabel,
         announce,
@@ -236,13 +237,9 @@ class _AboutYouState extends State<AboutYou> {
       fontSize: Fonts.size100,
       height: 1.35,
     );
-    const inset = EdgeInsets.symmetric(horizontal: Space.s400);
-    const noteInset = EdgeInsets.fromLTRB(
-      Space.s400,
-      0,
-      Space.s400,
-      Space.s200,
-    );
+    final horizontal = InCard.of(context) ? 0.0 : Space.s400;
+    final inset = EdgeInsets.symmetric(horizontal: horizontal);
+    final noteInset = inset.copyWith(bottom: Space.s200);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -308,12 +305,7 @@ class _AboutYouState extends State<AboutYou> {
           ),
           if (chosen)
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                Space.s400,
-                Space.s100,
-                Space.s400,
-                Space.s300,
-              ),
+              padding: inset.copyWith(top: Space.s100, bottom: Space.s300),
               child: this.zone(tz, quiet),
             ),
           if (this.saved == _Saved.tz &&

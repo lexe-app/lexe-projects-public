@@ -539,18 +539,18 @@ class _ListRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    return Row(
+    return OverflowBar(
+      alignment: MainAxisAlignment.spaceBetween,
+      spacing: Space.s300,
+      overflowSpacing: Space.s200,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(this.name, style: _nameStyle(p)),
-              Text(this.line, style: _lineStyle(p)),
-            ],
-          ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(this.name, style: _nameStyle(p)),
+            Text(this.line, style: _lineStyle(p)),
+          ],
         ),
-        const SizedBox(width: Space.s300),
         OutlinedButton(
           onPressed: this.press,
           style: smallButtonOf(context),
