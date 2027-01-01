@@ -879,7 +879,10 @@ pub(crate) fn describe(body: &Body) -> String {
             | Request::Edit {
                 text, attachments, ..
             } => {
-                let title = helpers::pending_title(text, attachments);
+                let title = helpers::pending_title(
+                    text,
+                    helpers::first_name(attachments),
+                );
                 return format!("“{title}”");
             }
             Request::SetHead { .. } => "going back",
@@ -1548,7 +1551,12 @@ impl AccountState {
         let Some(entry) = self.model.node(&id) else {
             return false;
         };
-        match &entry.node.payload {
+        Self::says_nothing(&entry.node)
+    }
+
+    /// Whether `node` is a message, or a reply with no text.
+    fn says_nothing(node: &Node) -> bool {
+        match &node.payload {
             Payload::User { .. } => true,
             Payload::Assistant { text, .. } => text.is_empty(),
             _ => false,
@@ -1772,42 +1780,7 @@ impl AccountState {
                 {
                     return Changed::Dropped;
                 }
-                let found = self.live.iter().position(|l| l.id == item);
-                let live = match found {
-                    Some(i) => &mut self.live[i],
-                    None => {
-                        self.live.push(LiveItem {
-                            id: item,
-                            chat,
-                            text: MarkdownStream::new(),
-                            reasoning: MarkdownStream::new(),
-                            tool_name: String::new(),
-                            tool_input: String::new(),
-                            tool_output: LiveOutput::default(),
-                            finished: false,
-                            answered: false,
-                            idle_since: None,
-                            after: self.model.seq(),
-                            shown: Default::default(),
-                        });
-                        self.live.last_mut().expect("Just pushed")
-                    }
-                };
-                match field {
-                    DeltaField::Text => live.text.append(&text),
-                    DeltaField::Reasoning => live.reasoning.append(&text),
-                    DeltaField::ToolName => live.tool_name.push_str(&text),
-                    DeltaField::ToolInput => live.tool_input.push_str(&text),
-                    DeltaField::ToolOutput => live.tool_output.push(&text),
-                    DeltaField::Unknown => (),
-                }
-                // An item's first delta adds keys to its chat's blocks, and a
-                // call's name may add the call's block, so neither renders
-                // alone.
-                if found.is_none() || field == DeltaField::ToolName {
-                    return Changed::All;
-                }
-                return Changed::Live { item, field };
+                return self.stream(chat, item, field, &text);
             }
             // Only its node in the log ends an item the home finished, but
             // its text is whole, so it is drawn as written from now on.
@@ -2002,6 +1975,52 @@ impl AccountState {
                 || !live.answered
                 || live.idle_since.is_none()
         });
+    }
+
+    /// Adds `text` to `field` of `chat`'s live item `item`, which its first
+    /// piece begins.
+    fn stream(
+        &mut self,
+        chat: ChatId,
+        item: NodeId,
+        field: DeltaField,
+        text: &str,
+    ) -> Changed {
+        let found = self.live.iter().position(|l| l.id == item);
+        let live = match found {
+            Some(i) => &mut self.live[i],
+            None => {
+                self.live.push(LiveItem {
+                    id: item,
+                    chat,
+                    text: MarkdownStream::new(),
+                    reasoning: MarkdownStream::new(),
+                    tool_name: String::new(),
+                    tool_input: String::new(),
+                    tool_output: LiveOutput::default(),
+                    finished: false,
+                    answered: false,
+                    idle_since: None,
+                    after: self.model.seq(),
+                    shown: Default::default(),
+                });
+                self.live.last_mut().expect("Just pushed")
+            }
+        };
+        match field {
+            DeltaField::Text => live.text.append(text),
+            DeltaField::Reasoning => live.reasoning.append(text),
+            DeltaField::ToolName => live.tool_name.push_str(text),
+            DeltaField::ToolInput => live.tool_input.push_str(text),
+            DeltaField::ToolOutput => live.tool_output.push(text),
+            DeltaField::Unknown => (),
+        }
+        // An item's first delta adds keys to its chat's blocks, and a call's
+        // name may add the call's block, so neither renders alone.
+        if found.is_none() || field == DeltaField::ToolName {
+            return Changed::All;
+        }
+        Changed::Live { item, field }
     }
 
     /// Drops what was streamed for runs that ended
@@ -3026,7 +3045,13 @@ impl AccountState {
                     text,
                     attachments,
                     ..
-                } => (chat, helpers::pending_title(text, attachments)),
+                } => (
+                    chat,
+                    helpers::pending_title(
+                        text,
+                        helpers::first_name(attachments),
+                    ),
+                ),
                 Request::Fork { chat, .. } => (chat, "New chat".to_owned()),
                 _ => return None,
             };
@@ -3136,7 +3161,10 @@ impl AccountState {
                         names_effort,
                         ..
                     } if *chat == id => {
-                        let title = helpers::pending_title(text, attachments);
+                        let title = helpers::pending_title(
+                            text,
+                            helpers::first_name(attachments),
+                        );
                         // As its home will record it.
                         let effort = match *names_effort {
                             true => effort.as_ref(),
@@ -6200,12 +6228,16 @@ mod helpers {
         }
     }
 
+    /// The name of the first of `attachments`.
+    pub(super) fn first_name(attachments: &[BlobRef]) -> Option<&str> {
+        attachments.first().and_then(|blob| blob.name.as_deref())
+    }
+
     /// A pending chat's title: its first message's first line without the
     /// marks of its quotes and emphasis ([`text::title_line`]), shortened,
-    /// or, for a message of files alone, its first file's name.
-    pub(super) fn pending_title(text: &str, attachments: &[BlobRef]) -> String {
+    /// or, for a message of files alone, `file`, its first file's name.
+    pub(super) fn pending_title(text: &str, file: Option<&str>) -> String {
         let line = text::title_line(text);
-        let file = attachments.first().and_then(|blob| blob.name.as_deref());
         let line = match line.is_empty() {
             true => file.unwrap_or_default().trim(),
             false => &line,

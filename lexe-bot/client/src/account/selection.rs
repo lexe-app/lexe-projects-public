@@ -98,10 +98,11 @@ impl AccountState {
         let context = self.choice_context(&chat.id, &chat.home)?;
         let route = self.model_choice_route(&chat.home);
         let privacy = self.privacy_restrictions();
+        let snapshot = self.model_selection_snapshot(&chat.id, context);
         let option = self.model_choice_option(
-            chat,
+            &chat.home,
             &model.0,
-            Ok(context),
+            Ok(&snapshot),
             route,
             &privacy,
         );
@@ -160,9 +161,21 @@ impl AccountState {
         if !self.selects_model.contains(&chat.home) {
             return Vec::new();
         }
-        let context = self.choice_context(&chat.id, &chat.home);
-        let context = context.as_ref().copied().map_err(|e| e.message.as_str());
-        let route = self.model_choice_route(&chat.home);
+        let snapshot = self
+            .choice_context(&chat.id, &chat.home)
+            .map(|context| self.model_selection_snapshot(&chat.id, context));
+        let snapshot = snapshot.as_deref().map_err(|e| e.message.as_str());
+        self.choice_options(&chat.home, snapshot)
+    }
+
+    /// Each listed model as a choice for a chat on `home`, whose revisions
+    /// are `snapshot`, or which takes no choice now for the reason given.
+    pub(super) fn choice_options(
+        &self,
+        home: &HomeId,
+        snapshot: Result<&str, &str>,
+    ) -> Vec<ModelChoiceOption> {
+        let route = self.model_choice_route(home);
         let privacy = self.privacy_restrictions();
         let mut listed = BTreeSet::new();
         self.models
@@ -170,7 +183,7 @@ impl AccountState {
             .filter(|model| listed.insert(model.id.as_str()))
             .map(|model| {
                 self.model_choice_option(
-                    chat, &model.id, context, route, &privacy,
+                    home, &model.id, snapshot, route, &privacy,
                 )
             })
             .collect()
@@ -190,9 +203,9 @@ impl AccountState {
 
     fn model_choice_option(
         &self,
-        chat: &Chat,
+        home: &HomeId,
         model: &str,
-        context: Result<SelectionContext, &str>,
+        snapshot: Result<&str, &str>,
         route: Option<PrivacyLevelView>,
         privacy: &PrivacyRestrictionsView,
     ) -> ModelChoiceOption {
@@ -209,7 +222,7 @@ impl AccountState {
             _ => None,
         };
         let available = || {
-            let context = context?;
+            let snapshot = snapshot?;
             if model.is_empty()
                 || model.contains(char::is_whitespace)
                 || self.free_tier_model().is_some_and(|free| free.0 != model)
@@ -222,9 +235,9 @@ impl AccountState {
             match (route, listed) {
                 (Some(Tee), Tee) => (),
                 (Some(Unchecked), Zdr)
-                    if self.home(&chat.home).is_some_and(|home| {
+                    if self.home(home).is_some_and(|home| {
                         *home.home_kind == HomeKind::Machine
-                    }) && self.enforces_tee_only.contains(&chat.home) =>
+                    }) && self.enforces_tee_only.contains(home) =>
                     if privacy.tee_only {
                         return Err(TEE_ONLY_ROUTE_REFUSAL);
                     },
@@ -242,8 +255,8 @@ impl AccountState {
             let warns = level != Some(Tee) && privacy.warn_on_switch;
             let snapshot = serde_json::to_string(&(
                 self.device.writer,
-                self.model_selection_snapshot(&chat.id, context),
-                chat.home,
+                snapshot,
+                home,
                 model,
                 listed,
                 level,
