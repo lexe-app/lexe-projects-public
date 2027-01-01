@@ -45,6 +45,7 @@ import {
   placeholder,
   TOO_LONG,
 } from "./composer";
+import { breakContainedLine, markerKeymap } from "./containerKeys";
 import {
   type ComposerFile,
   type Draft,
@@ -57,7 +58,6 @@ import { IMAGE_TYPES, IncognitoDraft } from "./incognitoDraft.svelte";
 import { liveStyling } from "./liveStyling";
 import ModelPicker from "./ModelPicker.svelte";
 import { messageLanguage } from "./messageLanguage";
-import { breakQuoteLine, quoteKeymap } from "./quotes";
 import { canStop } from "./run";
 import StopButton from "./StopButton.svelte";
 
@@ -67,8 +67,8 @@ import StopButton from "./StopButton.svelte";
  * Stop takes Send's place. It tells the core of focus, each keystroke and each
  * click in the box, for the core to wake the chat's home and warm its model.
  * The box is a CodeMirror editor that behaves as a text area: see
- * `editorState`. Its text is Markdown, whose bold, italics and quotes show as
- * typed: see `./liveStyling`.
+ * `editorState`. Its text is Markdown, whose bold, italics, quotes and lists
+ * show as typed: see `./liveStyling`.
  *
  * Files come in by its button, by a paste of files or of text that would take
  * the message past the core's cap, and by a drop on the chat (`attach`). Each
@@ -406,9 +406,9 @@ function send() {
 }
 
 /**
- * Sends on Enter, or breaks the line, which continues a quote or ends it: see
- * `composerKey` and `breakQuoteLine`. An Enter held since it made a pick
- * repeats in the box, and doesn't send.
+ * Sends on Enter, or breaks the line, which continues a quote or a list or ends
+ * it: see `composerKey` and `breakContainedLine`. An Enter held since it made a
+ * pick repeats in the box, and doesn't send.
  */
 function onkey(view: EditorView, e: KeyboardEvent): boolean {
   const key = composerKey(e, {
@@ -416,7 +416,7 @@ function onkey(view: EditorView, e: KeyboardEvent): boolean {
     touch: touch.matches,
   });
   if (key === "send" && !e.repeat) send();
-  else if (key === "newline") breakQuoteLine(view) || insertNewline(view);
+  else if (key === "newline") breakContainedLine(view) || insertNewline(view);
   return key !== null;
 }
 
@@ -491,7 +491,7 @@ function showsWhileEmpty(words: string): Extension {
  * text area it replaced: wrapped, with the user's own edits to undo and none
  * from before, the cursor scrolled just into view, and a copy or cut of
  * nothing copying nothing, where an editor's would take the line. Its text
- * is CommonMark, of which it draws only bold, italics and quotes.
+ * is CommonMark, of which it draws only bold, italics, quotes and lists.
  */
 function editorState(text: string): EditorState {
   return EditorState.create({
@@ -501,7 +501,7 @@ function editorState(text: string): EditorState {
       Prec.highest(keymap.of([{ any: onkey }])),
       keymap.of([
         ...historyKeymap,
-        ...quoteKeymap(
+        ...markerKeymap(
           standardKeymap.filter((binding) => binding.key !== "Enter"),
         ),
       ]),
@@ -855,21 +855,55 @@ $effect(() => {
     color: var(--text-muted);
   }
 
-  /* A quote's line, as a reply's quote is drawn, with a bar for each quote
-   * it is in. With nothing but hidden markers in it, it is still a line
-   * tall. */
-  .box :global(.cm-md-quote) {
+  /* A line in quotes and lists, as a reply's are drawn: each moves its text
+   * in, by a step that matches `blockquote` in `app.css` and the lists in
+   * `Markdown.svelte`, and a quote has a bar. With nothing but hidden markers
+   * in it, it is still a line tall. */
+  .box :global(.cm-md-contained) {
     --bar: 3px;
-    --step: calc(var(--bar) + var(--space-4));
+    --quote: calc(var(--bar) + var(--space-4));
+    --quote-bar: linear-gradient(var(--border-strong) 0 0);
+    --item: var(--space-6);
+    position: relative;
     min-height: 1lh;
-    padding-left: calc(var(--depth) * var(--step));
-    background: repeating-linear-gradient(
-        to right,
-        var(--border-strong) 0 var(--bar),
-        transparent var(--bar) var(--step)
-      )
-      0 0 / calc(var(--depth) * var(--step)) 100% no-repeat;
+    padding-left: var(--indent);
+    background: var(--bars);
+  }
+
+  .box :global(.cm-md-quote) {
     color: var(--text-2);
+  }
+
+  /* The marker of an item that a quote is in, not the other way round. */
+  .box :global(.cm-md-unquoted) {
+    color: var(--text-strong);
+  }
+
+  /* An item's bullet, which the browser draws as a list's, beside where the
+   * item's text starts. */
+  .box :global(.cm-md-bullet) {
+    display: list-item;
+    position: absolute;
+    top: 0;
+    left: var(--indent);
+    list-style: disc outside;
+  }
+
+  .box :global(.cm-md-nested) {
+    list-style-type: circle;
+  }
+
+  /* An ordered item's number, set against its text, from `--start` to `--end`
+   * of a line whose text starts at `--indent`. */
+  .box :global(.cm-md-number) {
+    display: inline-block;
+    width: calc(var(--end) - var(--start));
+    margin-left: calc(var(--start) - var(--indent));
+    margin-right: calc(var(--indent) - var(--end));
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    text-indent: 0;
+    white-space: pre;
   }
 
   .files {

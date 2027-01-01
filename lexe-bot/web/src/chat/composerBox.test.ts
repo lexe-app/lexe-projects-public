@@ -181,6 +181,56 @@ describe("the composer's box", () => {
     expect(sends()).toMatchObject([{ text: "> Quoted\n> still\n\nAfter" }]);
   });
 
+  it("continues a list on a new line, and ends it on an empty item", () => {
+    const { target, box, press } = show();
+    const breakLine = () => press("Enter", { shiftKey: true });
+    typeInBox(box, "- One");
+    expect(box.textContent).toBe("One");
+    expect(target.querySelectorAll(".cm-md-bullet")).toHaveLength(1);
+    breakLine();
+    typeInBox(box, "Two");
+    breakLine();
+    breakLine();
+    typeInBox(box, "1. First");
+    breakLine();
+    expect(boxText(box)).toBe("- One\n- Two\n\n1. First\n2. ");
+    expect(target.querySelectorAll(".cm-md-number")[1]!.textContent).toBe(
+      "2. ",
+    );
+
+    press("Backspace");
+    // Tab goes to the next control, from a list too.
+    expect(press("Tab").defaultPrevented).toBe(false);
+    press("Enter");
+    expect(sends()).toMatchObject([{ text: "- One\n- Two\n\n1. First" }]);
+  });
+
+  it("draws a line typed under a list's end as plain, as it looked", () => {
+    const { target, box, press } = show();
+    const type = (text: string) => {
+      for (const key of text) typeInBox(box, key);
+    };
+    /** Whether each line is drawn in a list. */
+    const listed = () =>
+      [...target.querySelectorAll(".cm-line")].map((line) =>
+        line.classList.contains("cm-md-contained"),
+      );
+    type("- line1");
+    press("Enter", { shiftKey: true });
+    press("Enter", { shiftKey: true });
+    press("Backspace");
+    expect(boxText(box)).toBe("- line1\n");
+    expect(listed()).toEqual([true, false]);
+    for (const key of "line2") {
+      type(key);
+      expect(listed()).toEqual([true, false]);
+    }
+    expect(boxText(box)).toBe("- line1\nline2");
+    // Nor does a new line there start an item.
+    press("Enter", { shiftKey: true });
+    expect(boxText(box)).toBe("- line1\nline2\n");
+  });
+
   it("removes a quote's marker on Backspace after it, with undo", () => {
     const { box, press } = show();
     const mod = /Mac/.test(navigator.platform) ? "metaKey" : "ctrlKey";
@@ -409,13 +459,13 @@ describe("a choice of model in a chat whose home offers them", () => {
 describe("the composer's box, drawn by its stylesheet", () => {
   /**
    * The composer's own stylesheet, which tests otherwise leave out, with the
-   * page's corner radius and its colour for a quote.
+   * page's corner radius and its colours for a quote and for text.
    */
   function styled() {
     const path = "src/chat/Composer.svelte";
     const { css } = compile(readFileSync(path, "utf8"), { filename: path });
     const style = document.head.appendChild(document.createElement("style"));
-    style.textContent = `:root { --radius: 10px; --text-2: #555; }\n${css!.code}`;
+    style.textContent = `:root { --radius: 10px; --text-2: #555; --text-strong: #111; }\n${css!.code}`;
     return show();
   }
   afterEach(() => {
@@ -462,10 +512,46 @@ describe("the composer's box, drawn by its stylesheet", () => {
     fillBox(box, "> > Quoted\n\nAfter");
     const [line, , after] = target.querySelectorAll(".cm-line");
     const { paddingLeft, color, minHeight } = getComputedStyle(line!);
-    expect(paddingLeft).toContain("2 *");
+    expect(paddingLeft).toContain("2 * calc(3px");
     // A line of nothing but hidden markers keeps its height.
     expect(minHeight).toBe("1lh");
     expect(color).not.toBe(getComputedStyle(after!).color);
+  });
+
+  it("gives an item's marker a quote's colour only inside the quote", () => {
+    const { target, box } = styled();
+    const colors = (text: string, marker: string) => {
+      fillBox(box, text);
+      return [marker, ".cm-md-quote"].map(
+        (shown) => getComputedStyle(target.querySelector(shown)!).color,
+      );
+    };
+    for (const [typed, marker] of [
+      ["- ", ".cm-md-bullet"],
+      ["1. ", ".cm-md-number"],
+    ] as const) {
+      const [within, quote] = colors(`> ${typed}a`, marker);
+      expect(within).toBe(quote);
+      const [around, inner] = colors(`${typed}> a`, marker);
+      expect(around).not.toBe(inner);
+    }
+  });
+
+  // happy-dom can't lay out a bullet or a number beside its text, so the
+  // pictures compared in a browser check where they are.
+  it("has a bullet take no room in its line", () => {
+    const { target, box } = styled();
+    fillBox(box, "- One\n  - Two");
+    const bullets = [...target.querySelectorAll(".cm-md-bullet")];
+    const drawn = bullets.map((bullet) => {
+      const { display, position, listStyleType } = getComputedStyle(bullet);
+      return [display, position, listStyleType];
+    });
+    expect(drawn.map(([display, position]) => [display, position])).toEqual([
+      ["list-item", "absolute"],
+      ["list-item", "absolute"],
+    ]);
+    expect(drawn[1]![2]).toBe("circle");
   });
 
   // happy-dom can't compute a phone's limit, six lines in `lh`, nor the

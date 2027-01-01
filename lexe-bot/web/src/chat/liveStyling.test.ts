@@ -3,9 +3,9 @@ import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { containedLines } from "./containers";
 import { HOLD_MS, liveStyles, liveStyling } from "./liveStyling";
 import { messageLanguage } from "./messageLanguage";
-import { quotedLines } from "./quotes";
 
 /** `doc`, parsed whole, with the selection from `anchor` to `head`. */
 function stateOf(doc: string, anchor: number, head = anchor): EditorState {
@@ -20,8 +20,10 @@ function stateOf(doc: string, anchor: number, head = anchor): EditorState {
 
 /**
  * `state`'s text as the editor draws it: each styled span in its tag, each
- * mark that shows in `<faint>`, each hidden one left out, and a `|` at the
- * start of a quote's line for each quote it is in.
+ * mark that shows in `<faint>`, each hidden one left out, an item's bullet as
+ * `•`, or `◦` in another list, and its number in `<n>`. A line in quotes and
+ * lists starts with a `|` for each bar, and a `_` for each list it is set in
+ * by.
  */
 function drawn(state: EditorState, focused = true): string {
   const { doc } = state;
@@ -32,12 +34,24 @@ function drawn(state: EditorState, focused = true): string {
     0,
     doc.length,
     (from, to, { spec }) => {
-      if (spec.class === "cm-md-quote") {
-        const depth = Number(spec.attributes.style.match(/--depth: (\d+)/)[1]);
-        opens.set(from, ["|".repeat(depth)]);
+      if (spec.attributes && from === to) {
+        const { style } = spec.attributes;
+        const [, items] = style.match(/--indent: .*?(\d+) \* var\(--item\)/);
+        const bars = style.split("var(--quote-bar)").length - 1;
+        opens.set(from, ["|".repeat(bars) + "_".repeat(Number(items))]);
         return;
       }
-      const tag = spec.tagName ?? (spec.class ? "faint" : null);
+      if (spec.widget) {
+        const bullet = spec.widget.nested ? "◦" : "•";
+        opens.set(from, [...(opens.get(from) ?? []), bullet]);
+      }
+      const tag =
+        spec.tagName ??
+        (spec.class?.startsWith("cm-md-number")
+          ? "n"
+          : spec.class
+            ? "faint"
+            : null);
       if (!tag) return void hidden.push([from, to]);
       opens.set(from, [...(opens.get(from) ?? []), `<${tag}>`]);
       closes.set(to, [`</${tag}>`, ...(closes.get(to) ?? [])]);
@@ -59,8 +73,8 @@ function drawn(state: EditorState, focused = true): string {
 /**
  * `state`'s text with each span the editor styles in its tag, `<em>` or
  * `<strong>`, its marks inside; the places of the marks it hides away from
- * the cursor, but for a quote's markers; and the places of those the core
- * drops from such spans: one at each end of emphasis, two of strong
+ * the cursor, but for those of quotes and lists; and the places of those the
+ * core drops from such spans: one at each end of emphasis, two of strong
  * emphasis.
  */
 function found(state: EditorState) {
@@ -69,15 +83,18 @@ function found(state: EditorState) {
   const closes = new Map<number, string[]>();
   const hidden: number[] = [];
   const dropped: number[] = [];
-  const quoted = quotedLines(state).filter((line) => line.marks.length);
-  const markers = new Set(quoted.map((line) => line.from));
+  const markers = [...containedLines(state).values()].flatMap((line) => {
+    const end = line.markers.at(-1)?.to;
+    return end === undefined ? [] : [{ from: line.from, to: end }];
+  });
   liveStyles(state, false).decorations.between(
     0,
     doc.length,
     (from, to, { spec }) => {
       const tag = spec.tagName;
       if (!tag) {
-        if (markers.has(from)) return;
+        if (spec.attributes) return;
+        if (markers.some((m) => m.from <= from && to <= m.to)) return;
         for (let at = from; at < to; at++) hidden.push(at);
         return;
       }
@@ -160,6 +177,78 @@ describe("live styling", () => {
     // A `>` is text until its space.
     expect(drawn(stateOf(">", 1))).toBe(">");
     expect(drawn(stateOf("> ", 2))).toBe("|");
+  });
+
+  it("draws a list's items, a bullet for each marker and numbers typed", () => {
+    const list = "- one\n  more\n  - in\n- two\n\n7. a\n3. b";
+    const shown = "_•one\n_more\n__◦in\n_•two\n\n_<n>7. </n>a\n_<n>3. </n>b";
+    for (const at of [2, 5, 8, 14, 30])
+      expect(drawn(stateOf(list, at))).toBe(shown);
+    expect(drawn(stateOf(list, 2), false)).toBe(shown);
+    // A number's indentation and extra spaces don't show.
+    expect(drawn(stateOf("  1.   a", 8))).toBe("_<n>1. </n>a");
+  });
+
+  it("draws a marker as typed until a space or a move makes it one", () => {
+    /** What each key of `typed` at the end of `before` draws on its line. */
+    const keys = (before: string, typed: string) =>
+      Array.from(typed, (_, i) => {
+        const doc = before + typed.slice(0, i + 1);
+        return drawn(stateOf(doc, doc.length)).split("\n").at(-1);
+      });
+    for (const [before, shown] of [
+      ["", ""],
+      ["a\n\n", ""],
+      ["- ", "_•"],
+      ["1. ", "_<n>1. </n>"],
+      ["> ", "|"],
+      ["- a\n- ", "_•"],
+    ] as const) {
+      for (const typed of ["*it", "**b", "-5", "1.5"])
+        expect(keys(before, typed)).toEqual(
+          Array.from(typed, (_, i) => shown + typed.slice(0, i + 1)),
+        );
+    }
+    expect(keys("", "- ")).toEqual(["-", "_•"]);
+    expect(keys("", "1. ")).toEqual(["1", "1.", "_<n>1. </n>"]);
+
+    // With the cursor anywhere else, or a selection, it is an empty item.
+    expect(drawn(stateOf("-\n\n", 3))).toBe("_•\n\n");
+    expect(drawn(stateOf("1.\n\n", 1))).toBe("_<n>1.</n>\n\n");
+    expect(drawn(stateOf("a\n\n-", 0, 4))).toBe("a\n\n_•");
+  });
+
+  it("sets a list in by its longest number, not one still being typed", () => {
+    /** The styles of the first two lines of `doc`, the cursor at its end. */
+    const lines = (doc: string) => {
+      const styles: string[] = [];
+      liveStyles(stateOf(doc, doc.length), true).decorations.between(
+        0,
+        5,
+        (from, to, { spec }) => {
+          if (from === to) styles.push(spec.attributes.style);
+        },
+      );
+      return styles;
+    };
+    const list = "1. a\n2. b";
+    expect(lines(list)).toHaveLength(2);
+    for (const typed of ["1999", "1999.", "1999.5"])
+      expect(lines(`${list}\n${typed}`)).toEqual(lines(list));
+    expect(lines(`${list}\n1999. c`)[0]).toContain("3 * 1.05ch");
+  });
+
+  it("draws quotes and lists in one another", () => {
+    expect(drawn(stateOf("> - one\n>   more\n> out\n>\n> two", 9))).toBe(
+      "|_•one\n|_more\n|out\n|\n|two",
+    );
+    expect(drawn(stateOf("1. a\n   > - b", 5))).toBe("_<n>1. </n>a\n|__◦b");
+  });
+
+  it("styles bold and italics inside an item, not across two", () => {
+    expect(drawn(stateOf("- **a** *b\n  c*\n- *d\n- e*", 0))).toBe(
+      "_•<strong>a</strong> <em>b\n_c</em>\n_•*d\n_•e*",
+    );
   });
 
   it("styles bold and italics inside a quote, across its lines", () => {

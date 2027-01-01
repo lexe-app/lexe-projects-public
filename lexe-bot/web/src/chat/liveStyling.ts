@@ -1,11 +1,13 @@
 /**
- * Bold, italics and quotes drawn as they are typed, in a CodeMirror editor of
- * `./messageLanguage`: `**bold**` or `__bold__` bold, and `*italic*` or
- * `_italic_` italic, as the parse tree finds them, and the lines of a quote as
- * `./quotes` finds them. A span's marks are hidden but where the cursor or the
- * selection touches it, where they show, faint. A quote's markers never show:
- * its bar stands for them, and `outsideMarkers` keeps the cursor out of them.
- * Only how the text is drawn changes, never the text.
+ * Bold, italics, quotes and lists drawn as they are typed, in a CodeMirror
+ * editor of `./messageLanguage`: `**bold**` or `__bold__` bold, and
+ * `*italic*` or `_italic_` italic, as the parse tree finds them, and the lines
+ * of quotes and lists as `./containers` finds them. A span's marks are hidden
+ * but where the cursor or the selection touches it, where they show, faint. A
+ * quote's markers and an item's `-` never show: a bar and a bullet stand for
+ * them, and `outsideMarkers` keeps the cursor out of them. An ordered item's
+ * number shows as typed, beside its text. Only how the text is drawn changes,
+ * never the text.
  */
 
 import { syntaxTree } from "@codemirror/language";
@@ -22,9 +24,19 @@ import {
   type EditorView,
   ViewPlugin,
   type ViewUpdate,
+  WidgetType,
 } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
-import { outsideMarkers, quotedLines } from "./quotes";
+import { outsideMarkers } from "./containerKeys";
+import {
+  asTyped,
+  type ContainedLine,
+  type Container,
+  containedLines,
+  itemBeingTyped,
+  type List,
+  startsOn,
+} from "./containers";
 
 /** Each styled span of the parse tree, by its node's name. */
 const SPANS: Record<string, Decoration> = {
@@ -33,15 +45,126 @@ const SPANS: Record<string, Decoration> = {
 };
 /** A styled span's marks, while the cursor or the selection touches it. */
 const SHOWN_MARK = Decoration.mark({ class: "cm-md-mark" });
-/** A styled span's marks elsewhere, and a quote's markers. */
+/** A styled span's marks elsewhere, and markers that nothing stands for. */
 const HIDDEN_MARK = Decoration.replace({});
 
-/** A line `depth` quotes deep, which the stylesheet draws from `--depth`. */
-const quoteLine = (depth: number) =>
-  Decoration.line({
-    class: "cm-md-quote",
-    attributes: { style: `--depth: ${depth}` },
-  });
+/** An item's bullet, in place of its marker: a disc, or in a list a circle. */
+class Bullet extends WidgetType {
+  constructor(
+    /** How far in the item's text is, in CSS. */
+    readonly indent: string,
+    readonly nested: boolean,
+    /** Whether the item is in a quote, whose colour it then has. */
+    readonly quoted: boolean,
+  ) {
+    super();
+  }
+
+  override eq(other: Bullet) {
+    return (
+      other.indent === this.indent &&
+      other.nested === this.nested &&
+      other.quoted === this.quoted
+    );
+  }
+
+  toDOM() {
+    const bullet = document.createElement("span");
+    bullet.className = "cm-md-bullet";
+    bullet.classList.toggle("cm-md-nested", this.nested);
+    bullet.classList.toggle("cm-md-unquoted", !this.quoted);
+    bullet.style.setProperty("--indent", this.indent);
+    bullet.ariaHidden = "true";
+    return bullet;
+  }
+}
+
+/** How many digits the longest number of each list has, 1 without numbers. */
+type Digits = (list: List) => number;
+
+/** The `Digits` of `state`'s lists, without an item still being typed. */
+function digitsIn(state: EditorState): Digits {
+  const { from } = state.doc.lineAt(state.selection.main.head);
+  const typed = itemBeingTyped(state, containedLines(state).get(from));
+  const known = new Map<List, number>();
+  return (list) => {
+    let digits = known.get(list);
+    if (digits === undefined) {
+      digits = 1;
+      for (const item of list.items) {
+        if (item === typed || !item.number) continue;
+        digits = Math.max(digits, item.number.length - 1);
+      }
+      known.set(list, digits);
+    }
+    return digits;
+  };
+}
+
+/**
+ * How far in the text in all of `containers` is, in CSS, by the stylesheet's
+ * steps: `--quote` and `--item`, and a digit for each of the longest number
+ * of an ordered list past its first, as a reply's list is set.
+ */
+function indentOf(containers: readonly Container[], digitsOf: Digits): string {
+  const quotes = containers.filter(({ kind }) => kind === "quote").length;
+  let digits = 0;
+  for (const container of containers) {
+    if (container.kind === "item") digits += digitsOf(container.list) - 1;
+  }
+  const items = containers.length - quotes;
+  return `calc(${quotes} * var(--quote) + ${items} * var(--item) + ${digits} * 1.05ch)`;
+}
+
+/** How `line`, in quotes and lists, is drawn, its markers too. */
+function containedStyles(
+  line: ContainedLine,
+  digitsOf: Digits,
+): Range<Decoration>[] {
+  const { containers, from, markers } = line;
+  /** How far in the text in the first `count` of `containers` is. */
+  const indentIn = (count: number) =>
+    indentOf(containers.slice(0, count), digitsOf);
+  const indent = indentIn(containers.length);
+  const bars = containers.flatMap(({ kind }, i) =>
+    kind === "quote"
+      ? `var(--quote-bar) ${indentIn(i)} 0 / var(--bar) 100% no-repeat`
+      : [],
+  );
+  const style = `--indent: ${indent}; --bars: ${bars.join(", ") || "none"}`;
+  const name = bars.length ? "cm-md-contained cm-md-quote" : "cm-md-contained";
+  const attributes = { style };
+  const styles = [Decoration.line({ class: name, attributes }).range(from)];
+
+  const hide = (from: number, to: number, shown = HIDDEN_MARK) => {
+    if (from < to) styles.push(shown.range(from, to));
+  };
+  for (const [i, { from, to, shown }] of markers.entries()) {
+    const container = containers[i]!;
+    const outer = containers.slice(0, i);
+    const quoted = outer.some(({ kind }) => kind === "quote");
+    if (shown) {
+      hide(from, shown.from);
+      const start = indentIn(i);
+      const end = indentIn(i + 1);
+      const style = `--start: ${start}; --end: ${end}`;
+      styles.push(
+        Decoration.mark({
+          class: quoted ? "cm-md-number" : "cm-md-number cm-md-unquoted",
+          attributes: { style },
+        }).range(shown.from, shown.to),
+      );
+      hide(shown.to, to);
+    } else if (container.kind === "item" && startsOn(container, line)) {
+      const nested = outer.some(({ kind }) => kind === "item");
+      const widget = new Bullet(indentIn(i + 1), nested, quoted);
+      hide(from, to, Decoration.replace({ widget }));
+    } else {
+      hide(from, to);
+    }
+  }
+  return styles;
+}
 
 /** How an editor's styled text is drawn: see `liveStyles`. */
 export interface LiveStyles {
@@ -54,9 +177,9 @@ export interface LiveStyles {
 }
 
 /**
- * How `state`'s styled spans and quotes between `from` and `to` are drawn,
- * marks shown in the spans that the selection touches while the editor is
- * `focused`.
+ * How `state`'s styled spans, quotes and lists between `from` and `to` are
+ * drawn, marks shown in the spans that the selection touches while the editor
+ * is `focused`.
  */
 export function liveStyles(
   state: EditorState,
@@ -66,10 +189,13 @@ export function liveStyles(
   const styles: Range<Decoration>[] = [];
   const acrossHidden = new Map<number, number>();
 
-  for (const line of quotedLines(state, { from, to })) {
-    styles.push(quoteLine(line.depth).range(line.from));
-    const end = line.marks.at(-1);
-    if (end !== undefined) styles.push(HIDDEN_MARK.range(line.from, end));
+  const first = state.doc.lineAt(from).from;
+  const digitsOf = digitsIn(state);
+  for (const found of containedLines(state).values()) {
+    if (found.from > to) break;
+    const line = asTyped(state, found);
+    if (line && line.from >= first)
+      styles.push(...containedStyles(line, digitsOf));
   }
 
   syntaxTree(state).iterate({
@@ -262,7 +388,7 @@ const clickAcrossHidden = EditorState.transactionFilter.of((tr) => {
     : [tr, { selection: EditorSelection.cursor(at), sequential: true }];
 });
 
-/** Bold, italics and quotes drawn as typed: see the module's docs. */
+/** Bold, italics, quotes and lists drawn as typed: see the module's docs. */
 export const liveStyling = [
   touching,
   drawStyles,
