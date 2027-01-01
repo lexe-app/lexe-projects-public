@@ -107,6 +107,7 @@ import 'package:lexe_bot/widget/file_picture.dart' show FilePicture;
 import 'package:lexe_bot/widget/homes.dart' show showPairDialog;
 import 'package:lexe_bot/widget/markdown.dart' show Markdown;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
+import 'package:lexe_bot/widget/notices.dart' show noticeSender;
 import 'package:lexe_bot/widget/pager.dart' show Pager;
 import 'package:lexe_bot/widget/shared_link.dart' show CopyLink, sharedLinks;
 import 'package:lexe_bot/widget/transfers.dart' show TransferList;
@@ -257,9 +258,6 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
 
   /// Why the last change failed.
   String? problem;
-
-  /// Where the bars of a dialog, or of a page inside another, show.
-  final messenger = GlobalKey<ScaffoldMessengerState>();
 
   /// The home and folder last asked of the client.
   (String, String)? asked;
@@ -814,24 +812,23 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
   void say(String text, {SnackBarAction? action}) {
     if (!this.mounted) return;
     const inset = LxRadius.r400 - LxRadius.r200;
-    (this.messenger.currentState ?? ScaffoldMessenger.maybeOf(this.context))
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(text),
-          action: action,
-          // It goes in a while, as the app's others do, though it has an
-          // action; but stays for a screen reader's user to reach it.
-          persist:
-              action != null && MediaQuery.accessibleNavigationOf(this.context),
-          width: isDesktop ? 280 : null,
-          // In a dialog, its corners sit within the dialog's, which are
-          // rounder; a desktop's, narrower, sits clear of them.
-          margin: this.widget.inDialog && !isDesktop
-              ? const EdgeInsets.fromLTRB(inset, Space.s100, inset, inset)
-              : null,
-        ),
-      );
+    noticeSender(this.context)(
+      SnackBar(
+        content: Text(text),
+        action: action,
+        // It goes in a while, as the app's others do, though it has an
+        // action; but stays for a screen reader's user to reach it.
+        persist:
+            action != null && MediaQuery.accessibleNavigationOf(this.context),
+        width: isDesktop ? 280 : null,
+        // In a dialog, its corners sit within the dialog's, which are
+        // rounder; a desktop's, narrower, sits clear of them.
+        margin: this.widget.inDialog && !isDesktop
+            ? const EdgeInsets.fromLTRB(inset, Space.s100, inset, inset)
+            : null,
+      ),
+      replace: true,
+    );
   }
 
   /// Picks files and uploads them into the folder shown, listed as
@@ -1150,10 +1147,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
             ),
           )
         : page(narrow: MediaQuery.sizeOf(context).width < LxBreakpoints.wide);
-    // The bars of a dialog, or of a page inside another, show in it, not also
-    // on the window around it.
-    if (!this.widget.inDialog && !inside) return this.keyed(sized);
-    return ScaffoldMessenger(key: this.messenger, child: this.keyed(sized));
+    return this.keyed(sized);
   }
 
   /// The header's controls after the changes: Refresh, with `refresh`;

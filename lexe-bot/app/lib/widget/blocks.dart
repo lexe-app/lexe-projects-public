@@ -124,6 +124,7 @@ import 'package:lexe_bot/widget/markdown.dart'
     show Markdown, OpenFile, PacedMarkdown, markdownText, openLink;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
+import 'package:lexe_bot/widget/notices.dart' show noticeSender;
 import 'package:lexe_bot/widget/payment.dart' show Callout;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
 import 'package:lexe_bot/widget/shared_link.dart' show CopyLink;
@@ -1958,13 +1959,12 @@ class _ReportDialogState extends State<_ReportDialog> {
       });
       return;
     }
-    final messenger = ScaffoldMessenger.maybeOf(this.context);
+    final show = noticeSender(this.context);
     Navigator.of(this.context).pop();
-    messenger
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text(report.sent), width: isDesktop ? 280 : null),
-      );
+    show(
+      SnackBar(content: Text(report.sent), width: isDesktop ? 280 : null),
+      replace: true,
+    );
   }
 
   @override

@@ -48,8 +48,9 @@ import 'package:lexe_bot/updater.dart' show UpdateReady, Updater;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, asksModelConsent, isDesktop;
 import 'package:lexe_bot/widget/mailed_code.dart' show showMailedCode;
+import 'package:lexe_bot/widget/notices.dart' show AppNotices, noticeSender;
 
-class LexeBotApp extends StatelessWidget {
+class LexeBotApp extends StatefulWidget {
   LexeBotApp({
     super.key,
     required this.store,
@@ -79,14 +80,21 @@ class LexeBotApp extends StatelessWidget {
   final Updater? updater;
 
   @override
+  State<LexeBotApp> createState() => _LexeBotAppState();
+}
+
+class _LexeBotAppState extends State<LexeBotApp> {
+  final AppNotices notices = AppNotices();
+
+  @override
   Widget build(BuildContext context) => AppearanceScope(
-    appearance: this.appearance,
+    appearance: this.widget.appearance,
     child: SendKeyScope(
-      sendKey: this.sendKey,
+      sendKey: this.widget.sendKey,
       child: CodeLinksScope(
-        links: this.codeLinks,
+        links: this.widget.codeLinks,
         child: ValueListenableBuilder(
-          valueListenable: this.appearance,
+          valueListenable: this.widget.appearance,
           builder: (context, themeMode, _) => MaterialApp(
             title: cfg.appName,
             debugShowCheckedModeBanner: false,
@@ -98,20 +106,22 @@ class LexeBotApp extends StatelessWidget {
             builder: (context, child) => AnnotatedRegion(
               value: Theme.of(context).appBarTheme.systemOverlayStyle!,
               child: _TitleBarInset(
-                child: switch (this.updater) {
+                child: switch (this.widget.updater) {
                   null => child!,
                   final updater => UpdateGate(
-                    store: this.store,
+                    store: this.widget.store,
                     updater: updater,
                     child: child!,
                   ),
                 },
               ),
             ),
+            scaffoldMessengerKey: this.notices.window,
+            navigatorObservers: [this.notices],
             home: SessionGate(
-              store: this.store,
-              onRestart: this.onRestart,
-              updater: this.updater,
+              store: this.widget.store,
+              onRestart: this.widget.onRestart,
+              updater: this.widget.updater,
             ),
           ),
         ),
@@ -262,7 +272,7 @@ class _SessionGateState extends State<SessionGate> {
   void showError(ErrorView error) => this.showSaid(error.message);
 
   void showSaid(String message) {
-    ScaffoldMessenger.of(this.context).showSnackBar(
+    noticeSender(this.context)(
       SnackBar(content: Text(message), width: isDesktop ? 420 : null),
     );
   }

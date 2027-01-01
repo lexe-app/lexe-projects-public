@@ -3,6 +3,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/widget/components.dart'
     show Description, copyText, smallButton;
+import 'package:lexe_bot/widget/notices.dart' show noticeSender;
 
 /// Until the first sync finishes, a missing record says nothing.
 List<ShareView>? sharedLinks(SessionView? session) => switch (session) {
@@ -23,9 +24,9 @@ class CopyLink extends StatelessWidget {
     } catch (_) {
       // A platform error can contain the link.
       if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text("Couldn't copy the link.")));
+      noticeSender(context)(
+        const SnackBar(content: Text("Couldn't copy the link.")),
+      );
     }
   }
 

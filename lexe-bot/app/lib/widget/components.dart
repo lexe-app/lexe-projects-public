@@ -19,6 +19,7 @@ import 'package:lexe_bot/date_format.dart' show formatWaited;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/ghost.dart' show LxGhost;
+import 'package:lexe_bot/widget/notices.dart' show NoticeDialog, noticeSender;
 
 /// Desktop platforms: pointer, hover, keyboard shortcuts and a menu bar.
 bool get isDesktop => switch (defaultTargetPlatform) {
@@ -70,17 +71,16 @@ TargetPlatform? modelConsentPlatform;
 
 /// Copies `text`, and says so.
 Future<void> copyText(BuildContext context, String text, {String? what}) async {
-  final messenger = ScaffoldMessenger.maybeOf(context);
+  final show = noticeSender(context);
   await Clipboard.setData(ClipboardData(text: text));
-  messenger
-    ?..hideCurrentSnackBar()
-    ..showSnackBar(
-      SnackBar(
-        content: Text("${what ?? "Text"} copied"),
-        duration: const Duration(seconds: 2),
-        width: isDesktop ? 280 : null,
-      ),
-    );
+  show(
+    SnackBar(
+      content: Text("${what ?? "Text"} copied"),
+      duration: const Duration(seconds: 2),
+      width: isDesktop ? 280 : null,
+    ),
+    replace: true,
+  );
 }
 
 /// Reads `message` to a screen reader, where the platform takes
@@ -531,8 +531,10 @@ Future<void> openPage(
       context,
     ).push(MaterialPageRoute(builder: (_) => page(false)));
   }
+  final notices = NoticeDialog();
   return showDialog<void>(
     context: context,
+    routeSettings: notices,
     builder: (context) => Dialog(
       clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
@@ -544,7 +546,7 @@ Future<void> openPage(
         child: MediaQuery.removePadding(
           context: context,
           removeTop: true,
-          child: page(true),
+          child: ScaffoldMessenger(key: notices.messenger, child: page(true)),
         ),
       ),
     ),

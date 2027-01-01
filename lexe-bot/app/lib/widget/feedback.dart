@@ -12,6 +12,7 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show ErrorLine, Spinner, announce, isDesktop;
+import 'package:lexe_bot/widget/notices.dart' show noticeSender;
 import 'package:mime/mime.dart' show lookupMimeType;
 
 /// The most screenshots a feedback holds, as the core's limit.
@@ -246,17 +247,16 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
 
     // Its own route goes, even under one opened above it since.
     final navigator = Navigator.of(this.context);
-    final messenger = ScaffoldMessenger.maybeOf(this.context);
+    final show = noticeSender(this.context);
     if (route.isCurrent) {
       navigator.pop();
     } else {
       navigator.removeRoute(route);
     }
-    messenger
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text(feedback.sent), width: isDesktop ? 280 : null),
-      );
+    show(
+      SnackBar(content: Text(feedback.sent), width: isDesktop ? 280 : null),
+      replace: true,
+    );
   }
 
   /// Shows why the last action failed, if it did, and reads it out.
