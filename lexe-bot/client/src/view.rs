@@ -3115,6 +3115,8 @@ pub enum ConnectTarget {
     Address { url: String, name: Option<String> },
     /// Connector `connector`, signed in to again.
     Again { connector: String },
+    /// A named account at the same server as `connector`.
+    Another { connector: String, name: String },
 }
 
 /// A home's connection to the user's mail, calendar or files at a provider.
@@ -3190,6 +3192,11 @@ pub enum ConnectionState {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct HomeConnectView {
+    /// Whether this home accepts a second account, once it says what it
+    /// connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub another_connector: Option<bool>,
     /// What it can connect, as its session last said; `None` before it
     /// said, as while it sleeps. `connect` wakes it all the same.
     pub can: Option<ConnectableView>,

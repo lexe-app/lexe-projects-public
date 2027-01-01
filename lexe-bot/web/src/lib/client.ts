@@ -121,6 +121,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   invoice_expires: "Signed in, where each invoice expires unpaid",
   connections_none: "Signed in, with nothing connected to the cloud home",
   mail_connected: "Signed in, with your mail at Google connected",
+  two_mail_accounts: "Signed in, with personal and work mail at Google",
   send_auto:
     "Signed in, with mail sent without asking, and an offer to connect mail",
   files_connected:
@@ -139,6 +140,8 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "TickTick needs a new token",
   connector_offer_waiting:
     "Signed in, with a chat waiting at an offer to connect HEY",
+  two_connector_accounts: "Signed in, with two accounts at HEY",
+  connector_another_waiting: "In a chat offering a second account at HEY",
   connector_call_waiting:
     "Signed in, with a chat waiting at a HEY tool's call that sends mail",
   event_change_waiting:

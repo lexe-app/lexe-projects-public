@@ -7544,19 +7544,27 @@ class FfiConverterHaltView {
 }
 
 class HomeConnectView {
+  final bool? anotherConnector;
   final ConnectableView? can;
   final List<ListedConnectorView>? listed;
   final ConnectFlowView? flow;
-  const HomeConnectView({this.can, this.listed, this.flow});
+  const HomeConnectView({
+    this.anotherConnector,
+    this.can,
+    this.listed,
+    this.flow,
+  });
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is HomeConnectView &&
+          anotherConnector == other.anotherConnector &&
           can == other.can &&
           _uniffiDeepEquals(listed, other.listed) &&
           flow == other.flow;
   @override
-  get hashCode => (can, _uniffiDeepHash(listed), flow).hashCode;
+  get hashCode =>
+      (anotherConnector, can, _uniffiDeepHash(listed), flow).hashCode;
 }
 
 class FfiConverterHomeConnectView {
@@ -7566,6 +7574,11 @@ class FfiConverterHomeConnectView {
 
   static LiftRetVal<HomeConnectView> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
+    final anotherConnector_lifted = FfiConverterOptionalBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final anotherConnector = anotherConnector_lifted.value;
+    new_offset += anotherConnector_lifted.bytesRead;
     final can_lifted = FfiConverterOptionalConnectableView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -7582,13 +7595,19 @@ class FfiConverterHomeConnectView {
     final flow = flow_lifted.value;
     new_offset += flow_lifted.bytesRead;
     return LiftRetVal(
-      HomeConnectView(can: can, listed: listed, flow: flow),
+      HomeConnectView(
+        anotherConnector: anotherConnector,
+        can: can,
+        listed: listed,
+        flow: flow,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
 
   static RustBuffer lower(HomeConnectView value) {
     final total_length =
+        FfiConverterOptionalBool.allocationSize(value.anotherConnector) +
         FfiConverterOptionalConnectableView.allocationSize(value.can) +
         FfiConverterOptionalSequenceListedConnectorView.allocationSize(
           value.listed,
@@ -7602,6 +7621,10 @@ class FfiConverterHomeConnectView {
 
   static int write(HomeConnectView value, Uint8List buf) {
     int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterOptionalBool.write(
+      value.anotherConnector,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterOptionalConnectableView.write(
       value.can,
       Uint8List.view(buf.buffer, new_offset),
@@ -7618,7 +7641,8 @@ class FfiConverterHomeConnectView {
   }
 
   static int allocationSize(HomeConnectView value) {
-    return FfiConverterOptionalConnectableView.allocationSize(value.can) +
+    return FfiConverterOptionalBool.allocationSize(value.anotherConnector) +
+        FfiConverterOptionalConnectableView.allocationSize(value.can) +
         FfiConverterOptionalSequenceListedConnectorView.allocationSize(
           value.listed,
         ) +
@@ -29822,6 +29846,12 @@ class FfiConverterConnectTarget {
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
+      case 4:
+        final lifted = AnotherConnectTarget.read(subview);
+        return LiftRetVal<ConnectTarget>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
       default:
         throw UniffiInternalError(
           UniffiInternalError.unexpectedEnumCase,
@@ -29988,6 +30018,65 @@ class AgainConnectTarget extends ConnectTarget {
       other is AgainConnectTarget && connector == other.connector;
   @override
   get hashCode => connector.hashCode;
+}
+
+class AnotherConnectTarget extends ConnectTarget {
+  final String connector;
+  final String name;
+  const AnotherConnectTarget({required this.connector, required this.name});
+  AnotherConnectTarget._(String this.connector, String this.name);
+  static LiftRetVal<AnotherConnectTarget> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final connector_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final connector = connector_lifted.value;
+    new_offset += connector_lifted.bytesRead;
+    final name_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    return LiftRetVal(AnotherConnectTarget._(connector, name), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(connector) +
+        FfiConverterString.allocationSize(name) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      connector,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is AnotherConnectTarget &&
+          connector == other.connector &&
+          name == other.name;
+  @override
+  get hashCode => (connector, name).hashCode;
 }
 
 sealed class ConnectableView {

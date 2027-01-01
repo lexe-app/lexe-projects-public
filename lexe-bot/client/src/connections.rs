@@ -622,7 +622,12 @@ impl AccountState {
                 .map(connectors::helpers::listed_view)
                 .collect()
         });
-        HomeConnectView { can, listed, flow }
+        HomeConnectView {
+            another_connector: self.another_connector(home),
+            can,
+            listed,
+            flow,
+        }
     }
 
     /// The provider of `chat`'s home's cloud files, if one alone has them:

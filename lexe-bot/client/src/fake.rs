@@ -226,7 +226,7 @@ use crate::{
         ConnectFlow, FlowTo,
         helpers::{OFFER_CONNECTION, offered},
     },
-    connectors::helpers::OFFER_CONNECTOR,
+    connectors::{helpers as connector_helpers, helpers::OFFER_CONNECTOR},
     copies::{Copies, WATCH_EVERY},
     credit,
     desktop_view::{DesktopAnswer, DesktopFailure},
@@ -286,6 +286,7 @@ pub const WRONG_PASSWORD: &str = "wrong password";
 pub const MAILED_CODE: &str = "1234-5678";
 /// The fake account's email.
 const EMAIL: &str = "user@example.com";
+const WORK_EMAIL: &str = "work@example.com";
 /// The email that the fake's scenarios await a code for.
 const NEW_EMAIL: &str = "new@example.com";
 /// The code that pairs this device with the fake's machine home.
@@ -522,6 +523,8 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and the user's mail at Google
     /// connected to it.
     MailConnected,
+    /// As `MailConnected`, with a work account at Google as well.
+    TwoMailAccounts,
     /// As `MailConnected`, in `auto` mode with mail and invites sent
     /// without asking, a chat where the agent sent a mail unasked, and one
     /// waiting at its offer to connect the user's work mail too.
@@ -557,6 +560,10 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and a chat on it waiting at the
     /// agent's offer to connect HEY.
     ConnectorOfferWaiting,
+    /// Signed in, with personal and work accounts at HEY.
+    TwoConnectorAccounts,
+    /// As `ConnectorOfferWaiting`, offering a work account at HEY.
+    ConnectorAnotherWaiting,
     /// Signed in, with approvals on `ask`, the cloud home awake, HEY
     /// connected to it, and a chat on it waiting at the agent's call of
     /// HEY's tool that sends an email, which asks every time.
@@ -1059,6 +1066,28 @@ impl Client {
                     world.offer_waits(cloud, now, ask, reply, input);
                 }
             }
+            Scenario::TwoMailAccounts => {
+                let cloud = world.wake_cloud();
+                for address in [EMAIL, WORK_EMAIL] {
+                    let connection = Connection {
+                        id: world.next_id(),
+                        home: cloud,
+                        provider: ConnectionProvider::Google,
+                        address: address.to_owned(),
+                        grants: vec![Grant::Mail],
+                        state: ConnectionState::Connected,
+                    };
+                    let at = now - day * 1000;
+                    world.write(
+                        cloud.into(),
+                        at,
+                        Body::Connection {
+                            connection,
+                            re: None,
+                        },
+                    );
+                }
+            }
             Scenario::FilesConnected => {
                 let cloud = world.wake_cloud();
                 let at = now - day * 1000;
@@ -1123,7 +1152,30 @@ impl Client {
             }
             Scenario::ConnectorOfferWaiting => {
                 let cloud = world.wake_cloud();
-                world.connector_offer_waits(cloud, now);
+                world.connector_offer_waits(cloud, now, None);
+            }
+            Scenario::TwoConnectorAccounts
+            | Scenario::ConnectorAnotherWaiting => {
+                let cloud = world.wake_cloud();
+                let at = now - day * 1000;
+                let hey = world.connect_connector(cloud, at, "hey", None);
+                if scenario == Scenario::ConnectorAnotherWaiting {
+                    world.connector_offer_waits(cloud, now, Some(hey.id));
+                } else {
+                    let connector = Connector {
+                        id: world.next_id(),
+                        name: "HEY work".to_owned(),
+                        ..hey
+                    };
+                    world.write(
+                        cloud.into(),
+                        at,
+                        Body::Connector {
+                            connector,
+                            re: None,
+                        },
+                    );
+                }
             }
             Scenario::ConnectorCallWaiting => {
                 let cloud = world.wake_cloud();
@@ -2734,6 +2786,7 @@ impl Ctx {
             | Scenario::InvoiceExpires
             | Scenario::ConnectionsNone
             | Scenario::MailConnected
+            | Scenario::TwoMailAccounts
             | Scenario::SendAuto
             | Scenario::FilesConnected
             | Scenario::Photos
@@ -2744,6 +2797,8 @@ impl Ctx {
             | Scenario::OfferAdding
             | Scenario::ConnectorsConnected
             | Scenario::ConnectorOfferWaiting
+            | Scenario::TwoConnectorAccounts
+            | Scenario::ConnectorAnotherWaiting
             | Scenario::ConnectorCallWaiting
             | Scenario::EventChangeWaiting
             | Scenario::EventAddWaiting
@@ -3028,6 +3083,7 @@ impl Ctx {
             | Scenario::InvoiceExpires
             | Scenario::ConnectionsNone
             | Scenario::MailConnected
+            | Scenario::TwoMailAccounts
             | Scenario::SendAuto
             | Scenario::FilesConnected
             | Scenario::Photos
@@ -3037,6 +3093,8 @@ impl Ctx {
             | Scenario::OfferAdding
             | Scenario::ConnectorsConnected
             | Scenario::ConnectorOfferWaiting
+            | Scenario::TwoConnectorAccounts
+            | Scenario::ConnectorAnotherWaiting
             | Scenario::ConnectorCallWaiting
             | Scenario::EventChangeWaiting
             | Scenario::EventAddWaiting
@@ -4625,9 +4683,8 @@ impl Ctx {
         self.send(&mut world, home, ToClient::ConnectEnded { flow, outcome });
     }
 
-    /// Connects `target` to `home`, as the home does once the user signed
-    /// in: a listed service connected already keeps its id. Then each of
-    /// the home's chats waiting at an offer of it goes on.
+    /// Connects `target` once the user signed in. Each chat waiting at a
+    /// matching offer goes on.
     fn connected_connector(
         &self,
         home: HomeId,
@@ -4637,15 +4694,29 @@ impl Ctx {
         let id = world.next_id::<ConnectorId>();
         let model = &world.home(home).model;
         let live = |c: &&Connector| c.home == home && !c.state.is_removed();
+        let only_at = |server: &str| {
+            let matching = model
+                .connectors()
+                .filter(live)
+                .filter(|c| c.server == server)
+                .collect::<Vec<_>>();
+            if matching.len() > 1 {
+                let names = matching.iter().map(|c| c.name.as_str());
+                let names = names.collect::<Vec<_>>().join(", ");
+                return Err(format!(
+                    "Several connectors use this server. Sign in again to one \
+                     of {names}, or add another account."
+                ));
+            }
+            Ok(matching.first().copied())
+        };
         let mut connector = match target {
             ConnectorTarget::Listed { key } => {
                 let mut listed = World::listed().into_iter();
                 let listed = listed.find(|listed| listed.key == key);
                 let listed = listed.ok_or("This home doesn't offer that")?;
-                let mut connectors = model.connectors().filter(live);
-                let same = connectors.find(|c| c.listed == Some(key.clone()));
-                same.cloned()
-                    .unwrap_or_else(|| World::connector(id, home, &listed))
+                let connector = World::connector(id, home, &listed);
+                only_at(&connector.server)?.cloned().unwrap_or(connector)
             }
             ConnectorTarget::Address { url, name } => {
                 let host = url.trim_start_matches("https://");
@@ -4657,26 +4728,56 @@ impl Ctx {
                          no such host"
                     ));
                 }
-                // A home trusts no server it doesn't list to say a tool
-                // changes nothing, so each of its tools asks.
-                Connector {
-                    id,
-                    home,
-                    name,
-                    server: url,
-                    listed: None,
-                    tools: vec![World::tool("search", "Search", false, None)],
-                    state: ConnectorState::Connected,
-                    rest: Map::new(),
+                if let Some(listed) =
+                    World::listed().into_iter().find(|listed| {
+                        format!("https://{}/mcp", listed.host) == url
+                    })
+                {
+                    let connector = World::connector(id, home, &listed);
+                    only_at(&url)?.cloned().unwrap_or(connector)
+                } else {
+                    // A home trusts no server it doesn't list to say a tool
+                    // changes nothing, so each of its tools asks.
+                    Connector {
+                        id: only_at(&url)?.map_or(id, |c| c.id),
+                        home,
+                        name,
+                        server: url,
+                        listed: None,
+                        tools: vec![World::tool(
+                            "search", "Search", false, None,
+                        )],
+                        state: ConnectorState::Connected,
+                        rest: Map::new(),
+                    }
                 }
             }
             ConnectorTarget::Again { connector } => {
                 let found = model.connector(&connector).filter(live);
                 found.cloned().ok_or("That connector doesn't exist")?
             }
-            ConnectorTarget::Another { .. } | ConnectorTarget::Unknown =>
+            ConnectorTarget::Another { connector, name } => {
+                let source = model
+                    .connector(&connector)
+                    .filter(live)
+                    .ok_or("That connector doesn't exist")?;
+                let name = connector_helpers::another_name(model, home, &name)?;
+                let mut another = source.clone();
+                another.id = id;
+                another.name = name;
+                another
+            }
+            ConnectorTarget::Unknown =>
                 return Err("This home can't connect that".to_owned()),
         };
+        if model.connector(&connector.id).is_none()
+            && model.connectors().filter(live).count() >= 16
+        {
+            return Err(
+                "Cloud keeps at most 16 connectors, so remove a connector first"
+                    .to_owned(),
+            );
+        }
         connector.state = ConnectorState::Connected;
         let id = connector.id;
         let settling = connector.clone();
@@ -4694,7 +4795,9 @@ impl Ctx {
             .filter(|(_, call)| match &call.payload {
                 Payload::ToolCall { name, input, .. } =>
                     name == OFFER_CONNECTOR
-                        && script::connector_fits_offer(input, &settling),
+                        && script::connector_fits_offer(
+                            model, call, input, &settling,
+                        ),
                 _ => false,
             })
             .map(|(chat, call)| (chat, call.id))
@@ -4741,8 +4844,24 @@ impl Ctx {
         grants: Vec<Grant>,
     ) -> ConnectionId {
         let mut world = self.lock();
-        let address = World::address(provider);
         let model = &world.home(home).model;
+        let has = |address| {
+            model.connections().any(|c| {
+                c.home == home
+                    && c.provider == provider
+                    && c.address == address
+                    && !c.state.is_disconnected()
+            })
+        };
+        let address = if self.scenario == Scenario::TwoMailAccounts
+            && provider == ConnectionProvider::Google
+            && has(EMAIL)
+            && !has(WORK_EMAIL)
+        {
+            WORK_EMAIL
+        } else {
+            World::address(provider)
+        };
         let same = model.connections().find(|c| {
             c.home == home
                 && c.provider == provider
@@ -6483,12 +6602,15 @@ impl Ctx {
                 ("The user said not now.", true, script::NOT_NOW_REPLY),
             (OFFER_CONNECTOR, true) => {
                 connected = self.with_model(home, |model| {
+                    let offer = &model.node(&call)?.node;
                     let connector = model
                         .connectors()
                         .filter(|c| {
                             c.home == home
                                 && c.state == ConnectorState::Connected
-                                && script::connector_fits_offer(&input, c)
+                                && script::connector_fits_offer(
+                                    model, offer, &input, c,
+                                )
                         })
                         .max_by_key(|c| model.connector_connected_at(&c.id))?;
                     Some(
@@ -8327,16 +8449,54 @@ impl World {
         connector
     }
 
-    /// A chat on `home`, from a few minutes before `now`, waiting at the
-    /// agent's offer to connect HEY.
-    fn connector_offer_waits(&mut self, home: HomeId, now: u64) {
+    /// A chat waiting at an offer to connect HEY, or another account
+    /// when `source` points to one already connected.
+    fn connector_offer_waits(
+        &mut self,
+        home: HomeId,
+        now: u64,
+        source: Option<ConnectorId>,
+    ) {
         let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
-        seed.new_chat(device, script::CONNECTOR_ASK, "Hatch's reply");
-        seed.assistant(None, script::CONNECTOR_OFFER_REPLY);
-        let input = json!({ "service": "hey", "why": script::CONNECTOR_WHY });
-        let input = input.to_string();
-        seed.tool_call(OFFER_CONNECTOR, &input, Some(Gate::Approval), None);
+        let Some(connector) = source else {
+            seed.new_chat(device, script::CONNECTOR_ASK, "Hatch's reply");
+            seed.assistant(None, script::CONNECTOR_OFFER_REPLY);
+            let input =
+                json!({ "service": "hey", "why": script::CONNECTOR_WHY });
+            seed.tool_call(
+                OFFER_CONNECTOR,
+                &input.to_string(),
+                Some(Gate::Approval),
+                None,
+            );
+            return;
+        };
+        seed.new_chat(
+            device,
+            "Did Hatch reply to my work email?",
+            "Work mail at HEY",
+        );
+        seed.assistant(
+            None,
+            "Connect your work account at HEY, and I'll look.",
+        );
+        let name = "HEY work".to_owned();
+        let input = json!({
+            "another": { "connector": "HEY", "name": name },
+            "why": "To look for Hatch's reply in your work mail",
+        });
+        let target = ConnectorTarget::Another { connector, name };
+        let payload = Payload::ToolCall {
+            call: "call_offer_work".to_owned(),
+            name: OFFER_CONNECTOR.to_owned(),
+            input: input.to_string(),
+            gate: Some(Gate::Approval),
+            reason: None,
+            preview: None,
+        };
+        let harness = json!({ "bound": { "another": target } }).to_string();
+        seed.node_with(payload, None, Some(harness));
     }
 
     /// Approvals on `ask`, and a chat on `home`, from a few minutes before
@@ -10092,7 +10252,7 @@ mod script {
         browser::HandOver,
         enclave::PrivacyLevel,
         ids::{Effort, ModelId},
-        log::{Connector, ConnectorTool, Grant, Usage},
+        log::{Connector, ConnectorTool, Grant, Node, Usage, model::Model},
         text,
     };
     use serde_json::{Map, Value, json};
@@ -11188,14 +11348,29 @@ The log and the proposal are in [the Acme folder](~/companies/acme/) too.";
         "To look for Hatch's reply in your HEY mail";
 
     pub(super) fn connector_fits_offer(
+        model: &Model,
+        call: &Node,
         input: &str,
         connector: &Connector,
     ) -> bool {
         let Some(offer) = helpers::offered(input) else {
             return false;
         };
+        if offer.another.is_some() {
+            let Some((id, name)) = helpers::bound_another(call) else {
+                return false;
+            };
+            let Some(source) = model.connector(&id) else {
+                return false;
+            };
+            return source.id != connector.id
+                && source.home == connector.home
+                && source.server == connector.server
+                && source.listed == connector.listed
+                && name == connector.name;
+        }
         match offer.again {
-            Some(again) => again.eq_ignore_ascii_case(&connector.name),
+            Some(again) => text::same_name(again.trim(), &connector.name),
             None =>
                 offer.service.is_some() && offer.service == connector.listed,
         }
@@ -14507,6 +14682,7 @@ mod test {
             ("invoice_expires", Scenario::InvoiceExpires),
             ("connections_none", Scenario::ConnectionsNone),
             ("mail_connected", Scenario::MailConnected),
+            ("two_mail_accounts", Scenario::TwoMailAccounts),
             ("send_auto", Scenario::SendAuto),
             ("files_connected", Scenario::FilesConnected),
             ("photos", Scenario::Photos),
@@ -14517,6 +14693,11 @@ mod test {
             ("offer_adding", Scenario::OfferAdding),
             ("connectors_connected", Scenario::ConnectorsConnected),
             ("connector_offer_waiting", Scenario::ConnectorOfferWaiting),
+            ("two_connector_accounts", Scenario::TwoConnectorAccounts),
+            (
+                "connector_another_waiting",
+                Scenario::ConnectorAnotherWaiting,
+            ),
             ("connector_call_waiting", Scenario::ConnectorCallWaiting),
             ("event_change_waiting", Scenario::EventChangeWaiting),
             ("event_add_waiting", Scenario::EventAddWaiting),

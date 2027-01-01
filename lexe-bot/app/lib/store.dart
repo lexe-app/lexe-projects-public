@@ -10,6 +10,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AddressConnectTarget,
         AgainConnectTarget,
+        AnotherConnectTarget,
         AppleOutcome,
         ApprovalBlockContent,
         ApprovalMode,
@@ -192,6 +193,7 @@ String? _connectorName(HomeView home, ConnectTarget target) => switch (target) {
     home.connect.listed?.where((s) => s.key == key).firstOrNull?.name ?? key,
   AgainConnectTarget(:final connector) =>
     home.connectors.where((c) => c.id == connector).firstOrNull?.name,
+  AnotherConnectTarget() => null,
   AddressConnectTarget(:final name) => name,
 };
 

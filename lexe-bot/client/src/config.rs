@@ -56,6 +56,9 @@ pub struct Config {
     /// home, whose agent offers one only where a device shows it. Its
     /// embedder says so.
     pub shows_connectors: bool,
+    /// Whether the embedding UI shows offers to add another account.
+    #[serde(default)]
+    pub shows_another_connector: bool,
     /// Whether the embedding UI shows links from the account's share records.
     #[serde(default)]
     pub shows_shared_links: bool,
@@ -116,6 +119,7 @@ impl Config {
             without_computer: false,
             bots: false,
             shows_connectors: false,
+            shows_another_connector: false,
             shows_shared_links: false,
         }
     }
@@ -157,6 +161,7 @@ impl Config {
             without_computer: true,
             bots: false,
             shows_connectors: false,
+            shows_another_connector: false,
             shows_shared_links: false,
         }
     }

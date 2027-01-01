@@ -14,6 +14,7 @@ use lexe_bot_core::{
     session::{
         ConnectionsState, ConnectorTarget, ListedConnector, SecretValue,
     },
+    text,
 };
 use serde::Deserialize;
 
@@ -87,6 +88,20 @@ impl AccountState {
                     connector: connector.id,
                 };
                 (target, connector.name.clone(), service)
+            }
+            ConnectTarget::Another { connector, name } => {
+                if self.another_connector(home) == Some(false) {
+                    return Err(other(helpers::NO_ANOTHER));
+                }
+                let connector = self.known_connector(home, &connector)?;
+                let service = connector.listed.as_deref().and_then(find);
+                let name = helpers::another_name(&self.model, home, &name)
+                    .map_err(|why| other(&why))?;
+                let target = ConnectorTarget::Another {
+                    connector: connector.id,
+                    name: name.clone(),
+                };
+                (target, name, service)
             }
         };
 
@@ -206,29 +221,36 @@ impl AccountState {
     // --- Session messages --- //
 
     /// Ends the connector's flow this device runs on `home`, while it
-    /// starts, once its session says `state`, which connects none.
+    /// starts, if its session says it cannot connect what was asked.
     pub(crate) fn connectors_said(
         &mut self,
         home: HomeId,
         state: &ConnectionsState,
     ) {
+        let Some(flow) = self.connect_flows.get_mut(&home) else {
+            return;
+        };
+        let FlowTo::Connector { target, .. } = &flow.to else {
+            return;
+        };
         let why = match state {
             ConnectionsState::Ready { listed: None, .. } =>
                 helpers::NO_CONNECTORS,
+            ConnectionsState::Ready {
+                another_connector: false,
+                ..
+            } if matches!(target, ConnectorTarget::Another { .. }) =>
+                helpers::NO_ANOTHER,
             ConnectionsState::Unavailable { why } => why.as_str(),
             _ => return,
         };
-        if let Some(flow) = self.connect_flows.get_mut(&home)
-            && matches!(flow.to, FlowTo::Connector { .. })
-        {
-            flow.fail_starting(why);
-        }
+        flow.fail_starting(why);
     }
 
     // --- Views --- //
 
-    /// `home`'s connectors, by name: each not removed, and the one it
-    /// removed last, while no other is at its server.
+    /// `home`'s connectors, by name, including the last removal until
+    /// the user connects that name again at the same server.
     pub fn connector_views(&self, home: HomeId) -> Vec<ConnectorView> {
         let live = self
             .model
@@ -239,7 +261,12 @@ impl AccountState {
             .last_removed
             .get(&home)
             .and_then(|id| self.model.connector(id))
-            .filter(|gone| !live.iter().any(|c| c.server == gone.server));
+            .filter(|gone| {
+                !live.iter().any(|c| {
+                    c.server == gone.server
+                        && text::same_name(&c.name, &gone.name)
+                })
+            });
         let mut views = live
             .iter()
             .copied()
@@ -302,15 +329,14 @@ impl AccountState {
     }
 
     /// What the card of `node`, `home`'s `offer_connector` call, offers: the
-    /// listed service it names, or the connector it signs in to `again`,
-    /// as its approval bound it.
+    /// listed service, or the account to sign in to or add as bound.
     pub(crate) fn connector_offered(
         &self,
         home: HomeId,
         node: &Node,
         offer: &helpers::Offer,
     ) -> Option<Offered> {
-        if offer.again.is_none() {
+        if offer.another.is_none() && offer.again.is_none() {
             let key = offer.service.clone()?;
             let service = self.service(home, &key);
             return Some(Offered {
@@ -321,19 +347,54 @@ impl AccountState {
             });
         }
 
-        // A removed connector has nothing to sign in to again.
-        let bound = helpers::bound(node)?;
-        let id = ConnectorId::deserialize(bound.get("connector")?).ok()?;
+        let (id, name) = if offer.another.is_some() {
+            let (id, name) = helpers::bound_another(node)?;
+            (id, Some(name))
+        } else {
+            let bound = helpers::bound(node)?;
+            (
+                ConnectorId::deserialize(bound.get("connector")?).ok()?,
+                None,
+            )
+        };
         let connector = self.live_connector(home, &id)?;
-        let service = connector.listed.as_deref();
+        let service = connector
+            .listed
+            .as_deref()
+            .and_then(|key| self.service(home, key));
+        let id = id.to_string();
+        let (target, name) = match name {
+            Some(name) => (
+                ConnectTarget::Another {
+                    connector: id,
+                    name: name.clone(),
+                },
+                name,
+            ),
+            None => (
+                ConnectTarget::Again { connector: id },
+                connector.name.clone(),
+            ),
+        };
         Some(Offered {
-            target: ConnectTarget::Again {
-                connector: id.to_string(),
-            },
-            name: connector.name.clone(),
+            target,
+            name,
             host: Some(helpers::host(&connector.server)),
-            service: service.and_then(|key| self.service(home, key)),
+            service,
         })
+    }
+
+    /// Whether `home`'s ready session says it can add another account.
+    /// None until a ready session has said what it can connect.
+    pub(crate) fn another_connector(&self, home: HomeId) -> Option<bool> {
+        match self.connectable.get(&home)? {
+            ConnectionsState::Ready {
+                another_connector,
+                listed,
+                ..
+            } => Some(*another_connector && listed.is_some()),
+            _ => None,
+        }
     }
 
     /// The services `home` offers connectors to, as its session last said,
@@ -357,7 +418,7 @@ impl AccountState {
 }
 
 pub(crate) mod helpers {
-    use lexe_bot_core::text;
+    use lexe_bot_core::log::model::Model;
     use serde_json::{Map, Value};
 
     use super::*;
@@ -372,6 +433,9 @@ pub(crate) mod helpers {
     /// Why a home that connects no connectors refuses one.
     pub(super) const NO_CONNECTORS: &str =
         "This home doesn't connect services yet, so update its lexebot";
+    /// Why an older home refuses another account at this service.
+    pub(super) const NO_ANOTHER: &str =
+        "Update this home's lexebot to add another account.";
     /// Why a home refuses an address with a user name or password in it.
     pub(super) const SIGNED_ADDRESS: &str =
         "Take the sign-in out of the address and use an API token";
@@ -380,17 +444,50 @@ pub(crate) mod helpers {
         "A server's address is an https URL with a domain name";
 
     /// What an `offer_connector` call offers: a listed service, or a
-    /// connector to sign in to `again`.
+    /// connector to sign in to `again` or to add another account to.
     #[derive(Deserialize)]
     pub(crate) struct Offer {
         pub service: Option<String>,
         pub again: Option<String>,
+        pub another: Option<serde::de::IgnoredAny>,
         pub why: Option<String>,
     }
 
     /// What an `offer_connector` call's `input` offers.
     pub(crate) fn offered(input: &str) -> Option<Offer> {
         serde_json::from_str(input).ok()
+    }
+
+    /// The account an `offer_connector` call bound as another.
+    pub(crate) fn bound_another(node: &Node) -> Option<(ConnectorId, String)> {
+        let bound = bound(node)?;
+        let target =
+            ConnectorTarget::deserialize(bound.get("another")?).ok()?;
+        match target {
+            ConnectorTarget::Another { connector, name } =>
+                Some((connector, name)),
+            _ => None,
+        }
+    }
+
+    /// The new account's checked label, or why `home` cannot use it.
+    pub(crate) fn another_name(
+        model: &Model,
+        home: HomeId,
+        name: &str,
+    ) -> Result<String, String> {
+        let name = text::checked_label(name, "The connector name", 60)?;
+        let taken = model.connectors().any(|c| {
+            c.home == home
+                && !c.state.is_removed()
+                && text::same_name(&c.name, &name)
+        });
+        if taken {
+            return Err(format!(
+                "Another connector is named {name}. Choose a different name."
+            ));
+        }
+        Ok(name)
     }
 
     /// The connector and the tool that `node`, a call of a connector's tool
@@ -845,7 +942,7 @@ pub(crate) mod test {
     }
 
     /// A home's connectors show by name, with the service each connects,
-    /// and the one removed last while no other is at its server.
+    /// and the last removal until that account name is reused.
     #[test]
     fn connectors_show_with_the_last_removed() {
         let mut log = started();
@@ -887,13 +984,28 @@ pub(crate) mod test {
         let gone = ConnectorStateView::Removed { revoked: false };
         assert_eq!(shown(&log)[1], ("Tasks".to_owned(), gone));
 
-        // Another at its server takes its place.
+        let work = Connector {
+            id: ConnectorId::from_array([4; 16]),
+            name: "Tasks work".to_owned(),
+            ..tasks.clone()
+        };
+        log.keep_connector(work);
+        assert_eq!(
+            shown(&log)[1].1,
+            ConnectorStateView::Removed { revoked: false }
+        );
+        assert_eq!(
+            shown(&log)[2],
+            ("Tasks work".to_owned(), connected.clone())
+        );
+
+        // Reconnecting under the removed account's name takes its place.
         log.keep_connector(Connector {
             id: ConnectorId::from_array([3; 16]),
             ..tasks
         });
         assert_eq!(shown(&log)[1], ("Tasks".to_owned(), connected));
-        assert_eq!(shown(&log).len(), 2);
+        assert_eq!(shown(&log).len(), 3);
     }
 
     /// Has `log`'s account in `mode`.
@@ -1631,6 +1743,106 @@ pub(crate) mod test {
         let why = "The server refused the request (error -32603)";
         log.result_text(call, id(6), why, true);
         assert_step(&mut log, call, ToolStatus::Failed, Some(why));
+    }
+
+    #[test]
+    fn another_account_connects_only_on_a_home_that_offers_it() {
+        let mut log = showing();
+        let original = hey_connector();
+        let connector = original.id.to_string();
+        log.keep_connector(original.clone());
+        log.offers_connectors(Some(vec![hey()]));
+        let state = &mut log.state;
+        let new_account = |name: &str| ConnectTarget::Another {
+            connector: connector.clone(),
+            name: name.to_owned(),
+        };
+
+        assert_eq!(
+            state.home_connect_view(home()).another_connector,
+            Some(false)
+        );
+        let error = state
+            .connect_connector(home(), new_account("HEY work"), None)
+            .err()
+            .expect("Old home");
+        assert!(error.message.contains("Update this home"));
+
+        let ready = ConnectionsState::Ready {
+            providers: Vec::new(),
+            connectable: Vec::new(),
+            another_connector: true,
+            listed: Some(vec![hey()]),
+        };
+        state.on_message(home(), ToClient::Connections { state: ready }, 0);
+        assert_eq!(
+            state.home_connect_view(home()).another_connector,
+            Some(true)
+        );
+
+        let error = state
+            .connect_connector(home(), new_account(" hey "), None)
+            .err()
+            .expect("Taken name");
+        assert!(error.message.contains("Choose a different name"));
+
+        let effects = state
+            .connect_connector(home(), new_account("  HEY work  "), None)
+            .expect("Starts the flow");
+        assert!(matches!(
+            sent(effects).as_slice(),
+            [ToHome::ConnectConnector {
+                target: ConnectorTarget::Another { connector, name },
+                token: None, ..
+            }] if *connector == original.id && name == "HEY work"
+        ));
+    }
+
+    #[test]
+    fn an_offer_to_add_another_account_names_what_it_bound() {
+        let mut log = showing();
+        log.offers_connectors(Some(vec![hey()]));
+        let original = hey_connector();
+        let id_of_original = original.id;
+        log.keep_connector(original);
+        let input =
+            json!({ "another": { "connector": "HEY", "name": "unbound" } });
+        let name = "HEY work".to_owned();
+        let target = ConnectorTarget::Another {
+            connector: id_of_original,
+            name: name.clone(),
+        };
+        let bound = json!({ "another": target });
+        let gated = Some(Gate::Approval);
+        log.connector_call(
+            id(4),
+            "offer_connector",
+            input.clone(),
+            gated,
+            Some(bound),
+        );
+        let BlockContent::ConnectorOffer {
+            name: shown,
+            target,
+            ..
+        } = log.card(None, id(4))
+        else {
+            panic!("A card");
+        };
+        assert_eq!(shown, name);
+        assert_eq!(
+            target,
+            ConnectTarget::Another {
+                connector: id_of_original.to_string(),
+                name
+            }
+        );
+
+        log.connector_call(id(5), "offer_connector", input, gated, None);
+        assert!(matches!(
+            log.card(None, id(5)),
+            BlockContent::ToolCall { .. }
+        ));
     }
 
     /// An offer to sign in again names the connector its approval bound,
