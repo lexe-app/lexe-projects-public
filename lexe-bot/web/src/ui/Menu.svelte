@@ -10,8 +10,10 @@ import { shiftInside } from "./place";
  * role="menuitem">` (or a link with that role); add `class="danger"` for
  * destructive ones. A choice of one among several takes
  * `role="menuitemradio"` and `aria-checked` instead, and the menu opens on
- * the checked one. The keys pass over a disabled item. Choosing an item
- * closes the menu. It opens downward, or upward where only that fits, and
+ * the checked one. Down and Up open it too; in it, the arrows move between
+ * items, and typing goes to the next that starts with what is typed, as in a
+ * native select. The keys pass over a disabled item. Choosing an item closes
+ * the menu. It opens downward, or upward where only that fits, and
  * moves sideways to stay inside the page. While `busy` it can't be opened.
  */
 let {
@@ -19,6 +21,7 @@ let {
   trigger,
   triggerClass = "ghost trigger",
   triggerLabel = label,
+  triggerId,
   triggerDescriptionId,
   align = "end",
   disabled = false,
@@ -33,6 +36,8 @@ let {
   triggerClass?: string;
   /** The trigger's label, if not `label`, as when it names a pick. */
   triggerLabel?: string;
+  /** The trigger's `id`, for a `<label for>`. */
+  triggerId?: string;
   /** The element that supplies the trigger's accessible description. */
   triggerDescriptionId?: string;
   /** The trigger's edge the menu lines up with. */
@@ -56,6 +61,11 @@ let up = $state(false);
 /** How far the menu moves sideways, in pixels, to stay inside the page. */
 let shift = $state(0);
 
+/** How long after a letter the next still adds to it, in milliseconds. */
+const TYPING_PAUSE = 500;
+/** What was typed in the menu, in lower case, and when it last grew. */
+let typed = { text: "", at: 0 };
+
 /** The items the keys move between: those not disabled. */
 function items(): HTMLElement[] {
   const selector = '[role^="menuitem"]:not(:disabled)';
@@ -64,6 +74,7 @@ function items(): HTMLElement[] {
 
 async function show() {
   shift = 0;
+  typed.text = "";
   open = true;
   await tick();
   keepInside();
@@ -127,8 +138,47 @@ function hide({ refocus = true } = {}) {
   if (refocus) button?.focus();
 }
 
-/** Arrow keys move between items; Escape closes; Tab leaves. */
+/** Opens the menu from its trigger, where a page would scroll. */
+function openByKey(e: KeyboardEvent) {
+  if (open || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+  if (e.ctrlKey || e.metaKey) return;
+  e.preventDefault();
+  show();
+}
+
+/**
+ * Adds a typed letter to those held, and focuses the item whose words start
+ * with them: the focused one or the next, around the end. One letter, or the
+ * same one again and again, goes on to the next item that starts with it. A
+ * space is a letter only while some are held. Returns whether it took the
+ * key.
+ */
+function typeAhead(e: KeyboardEvent): boolean {
+  if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return false;
+  const now = Date.now();
+  const held = now - typed.at < TYPING_PAUSE ? typed.text : "";
+  if (e.key === " " && !held) return false;
+  const text = held + e.key.toLowerCase();
+  typed = { text, at: now };
+
+  const repeated = [...text].every((letter) => letter === text[0]);
+  const sought = repeated ? text[0] : text;
+  const all = items();
+  const at = all.indexOf(document.activeElement as HTMLElement);
+  const from = repeated ? at + 1 : Math.max(at, 0);
+  const starts = (item: HTMLElement) =>
+    item.textContent?.trim().toLowerCase().startsWith(sought);
+  [...all.slice(from), ...all.slice(0, from)].find(starts)?.focus();
+  return true;
+}
+
+/** Arrow keys and typing move between items; Escape closes; Tab leaves. */
 function navigate(e: KeyboardEvent) {
+  if (typeAhead(e)) {
+    // A space typed would press the item.
+    e.preventDefault();
+    return;
+  }
   const all = items();
   const at = all.indexOf(document.activeElement as HTMLElement);
   const next: Record<string, number> = {
@@ -165,6 +215,7 @@ $effect(() => {
   <button
     bind:this={button}
     type="button"
+    id={triggerId}
     class={triggerClass}
     aria-label={triggerLabel}
     aria-describedby={triggerDescriptionId}
@@ -174,6 +225,7 @@ $effect(() => {
     aria-busy={busy || undefined}
     {disabled}
     onclick={() => (open ? hide() : show())}
+    onkeydown={openByKey}
   >
     {#if trigger}{@render trigger()}{:else}<Icon name="more" size={20} />{/if}
   </button>
