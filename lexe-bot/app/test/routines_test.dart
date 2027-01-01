@@ -11,8 +11,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatsUpdate,
         CheckingDepositView,
         ConnectingHomeState,
-        ConnectingSyncState,
         CronScheduleView,
+        DeleteIntent,
         DeleteRoutineIntent,
         ErrorKind,
         ErrorView,
@@ -22,11 +22,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeKind,
         HomeView,
         HomesUpdate,
-        LiveSyncState,
         MissedView,
         NextComputer,
         NoComputerHomeState,
         OfflineHomeState,
+        OwnRoutineChatView,
         RoutineChatView,
         RoutineView,
         RoutinesUpdate,
@@ -76,13 +76,10 @@ final saveButton = find.descendant(
   matching: find.byType(FilledButton),
 );
 
-/// Posting in `chat`, or with none, in a new chat each time.
-RoutineChatView postsIn(String? chat) =>
-    chat == null ? const FreshRoutineChatView() : ChatRoutineChatView(id: chat);
-
 RoutineView routine({
   String? name,
-  String? chat,
+  RoutineChatView posts = const FreshRoutineChatView(),
+  bool chatDeleted = false,
   bool enabled = true,
   bool done = false,
   bool auto = false,
@@ -99,9 +96,8 @@ RoutineView routine({
   schedule: schedule,
   prompt: "Water the plants",
   name: name,
-  posts: postsIn(chat),
-  chatDeleted: false,
-  chat: chat,
+  posts: posts,
+  chatDeleted: chatDeleted,
   enabled: enabled,
   done: done,
   auto: auto,
@@ -269,20 +265,11 @@ void main() {
       return t;
     }
 
-    testWidgets("reads a chat not listed as deleted, or loading in a first "
-        "sync", (tester) async {
-      final t = TestStore()..signIn();
-      t.apply(RoutinesUpdate(routines: [routine(chat: "notes")]));
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: LxTheme.light(),
-          home: RoutinesPage(store: t.store, onChat: (_) {}),
-        ),
-      );
-      expect(find.textContaining(", in a deleted chat"), findsOne);
-
-      t.apply(syncing(const ConnectingSyncState(), firstSync: true));
-      await tester.pump();
+    testWidgets("reads a chat not listed as loading, until it is listed", (
+      tester,
+    ) async {
+      const posts = ChatRoutineChatView(id: "notes");
+      final t = await show(tester, routine(posts: posts));
       expect(find.textContaining(", in a chat still loading"), findsOne);
 
       t.apply(ChatsUpdate(chats: [chatSummary("notes", "Notes")]));
@@ -1027,7 +1014,6 @@ void main() {
           home: auto.home,
           schedule: auto.schedule,
           prompt: auto.prompt,
-          posts: const FreshRoutineChatView(),
           enabled: true,
           auto: false,
         ),
@@ -1107,7 +1093,13 @@ void main() {
       return t;
     }
 
-    final posting = find.byType(DropdownButton<String?>);
+    final posting = find.byType(DropdownButton<RoutineChatView>);
+    RoutineChatView inChat(String id) => ChatRoutineChatView(id: id);
+    const own = OwnRoutineChatView();
+
+    /// `words`, as "Posting to" shows them.
+    Finder shown(String words) =>
+        find.descendant(of: posting, matching: find.text(words));
 
     /// Picks `label` in the menu `menu`.
     Future<void> pick(WidgetTester tester, Finder menu, String label) async {
@@ -1175,7 +1167,7 @@ void main() {
       expect(find.text("Work notes"), findsNothing);
       await tester.tap(find.text("Trip to Lisbon").last);
       await tester.pumpAndSettle();
-      expect((await save(t, tester)).posts, postsIn("b"));
+      expect((await save(t, tester)).posts, inChat("b"));
     });
 
     testWidgets("another home's chats are offered on that home alone", (
@@ -1193,169 +1185,215 @@ void main() {
       expect(find.text("A new chat each time"), findsOneWidget);
       await pick(tester, posting, "Work notes");
       final saved = await save(t, tester);
-      expect((saved.home, saved.posts), ("laptop", postsIn("w")));
+      expect((saved.home, saved.posts), ("laptop", inChat("w")));
     });
 
-    testWidgets("an edit shows its chat, keeps it, and stays on its home", (
+    testWidgets("an edit shows its chat, leaves it, and stays on its home", (
       tester,
     ) async {
       final chats = [
         chat("a", "Look at my notes", DateTime.now()),
         chat("b", "Trip to Lisbon", DateTime.now()),
       ];
-      final posts = routine(chat: "b");
-      final t = await open(tester, [posts], chats, edit: posts);
-      expect(tester.widget<DropdownButton<String?>>(posting).value, "b");
-      expect(
-        find.descendant(of: posting, matching: find.text("Trip to Lisbon")),
-        findsOneWidget,
-      );
+      final edit = routine(posts: inChat("b"));
+      final t = await open(tester, [edit], chats, edit: edit);
+      expect(shown("Trip to Lisbon"), findsOneWidget);
       // A routine stays on its home.
       final home = find.byType(DropdownButton<String>);
       expect(tester.widget<DropdownButton<String>>(home).onChanged, isNull);
-      expect((await save(t, tester)).posts, postsIn("b"));
+      final saved = await save(t, tester);
+      expect((saved.id, saved.posts), (edit.id, null));
     });
 
     testWidgets("an edit moves it to a new chat each time", (tester) async {
       final chats = [chat("b", "Trip to Lisbon", DateTime.now())];
-      final posts = routine(chat: "b");
-      final t = await open(tester, [posts], chats, edit: posts);
+      final edit = routine(posts: inChat("b"));
+      final t = await open(tester, [edit], chats, edit: edit);
       await pick(tester, posting, "A new chat each time");
-      expect((await save(t, tester)).posts, postsIn(null));
+      expect((await save(t, tester)).posts, const FreshRoutineChatView());
     });
 
-    const deletedLine =
-        "The routine's chat was deleted, so each run posts to a new chat.";
+    const ownOption = "A new chat just for this routine";
+    const note =
+        "The routine's chat was deleted, so its next run makes a new one.";
 
-    testWidgets("a deleted chat reads as one, as on its row", (tester) async {
+    testWidgets("its own new chat shows, and can't be chosen again", (
+      tester,
+    ) async {
       final chats = [chat("a", "Look at my notes", DateTime.now())];
-      final posts = routine(chat: "gone");
-      await show(tester, [posts], chats);
-      expect(find.textContaining(", in a deleted chat"), findsOneWidget);
+      final edit = routine(posts: own, chatDeleted: true);
+      final t = await open(tester, [edit], chats, edit: edit);
+      expect(shown(ownOption), findsOneWidget);
+      expect(find.text(note), findsOneWidget);
+      final items = tester
+          .widget<DropdownButton<RoutineChatView>>(posting)
+          .items!;
+      expect(items.last.enabled, isFalse);
 
-      final t = await open(tester, [posts], chats, edit: posts);
-      expect(
-        find.descendant(of: posting, matching: find.text("A deleted chat")),
-        findsOneWidget,
-      );
-      expect(find.text(deletedLine), findsOneWidget);
       await pick(tester, posting, "Look at my notes");
-      expect(find.text(deletedLine), findsNothing);
-      expect((await save(t, tester)).posts, postsIn("a"));
+      expect(find.text(note), findsNothing);
+      await tester.tap(posting);
+      await tester.pumpAndSettle();
+      expect(find.text(ownOption), findsNothing);
+      await tester.tap(find.text("Look at my notes").last);
+      await tester.pumpAndSettle();
+      expect((await save(t, tester)).posts, inChat("a"));
     });
 
-    testWidgets("a save that leaves a deleted chat posts to a new chat each "
-        "time", (tester) async {
-      final chats = [chat("a", "Look at my notes", DateTime.now())];
-      final posts = routine(chat: "gone");
-      final t = await open(tester, [posts], chats, edit: posts);
-      expect(find.text(deletedLine), findsOneWidget);
+    testWidgets("a save leaves its own new chat as it is", (tester) async {
+      final edit = routine(posts: own, chatDeleted: true);
+      final t = await open(tester, [edit], [], edit: edit);
       final saved = await save(t, tester);
-      expect(saved.id, posts.id);
-      expect(saved.posts, postsIn(null));
+      expect((saved.id, saved.posts), (edit.id, null));
     });
 
-    /// Taps the routine's switch, and returns what it sent.
-    Future<SaveRoutineIntent> flip(TestStore t, WidgetTester tester) async {
-      await tester.tap(find.byType(Switch));
+    testWidgets("one that asks for its own chat had none deleted", (
+      tester,
+    ) async {
+      final edit = routine(posts: own);
+      await open(tester, [edit], [], edit: edit);
+      expect(shown(ownOption), findsOneWidget);
+      expect(find.text(note), findsNothing);
+    });
+
+    testWidgets("a chat that a run makes while the form is open shows, and a "
+        "save leaves it", (tester) async {
+      final chats = [chat("a", "Look at my notes", DateTime.now())];
+      final edit = routine(posts: own, chatDeleted: true);
+      final t = await open(tester, [edit], chats, edit: edit);
+      t.apply(RoutinesUpdate(routines: [routine(posts: inChat("a"))]));
       await tester.pump();
-      return t.dispatched.whereType<SaveRoutineIntent>().single;
-    }
-
-    testWidgets("its switch keeps its chat", (tester) async {
-      final chats = [chat("b", "Trip to Lisbon", DateTime.now())];
-      final posts = routine(chat: "b", enabled: false);
-      final sent = await flip(await show(tester, [posts], chats), tester);
-      expect(
-        (sent.id, sent.posts, sent.enabled),
-        (posts.id, postsIn("b"), true),
-      );
+      expect(shown("Look at my notes"), findsOneWidget);
+      expect(find.text(note), findsNothing);
+      expect((await save(t, tester)).posts, isNull);
     });
 
-    for (final enabled in [true, false]) {
-      testWidgets("its switch sends no chat for a deleted one, turned on: "
-          "$enabled", (tester) async {
-        final posts = routine(chat: "gone", enabled: !enabled);
-        final sent = await flip(await show(tester, [posts], []), tester);
-        expect(
-          (sent.id, sent.posts, sent.enabled),
-          (posts.id, postsIn(null), enabled),
-        );
+    testWidgets("once the chat picked is deleted, the routine's shows again", (
+      tester,
+    ) async {
+      final chats = [chat("a", "Look at my notes", DateTime.now())];
+      final edit = routine();
+      final t = await open(tester, [edit], chats, edit: edit);
+      await pick(tester, posting, "Look at my notes");
+      t.apply(const ChatsUpdate(chats: []));
+      await tester.pump();
+      expect(shown("A new chat each time"), findsOneWidget);
+      expect((await save(t, tester)).posts, isNull);
+    });
+
+    for (final (posts, words) in [
+      (const FreshRoutineChatView(), "a new chat each time"),
+      (inChat("a"), "Look at my notes"),
+      (inChat("unread"), "a chat still loading"),
+      (own, "a new chat just for this routine"),
+      (
+        const OwnRoutineChatView(name: "Plants"),
+        'a new chat just for this routine, "Plants"',
+      ),
+    ]) {
+      testWidgets("its row reads in $words", (tester) async {
+        final chats = [chat("a", "Look at my notes", DateTime.now())];
+        await show(tester, [routine(posts: posts)], chats);
+        final line = find.textContaining(", in ");
+        final text = tester.widget<Text>(line).textSpan!.toPlainText();
+        expect(text, endsWith(", in $words"));
       });
     }
 
-    testWidgets("its switch keeps a chat a first sync hasn't listed", (
-      tester,
-    ) async {
-      final posts = routine(chat: "unread", enabled: false);
-      final t = await show(tester, [posts], []);
-      t.apply(syncing(const ConnectingSyncState(), firstSync: true));
-      await tester.pump();
-      final sent = await flip(t, tester);
-      expect((sent.posts, sent.enabled), (postsIn("unread"), true));
-    });
-
-    /// [open] on `edit` in a first sync, which hasn't listed its chat.
-    Future<TestStore> openSyncing(
-      WidgetTester tester,
-      RoutineView edit,
-      List<ChatSummary> chats,
-    ) async {
-      final t = await show(tester, [edit], chats);
-      t.apply(syncing(const ConnectingSyncState(), firstSync: true));
-      await tester.tap(find.text(edit.prompt));
-      await tester.pumpAndSettle();
-      return t;
+    for (final (what, posts, chatDeleted) in [
+      ("a chat", inChat("b"), false),
+      ("a chat a first sync hasn't listed", inChat("unread"), false),
+      ("its own new chat, for a deleted one", own, true),
+    ]) {
+      for (final enabled in [true, false]) {
+        testWidgets("its switch leaves where it posts, $what, turned on: "
+            "$enabled", (tester) async {
+          final chats = [chat("b", "Trip to Lisbon", DateTime.now())];
+          final edit = routine(
+            posts: posts,
+            chatDeleted: chatDeleted,
+            enabled: !enabled,
+          );
+          final t = await show(tester, [edit], chats);
+          await tester.tap(find.byType(Switch));
+          await tester.pump();
+          final sent = t.dispatched.whereType<SaveRoutineIntent>().single;
+          expect((sent.id, sent.posts, sent.enabled), (edit.id, null, enabled));
+        });
+      }
     }
 
-    testWidgets("a chat a first sync hasn't listed reads as loading, and a "
-        "save keeps it", (tester) async {
-      final chats = [chat("a", "Look at my notes", DateTime.now())];
-      final posts = routine(chat: "unread");
-      final t = await openSyncing(tester, posts, chats);
-      expect(
-        find.descendant(
-          of: posting,
-          matching: find.text("A chat still loading"),
-        ),
-        findsOneWidget,
-      );
-      expect(find.text("A deleted chat"), findsNothing);
-      expect(find.text(deletedLine), findsNothing);
-      final saved = await save(t, tester);
-      expect(saved.id, posts.id);
-      expect(saved.posts, postsIn("unread"));
-    });
-
-    testWidgets("once the first sync ends, the chat it listed reads by its "
-        "title", (tester) async {
-      final posts = routine(chat: "unread");
-      final t = await openSyncing(tester, posts, const []);
-      t.apply(syncing(const LiveSyncState()));
+    testWidgets("a chat a first sync hasn't listed reads as loading until it "
+        "is listed, and a save leaves it", (tester) async {
+      final edit = routine(posts: inChat("unread"));
+      final t = await open(tester, [edit], [], edit: edit);
+      expect(shown("A chat still loading"), findsOneWidget);
+      expect(find.text(note), findsNothing);
       t.apply(
         ChatsUpdate(chats: [chat("unread", "Trip to Lisbon", DateTime.now())]),
       );
       await tester.pump();
-      expect(
-        find.descendant(of: posting, matching: find.text("Trip to Lisbon")),
-        findsOneWidget,
-      );
-      expect(find.text("A chat still loading"), findsNothing);
-      expect((await save(t, tester)).posts, postsIn("unread"));
+      expect(shown("Trip to Lisbon"), findsOneWidget);
+      expect((await save(t, tester)).posts, isNull);
     });
 
-    testWidgets("once the first sync ends, a chat the list lacks reads as "
-        "deleted", (tester) async {
-      final posts = routine(chat: "unread");
-      final t = await openSyncing(tester, posts, const []);
-      t.apply(syncing(const LiveSyncState()));
-      await tester.pump();
-      expect(
-        find.descendant(of: posting, matching: find.text("A deleted chat")),
-        findsOneWidget,
+    // Its home writes it without the deleted chat then, so nothing says any
+    // more that one was deleted.
+    testWidgets("one whose chat was deleted still posts in a new chat just "
+        "for it once switched off, on the fake", (tester) async {
+      final (store, chat) = (await tester.runAsync(() async {
+        final store = startFake("signed_in");
+        await until(
+          () =>
+              store.chats.value.isNotEmpty &&
+              store.homes.value.any((home) => home.kind == HomeKind.cloud),
+        );
+        final cloud = store.homes.value.firstWhere(
+          (home) => home.kind == HomeKind.cloud,
+        );
+        final chat = store.chats.value.firstWhere((c) => c.home == cloud.id);
+        store.dispatch(
+          SaveRoutineIntent(
+            home: cloud.id,
+            schedule: const CronScheduleView(expr: "0 9 * * *", tz: "UTC"),
+            prompt: "Water the plants",
+            posts: inChat(chat.id),
+            enabled: true,
+            auto: false,
+          ),
+        );
+        await until(() => store.routines.value.length == 1);
+        return (store, chat);
+      }))!;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: RoutinesPage(store: store, onChat: (_) {}),
+        ),
       );
-      expect(find.text(deletedLine), findsOneWidget);
-      expect((await save(t, tester)).posts, postsIn(null));
+      expect(find.textContaining(", in ${chat.title}"), findsOneWidget);
+      store.dispatch(DeleteIntent(chat: chat.id));
+      final row = find.textContaining(", in a new chat just for this routine");
+      await untilShown(tester, row);
+
+      /// Opens the form, which shows the own chat, and the note if `noted`.
+      Future<void> form({required bool noted}) async {
+        await tester.tap(find.text("Water the plants"));
+        await untilShown(tester, shown(ownOption));
+        expect(find.text(note), noted ? findsOneWidget : findsNothing);
+        // A spinner on the page may keep it from settling.
+        Navigator.of(tester.element(posting)).pop();
+        await drawUntil(tester, () => posting.evaluate().isEmpty);
+      }
+
+      await form(noted: true);
+      await tester.tap(find.byType(Switch));
+      await drawUntil(tester, () {
+        final routine = store.routines.value.single;
+        return !routine.enabled && !routine.pending;
+      });
+      expect(row, findsOneWidget);
+      await form(noted: false);
     });
   });
 
@@ -1381,7 +1419,7 @@ void main() {
       );
       // It posts to a new chat each run: the line names the run's.
       final routine = store.routines.value.single;
-      expect(routine.chat, isNull);
+      expect(routine.posts, const FreshRoutineChatView());
       await until(
         () => store.chats.value.any((c) => c.run == RunView.waitingApproval),
       );
@@ -1451,7 +1489,6 @@ void main() {
           home: routine().home,
           schedule: routine().schedule,
           prompt: routine().prompt,
-          posts: routine().posts,
           enabled: false,
           auto: routine().auto,
         ),

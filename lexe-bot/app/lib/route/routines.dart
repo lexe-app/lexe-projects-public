@@ -19,6 +19,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Intent,
         NoComputerHomeState,
         OfflineHomeState,
+        OwnRoutineChatView,
         RoutineChatView,
         RoutineView,
         RunRoutineIntent,
@@ -37,7 +38,6 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/widget/components.dart'
     show Spinner, confirmForGood, openPage;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
-import 'package:lexe_bot/widget/sync.dart' show inFirstSync;
 
 /// Opens the routines: a page on a phone, a dialog on a wide screen. Their
 /// link to a chat closes every page over the chats, then calls `onChat`.
@@ -128,7 +128,6 @@ class RoutinesContent extends StatelessWidget {
         store.settings,
         store.homes,
         store.chats,
-        store.session,
       ]),
       builder: (context, _) {
         final routines = this.routine == null
@@ -144,7 +143,7 @@ class RoutinesContent extends StatelessWidget {
               key: ValueKey(routine.id),
               routine: routine,
               home: store.home(routine.home),
-              chatTitle: _chatTitle(store, routine.chat),
+              chatTitle: _chatTitle(store, routine.posts),
               onEdit: () => editRoutine(context, store, routine),
               onChat: (chat) async {
                 // Every page goes, Files too, which an edit may be in.
@@ -157,7 +156,7 @@ class RoutinesContent extends StatelessWidget {
                 this.onChat(chat);
               },
               onEnable: (enabled) =>
-                  store.dispatch(_save(store, routine, enabled: enabled)),
+                  store.dispatch(_save(routine, enabled: enabled)),
               onRun: () => store.dispatch(RunRoutineIntent(id: routine.id)),
               onDelete: () => _confirmDelete(context, store, routine),
             ),
@@ -188,18 +187,18 @@ bool asksFirst(SettingsView? settings, Iterable<RoutineView> routines) =>
       (routine) => routine.enabled && !routine.done && !routine.auto,
     );
 
-/// Whether `chat` was deleted: the list lacks it, and no first sync runs,
-/// which lists only the chats made here until it ends.
-bool _isDeleted(ClientStore store, String chat) =>
-    !inFirstSync(store.session.value) &&
-    !store.chats.value.any((c) => c.id == chat);
-
-/// The chat a routine runs in, for the user.
-String _chatTitle(ClientStore store, String? chat) {
-  if (chat == null) return "a new chat each time";
-  if (_isDeleted(store, chat)) return "a deleted chat";
-  final summary = store.chats.value.where((c) => c.id == chat).firstOrNull;
-  return summary?.title ?? "a chat still loading";
+/// Where a routine posts, for the user, after "in".
+String _chatTitle(ClientStore store, RoutineChatView posts) {
+  switch (posts) {
+    case FreshRoutineChatView():
+      return "a new chat each time";
+    case OwnRoutineChatView(:final name):
+      const own = "a new chat just for this routine";
+      return name == null ? own : '$own, "$name"';
+    case ChatRoutineChatView(:final id):
+      final chats = store.chats.value.where((c) => c.id == id);
+      return chats.firstOrNull?.title ?? "a chat still loading";
+  }
 }
 
 /// A home's `chats` as a routine's form offers them, each labelled by its
@@ -601,26 +600,16 @@ enum RoutineState {
       };
 }
 
-/// Posting in `chat`, or with none, in a new chat each time.
-RoutineChatView _postsIn(String? chat) =>
-    chat == null ? const FreshRoutineChatView() : ChatRoutineChatView(id: chat);
-
-/// Saves `routine` as it is, but on or off, and with a deleted chat as none,
-/// since a save can't name one.
-Intent _save(ClientStore store, RoutineView routine, {required bool enabled}) =>
-    SaveRoutineIntent(
-      id: routine.id,
-      home: routine.home,
-      schedule: routine.schedule,
-      prompt: routine.prompt,
-      name: routine.name,
-      posts: _postsIn(switch (routine.chat) {
-        final chat? when !_isDeleted(store, chat) => chat,
-        _ => null,
-      }),
-      enabled: enabled,
-      auto: routine.auto,
-    );
+/// Saves `routine` as it is, but on or off.
+Intent _save(RoutineView routine, {required bool enabled}) => SaveRoutineIntent(
+  id: routine.id,
+  home: routine.home,
+  schedule: routine.schedule,
+  prompt: routine.prompt,
+  name: routine.name,
+  enabled: enabled,
+  auto: routine.auto,
+);
 
 Future<void> _confirmDelete(
   BuildContext context,
@@ -876,8 +865,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
   );
   String? home;
 
-  /// The chat it posts to, on its home; null for a new chat each time.
-  late String? chat = this.widget.routine?.chat;
+  /// Where the person had the routine post, in this form; null if untouched.
+  RoutineChatView? picked;
   late bool auto = this.widget.routine?.auto ?? false;
   bool once = false;
   Repeat repeat = Repeat.daily;
@@ -897,10 +886,10 @@ class _RoutineEditorState extends State<_RoutineEditor> {
   /// What the form lacks, which scrolls into view as a save finds it.
   final GlobalKey lackingLine = GlobalKey();
 
-  /// The chats and the sync, which say how a chat not listed reads.
+  /// The chats and the routines, which say where the routine posts.
   late final Listenable listing = Listenable.merge([
     this.widget.store.chats,
-    this.widget.store.session,
+    this.widget.store.routines,
   ]);
 
   @override
@@ -994,17 +983,25 @@ class _RoutineEditorState extends State<_RoutineEditor> {
       if (chat.home == this.home) chat,
   ]);
 
-  /// The chat chosen, if "Posting to" doesn't offer it: deleted, or not yet
-  /// listed.
-  String? get unlisted => switch (this.chat) {
-    final chat? when !this.chats.any((choice) => choice.id == chat) => chat,
-    _ => null,
+  /// The routine the form edits, as it is now, which a run may change.
+  RoutineView? get current {
+    final routine = this.widget.routine;
+    final routines = this.widget.store.routines.value;
+    return routines.where((r) => r.id == routine?.id).firstOrNull ?? routine;
+  }
+
+  /// Whether "Posting to" offers chat `id`.
+  bool offers(String id) => this.chats.any((choice) => choice.id == id);
+
+  /// What the person picked, unless it is a chat deleted since.
+  RoutineChatView? get chosen => switch (this.picked) {
+    ChatRoutineChatView(:final id) when !this.offers(id) => null,
+    final picked => picked,
   };
 
-  /// The chat chosen was deleted, so a save posts to a new chat each time.
-  /// A first sync lists only the chats made here, so there it is kept.
-  bool get chatDeleted =>
-      this.unlisted != null && !inFirstSync(this.widget.store.session.value);
+  /// Where the form has the routine post.
+  RoutineChatView get posts =>
+      this.chosen ?? this.current?.posts ?? const FreshRoutineChatView();
 
   void save() {
     final prompt = this.prompt.text.trim();
@@ -1029,7 +1026,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
         schedule: schedule,
         prompt: prompt,
         name: name.isEmpty ? null : name,
-        posts: _postsIn(this.chatDeleted ? null : this.chat),
+        posts: routine == null ? this.posts : this.chosen,
         enabled: routine?.enabled ?? true,
         auto: this.auto,
       ),
@@ -1061,8 +1058,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
     final store = this.widget.store;
     final editing = this.widget.routine != null;
     final chats = this.chats;
-    final unlisted = this.unlisted;
-    final deleted = this.chatDeleted;
+    final posts = this.posts;
+    final deleted = this.chosen == null && (this.current?.chatDeleted ?? false);
     final lacking = this.checked ? this.lacking : null;
     final p = LxPalette.of(context);
     final label = Fonts.fontUI.copyWith(
@@ -1224,7 +1221,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                     ? null
                     : (home) => this.setState(() {
                         this.home = home;
-                        this.chat = null;
+                        this.picked = null;
                       }),
                 items: [
                   for (final home in store.homes.value)
@@ -1233,35 +1230,44 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               ),
               const SizedBox(height: Space.s300),
               Text("POSTING TO", style: label),
-              DropdownButton<String?>(
-                value: this.chat,
+              DropdownButton<RoutineChatView>(
+                value: posts,
                 isExpanded: true,
-                onChanged: (chat) => this.setState(() => this.chat = chat),
+                onChanged: (posts) => this.setState(() => this.picked = posts),
                 items: [
                   const DropdownMenuItem(
-                    value: null,
+                    value: FreshRoutineChatView(),
                     child: Text("A new chat each time"),
                   ),
                   for (final (:id, :label) in chats)
                     DropdownMenuItem(
-                      value: id,
+                      value: ChatRoutineChatView(id: id),
                       child: Text(label, overflow: TextOverflow.ellipsis),
                     ),
                   // It shows, but can't be chosen again.
-                  if (unlisted != null)
+                  if (posts is OwnRoutineChatView)
                     DropdownMenuItem(
-                      value: unlisted,
+                      value: posts,
                       enabled: false,
-                      child: Text(
-                        deleted ? "A deleted chat" : "A chat still loading",
+                      child: const Text(
+                        "A new chat just for this routine",
+                        overflow: TextOverflow.ellipsis,
                       ),
+                    ),
+                  if (posts case ChatRoutineChatView(
+                    :final id,
+                  ) when !this.offers(id))
+                    DropdownMenuItem(
+                      value: posts,
+                      enabled: false,
+                      child: const Text("A chat still loading"),
                     ),
                 ],
               ),
               if (deleted)
                 Text(
-                  "The routine's chat was deleted, so each run posts to a new "
-                  "chat.",
+                  "The routine's chat was deleted, so its next run makes a new "
+                  "one.",
                   style: label,
                 ),
               const SizedBox(height: Space.s300),
