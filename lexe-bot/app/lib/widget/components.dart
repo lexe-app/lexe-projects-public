@@ -847,21 +847,15 @@ TextStyle hintStyle(BuildContext context, {bool intro = false}) {
   );
 }
 
-/// A paragraph's longest unbroken word and its width without wrapping.
+/// A paragraph's longest unbroken word and its width without wrapping, at
+/// `textScaler` or the person's own text size.
 ({double word, double line}) textWidths(
   BuildContext context,
   String text, {
   TextStyle? style,
+  TextScaler? textScaler,
 }) {
-  final painter = TextPainter(
-    text: TextSpan(
-      text: text,
-      style: DefaultTextStyle.of(context).style.merge(style),
-    ),
-    textDirection: Directionality.of(context),
-    locale: Localizations.maybeLocaleOf(context),
-    textScaler: MediaQuery.textScalerOf(context),
-  )..layout();
+  final painter = _painter(context, text, style, textScaler)..layout();
   final widths = (
     word: painter.minIntrinsicWidth,
     line: painter.maxIntrinsicWidth,
@@ -869,6 +863,22 @@ TextStyle hintStyle(BuildContext context, {bool intro = false}) {
   painter.dispose();
   return widths;
 }
+
+/// Measures `text` as `context` would draw it, to be disposed of.
+TextPainter _painter(
+  BuildContext context,
+  String text,
+  TextStyle? style,
+  TextScaler? textScaler,
+) => TextPainter(
+  text: TextSpan(
+    text: text,
+    style: DefaultTextStyle.of(context).style.merge(style),
+  ),
+  textDirection: Directionality.of(context),
+  locale: Localizations.maybeLocaleOf(context),
+  textScaler: textScaler ?? MediaQuery.textScalerOf(context),
+);
 
 /// Wraps at word boundaries, reducing the type only when a word cannot fit
 /// even on a line of its own.
@@ -904,58 +914,222 @@ class WholeWords extends StatelessWidget {
   );
 }
 
-/// Wraps email addresses at their parts, preserving the label for semantics
-/// and `find.text`.
+/// Wraps the email addresses in a label, and the `host` it names, between
+/// their parts, preserving the label for semantics and `find.text`.
+///
+/// A line ends after a separator of an address's local part, after its `@`
+/// or before a dot of its domain, and after a domain's hyphen only where the
+/// words around it don't fit on a line together. The type shrinks until the
+/// longest part fits, but not below [_smallest]. Only a part too long even
+/// then is split, each line filled in turn.
 class AddressText extends StatelessWidget {
-  const AddressText(this.label, {super.key, this.style, this.textAlign});
+  const AddressText(
+    this.label, {
+    super.key,
+    this.host,
+    this.maxHeight = double.infinity,
+    this.style,
+    this.textAlign,
+  });
 
   final String label;
+
+  /// The name of a server in the label.
+  final String? host;
+
+  /// The type shrinks to keep within this height too, down to the same size.
+  final double maxHeight;
   final TextStyle? style;
   final TextAlign? textAlign;
 
   static final _email = RegExp(r'([^\s@]+@)([^\s@]+)');
-  static final _localSeparators = RegExp(r'[.+_-]');
+
+  // Where a part ends. Separators in a row stay together, and one at either
+  // end of a name stays with the letters beside it.
+  static final _localEnd = RegExp(r'(?<=[^.+_@-][.+_-]+)(?=[^.+_@-])');
+  static final _domainEnd = RegExp(r'(?<=[^.])(?=\.[^.])');
+  static final _hyphenEnd = RegExp(r'(?<=[^.-]-+)(?=[^.-])');
+  static final _separators = RegExp(r'[.+_@-]+$');
 
   static bool containsAddress(String label) => _email.hasMatch(label);
 
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      const softBreak = "\u200b";
-      final wrapped = this.label.replaceAllMapped(_email, (match) {
-        final local = match[1]!.replaceAllMapped(
-          _localSeparators,
-          (separator) => "${separator[0]}$softBreak",
-        );
-        final domain = match[2]!.replaceAll(".", "$softBreak.");
-        final parts = "$local$softBreak$domain".split(softBreak);
-        final text = StringBuffer();
-        for (final (index, part) in parts.indexed) {
-          final joined = part.characters.join("\u2060");
-          final width = textWidths(context, joined, style: this.style).line;
-          final fits = width.ceilToDouble() <= constraints.maxWidth;
-          // Give an overlong part its own line before Flutter splits it.
-          if (!fits &&
-              (index > 0 ||
-                  (match.start > 0 && this.label[match.start - 1] != "\n"))) {
-            text.write("\n");
-          } else if (index > 0) {
-            text.write(softBreak);
-          }
-          text.write(fits ? joined : part);
-        }
-        return text.toString();
-      });
-      if (wrapped == this.label) {
-        return Text(this.label, style: this.style, textAlign: this.textAlign);
-      }
-      return Text.rich(
-        TextSpan(text: wrapped, semanticsLabel: this.label),
-        style: this.style,
-        textAlign: this.textAlign,
-      );
-    },
+  /// The parts of the address or the host that `match` found, each as the
+  /// words between its domain's hyphens.
+  static List<List<String>> _parts(Match match) {
+    final local = match[1];
+    final domain = match[2] ?? match[0]!;
+    return [
+      if (local != null)
+        for (final part in local.split(_localEnd)) [part],
+      for (final part in domain.split(_domainEnd)) part.split(_hyphenEnd),
+    ];
+  }
+
+  /// The smallest type for a `size` that the person's setting scales: three
+  /// quarters of body text at that setting, which fits a part of 12 letters
+  /// in a Settings row on a phone 320 points wide. Never below standard text.
+  static double _smallest(TextScaler scaler, double size) => min(
+    scaler.scale(size),
+    max(size, scaler.scale(min(size, Fonts.size200)) * 0.75),
   );
+
+  /// Keeps a line from ending inside `part`.
+  static String _joined(String part) => part.characters.join("\u2060");
+
+  /// `part` in pieces that each fill a line, the last keeping its letter
+  /// before the separators it ends in.
+  static List<String> _split(String part, bool Function(String) fits) {
+    final end = 1 + (_separators.stringMatch(part)?.length ?? 0);
+    final pieces = <String>[];
+    var rest = part.characters;
+    while (rest.length > end && !fits(rest.string)) {
+      var length = rest.length - end;
+      while (length > 1 && !fits(rest.take(length).string)) {
+        length--;
+      }
+      pieces.add(rest.take(length).string);
+      rest = rest.skip(length);
+    }
+    return pieces..add(rest.string);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final host = this.host;
+    final pattern = host == null
+        ? _email
+        : RegExp("${_email.pattern}|${RegExp.escape(host)}");
+    final words = [
+      for (final match in pattern.allMatches(this.label))
+        for (final part in _parts(match)) ...part,
+    ];
+    if (words.isEmpty) {
+      return Text(this.label, style: this.style, textAlign: this.textAlign);
+    }
+
+    return _Intrinsics(
+      painter: () => _painter(context, this.label, this.style, null),
+      child: LayoutBuilder(
+        builder: (context, constraints) =>
+            this._fitted(context, constraints.maxWidth, pattern, words),
+      ),
+    );
+  }
+
+  /// The label within `maxWidth`, broken between the parts of what `pattern`
+  /// finds in it, whose `words` a line may not split.
+  Widget _fitted(
+    BuildContext context,
+    double maxWidth,
+    RegExp pattern,
+    List<String> words,
+  ) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final size =
+        DefaultTextStyle.of(context).style.merge(this.style).fontSize ??
+        kDefaultFontSize;
+    final smallest = _smallest(scaler, size);
+    var drawn = scaler.scale(size);
+    TextScaler drawnScaler() => TextScaler.linear(drawn / size);
+    double width(String text) => textWidths(
+      context,
+      _joined(text),
+      style: this.style,
+      textScaler: drawnScaler(),
+    ).line;
+    bool fits(String text) => width(text).ceilToDouble() <= maxWidth;
+
+    String wrapped() => this.label.replaceAllMapped(
+      pattern,
+      (match) => [
+        for (final part in _parts(match))
+          if (fits(part.join()))
+            part.join()
+          else
+            for (final word in part) ..._split(word, fits),
+      ].map(_joined).join("\u200b"),
+    );
+    bool tooTall(String text) {
+      if (this.maxHeight.isInfinite) return false;
+      final painter = _painter(context, text, this.style, drawnScaler())
+        ..layout(maxWidth: maxWidth);
+      final height = painter.height;
+      painter.dispose();
+      return height >= this.maxHeight;
+    }
+
+    // Leave room for the paragraph's pixel rounding. Spacing between letters
+    // doesn't shrink with them, so one pass may not do.
+    while (drawn > smallest && !words.every(fits)) {
+      final longest = words.map(width).reduce(max);
+      drawn = max(smallest, drawn * (maxWidth - 1) / longest);
+    }
+    var text = wrapped();
+    while (drawn > smallest && tooTall(text)) {
+      drawn = max(smallest, drawn * 0.97);
+      text = wrapped();
+    }
+    return Text.rich(
+      TextSpan(text: text, semanticsLabel: this.label),
+      style: this.style,
+      textAlign: this.textAlign,
+      textScaler: drawnScaler(),
+    );
+  }
+}
+
+/// Answers for the intrinsic size of its child, which a [LayoutBuilder]
+/// can't, with that of the text that `painter` measures. A dialog that
+/// scrolls asks for it.
+class _Intrinsics extends SingleChildRenderObjectWidget {
+  const _Intrinsics({required this.painter, required Widget super.child});
+
+  final TextPainter Function() painter;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderIntrinsics(this.painter);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderIntrinsics renderObject,
+  ) => renderObject
+    ..painter = this.painter
+    ..markNeedsLayout();
+}
+
+class _RenderIntrinsics extends RenderProxyBox {
+  _RenderIntrinsics(this.painter);
+
+  TextPainter Function() painter;
+
+  /// What `read` says of the text, laid out within `maxWidth`.
+  double measure(
+    double Function(TextPainter) read, {
+    double maxWidth = double.infinity,
+  }) {
+    final painter = this.painter()..layout(maxWidth: maxWidth);
+    final measured = read(painter);
+    painter.dispose();
+    return measured;
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      this.measure((text) => text.minIntrinsicWidth);
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      this.measure((text) => text.maxIntrinsicWidth);
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      this.measure((text) => text.height, maxWidth: width);
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      this.computeMinIntrinsicHeight(width);
 }
 
 /// A card's button, smaller than a page's: the answers to an approval, and

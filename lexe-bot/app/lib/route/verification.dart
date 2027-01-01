@@ -25,7 +25,7 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/connections.dart' show listed, sentence;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
-import 'package:lexe_bot/widget/components.dart' show PartTitle;
+import 'package:lexe_bot/widget/components.dart' show AddressText, PartTitle;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
 
 const verificationIntro =
@@ -88,9 +88,14 @@ String unreported(String since) =>
 /// A link out, to lexe.cloud's own pages or to Tinfoil's release.
 typedef Link = ({String label, String url});
 
-/// A fact that a check proved, with the measurements it vouches for, and a
-/// link to where it can be compared.
-typedef Fact = ({String text, List<MeasurementView>? measurements, Link? link});
+/// A fact that a check proved, with the host it names, the measurements it
+/// vouches for, and a link to where it can be compared.
+typedef Fact = ({
+  String text,
+  String? host,
+  List<MeasurementView>? measurements,
+  Link? link,
+});
 
 /// What a service's checker last verified, as the cloud home reported it:
 /// its state unless it verified, a warning if it failed, and what it
@@ -176,6 +181,7 @@ const Fact _keyHostRole = (
       "The host's virtual TPM records that the host is a key host and has "
       "run no cloud home since it started, and the hardware report covers "
       "that record.",
+  host: null,
   measurements: null,
   link: null,
 );
@@ -185,6 +191,7 @@ const Fact _devHost = (
   text:
       "This development build's hosts send fake reports, so the build "
       "trusts any host.",
+  host: null,
   measurements: null,
   link: null,
 );
@@ -248,15 +255,18 @@ List<Fact> _reportFacts(EnclaveReportView report, String Function(int ms) at) {
     _fact(
       "Cloud's checker$checker verified Tinfoil's enclave at "
       "${report.host}, on ${at(report.verifiedAt)}.",
+      host: report.host,
     ),
     (
       text:
           "The enclave runs Tinfoil's published code: ${report.repo}$release.",
+      host: null,
       measurements: null,
       link: link == null ? null : (label: "Tinfoil's release", url: link),
     ),
     (
       text: "Requests are encrypted to that enclave's key.",
+      host: null,
       measurements: report.measurements,
       link: null,
     ),
@@ -269,7 +279,8 @@ String? _httpsLink(String? link) => switch (link) {
   _ => null,
 };
 
-Fact _fact(String text) => (text: text, measurements: null, link: null);
+Fact _fact(String text, {String? host}) =>
+    (text: text, host: host, measurements: null, link: null);
 
 /// What `proof` proved, in the order a person would check it.
 List<Fact> _proofFacts(ProofView proof) {
@@ -298,6 +309,7 @@ List<Fact> _proofFacts(ProofView proof) {
       ),
       (
         text: "The host's measurements match that release.",
+        host: null,
         measurements: proof.measurements,
         link: null,
       ),
@@ -454,8 +466,9 @@ class _FactRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
+              AddressText(
                 this.fact.text,
+                host: this.fact.host,
                 style: Fonts.fontUI.copyWith(
                   fontSize: Fonts.size200,
                   height: 1.5,

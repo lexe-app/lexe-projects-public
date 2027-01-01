@@ -1121,7 +1121,7 @@ class _ServiceRow extends StatelessWidget {
       children: [
         Text(this.about.name, style: _nameStyle(p)),
         if (serverLine(this.about) case final server?)
-          Text(server, style: _lineStyle(p)),
+          AddressText(server, host: this.about.host, style: _lineStyle(p)),
         Padding(
           padding: const EdgeInsets.only(top: Space.s100),
           child: Text(this.does, style: _lineStyle(p)),
@@ -1581,12 +1581,17 @@ class _Connector extends StatelessWidget {
       children: [
         AddressText(
           name,
+          host: connector.host,
           style: Fonts.fontUI.copyWith(
             fontSize: Fonts.size200,
             fontVariations: [Fonts.weightMedium],
           ),
         ),
-        Text(connectorSummary(connector), style: secondary),
+        AddressText(
+          connectorSummary(connector),
+          host: connector.host,
+          style: secondary,
+        ),
         if (line != null)
           Padding(
             padding: const EdgeInsets.only(top: Space.s100),
@@ -1704,18 +1709,20 @@ Future<void> confirmRemove(
   ValueChanged<Intent> dispatch,
 ) async {
   final title = "Disconnect ${connector.name}?";
-  if (await _confirm(context, title, [removeLine(connector)])) {
+  final lines = [removeLine(connector)];
+  if (await _confirm(context, title, lines, host: connector.host)) {
     dispatch(RemoveConnectorIntent(home: home, connector: connector.id));
   }
 }
 
 /// Whether the user disconnects, once `title` and `lines` say what it takes
-/// away.
+/// away. `host` is the server that `lines` name, if they name one.
 Future<bool> _confirm(
   BuildContext context,
   String title,
-  List<String> lines,
-) async {
+  List<String> lines, {
+  String? host,
+}) async {
   final p = LxPalette.of(context);
   final confirmed = await showDialog<bool>(
     context: context,
@@ -1730,8 +1737,9 @@ Future<bool> _confirm(
             for (final line in lines)
               Padding(
                 padding: const EdgeInsets.only(bottom: Space.s200),
-                child: Text(
+                child: AddressText(
                   line,
+                  host: host,
                   style: Fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     height: 1.4,

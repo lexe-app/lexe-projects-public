@@ -558,7 +558,11 @@ class _SettingsFrame extends StatelessWidget {
     final title = Semantics(
       header: true,
       child: AddressText.containsAddress(this.title)
-          ? AddressText(this.title, style: titleStyle)
+          ? AddressText(
+              this.title,
+              maxHeight: MediaQuery.heightOf(context) / 2,
+              style: titleStyle,
+            )
           : WholeWords(this.title, style: titleStyle),
     );
     final content = SafeArea(

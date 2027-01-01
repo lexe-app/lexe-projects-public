@@ -591,7 +591,8 @@ void main() {
                 "lastname+",
                 "newsletters@",
                 "mail",
-                ".example-company",
+                ".example-",
+                "company",
                 ".co",
                 ".uk",
               ],
@@ -654,13 +655,25 @@ void main() {
 
             final paragraph = tester.renderObject<RenderParagraph>(label);
             final lines = addressLines(paragraph, pieces);
-            expect(fontSize(paragraph), fontSize(connectText));
+            // Only a part too wide for its line makes the type smaller.
+            final shrinks = width == 320 && scale > 1 && index == 1;
             expect(
               fontSize(paragraph),
-              greaterThanOrEqualTo(
-                fontSize(tester.renderObject<RenderParagraph>(service)),
-              ),
+              shrinks
+                  ? inInclusiveRange(
+                      fontSize(connectText) * 0.75,
+                      fontSize(connectText) - 1,
+                    )
+                  : fontSize(connectText),
             );
+            if (!shrinks) {
+              expect(
+                fontSize(paragraph),
+                greaterThanOrEqualTo(
+                  fontSize(tester.renderObject<RenderParagraph>(service)),
+                ),
+              );
+            }
             if (scale == 1) {
               expect(tester.getTopLeft(label).dx, connectEdge);
               if (index == 0) expect(lines, [address]);
