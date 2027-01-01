@@ -96,9 +96,9 @@ describe("bots", () => {
   it("leave out the routines that post in no bot", () => {
     const chats = [summary("a", "Shopper", bot()), summary("b", "Notes")];
     const routines = [
-      routine({ id: "in", chat: "a" }),
-      routine({ id: "chat", chat: "b" }),
-      routine({ id: "new", chat: null }),
+      routine({ id: "in", posts: { kind: "chat", id: "a" } }),
+      routine({ id: "chat", posts: { kind: "chat", id: "b" } }),
+      routine({ id: "new" }),
     ];
     expect(looseRoutines(routines, chats).map((r) => r.id)).toEqual([
       "chat",
@@ -149,13 +149,13 @@ describe("the Bots page", () => {
     views.routines = [
       routine({
         id: "1",
-        chat: "a",
+        posts: { kind: "chat", id: "a" },
         name: "Prices",
         waiting: { chat: "a", since },
       }),
       routine({
         id: "2",
-        chat: "a",
+        posts: { kind: "chat", id: "a" },
         name: "Sale",
         missed: { kind: "wont_run", at: since },
       }),
@@ -177,7 +177,9 @@ describe("the Bots page", () => {
 
   it("with no bots is the routines' page", () => {
     views.chats = [summary("a", "Notes")];
-    views.routines = [routine({ chat: "a", name: "Prices" })];
+    views.routines = [
+      routine({ posts: { kind: "chat", id: "a" }, name: "Prices" }),
+    ];
     const { target, lines } = render(BotsPage, {});
     expect(target.querySelector("h1")?.textContent).toBe("Routines");
     const list = target.querySelector("ul[aria-label='Your routines']");
@@ -197,7 +199,9 @@ describe("the Bots page", () => {
     );
 
     views.chats = [summary("a", "Notes"), summary("b", "Shopper", bot())];
-    views.routines = [routine({ chat: "a", name: "Prices" })];
+    views.routines = [
+      routine({ posts: { kind: "chat", id: "a" }, name: "Prices" }),
+    ];
     const { text, lines } = render(BotsPage, {});
     expect(text()).toContain("Not in a bot yet");
     expect(lines()).toContain("These routines run as before, in no bot.");
@@ -234,8 +238,8 @@ describe("a bot's end", () => {
     };
     views.chats = [summary("a", "Shopper", bot())];
     views.routines = [
-      routine({ id: "1", chat: "a" }),
-      routine({ id: "2", chat: "a" }),
+      routine({ id: "1", posts: { kind: "chat", id: "a" } }),
+      routine({ id: "2", posts: { kind: "chat", id: "a" } }),
     ];
     const answered = deleteChat(views.chats[0]);
     flushSync();
@@ -252,7 +256,7 @@ describe("a bot's end", () => {
 
   it("with the switch off, by its delete names no routines", async () => {
     views.chats = [summary("a", "Shopper", bot())];
-    views.routines = [routine({ chat: "a" })];
+    views.routines = [routine({ posts: { kind: "chat", id: "a" } })];
     const answered = deleteChat(views.chats[0]);
     flushSync();
     const body = document.querySelector("dialog p")?.textContent;
@@ -270,7 +274,7 @@ describe("a bot's end", () => {
       max_name_chars: 60,
     };
     views.chats = [summary("a", "Shopper", bot()), summary("b", "Notes")];
-    views.routines = [routine({ chat: "a" })];
+    views.routines = [routine({ posts: { kind: "chat", id: "a" } })];
     // Escape cancels the dialog, which then closes unless the cancel is
     // prevented, as a browser does.
     const pressEscape = () => {
@@ -313,7 +317,9 @@ describe("a bot's page", () => {
 
   it("says a routine on Free waits for a device", () => {
     views.chats = [summary("a", "Shopper", bot())];
-    views.routines = [routine({ chat: "a", waits_for_device: true })];
+    views.routines = [
+      routine({ posts: { kind: "chat", id: "a" }, waits_for_device: true }),
+    ];
     const { lines } = render(BotPage, { chat: "a" });
     expect(lines()).toContain(
       "Cloud can't start on its own yet, so the routine waits for one of " +

@@ -68,7 +68,8 @@ let time = $state(NEW_FIELDS.time);
 let days = $state.raw(NEW_FIELDS.days);
 let expr = $state(NEW_FIELDS.expr);
 let home = $state("");
-let chat = $state("");
+/** Where the person had the routine post, in this edit; null if untouched. */
+let picked = $state.raw<RoutineChatView | null>(null);
 let auto = $state(false);
 let checked = $state(false);
 /**
@@ -133,24 +134,20 @@ function homeName(id: string): string {
   return views.homes.find((h) => h.id === id)?.name ?? "its home";
 }
 
-/** A first sync lists only the chats made here until it ends. */
-const firstSync = $derived(
-  views.session?.kind === "ready" && views.session.account.sync.first_sync,
-);
-
-/**
- * Whether chat `id` was deleted: the list lacks it, and no first sync runs,
- * in which it may only be unread yet.
- */
-function isDeleted(id: string): boolean {
-  return !firstSync && !views.chats.some((c) => c.id === id);
-}
-
-function chatTitle(id: string | null): string {
-  if (!id) return "a new chat each time";
-  if (isDeleted(id)) return "a deleted chat";
-  const listed = views.chats.find((c) => c.id === id);
-  return listed?.title ?? "a chat still loading";
+/** Where a routine posts, for the user, after "in". */
+function chatTitle(posts: RoutineChatView): string {
+  switch (posts.kind) {
+    case "fresh":
+      return "a new chat each time";
+    case "own": {
+      const own = "a new chat just for this routine";
+      return posts.name ? `${own}, "${posts.name}"` : own;
+    }
+    case "chat": {
+      const listed = views.chats.find((c) => c.id === posts.id);
+      return listed?.title ?? "a chat still loading";
+    }
+  }
 }
 
 /**
@@ -173,15 +170,29 @@ const chatChoices = $derived.by(() => {
   });
 });
 
-/** The chat chosen, if "Posting to" doesn't offer it: deleted, or loading. */
-const unlisted = $derived(
-  chat && !chatChoices.some((option) => option.id === chat) ? chat : null,
+/** Whether "Posting to" offers chat `id`. */
+function offers(id: string): boolean {
+  return chatChoices.some((choice) => choice.id === id);
+}
+
+/** The routine the form edits, as it is now, which a run may change. */
+const edited = $derived(
+  views.routines.find((r) => r.id === editing?.routine.id) ?? null,
 );
-/**
- * The chat chosen was deleted, so a save posts to a new chat each time. In
- * a first sync it may only be unread yet, so it is kept.
- */
-const chatDeleted = $derived(unlisted !== null && !firstSync);
+/** What the person picked, unless it is a chat deleted since. */
+const chosen = $derived(
+  picked?.kind === "chat" && !offers(picked.id) ? null : picked,
+);
+/** Where the form has the routine post. */
+const posts = $derived<RoutineChatView>(
+  chosen ?? edited?.posts ?? { kind: "fresh" },
+);
+/** "Posting to"'s value for where the form has the routine post. */
+const posting = $derived(posts.kind === "chat" ? posts.id : posts.kind);
+/** The chat posted to isn't offered, as a first sync hasn't listed it. */
+const loading = $derived(posts.kind === "chat" && !offers(posts.id));
+/** The routine's chat was deleted, and the form leaves that as it is. */
+const chatDeleted = $derived(!chosen && !!edited?.chat_deleted);
 
 /** How often each of `labels` occurs. */
 function counts(labels: string[]): Map<string, number> {
@@ -200,7 +211,6 @@ function save(e: SubmitEvent) {
     schedule,
     prompt: prompt.trim(),
     name: name.trim() || null,
-    posts: postsIn(bot ? bot.id : chatDeleted ? null : chat),
     auto,
   };
   if (!editing) {
@@ -209,6 +219,7 @@ function save(e: SubmitEvent) {
       id: null,
       home: homeId,
       enabled: true,
+      posts: bot ? { kind: "chat", id: bot.id } : posts,
       ...change,
     });
     stopAdding();
@@ -216,29 +227,18 @@ function save(e: SubmitEvent) {
   }
   // It may have been turned on or off since the edit began, so save the
   // routine as it is now.
-  const routine = views.routines.find((r) => r.id === editing?.routine.id);
-  if (routine) saveRoutine(routine, change);
+  if (edited) saveRoutine(edited, { ...change, posts: chosen });
   stopEditing();
 }
 
-/** Posting in chat `id`, or with none, in a new chat each time. */
-function postsIn(id: string | null): RoutineChatView {
-  return id ? { kind: "chat", id } : { kind: "fresh" };
-}
-
-/**
- * Saves `routine` with `change`, the rest of it as it is, except that a
- * deleted chat is saved as none, since a save can't name one.
- */
+/** Saves `routine` with `change`, the rest of it as it is. */
 function saveRoutine(
   routine: RoutineView,
   change: Partial<Extract<Intent, { kind: "save_routine" }>>,
 ) {
   const { id, home, schedule, prompt, name, enabled, auto } = routine;
-  const chat = routine.chat && !isDeleted(routine.chat) ? routine.chat : null;
-  const posts = postsIn(chat);
-  const kept = { id, home, schedule, prompt, name, posts, enabled, auto };
-  dispatch({ kind: "save_routine", ...kept, ...change });
+  const kept = { id, home, schedule, prompt, name, enabled, auto };
+  dispatch({ kind: "save_routine", posts: null, ...kept, ...change });
 }
 
 /** Opens a new routine's form, at its first field. */
@@ -275,7 +275,7 @@ async function edit(routine: RoutineView, button: HTMLElement) {
     repeat: "kept",
   });
   home = routine.home;
-  chat = routine.chat ?? "";
+  picked = null;
   auto = routine.auto;
   checked = false;
   await tick();
@@ -294,7 +294,8 @@ function stopEditing() {
 function clear() {
   prompt = name = "";
   ({ repeat, date, time, days, expr } = NEW_FIELDS);
-  home = chat = "";
+  home = "";
+  picked = null;
   auto = false;
   checked = false;
 }
@@ -355,7 +356,7 @@ function run(routine: RoutineView) {
           <p class="muted small when">
             {@render scheduleText(routine.schedule)}{#if !bot}{` · on ${homeName(
                 routine.home,
-              )}, in ${chatTitle(routine.chat)}`}{/if}
+              )}, in ${chatTitle(routine.posts)}`}{/if}
             {#if routine.auto}
               <span class="pill">Goes ahead without asking</span>
             {/if}
@@ -531,7 +532,7 @@ function run(routine: RoutineView) {
             disabled={!!editing}
             onchange={(e) => {
               home = e.currentTarget.value;
-              chat = "";
+              picked = null;
             }}
           >
             {#each views.homes as option (option.id)}
@@ -543,25 +544,33 @@ function run(routine: RoutineView) {
           <label for="{id}-chat">Posting to</label>
           <select
             id="{id}-chat"
-            value={chat}
+            value={posting}
             aria-describedby={chatDeleted ? `${id}-chat-hint` : undefined}
-            onchange={(e) => (chat = e.currentTarget.value)}
+            onchange={(e) => {
+              const { value } = e.currentTarget;
+              picked =
+                value === "fresh"
+                  ? { kind: "fresh" }
+                  : { kind: "chat", id: value };
+            }}
           >
-            <option value="">A new chat each time</option>
+            <option value="fresh">A new chat each time</option>
             {#each chatChoices as option (option.id)}
               <option value={option.id}>{option.label}</option>
             {/each}
             <!-- It shows, but can't be chosen again. -->
-            {#if unlisted}
-              <option value={unlisted} disabled>
-                {chatDeleted ? "A deleted chat" : "A chat still loading"}
+            {#if posts.kind === "own"}
+              <option value="own" disabled>
+                A new chat just for this routine
               </option>
+            {:else if loading}
+              <option value={posting} disabled>A chat still loading</option>
             {/if}
           </select>
           {#if chatDeleted}
             <p id="{id}-chat-hint" class="hint">
-              The routine's chat was deleted, so each run posts to a new
-              chat.
+              The routine's chat was deleted, so its next run makes a new
+              one.
             </p>
           {/if}
         </div>

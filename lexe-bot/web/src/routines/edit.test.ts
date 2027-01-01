@@ -6,7 +6,6 @@ import type {
   Client,
   HomeView,
   RoutineView,
-  SessionView,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import * as client from "../lib/client";
@@ -36,7 +35,6 @@ afterEach(() => {
   sent.length = 0;
   views.routines = [];
   views.settings = null;
-  views.session = null;
 });
 
 /** A routine on the laptop, which the form wouldn't choose for a new one. */
@@ -214,35 +212,80 @@ describe("the chat a routine posts to", () => {
       "Notes",
       "Plan",
     ]);
-    expect(posting().value).toBe("");
+    expect(posting().value).toBe("fresh");
   });
 
-  it("shows a deleted chat, and saves a new chat each time instead", () => {
-    views.chats = [];
-    const { field, submit } = editing(routine());
+  const note =
+    "The routine's chat was deleted, so its next run makes a new one.";
+
+  it("is the routine's own, which a save leaves, and can't be chosen again", () => {
+    const own = { posts: { kind: "own", name: null } } as const;
+    const { field, choose, submit } = editing(
+      routine({ ...own, chat_deleted: true }),
+    );
     const posting = field<HTMLSelectElement>("Posting to");
+    const hint = () => posting.parentElement?.querySelector(".hint");
     const [option] = posting.selectedOptions;
-    // It can't be chosen again once another is.
     expect([posting.value, text(option), option?.disabled]).toEqual([
-      "notes",
-      "A deleted chat",
+      "own",
+      "A new chat just for this routine",
       true,
     ]);
-    expect(text(posting.parentElement?.querySelector(".hint"))).toBe(
-      "The routine's chat was deleted, so each run posts to a new chat.",
-    );
+    expect(text(hint())).toBe(note);
+    expect(posting.getAttribute("aria-describedby")).toBe(hint()?.id);
+
+    choose("Posting to", "notes");
+    expect(labels(posting)).toEqual(["A new chat each time", "Notes"]);
+    expect(hint()).toBeNull();
     submit();
-    expect(sent).toMatchObject([
-      { kind: "save_routine", id: "r", posts: { kind: "fresh" } },
-    ]);
+    const notes = { kind: "chat", id: "notes" };
+    expect(sent).toMatchObject([{ id: "r", posts: notes }]);
+
+    // Left as it is, the save doesn't say where it posts.
+    const left = editing(routine({ ...own, chat_deleted: true }));
+    left.submit();
+    expect(sent[1]).toMatchObject({ id: "r", posts: null });
+
+    // One that only asks for its own chat had none deleted.
+    const asks = editing(routine(own)).field("Posting to");
+    expect(asks.parentElement?.querySelector(".hint")).toBeNull();
   });
 
-  it("keeps a chat a first sync hasn't listed yet", () => {
+  it("is the one a run made while the form is open", () => {
+    const own = routine({ posts: { kind: "own", name: null } });
+    const { field, submit } = editing({ ...own, chat_deleted: true });
+    const posting = field<HTMLSelectElement>("Posting to");
+    expect(posting.value).toBe("own");
+    views.routines = [routine()];
+    flushSync();
+    expect(labels(posting)).toEqual(["A new chat each time", "Notes"]);
+    expect(posting.value).toBe("notes");
+    expect(posting.parentElement?.querySelector(".hint")).toBeNull();
+    submit();
+    expect(sent).toMatchObject([{ id: "r", posts: null }]);
+  });
+
+  it("is the routine's again once the one picked is deleted", () => {
+    const { field, choose, submit } = editing(
+      routine({ posts: { kind: "fresh" } }),
+    );
+    choose("Posting to", "notes");
     views.chats = [];
-    views.session = {
-      kind: "ready",
-      account: { sync: { state: { kind: "connecting" }, first_sync: true } },
-    } as unknown as SessionView;
+    flushSync();
+    expect(field<HTMLSelectElement>("Posting to").value).toBe("fresh");
+    submit();
+    expect(sent).toMatchObject([{ id: "r", posts: null }]);
+  });
+
+  it("is a new chat each time once picked", () => {
+    const { choose, submit } = editing(routine());
+    choose("Posting to", "fresh");
+    submit();
+    expect(sent).toMatchObject([{ id: "r", posts: { kind: "fresh" } }]);
+  });
+
+  it("is kept while a first sync hasn't listed it", () => {
+    views.chats = [];
     const { field, submit } = editing(routine());
     const posting = field<HTMLSelectElement>("Posting to");
     const [option] = posting.selectedOptions;
@@ -253,26 +296,24 @@ describe("the chat a routine posts to", () => {
     ]);
     expect(posting.parentElement?.querySelector(".hint")).toBeNull();
     submit();
-    expect(sent).toMatchObject([
-      { kind: "save_routine", posts: { kind: "chat", id: "notes" } },
-    ]);
+    expect(sent).toMatchObject([{ id: "r", posts: null }]);
   });
 
-  it("reads a chat not listed as deleted, or loading in a first sync", () => {
-    views.chats = [];
-    views.routines = [routine()];
-    const when = () => {
-      const { target } = render(RoutinesPage, {});
-      return text(target.querySelector(".routine .when"));
-    };
-    expect(when()).toMatch(/, in a deleted chat/);
-    views.session = {
-      kind: "ready",
-      account: { sync: { state: { kind: "connecting" }, first_sync: true } },
-    } as unknown as SessionView;
-    expect(when()).toMatch(/, in a chat still loading/);
-    views.chats = [{ id: "notes", title: "Notes" }] as ChatSummary[];
-    expect(when()).toMatch(/, in Notes/);
+  it.each([
+    [{ kind: "fresh" }, "a new chat each time"],
+    [{ kind: "chat", id: "notes" }, "Notes"],
+    [{ kind: "chat", id: "unread" }, "a chat still loading"],
+    [{ kind: "own", name: null }, "a new chat just for this routine"],
+    [
+      { kind: "own", name: "Plants" },
+      'a new chat just for this routine, "Plants"',
+    ],
+  ] as const)("reads in the routine's row: %o", (posts, words) => {
+    views.routines = [routine({ posts, auto: false })];
+    const { target } = render(RoutinesPage, {});
+    expect(text(target.querySelector(".routine .when"))).toBe(
+      `Weekdays at 7:30 AM · on Work laptop, in ${words}`,
+    );
   });
 });
 
@@ -303,7 +344,7 @@ describe("editing a routine", () => {
         schedule: before.schedule,
         prompt: "Water the plants and the herbs",
         name: null,
-        posts: { kind: "chat", id: "notes" },
+        posts: null,
         enabled: false,
         auto: true,
       },
@@ -429,46 +470,15 @@ describe("editing a routine", () => {
 });
 
 describe("turning a routine on or off", () => {
-  it("keeps the rest of it as it is", () => {
+  it("keeps the rest of it as it is, and leaves where it posts", () => {
     const before = routine();
     views.routines = [before];
     const { target } = render(RoutinesPage, {});
     target.querySelector<HTMLInputElement>(".switch input")!.click();
-    const { id, home, schedule, prompt, name, posts, auto } = before;
-    const kind = "save_routine";
+    const { id, home, schedule, prompt, name, auto } = before;
+    const kept = { id, home, schedule, prompt, name, auto };
     expect(sent).toEqual([
-      { kind, id, home, schedule, prompt, name, posts, enabled: true, auto },
-    ]);
-  });
-
-  it.each([true, false])(
-    "sends no chat for a deleted one, turned on: %s",
-    (enabled) => {
-      views.chats = [];
-      views.routines = [routine({ enabled: !enabled })];
-      const { target } = render(RoutinesPage, {});
-      target.querySelector<HTMLInputElement>(".switch input")!.click();
-      expect(sent).toMatchObject([
-        { kind: "save_routine", id: "r", posts: { kind: "fresh" }, enabled },
-      ]);
-    },
-  );
-
-  it("keeps a chat a first sync hasn't listed yet", () => {
-    views.chats = [];
-    views.session = {
-      kind: "ready",
-      account: { sync: { state: { kind: "connecting" }, first_sync: true } },
-    } as unknown as SessionView;
-    views.routines = [routine()];
-    const { target } = render(RoutinesPage, {});
-    target.querySelector<HTMLInputElement>(".switch input")!.click();
-    expect(sent).toMatchObject([
-      {
-        kind: "save_routine",
-        posts: { kind: "chat", id: "notes" },
-        enabled: true,
-      },
+      { kind: "save_routine", ...kept, posts: null, enabled: true },
     ]);
   });
 });
@@ -701,7 +711,7 @@ describe("a new routine", () => {
       when: "daily",
       time: "09:00",
       home: "cloud",
-      chat: "",
+      chat: "fresh",
     });
 
     fill("textarea", "Water the plants");

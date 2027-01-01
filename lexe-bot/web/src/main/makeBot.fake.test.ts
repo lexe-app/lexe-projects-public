@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { routinesOf } from "../bots/bots";
 import { startApp, until } from "../test/app";
 import { BOX, boxPlaceholder, boxText, fillBox } from "../test/box";
 
@@ -127,7 +128,7 @@ describe("a chat made a bot, on the fake", () => {
     await until(() => {
       expect(location.pathname).toBe(`/chat/${shopper.id}`);
       expect(views.chats.find((c) => c.id === shopper.id)?.bot).toBeNull();
-      expect(views.routines.some((r) => r.chat === shopper.id)).toBe(false);
+      expect(routinesOf(views.routines, shopper.id)).toEqual([]);
     });
   });
 });

@@ -94,7 +94,7 @@ describe("what a routine really did, on the fake", () => {
     expect(read["What's the date today?"]).toMatch(/^Waiting for you since /);
     // It posts to a new chat each run: the line links to the run's.
     const [routine] = views.routines;
-    expect(routine.chat).toBeNull();
+    expect(routine.posts).toEqual({ kind: "fresh" });
     const waiting = views.chats.find((c) => c.run === "waiting_approval");
     expect(routineState(routine)).toMatchObject({
       kind: "waiting",

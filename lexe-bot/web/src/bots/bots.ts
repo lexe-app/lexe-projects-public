@@ -47,12 +47,17 @@ export function moved(ids: readonly string[], id: string, place: number) {
   return rest;
 }
 
+/** The chat `routine` posts in, if it has one. */
+function chatOf({ posts }: RoutineView): string | null {
+  return posts.kind === "chat" ? posts.id : null;
+}
+
 /** `bot`'s routines. */
 export function routinesOf(
   routines: readonly RoutineView[],
   bot: string,
 ): RoutineView[] {
-  return routines.filter((routine) => routine.chat === bot);
+  return routines.filter((routine) => chatOf(routine) === bot);
 }
 
 /** The routines that post in no bot of `chats`. */
@@ -61,7 +66,10 @@ export function looseRoutines(
   chats: readonly ChatSummary[],
 ): RoutineView[] {
   const bots = new Set(botsOf(chats).map((chat) => chat.id));
-  return routines.filter((routine) => !routine.chat || !bots.has(routine.chat));
+  return routines.filter((routine) => {
+    const chat = chatOf(routine);
+    return !chat || !bots.has(chat);
+  });
 }
 
 /** What making a bot of `count` routines a chat again keeps and deletes. */
