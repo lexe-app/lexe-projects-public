@@ -351,6 +351,141 @@ void main() {
     });
   });
 
+  group("The panel's edge", () {
+    double width(WidgetTester tester) => tester.getSize(_browser).width;
+
+    /// Presses the edge and moves it `dx` to the right, for the test to let go.
+    Future<TestGesture> drag(WidgetTester tester, double dx) async {
+      final edge = tester.getTopLeft(_browser) + const Offset(0, 200);
+      final gesture = await tester.startGesture(edge);
+      // Past what a tap may stray, then the rest.
+      await gesture.moveBy(Offset(dx.sign * 30, 0));
+      await gesture.moveBy(Offset(dx - dx.sign * 30, 0));
+      await tester.pump();
+      return gesture;
+    }
+
+    double opacity(WidgetTester tester) => tester
+        .widget<Opacity>(
+          find.ancestor(of: _strip, matching: find.byType(Opacity)).first,
+        )
+        .opacity;
+
+    testWidgets("sets the width by a drag, for every chat, within its limits", (
+      tester,
+    ) async {
+      final t = await _open(tester, _wide);
+      await _link(tester, "one file");
+      final was = width(tester);
+      await (await drag(tester, 50)).up();
+      await _pass(tester);
+      expect(width(tester), closeTo(was - 50, 1));
+
+      await (await drag(tester, -400)).up();
+      await _pass(tester);
+      expect(tester.getSize(find.byType(ChatPane)).width, 360);
+      await (await drag(tester, 300)).up();
+      await _pass(tester);
+      expect(width(tester), 400);
+      expect(opacity(tester), 1);
+
+      await _tap(tester, find.widgetWithText(ChatTile, "Plan a trip"));
+      t.apply(const ChatUpdate(chat: _other));
+      await _pass(tester);
+      await _tap(tester, _show);
+      expect(width(tester), 400);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets("fades the panel where a drag would hide it, and let go there "
+        "hides it, its width kept", (tester) async {
+      await _open(tester, _wide);
+      await _link(tester, "one file");
+      await (await drag(tester, 50)).up();
+      await _pass(tester);
+      final was = width(tester);
+
+      final gesture = await drag(tester, was - 200);
+      expect(opacity(tester), lessThan(1));
+      await gesture.moveBy(const Offset(-100, 0));
+      await tester.pump();
+      expect(opacity(tester), 1);
+      await gesture.moveBy(const Offset(100, 0));
+      await gesture.up();
+      await _pass(tester);
+      expect(_browser, findsNothing);
+
+      await _tap(tester, _show);
+      expect(width(tester), was);
+      expect(_names(tester), ["a.txt"]);
+    });
+
+    testWidgets("moves by the arrow keys while it has the focus", (
+      tester,
+    ) async {
+      await _open(tester, _wide);
+      await _link(tester, "one file");
+      final was = width(tester);
+      final edge = find.bySemanticsLabel("Panel width");
+      Focus.of(
+        tester.element(
+          find.descendant(of: edge, matching: find.byType(MouseRegion)),
+        ),
+      ).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await _pass(tester);
+      expect(width(tester), closeTo(was + 16, 1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await _pass(tester);
+      expect(width(tester), closeTo(was - 16, 1));
+    });
+
+    testWidgets("stays, at its width before, as the system takes a drag that "
+        "would hide the panel", (tester) async {
+      await _open(tester, _wide);
+      await _link(tester, "one file");
+      final was = width(tester);
+      final gesture = await drag(tester, was - 200);
+      expect(opacity(tester), lessThan(1));
+      await gesture.cancel();
+      await _pass(tester);
+      expect(_browser, findsOneWidget);
+      expect(width(tester), was);
+      expect(opacity(tester), 1);
+    });
+
+    testWidgets("drops a drag as the window gets too narrow for it", (
+      tester,
+    ) async {
+      await _open(tester, _wide);
+      await _link(tester, "one file");
+      final was = width(tester);
+      final gesture = await drag(tester, was - 200);
+      _resize(tester, _middle);
+      await _pass(tester);
+      _resize(tester, _wide);
+      await _pass(tester);
+      expect(opacity(tester), 1);
+      expect(width(tester), was);
+      await gesture.up();
+      await _pass(tester);
+      expect(_browser, findsOneWidget);
+    });
+
+    testWidgets("asks about an edit before it hides the panel", (tester) async {
+      final t = await _open(tester, _wide);
+      await _link(tester, "one file");
+      await _edit(tester, t);
+      await (await drag(tester, width(tester) - 200)).up();
+      await _pass(tester);
+      await _tap(tester, find.text("Keep editing"));
+      expect(find.text("two"), findsOneWidget);
+      expect(opacity(tester), 1);
+    });
+  });
+
   group("In a narrower window", () {
     testWidgets("the panel takes the chat's place beside the chats, and Chat "
         "and the system's back bring the chat back", (tester) async {

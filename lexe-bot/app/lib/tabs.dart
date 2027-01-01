@@ -122,6 +122,18 @@ class TabPanels extends ChangeNotifier {
 
   final Map<String, ChatTabs> _chats = {};
 
+  double? _width;
+
+  /// The panel's width beside a chat, as its edge was last moved: one for
+  /// every chat, until the app quits. None until then, for its share of the
+  /// room.
+  double? get width => this._width;
+  set width(double? width) {
+    if (width == this._width) return;
+    this._width = width;
+    this.notifyListeners();
+  }
+
   /// How many Files are open as a page or in a dialog.
   int _files = 0;
 

@@ -2,9 +2,10 @@
 // room, in the chat's place in a narrower one, and as a page over it on a
 // phone. With it, the button that shows and hides it.
 
-import 'dart:async' show unawaited;
+import 'dart:async' show scheduleMicrotask, unawaited;
 import 'dart:math' show max;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -47,6 +48,10 @@ const double _chatMin = 360;
 
 /// The least width of the panel beside a chat.
 const double _panelMin = 400;
+
+/// The width under which a drag of the panel's edge, let go, hides the panel:
+/// what the pointer would give it, as the panel itself stays at [_panelMin].
+const double _panelHides = 240;
 
 /// The top folder of `home`, where a first tab opens.
 FilesPlace _top(String home) =>
@@ -209,6 +214,45 @@ class _ChatWithTabsState extends State<ChatWithTabs> {
   /// Whether that chat was open already when this was last built.
   bool stayed = false;
 
+  /// The drag of the panel's edge under way: the panel's width as the pointer
+  /// would have it, and the width set before.
+  ({double to, double? before})? drag;
+
+  /// Whether the drag, let go now, would hide the panel.
+  bool get hides => (this.drag?.to ?? double.infinity) < _panelHides;
+
+  void dragStart(double width) => this.setState(
+    () => this.drag = (to: width, before: tabPanelsOf(this.widget.store).width),
+  );
+
+  /// Moves the edge `dx` to the right, for a panel of `most` at the widest.
+  void dragBy(double dx, double most) {
+    final drag = this.drag;
+    if (drag == null) return;
+    final to = drag.to - dx;
+    this.setState(() => this.drag = (to: to, before: drag.before));
+    tabPanelsOf(this.widget.store).width = to.clamp(_panelMin, most);
+  }
+
+  /// Ends the drag: under the limit, the panel hides, at its width before.
+  void dragEnd(ChatTabs tabs) {
+    final before = this.drag?.before;
+    final hides = this.hides;
+    this.setState(() => this.drag = null);
+    if (!hides) return;
+    tabPanelsOf(this.widget.store).width = before;
+    unawaited(_hide(this.widget.store, tabs));
+  }
+
+  /// Undoes the drag, as the system took the pointer or the edge went.
+  void dragCancel() {
+    final drag = this.drag;
+    if (drag == null) return;
+    this.drag = null;
+    if (this.mounted) this.setState(() {});
+    tabPanelsOf(this.widget.store).width = drag.before;
+  }
+
   /// Follows the open chat, but not away from a panel in which a file is
   /// edited: what goes to another chat asks about the edit first, but for a
   /// chat that goes by itself, as one deleted elsewhere.
@@ -245,7 +289,9 @@ class _ChatWithTabsState extends State<ChatWithTabs> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final room = constraints.maxWidth;
-              final width = beside ? this._panelWidth(room) : room;
+              final width = beside
+                  ? this._panelWidth(room, set: panels.width)
+                  : room;
               return Stack(
                 children: [
                   Positioned.fill(
@@ -280,16 +326,38 @@ class _ChatWithTabsState extends State<ChatWithTabs> {
                                 )
                               : null,
                         ),
-                        child: _TabsPanel(
-                          store: store,
-                          chat: chat.id,
-                          home: chat.home,
-                          tabs: chat.tabs,
-                          browses: !panels.underFiles && !panels.paged,
-                          back: !beside,
-                          // Another chat's, beside it, is no tab chosen.
-                          takesFocus: !beside || this.stayed,
-                          onComposer: this.widget.onComposer,
+                        // Faded while a drag let go there would hide it.
+                        child: Opacity(
+                          opacity: beside && this.hides ? 0.35 : 1,
+                          child: _TabsPanel(
+                            store: store,
+                            chat: chat.id,
+                            home: chat.home,
+                            tabs: chat.tabs,
+                            browses: !panels.underFiles && !panels.paged,
+                            back: !beside,
+                            // Another chat's, beside it, is no tab chosen.
+                            takesFocus: !beside || this.stayed,
+                            onComposer: this.widget.onComposer,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (shown && beside)
+                    Positioned(
+                      top: 0,
+                      right: width - _PanelEdge.reach / 2,
+                      bottom: 0,
+                      width: _PanelEdge.reach,
+                      child: _PanelEdge(
+                        width: width,
+                        onDragStart: () => this.dragStart(width),
+                        onDragBy: (dx) => this.dragBy(dx, room - _chatMin),
+                        onDragEnd: () => this.dragEnd(chat.tabs),
+                        onDragCancel: this.dragCancel,
+                        onWiden: (by) => panels.width = this._panelWidth(
+                          room,
+                          set: this._panelWidth(room, set: panels.width) + by,
                         ),
                       ),
                     ),
@@ -302,10 +370,131 @@ class _ChatWithTabsState extends State<ChatWithTabs> {
     );
   }
 
-  /// The panel's width beside the chat, of the `room` that the two share:
-  /// three fifths of it, as far as the chat and the panel keep their least.
-  double _panelWidth(double room) =>
-      (room * 3 / 5).clamp(_panelMin, room - _chatMin);
+  /// The panel's width beside the chat, of the `room` that the two share: as
+  /// `set`, else three fifths of it, as far as the chat and the panel keep
+  /// their least.
+  double _panelWidth(double room, {double? set}) =>
+      (set ?? room * 3 / 5).clamp(_panelMin, room - _chatMin);
+}
+
+/// The edge between a chat and the panel beside it, which sets the panel's
+/// width as it moves: by a drag, or by the arrow keys while it has the focus.
+/// Flutter has no control of its own for this.
+class _PanelEdge extends StatefulWidget {
+  const _PanelEdge({
+    required this.width,
+    required this.onDragStart,
+    required this.onDragBy,
+    required this.onDragEnd,
+    required this.onDragCancel,
+    required this.onWiden,
+  });
+
+  /// The panel's width.
+  final double width;
+
+  final VoidCallback onDragStart;
+
+  /// Told how far to the right each move of a drag went.
+  final ValueChanged<double> onDragBy;
+  final VoidCallback onDragEnd;
+  final VoidCallback onDragCancel;
+
+  /// Told how much wider a key has the panel.
+  final ValueChanged<double> onWiden;
+
+  /// How wide it takes a press: a finger needs more than a pointer.
+  static double get reach => isDesktop ? 9 : 24;
+
+  /// How far a press of an arrow key moves it.
+  static const double step = 16;
+
+  @override
+  State<_PanelEdge> createState() => _PanelEdgeState();
+}
+
+class _PanelEdgeState extends State<_PanelEdge> {
+  /// Whether it is pointed at, dragged or has the focus, and shows so.
+  bool hovered = false;
+  bool dragged = false;
+  bool focused = false;
+
+  /// An edge that goes as it is dragged hears no more of the drag.
+  @override
+  void dispose() {
+    if (this.dragged) scheduleMicrotask(this.widget.onDragCancel);
+    super.dispose();
+  }
+
+  /// Ends the look of a drag, then does `job`.
+  void end(VoidCallback job) {
+    this.setState(() => this.dragged = false);
+    job();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lit = this.hovered || this.dragged || this.focused;
+    final pixels = this.widget.width.round();
+    return Semantics(
+      container: true,
+      slider: true,
+      label: "Panel width",
+      value: "$pixels points",
+      increasedValue: "${pixels + _PanelEdge.step.round()} points",
+      decreasedValue: "${pixels - _PanelEdge.step.round()} points",
+      onIncrease: () => this.widget.onWiden(_PanelEdge.step),
+      onDecrease: () => this.widget.onWiden(-_PanelEdge.step),
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+              this.widget.onWiden(_PanelEdge.step),
+          const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+              this.widget.onWiden(-_PanelEdge.step),
+        },
+        child: Focus(
+          debugLabel: "The panel's edge",
+          onFocusChange: (focused) =>
+              this.setState(() => this.focused = focused),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.resizeColumn,
+            onEnter: (_) => this.setState(() => this.hovered = true),
+            onExit: (_) => this.setState(() => this.hovered = false),
+            // A detector tells of a drag that the system took as of one let
+            // go, but only after this has undone it.
+            child: Listener(
+              onPointerCancel: (_) => this.widget.onDragCancel(),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                dragStartBehavior: DragStartBehavior.down,
+                onHorizontalDragStart: (_) {
+                  this.setState(() => this.dragged = true);
+                  this.widget.onDragStart();
+                },
+                onHorizontalDragUpdate: (move) =>
+                    this.widget.onDragBy(move.delta.dx),
+                onHorizontalDragEnd: (_) => this.end(this.widget.onDragEnd),
+                onHorizontalDragCancel: () =>
+                    this.end(this.widget.onDragCancel),
+                child: Center(
+                  child: SizedBox(
+                    width: 3,
+                    height: double.infinity,
+                    child: ColoredBox(
+                      color: lit
+                          ? LxPalette.of(context).fgTertiary
+                          : Colors.transparent,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// A chat's panel as a phone's page. It leaves by itself once the panel is
