@@ -3,10 +3,8 @@
 // the models' prices, which a picker's "How model prices work" opens, and
 // the credit page shows.
 
-import 'dart:math' show max;
-
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show HomeView, ModelView, PriceView, PrivacyLevelView;
+    show HomeView, ModelPriceView, ModelView, PriceView, PrivacyLevelView;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/level.dart' show turnLevel;
 import 'package:lexe_bot/models.dart'
@@ -14,7 +12,7 @@ import 'package:lexe_bot/models.dart'
 import 'package:lexe_bot/privacy.dart' show privacyModels;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show fitsWords, isDesktop, openPage;
+    show WholeWords, fitsWords, isDesktop, openPage;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/pick_menu.dart'
     show PickCaption, PickMenu, PickPlacement, PickRow, PickWaits;
@@ -257,7 +255,7 @@ class ModelPrices extends StatelessWidget {
       children: [
         Text("Models are priced in credits.", style: small),
         const SizedBox(height: Space.s200),
-        _PriceTable(models: this.models),
+        _Prices(models: this.models),
         const SizedBox(height: Space.s400),
         const _Terms(),
         const SizedBox(height: Space.s400),
@@ -271,17 +269,12 @@ class ModelPrices extends StatelessWidget {
   }
 }
 
-/// The models' prices as a table: a row for each, its name, and for its
-/// reads, recent text and writes, a price per 1,000 words over its price
-/// per million tokens; then the units, under a bracket under the prices.
-/// Too narrow for its text's size, it scrolls sideways.
-class _PriceTable extends StatelessWidget {
-  const _PriceTable({required this.models});
+/// The models' prices: in a table, or where a column would split a word or a
+/// number, or let its figures run into the next column's, in a list.
+class _Prices extends StatelessWidget {
+  const _Prices({required this.models});
 
   final List<ModelView> models;
-
-  /// The least width the columns fit in, at the default text size.
-  static const double least = 240;
 
   @override
   Widget build(BuildContext context) {
@@ -292,81 +285,244 @@ class _PriceTable extends StatelessWidget {
       fontFeatures: const [Fonts.featTabularNumbers],
     );
     final muted = base.copyWith(color: p.fgSecondary, fontSize: Fonts.size100);
-
-    Widget price(PriceView price) => Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        Text(price.perWords, style: base),
-        Text(price.perTokens, style: muted),
-      ],
+    final priced = [
+      for (final model in this.models)
+        if (model.price case final ModelPriceView price)
+          (
+            name: model.name,
+            prices: [
+              ("Reads", price.reads),
+              ("Recent", price.recent),
+              ("Writes", price.writes),
+            ],
+          ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) =>
+          _PriceTable.fits(context, constraints.maxWidth, priced, base, muted)
+          ? _PriceTable(priced: priced, base: base, muted: muted)
+          : _PriceList(priced: priced, base: base, muted: muted),
     );
+  }
+}
 
-    /// A row of `name` and the three prices, over a rule.
-    Widget row(Widget name, List<Widget> prices) => DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: p.border)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: Space.s200),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
-          children: [
-            Expanded(flex: 5, child: name),
-            for (final price in prices)
-              Expanded(
-                flex: 2,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  heightFactor: 1,
-                  child: price,
-                ),
-              ),
-          ],
+/// A model's name, and its price for each kind of text, by the kind's name.
+typedef _Priced = ({String name, List<(String, PriceView)> prices});
+
+/// A row of `child` over a rule: a model's, read out as a sentence for each
+/// of its prices, or without a `model`, the headings', which those repeat.
+class _PriceRow extends StatelessWidget {
+  const _PriceRow({this.model, required this.child});
+
+  final _Priced? model;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final row = ExcludeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(color: LxPalette.of(context).border),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s200),
+          child: this.child,
         ),
       ),
     );
+    final model = this.model;
+    if (model == null) return row;
+    return Semantics(
+      container: true,
+      label: [
+        "${model.name}.",
+        for (final (kind, price) in model.prices)
+          "$kind: ${price.perWords} ${_Units.words}, "
+              "${price.perTokens} ${_Units.tokens}.",
+      ].join(" "),
+      child: row,
+    );
+  }
+}
 
-    final table = Column(
+/// A price per 1,000 words over the same per million tokens.
+class _Figures extends StatelessWidget {
+  const _Figures(this.price, {required this.base, required this.muted});
+
+  final PriceView price;
+  final TextStyle base;
+  final TextStyle muted;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.end,
+    children: [
+      Text(this.price.perWords, style: this.base),
+      Text(this.price.perTokens, style: this.muted),
+    ],
+  );
+}
+
+/// A row for each model, its name, and its prices in a column for each kind
+/// of text; then the units, under a bracket under the prices.
+class _PriceTable extends StatelessWidget {
+  const _PriceTable({
+    required this.priced,
+    required this.base,
+    required this.muted,
+  });
+
+  final List<_Priced> priced;
+  final TextStyle base;
+  final TextStyle muted;
+
+  static const _name = 5;
+  static const _price = 2;
+
+  /// Whether the table of `priced`, `width` points wide, keeps each word and
+  /// number whole, and a gap before each price.
+  static bool fits(
+    BuildContext context,
+    double width,
+    List<_Priced> priced,
+    TextStyle base,
+    TextStyle muted,
+  ) {
+    final share = width / (_name + 3 * _price);
+    final gap = MediaQuery.textScalerOf(context).scale(Space.s200);
+    return fitsWords(context, share * _name, [
+          ("Model", muted),
+          for (final model in priced) (model.name, base),
+        ]) &&
+        fitsWords(context, share * _price - gap, [
+          for (final model in priced)
+            for (final (kind, price) in model.prices) ...[
+              (kind, muted),
+              (price.perWords, base),
+              (price.perTokens, muted),
+            ],
+        ]) &&
+        fitsWords(context, share * 3 * _price - _Units.inset, [
+          ("${_Units.words}*", muted),
+          (_Units.tokens, muted),
+        ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget row(Widget name, Iterable<Widget> prices, {_Priced? model}) =>
+        _PriceRow(
+          model: model,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Expanded(flex: _name, child: name),
+              for (final price in prices)
+                Expanded(
+                  flex: _price,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    heightFactor: 1,
+                    child: price,
+                  ),
+                ),
+            ],
+          ),
+        );
+
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        row(Text("Model", style: muted), [
-          for (final head in ["Reads", "Recent", "Writes"])
-            Text(head, style: muted),
+        row(Text("Model", style: this.muted), [
+          for (final kind in ["Reads", "Recent", "Writes"])
+            Text(kind, style: this.muted),
         ]),
-        for (final model in this.models)
-          if (model.price case final prices?)
-            row(Text(model.name, style: base), [
-              price(prices.reads),
-              price(prices.recent),
-              price(prices.writes),
-            ]),
+        for (final model in this.priced)
+          row(model: model, Text(model.name, style: this.base), [
+            for (final (_, price) in model.prices)
+              _Figures(price, base: this.base, muted: this.muted),
+          ]),
         const SizedBox(height: Space.s200),
         Row(
           children: [
-            const Spacer(flex: 5),
+            const Spacer(flex: _name),
             Expanded(
-              flex: 6,
+              flex: 3 * _price,
               child: Padding(
-                padding: const EdgeInsets.only(left: Space.s400),
-                child: _Units(style: muted),
+                padding: const EdgeInsets.only(left: _Units.inset),
+                child: ExcludeSemantics(child: _Units(style: this.muted)),
               ),
             ),
           ],
         ),
       ],
     );
-    final scale = MediaQuery.textScalerOf(context).scale;
-    return LayoutBuilder(
-      builder: (context, constraints) => SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: SizedBox(
-          width: max(constraints.maxWidth, scale(least)),
-          child: table,
+  }
+}
+
+/// Each model's name over a line for each kind of text, the kind's name and
+/// its price, under the units in the figures' own styles.
+class _PriceList extends StatelessWidget {
+  const _PriceList({
+    required this.priced,
+    required this.base,
+    required this.muted,
+  });
+
+  final List<_Priced> priced;
+  final TextStyle base;
+  final TextStyle muted;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _PriceRow(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WholeWords(
+              "${_Units.words}*",
+              style: this.muted.copyWith(color: this.base.color),
+              textAlign: TextAlign.end,
+            ),
+            WholeWords(
+              _Units.tokens,
+              style: this.muted,
+              textAlign: TextAlign.end,
+            ),
+          ],
         ),
       ),
-    );
-  }
+      for (final model in this.priced)
+        _PriceRow(
+          model: model,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.s100,
+            children: [
+              WholeWords(
+                model.name,
+                style: this.base.copyWith(fontVariations: [Fonts.weightMedium]),
+              ),
+              for (final (kind, price) in model.prices)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  spacing: Space.s200,
+                  children: [
+                    Expanded(child: WholeWords(kind, style: this.muted)),
+                    _Figures(price, base: this.base, muted: this.muted),
+                  ],
+                ),
+            ],
+          ),
+        ),
+    ],
+  );
 }
 
 /// The prices' units, centered under a bracket, or where it is wide enough,
@@ -375,6 +531,12 @@ class _Units extends StatelessWidget {
   const _Units({required this.style});
 
   final TextStyle style;
+
+  static const words = "credits per 1,000 words";
+  static const tokens = "credits per million tokens";
+
+  /// The room before the bracket, in the table.
+  static const double inset = Space.s400;
 
   /// The width the units fit between the ends in, at the default text size.
   static const double between = 320;
@@ -395,7 +557,7 @@ class _Units extends StatelessWidget {
       ),
     );
     final units = Text(
-      "credits per 1,000 words*",
+      "$words*",
       style: this.style.copyWith(color: LxPalette.of(context).foreground),
       textAlign: TextAlign.center,
     );
@@ -418,11 +580,7 @@ class _Units extends StatelessWidget {
             const SizedBox(height: Space.s100),
             units,
           ],
-          Text(
-            "credits per million tokens",
-            style: this.style,
-            textAlign: TextAlign.center,
-          ),
+          Text(tokens, style: this.style, textAlign: TextAlign.center),
         ],
       ),
     );

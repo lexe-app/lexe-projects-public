@@ -390,7 +390,6 @@ void main() {
         ),
       );
       expect(tester.takeException(), isNull, reason: "$scale");
-      // The table may scroll sideways; what is around it wraps.
       final note = tester.getRect(find.textContaining("* Models charge"));
       expect(note.right, lessThanOrEqualTo(340 - 16), reason: "$scale");
     }
