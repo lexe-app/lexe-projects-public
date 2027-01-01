@@ -49,8 +49,8 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 use crate::{
     enclave::{Enclaves, PrivacyLevel},
     ids::{
-        ChatId, ConnectFlowId, ConnectionId, ConnectorId, Effort, FileHash,
-        HomeId, ModelId, NodeId, UploadId,
+        BlobHash, ChatId, ConnectFlowId, ConnectionId, ConnectorId, Effort,
+        FileHash, HomeId, ModelId, NodeId, UploadId,
     },
     keys::SessionPsk,
     log::{
@@ -618,6 +618,7 @@ pub enum ToClient {
 }
 
 /// An incognito chat's commands on its owning session.
+#[serde_as]
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum IncognitoRequest {
@@ -642,6 +643,12 @@ pub enum IncognitoRequest {
         call: NodeId,
         receipt: NodeId,
         allow: bool,
+        /// The account key's signature over
+        /// [`approval_message`](crate::log::Request::approval_message),
+        /// for a call that waits for a signed approval. Hex.
+        #[serde_as(as = "Option<DisplayFromStr>")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sig: Option<ed25519::Signature>,
     },
     Stop {
         chat: ChatId,
@@ -735,6 +742,18 @@ pub enum IncognitoEvent {
         chat: ChatId,
         turn: NodeId,
         node: Node,
+    },
+    /// A picture of the tool result that comes after it, which names it by
+    /// `hash` in a [`Part::Blob`](crate::log::Part::Blob). The device alone
+    /// keeps it: nothing can be downloaded by that hash, and a later path
+    /// carries only the node.
+    Picture {
+        chat: ChatId,
+        turn: NodeId,
+        /// Random, so it says nothing of the picture.
+        hash: BlobHash,
+        #[serde(with = "base64_or_bytes")]
+        data: Vec<u8>,
     },
     Finished {
         chat: ChatId,
@@ -3854,6 +3873,67 @@ mod test {
         expected.push(ClientEvent::Message(done));
         let (events, _) = pump(&mut client, &mut home).unwrap();
         assert_eq!(events, expected);
+    }
+
+    /// An approval that isn't signed reads as it did before approvals could
+    /// be, and a home skips the fields of one that it doesn't know.
+    #[test]
+    fn an_incognito_approval_may_be_signed() {
+        let id = NodeId::from_array([3; 16]);
+        let approve = |sig| IncognitoRequest::Approve {
+            transfer: id,
+            run: IncognitoRun {
+                chat: ChatId::from_array([1; 16]),
+                turn: id,
+                model: ModelId("m".to_owned()),
+                effort: None,
+                privacy: IncognitoPrivacy {
+                    level: PrivacyLevel::Tee,
+                    revision: None,
+                    confirmed: false,
+                },
+                tz: None,
+                cache: IncognitoCache {
+                    key: [4; 16],
+                    namespace: [5; 32],
+                },
+            },
+            call: id,
+            receipt: id,
+            allow: true,
+            sig,
+        };
+        let unsigned = serde_json::to_value(approve(None)).unwrap();
+        assert!(unsigned.get("sig").is_none());
+        let mut newer = unsigned;
+        newer["newer"] = json!("field");
+        let read = serde_json::from_value::<IncognitoRequest>(newer);
+        assert_eq!(read.unwrap(), approve(None));
+
+        let sig = account_key(0).sign_raw(b"call");
+        let signed = serde_json::to_value(approve(Some(sig))).unwrap();
+        assert_eq!(signed["sig"], sig.to_string());
+        let read = serde_json::from_value::<IncognitoRequest>(signed);
+        assert_eq!(read.unwrap(), approve(Some(sig)));
+    }
+
+    #[test]
+    fn an_incognito_picture_is_named_by_its_hash() {
+        let picture = json!({
+            "kind": "picture",
+            "chat": ChatId::from_array([1; 16]),
+            "turn": NodeId::from_array([2; 16]),
+            "hash": "07".repeat(32),
+            "data": "AQID",
+        });
+        let event: IncognitoEvent =
+            serde_json::from_value(picture.clone()).unwrap();
+        let IncognitoEvent::Picture { hash, data, .. } = &event else {
+            panic!("Expected a picture");
+        };
+        assert_eq!(*hash, BlobHash::from_array([7; 32]));
+        assert_eq!(data, &[1, 2, 3]);
+        assert_eq!(serde_json::to_value(event).unwrap(), picture);
     }
 
     #[test]

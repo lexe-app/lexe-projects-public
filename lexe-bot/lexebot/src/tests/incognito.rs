@@ -1151,6 +1151,7 @@ async fn approve_path(
             call,
             receipt,
             allow: true,
+            sig: None,
         },
     )
     .await;

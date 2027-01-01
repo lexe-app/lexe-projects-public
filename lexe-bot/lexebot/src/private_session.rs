@@ -147,6 +147,7 @@ impl PrivateSession {
                 call,
                 receipt,
                 allow,
+                sig: _,
             } => self.request_run(
                 home,
                 transfer,
