@@ -1,6 +1,8 @@
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:flutter/foundation.dart' show clampDouble;
+import 'package:flutter/gestures.dart' show Drag;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show
@@ -431,7 +433,7 @@ class _ScrollingLines extends StatefulWidget {
 }
 
 class _ScrollingLinesState extends State<_ScrollingLines> {
-  final ScrollController controller = ScrollController();
+  final _LineScrollController controller = _LineScrollController();
 
   @override
   void dispose() {
@@ -442,7 +444,7 @@ class _ScrollingLinesState extends State<_ScrollingLines> {
   @override
   Widget build(BuildContext context) {
     final style = this.widget.style;
-    final line = textHeight(
+    final line = this.controller.line = textHeight(
       context,
       " ",
       style: style,
@@ -462,6 +464,98 @@ class _ScrollingLinesState extends State<_ScrollingLines> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Scrolls text that comes to rest only between two lines.
+class _LineScrollController extends ScrollController {
+  /// The height of a line, set before the text is laid out.
+  late double line;
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) => _LineScrollPosition(
+    this,
+    physics: physics,
+    context: context,
+    oldPosition: oldPosition,
+  );
+}
+
+class _LineScrollPosition extends ScrollPositionWithSingleContext {
+  _LineScrollPosition(
+    this._controller, {
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+  });
+
+  final _LineScrollController _controller;
+
+  /// Where the drag or wheel turn that has yet to settle began.
+  double? _from;
+
+  @override
+  Drag drag(DragStartDetails details, VoidCallback dragCancelCallback) {
+    this._from = this.pixels;
+    return super.drag(details, dragCancelCallback);
+  }
+
+  @override
+  void pointerScroll(double delta) {
+    this._from = this.pixels;
+    super.pointerScroll(delta);
+  }
+
+  // Every scroll ends here, one without any speed too.
+  @override
+  void goBallistic(double velocity) {
+    final from = this._from;
+    this._from = null;
+    if (this.outOfRange) return super.goBallistic(velocity);
+
+    final target = this._restingPlace(velocity, from);
+    if (target == this.pixels) return this.goIdle();
+    this.beginActivity(
+      BallisticScrollActivity(
+        this,
+        ScrollSpringSimulation(
+          this.physics.spring,
+          this.pixels,
+          target,
+          velocity,
+          tolerance: this.physics.toleranceFor(this),
+        ),
+        this.context.vsync,
+        this.shouldIgnorePointer,
+      ),
+    );
+  }
+
+  /// The line nearest to where the scroll would stop by itself, and at least
+  /// one on from `from`.
+  double _restingPlace(double velocity, double? from) {
+    final height = this._controller.line;
+    final stop =
+        this.physics
+            .createBallisticSimulation(this, velocity)
+            ?.x(double.infinity) ??
+        this.pixels;
+    var line = (stop / height).round();
+    if (from != null) {
+      // A start that rounding left just off a line is on it.
+      const slack = 0.01;
+      if (stop > from) line = max(line, (from / height + slack).floor() + 1);
+      if (stop < from) line = min(line, (from / height - slack).ceil() - 1);
+    }
+    return clampDouble(
+      line * height,
+      this.minScrollExtent,
+      this.maxScrollExtent,
     );
   }
 }

@@ -2,6 +2,8 @@
 // font. The standard size keeps its layout.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
@@ -19,7 +21,8 @@ import 'credits_simple_test.dart' show creditSummary;
 import 'files_test.dart' show withFiles;
 import 'fixtures.dart';
 import 'phone_width_test.dart' show phone;
-import 'simple_credit_screens_test.dart' show linesOf, refillAt, spentComputer;
+import 'simple_credit_screens_test.dart'
+    show linesOf, refillAt, spentComputer, spentNotice;
 import 'welcome_test.dart' show opening, openingIn;
 
 const largest = 3.12;
@@ -228,6 +231,41 @@ void expectWholeButton(WidgetTester tester, Finder button, Rect room) {
   expect(button.hitTestable(), findsOne);
 }
 
+/// An account with no credit left, which can buy some.
+rs.CreditsView usedUp() {
+  const why = rs.WhyOut.usedUp;
+  return creditsView(
+    why,
+    summary: creditSummary(
+      left: 0,
+      standing: const rs.OutCreditsStanding(why: why),
+      refill: rs.WeeklyCreditsRefill(at: refillAt),
+      action: rs.CreditsAction.buyCredits,
+    ),
+  );
+}
+
+/// The first line in view of `text`, which scrolls by itself, once it has come
+/// to rest. Expects only whole lines in view.
+Future<int> restingLine(WidgetTester tester, Finder text) async {
+  await tester.pumpAndSettle();
+  final viewport = tester.getRect(
+    find.ancestor(of: text, matching: find.byType(Scrollable)).first,
+  );
+  final lines = linesOf(tester.renderObject<RenderParagraph>(text));
+  for (final line in lines) {
+    final above = line.bottom <= viewport.top + 0.1;
+    final below = line.top >= viewport.bottom - 0.1;
+    if (above || below) continue;
+    expect(line.top, greaterThanOrEqualTo(viewport.top - 0.1));
+    expect(line.bottom, lessThanOrEqualTo(viewport.bottom + 0.1));
+  }
+  final first = lines.indexWhere((line) => line.top >= viewport.top - 0.1);
+  // A line's box starts a fraction of a point into its line.
+  expect(lines[first].top, moreOrLessEquals(viewport.top, epsilon: 0.5));
+  return first;
+}
+
 double messagesHeight(WidgetTester tester) =>
     tester.getSize(find.byType(BlockListView)).height;
 
@@ -358,21 +396,125 @@ void main() {
       );
     }
 
+    for (final (name, run, credits, words) in [
+      ("used up", rs.RunView.idle, usedUp(), null),
+      ("running", rs.RunView.waitingApproval, usedUp(), null),
+      (
+        "a spent cloud computer",
+        rs.RunView.idle,
+        spentComputer(see),
+        spentNotice,
+      ),
+    ]) {
+      testWidgets(
+        "the reason in a chat ($name) comes to rest on whole lines at "
+        "${named(held)}",
+        (tester) async {
+          await hold(tester, held);
+          final t = await openChat(tester, [
+            userBlock("u", "Did Hatch reply to my work email?"),
+          ], run: run);
+          t.store.credits.value = credits;
+          await tester.pumpAndSettle();
+          final text = words == null
+              ? find
+                    .descendant(
+                      of: find.byType(CreditLimit),
+                      matching: find.byType(RichText),
+                    )
+                    .first
+              : find.descendant(
+                  of: find.text(words),
+                  matching: find.byType(RichText),
+                );
+          final scroll = find
+              .ancestor(of: text, matching: find.byType(Scrollable))
+              .first;
+          final position = tester.state<ScrollableState>(scroll).position;
+          expect(position.maxScrollExtent, greaterThan(0));
+          final viewport = tester.getRect(scroll);
+
+          Future<int> after(Future<void> Function() move) async {
+            position.jumpTo(0);
+            expect(await restingLine(tester, text), 0);
+            await move();
+            return restingLine(tester, text);
+          }
+
+          await after(() => tester.drag(scroll, const Offset(0, -20)));
+          for (final drag in [36.0, 200.0]) {
+            final line = await after(
+              () => tester.drag(scroll, Offset(0, -drag)),
+            );
+            expect(line, greaterThan(0), reason: "a drag of $drag");
+          }
+          expect(
+            await after(() => tester.fling(scroll, const Offset(0, -60), 900)),
+            greaterThan(0),
+          );
+
+          // A wheel's turn, however small.
+          final mouse = TestPointer(1, PointerDeviceKind.mouse)
+            ..hover(viewport.center);
+          for (final turn in [4.0, 40.0]) {
+            final line = await after(
+              () => tester.sendEventToBinding(mouse.scroll(Offset(0, turn))),
+            );
+            expect(line, 1, reason: "a wheel's turn of $turn");
+          }
+
+          for (final type in ScrollIncrementType.values) {
+            final line = await after(() async {
+              Actions.invoke(
+                tester.element(text),
+                ScrollIntent(direction: AxisDirection.down, type: type),
+              );
+            });
+            expect(line, greaterThan(0), reason: "a key for a ${type.name}");
+          }
+
+          // Only an iPhone's scrollbar can be dragged, after a long press.
+          if (defaultTargetPlatform == TargetPlatform.iOS) {
+            final line = await after(() async {
+              final thumb = await tester.startGesture(
+                viewport.topRight + const Offset(-5, 10),
+              );
+              await tester.pump(const Duration(seconds: 1));
+              await thumb.moveBy(const Offset(0, 5));
+              await tester.pump();
+              await thumb.up();
+            });
+            expect(line, greaterThan(0), reason: "a drag of the scrollbar");
+          }
+
+          // Short swipes reach each line in turn, down and back up.
+          final last = await after(() async {
+            position.jumpTo(position.maxScrollExtent);
+          });
+          for (var line = 1; line <= last; line++) {
+            await tester.drag(scroll, const Offset(0, 36));
+            expect(await restingLine(tester, text), last - line);
+          }
+          for (var line = 1; line <= last; line++) {
+            await tester.drag(scroll, const Offset(0, -36));
+            expect(await restingLine(tester, text), line);
+          }
+
+          expect(tester.takeException(), isNull);
+        },
+        variant: const TargetPlatformVariant({
+          TargetPlatform.android,
+          TargetPlatform.iOS,
+        }),
+      );
+    }
+
     testWidgets(
       "a new chat with no credit shows its button whole at ${named(held)}",
       (tester) async {
         await hold(tester, held);
-        const why = rs.WhyOut.usedUp;
         final t = TestStore()..signIn();
-        t.store.credits.value = creditsView(
-          why,
-          summary: creditSummary(
-            left: 0,
-            standing: const rs.OutCreditsStanding(why: why),
-            refill: rs.WeeklyCreditsRefill(at: refillAt),
-            action: rs.CreditsAction.buyCredits,
-          ),
-        );
+        t.store.credits.value = usedUp();
         await tester.pumpWidget(page(t));
         await tester.pumpAndSettle();
         final button = find.widgetWithText(CreditButton, "Buy credits");
@@ -386,7 +528,6 @@ void main() {
       "See your credit fits whole above the credit card at ${named(held)}",
       (tester) async {
         await hold(tester, held);
-        const why = rs.WhyOut.usedUp;
         final t = await openChat(tester, [
           userBlock("u", "Did Hatch reply to my work email?"),
           const rs.Block(
@@ -399,15 +540,7 @@ void main() {
             ),
           ),
         ]);
-        t.store.credits.value = creditsView(
-          why,
-          summary: creditSummary(
-            left: 0,
-            standing: const rs.OutCreditsStanding(why: why),
-            refill: rs.WeeklyCreditsRefill(at: refillAt),
-            action: rs.CreditsAction.buyCredits,
-          ),
-        );
+        t.store.credits.value = usedUp();
         await tester.pumpAndSettle();
         final button = find.widgetWithText(OutlinedButton, "See your credit");
         await tester.ensureVisible(button);
