@@ -4,8 +4,8 @@ import type {
   ModelView,
   PrivacyRestrictionsView,
 } from "../../wasm/lexe_bot_wasm.js";
-import PickMenu from "../chat/PickMenu.svelte";
-import PickRow from "../chat/PickRow.svelte";
+import PickMenu from "../ui/PickMenu.svelte";
+import PickRow from "../ui/PickRow.svelte";
 import type { ChooseModel } from "./controls";
 import PrivacyDialog from "./PrivacyDialog.svelte";
 

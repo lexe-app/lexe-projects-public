@@ -1,8 +1,8 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
-import Icon from "../ui/Icon.svelte";
-import Menu from "../ui/Menu.svelte";
-import Spinner from "../ui/Spinner.svelte";
+import Icon from "./Icon.svelte";
+import Menu from "./Menu.svelte";
+import Spinner from "./Spinner.svelte";
 
 /**
  * A button naming what is picked, which opens the menu of its choices, each

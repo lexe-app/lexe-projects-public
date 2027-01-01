@@ -9,10 +9,10 @@ import ModelPricesDialog from "../credits/ModelPricesDialog.svelte";
 import { relativePrice } from "../lib/format";
 import { choices, hasPrices, onFree } from "../lib/models";
 import Icon from "../ui/Icon.svelte";
+import PickMenu from "../ui/PickMenu.svelte";
+import PickRow from "../ui/PickRow.svelte";
 import LevelLock from "./LevelLock.svelte";
 import { turnLevel } from "./level";
-import PickMenu from "./PickMenu.svelte";
-import PickRow from "./PickRow.svelte";
 
 /**
  * Picks a model: a button naming the picked one opens a menu of `models`,

@@ -1,11 +1,11 @@
 <script lang="ts">
 import type { ModelView } from "../../wasm/lexe_bot_wasm.js";
-import PickMenu from "../chat/PickMenu.svelte";
-import PickRow from "../chat/PickRow.svelte";
 import ModelPricesDialog from "../credits/ModelPricesDialog.svelte";
 import { relativePrice } from "../lib/format";
 import { hasPrices } from "../lib/models";
 import Icon from "../ui/Icon.svelte";
+import PickMenu from "../ui/PickMenu.svelte";
+import PickRow from "../ui/PickRow.svelte";
 import { type Controls, type Mode, options } from "./controls";
 
 let {

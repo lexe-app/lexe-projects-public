@@ -1,6 +1,6 @@
 <script lang="ts">
-import PickMenu from "./PickMenu.svelte";
-import PickRow from "./PickRow.svelte";
+import PickMenu from "../ui/PickMenu.svelte";
+import PickRow from "../ui/PickRow.svelte";
 
 const CAPTION = "Reasoning effort";
 
