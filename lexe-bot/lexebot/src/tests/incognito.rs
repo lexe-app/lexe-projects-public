@@ -5,6 +5,8 @@ use std::{
 };
 
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use lexe_bot_agent::{
     harness::{Approval, SinkError, TurnHandle},
     test_utils::endpoint::Reply,
@@ -18,10 +20,10 @@ use lexe_bot_core::{
         model::{Chat, memory::HomeMemory},
     },
     session::{
-        Abilities, IncognitoCache, IncognitoEvent, IncognitoOutcome,
-        IncognitoPath, IncognitoPrivacy, IncognitoRefusal, IncognitoRequest,
-        IncognitoRun, MAX_INCOGNITO_MESSAGE_LEN, MAX_INCOGNITO_PATH_LEN,
-        ToHome,
+        Abilities, IncognitoCache, IncognitoEvent, IncognitoImage,
+        IncognitoOutcome, IncognitoPath, IncognitoPrivacy, IncognitoRefusal,
+        IncognitoRequest, IncognitoRun, MAX_INCOGNITO_MESSAGE_LEN,
+        MAX_INCOGNITO_PATH_LEN, ToHome,
     },
 };
 use lexe_byte_array::ByteArray;
@@ -93,7 +95,12 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     let mut ctl = TurnControl::new().0;
     let end = tokio::time::timeout(
         PATIENCE,
-        private.run(turn.clone(), vec![user.clone()], &mut ctl, &mut output),
+        private.run(
+            turn.clone(),
+            text_path(vec![user.clone()]),
+            &mut ctl,
+            &mut output,
+        ),
     )
     .await
     .unwrap()
@@ -124,7 +131,7 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     };
     let end = tokio::time::timeout(
         PATIENCE,
-        private.run(turn, path, &mut ctl, &mut output),
+        private.run(turn, text_path(path), &mut ctl, &mut output),
     )
     .await
     .unwrap();
@@ -157,7 +164,7 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     let mut output = TestOutput::default();
     assert_eq!(
         private
-            .run(image_turn, vec![user], &mut ctl, &mut output)
+            .run(image_turn, text_path(vec![user]), &mut ctl, &mut output)
             .await,
         Err(IncognitoRefusal::Attachment)
     );
@@ -326,6 +333,7 @@ impl Tool for Probe {
 #[tokio::test]
 async fn a_private_session_keeps_its_turn_and_approval_to_itself() {
     let mut world = World::new(HomeKind::Machine).await;
+    model_sees_images(&world);
     let (provider, running) = start_session_home(
         &mut world,
         true,
@@ -350,8 +358,13 @@ async fn a_private_session_keeps_its_turn_and_approval_to_itself() {
     let chat = run.chat;
     other.send(ToHome::Watch { chat: Some(chat) }).await;
     ordinary(&mut other, chat).await;
-    let mut nodes = vec![user];
-    run_path(&mut owner, &run, &nodes).await;
+    let images = [png(user.id, [11, 42, 93]), png(user.id, [72, 36, 4])];
+    let urls = images.each_ref().map(image_url);
+    let mut path = IncognitoPath {
+        nodes: vec![user],
+        images: images.to_vec(),
+    };
+    run_images(&mut owner, &run, path.clone()).await;
     let mut streamed = false;
     let (call, receipt) = loop {
         match private_event(&mut owner).await {
@@ -367,7 +380,7 @@ async fn a_private_session_keeps_its_turn_and_approval_to_itself() {
                 node,
             } => {
                 assert_eq!((seen, turn), (chat, run.turn));
-                nodes.push(node);
+                path.nodes.push(node);
             }
             IncognitoEvent::Finished {
                 outcome: IncognitoOutcome::Approval { call, receipt },
@@ -377,24 +390,29 @@ async fn a_private_session_keeps_its_turn_and_approval_to_itself() {
         }
     };
     assert!(streamed);
-    assert_eq!(nodes.last().unwrap().id, call);
+    assert_eq!(path.nodes.last().unwrap().id, call);
     assert!(!home.in_use.working(Instant::now()));
     ordinary(&mut other, chat).await;
 
-    approve(&mut other, &run, &nodes, call, receipt).await;
+    approve_path(&mut other, &run, &path, call, receipt).await;
     refused(&mut other, IncognitoRefusal::Approval).await;
 
-    let mut changed = nodes.clone();
-    let Payload::User { text, .. } = &mut changed[0].payload else {
+    let mut changed = path.clone();
+    let Payload::User { text, .. } = &mut changed.nodes[0].payload else {
         unreachable!();
     };
     text.push_str(" edited");
-    approve(&mut owner, &run, &changed, call, receipt).await;
+    approve_path(&mut owner, &run, &changed, call, receipt).await;
+    refused(&mut owner, IncognitoRefusal::Approval).await;
+
+    let mut changed = path.clone();
+    changed.images[0].data = png(changed.images[0].node, [55, 33, 99]).data;
+    approve_path(&mut owner, &run, &changed, call, receipt).await;
     refused(&mut owner, IncognitoRefusal::Approval).await;
     assert_eq!(provider.requests().len(), 1);
     assert_eq!(Saved::read(&world, home), before);
 
-    approve(&mut owner, &run, &nodes, call, receipt).await;
+    approve_path(&mut owner, &run, &path, call, receipt).await;
     let mut got_result = false;
     let mut streamed_partial = false;
     while !got_result || !streamed_partial {
@@ -419,7 +437,7 @@ async fn a_private_session_keeps_its_turn_and_approval_to_itself() {
             event => panic!("Expected an active turn, got {event:?}"),
         }
     }
-    run_path(&mut other, &run, &nodes[..1]).await;
+    run_path(&mut other, &run, &path.nodes[..1]).await;
     refused(&mut other, IncognitoRefusal::Busy).await;
     send(
         &mut owner,
@@ -431,18 +449,80 @@ async fn a_private_session_keeps_its_turn_and_approval_to_itself() {
     .await;
     finished(&mut owner, IncognitoOutcome::Stopped).await;
 
-    approve(&mut owner, &run, &nodes, call, receipt).await;
+    approve_path(&mut owner, &run, &path, call, receipt).await;
     refused(&mut owner, IncognitoRefusal::Approval).await;
     ordinary(&mut other, chat).await;
     ordinary(&mut old, chat).await;
     assert_eq!(Saved::read(&world, home), before);
-    assert_eq!(provider.requests().len(), 2);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_eq!(image_urls(request).collect::<Vec<_>>(), urls);
+    }
     let lines = diagnostics.lines().join("\n");
     assert!(lines.contains("public diagnostic"));
     assert!(!lines.contains("private "));
+    assert!(urls.iter().all(|url| !lines.contains(url)));
     running.stop().await;
     assert_eq!(world.backend.log(), before.log);
     assert!(world.backend.slow().is_empty());
+}
+
+#[tokio::test]
+async fn refused_private_images_leave_no_copy() {
+    let mut world = World::new(HomeKind::Machine).await;
+    model_sees_images(&world);
+    let (provider, running) = start_session_home(&mut world, true, []).await;
+    let home = &running.home;
+    let mut device = connect(&world, true).await;
+    assert!(capable(&mut device).await);
+    let before = Saved::read(&world, home);
+    let (diagnostics, _capture) = test_utils::Lines::capture();
+    trace_probe("public diagnostic");
+    let (run, user) = open_turn(home, world.device.writer);
+    let mut mismatched = png(user.id, [42, 81, 3]);
+    mismatched.media_type = "image/jpeg".to_owned();
+    let mut oversized = png(user.id, [15, 44, 75]);
+    // Replace the signature and IHDR with one for an 8000 by 5000 RGB image.
+    let header = STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAH0AAABOICAIAAACziMwO")
+        .unwrap();
+    oversized.data[..header.len()].copy_from_slice(&header);
+    let mut unlinked = png(user.id, [34, 41, 58]);
+    unlinked.node = NodeId::from_rng(&mut SysRng::new());
+    for (image, bad_link) in
+        [(mismatched, false), (oversized, false), (unlinked, true)]
+    {
+        let encoded = STANDARD.encode(&image.data);
+        run_images(
+            &mut device,
+            &run,
+            IncognitoPath {
+                nodes: vec![user.clone()],
+                images: vec![image],
+            },
+        )
+        .await;
+        if bad_link {
+            refused(&mut device, IncognitoRefusal::Path).await;
+        } else {
+            finished(
+                &mut device,
+                IncognitoOutcome::Failed {
+                    why: IncognitoRefusal::Attachment,
+                },
+            )
+            .await;
+        }
+        assert_eq!(Saved::read(&world, home), before);
+        let lines = diagnostics.lines().join("\n");
+        assert!(lines.contains("public diagnostic"));
+        assert!(!lines.contains(&encoded));
+        assert!(!lines.contains("private title and input"));
+    }
+    ordinary(&mut device, run.chat).await;
+    assert!(provider.requests().is_empty());
+    running.stop().await;
 }
 
 #[tokio::test]
@@ -498,30 +578,46 @@ async fn a_session_checks_path_order_and_size_as_it_arrives() {
         }
     );
 
-    let mut out_of_order = user;
+    let mut out_of_order = user.clone();
     out_of_order.parent = Some(transfer);
     run_path(&mut device, &run, &[out_of_order]).await;
     refused(&mut device, IncognitoRefusal::Path).await;
 
-    let oversized = vec![b'x'; MAX_INCOGNITO_MESSAGE_LEN * 3 / 4];
+    let mut pixels = vec![0_u8; 640 * 540 * 3];
+    let mut random = 5_u32;
+    for pixel in &mut pixels {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *pixel = (random >> 24) as u8;
+    }
+    let image = IncognitoImage {
+        node: user.id,
+        media_type: "image/png".to_owned(),
+        data: encode_png(&pixels, 640, 540),
+    };
+    let path = IncognitoPath {
+        nodes: vec![user],
+        images: vec![image; 10],
+    };
+    let json = serde_json::to_vec(&path).unwrap();
+    let oversized = json[..MAX_INCOGNITO_MESSAGE_LEN * 3 / 4].to_vec();
     assert_eq!(
-        piece(&mut device, transfer, 0, oversized, true).await,
+        piece(&mut device, transfer, 0, oversized, false).await,
         IncognitoEvent::PathRefused {
             transfer,
             why: IncognitoRefusal::TooLarge
         }
     );
 
-    let data = vec![b'x'; 700 * 1024];
     let mut encoded = 0;
     let mut offset = 0;
-    loop {
+    for data in json.chunks(700 * 1024) {
+        let next = offset + data.len();
         let request = ToHome::Incognito {
             request: IncognitoRequest::Path {
                 transfer,
                 offset,
-                data: data.clone(),
-                last: false,
+                data: data.to_vec(),
+                last: next == json.len(),
             },
         };
         let len = serde_json::to_vec(&request).unwrap().len();
@@ -530,6 +626,7 @@ async fn a_session_checks_path_order_and_size_as_it_arrives() {
         device.send(request).await;
         let reply = private_event(&mut device).await;
         if encoded > MAX_INCOGNITO_PATH_LEN {
+            assert!(next < json.len());
             assert_eq!(
                 reply,
                 IncognitoEvent::PathRefused {
@@ -539,7 +636,7 @@ async fn a_session_checks_path_order_and_size_as_it_arrives() {
             );
             break;
         }
-        offset += data.len();
+        offset = next;
         assert_eq!(
             reply,
             IncognitoEvent::PathTaken {
@@ -548,6 +645,7 @@ async fn a_session_checks_path_order_and_size_as_it_arrives() {
             }
         );
     }
+    assert!(encoded > MAX_INCOGNITO_PATH_LEN);
 
     assert_eq!(Saved::read(&world, &running.home), before);
     assert!(provider.requests().is_empty());
@@ -557,6 +655,7 @@ async fn a_session_checks_path_order_and_size_as_it_arrives() {
 #[tokio::test]
 async fn a_lost_session_discards_its_run_transfer_and_receipt() {
     let mut world = World::new(HomeKind::Machine).await;
+    model_sees_images(&world);
     let (provider, running) = start_session_home(
         &mut world,
         true,
@@ -572,6 +671,8 @@ async fn a_lost_session_discards_its_run_transfer_and_receipt() {
     assert!(capable(&mut owner).await);
     assert!(capable(&mut runner).await);
     let before = Saved::read(&world, home);
+    let (diagnostics, _capture) = test_utils::Lines::capture();
+    trace_probe("public diagnostic");
 
     let (gated, user) = open_turn(home, world.device.writer);
     let mut path = vec![user];
@@ -589,7 +690,17 @@ async fn a_lost_session_discards_its_run_transfer_and_receipt() {
     };
 
     let (run, user) = open_turn(home, world.device.writer);
-    run_path(&mut runner, &run, &[user]).await;
+    let image = png(user.id, [51, 125, 64]);
+    let url = image_url(&image);
+    run_images(
+        &mut runner,
+        &run,
+        IncognitoPath {
+            nodes: vec![user],
+            images: vec![image],
+        },
+    )
+    .await;
     loop {
         if matches!(
             private_event(&mut runner).await,
@@ -634,7 +745,13 @@ async fn a_lost_session_discards_its_run_transfer_and_receipt() {
     assert!(capable(&mut next).await);
     approve(&mut next, &gated, &path, call, receipt).await;
     refused(&mut next, IncognitoRefusal::Approval).await;
-    assert_eq!(provider.requests().len(), 2);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(image_urls(&requests[1]).collect::<Vec<_>>(), [url.as_str()]);
+    let lines = diagnostics.lines().join("\n");
+    assert!(lines.contains("public diagnostic"));
+    assert!(!lines.contains(&url));
+    assert!(!lines.contains("private title and input"));
     assert_eq!(Saved::read(&world, &restarted.home), restarted_before);
     restarted.stop().await;
 }
@@ -753,6 +870,44 @@ async fn private_requests_refuse_saved_references_and_stale_privacy() {
 
 const PROBE_CALL: (&str, &str, &str) =
     ("call-private", "probe", r#"{"text":"private tool input"}"#);
+
+pub(super) fn model_sees_images(world: &World) {
+    let mut provider = models::provider("glm-5.3", &["glm-5.3", "kimi-k3"]);
+    provider.sees_images.push(provider.default_model.clone());
+    world.backend.set_provider(provider);
+}
+
+fn encode_png(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let mut data = Vec::new();
+    PngEncoder::new(&mut data)
+        .write_image(pixels, width, height, ExtendedColorType::Rgb8)
+        .unwrap();
+    data
+}
+
+pub(super) fn png(node: NodeId, pixel: [u8; 3]) -> IncognitoImage {
+    IncognitoImage {
+        node,
+        media_type: "image/png".to_owned(),
+        data: encode_png(&pixel, 1, 1),
+    }
+}
+
+pub(super) fn image_url(image: &IncognitoImage) -> String {
+    let media = &image.media_type;
+    let data = STANDARD.encode(&image.data);
+    format!("data:{media};base64,{data}")
+}
+
+pub(super) fn image_urls(request: &Value) -> impl Iterator<Item = &str> {
+    request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter_map(|part| part["image_url"]["url"].as_str())
+}
 
 async fn start_session_home(
     world: &mut World,
@@ -890,31 +1045,31 @@ async fn piece(
     private_event(device).await
 }
 
-async fn path_to(device: &mut RelayClient, nodes: &[Node]) -> NodeId {
+fn text_path(nodes: Vec<Node>) -> IncognitoPath {
+    IncognitoPath {
+        nodes,
+        images: Vec::new(),
+    }
+}
+
+async fn path_to(device: &mut RelayClient, path: &IncognitoPath) -> NodeId {
     let transfer = NodeId::from_rng(&mut SysRng::new());
-    let path = IncognitoPath {
-        nodes: nodes.to_vec(),
-    };
-    let json = serde_json::to_vec(&path).unwrap();
-    let split = json.len() / 2;
-    let last = json.len();
-    let reply = piece(device, transfer, 0, json[..split].to_vec(), false).await;
-    assert_eq!(
-        reply,
-        IncognitoEvent::PathTaken {
-            transfer,
-            taken: split
-        }
-    );
-    let reply =
-        piece(device, transfer, split, json[split..].to_vec(), true).await;
-    assert_eq!(
-        reply,
-        IncognitoEvent::PathTaken {
-            transfer,
-            taken: last
-        }
-    );
+    let json = serde_json::to_vec(path).unwrap();
+    let mut offset = 0;
+    for data in json.chunks(json.len().div_ceil(2).min(700 * 1024)) {
+        let next = offset + data.len();
+        let reply =
+            piece(device, transfer, offset, data.to_vec(), next == json.len())
+                .await;
+        assert_eq!(
+            reply,
+            IncognitoEvent::PathTaken {
+                transfer,
+                taken: next
+            }
+        );
+        offset = next;
+    }
     transfer
 }
 
@@ -923,7 +1078,15 @@ pub(super) async fn run_path(
     run: &IncognitoRun,
     nodes: &[Node],
 ) {
-    let transfer = path_to(device, nodes).await;
+    run_images(device, run, text_path(nodes.to_vec())).await;
+}
+
+pub(super) async fn run_images(
+    device: &mut RelayClient,
+    run: &IncognitoRun,
+    path: IncognitoPath,
+) {
+    let transfer = path_to(device, &path).await;
     send(
         device,
         IncognitoRequest::Run {
@@ -941,7 +1104,17 @@ async fn approve(
     call: NodeId,
     receipt: NodeId,
 ) {
-    let transfer = path_to(device, nodes).await;
+    approve_path(device, run, &text_path(nodes.to_vec()), call, receipt).await;
+}
+
+async fn approve_path(
+    device: &mut RelayClient,
+    run: &IncognitoRun,
+    path: &IncognitoPath,
+    call: NodeId,
+    receipt: NodeId,
+) {
+    let transfer = path_to(device, path).await;
     send(
         device,
         IncognitoRequest::Approve {

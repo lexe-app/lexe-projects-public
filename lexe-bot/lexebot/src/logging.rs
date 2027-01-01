@@ -10,11 +10,10 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+use lexe_bot_agent::incognito;
 use tokio::sync::broadcast;
 use tracing::Level;
 use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
-
-use crate::incognito;
 
 /// The lines kept, and their subscribers.
 #[derive(Clone)]

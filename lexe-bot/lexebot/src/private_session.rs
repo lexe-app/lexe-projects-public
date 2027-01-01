@@ -13,7 +13,7 @@ use lexe_bot_agent::harness::{
 };
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{Gate, Node, Part, Payload},
+    log::{Gate, MAX_ATTACHMENTS, Node, Part, Payload},
     session::{
         DeltaField, IncognitoEvent, IncognitoOutcome, IncognitoPath,
         IncognitoRefusal, IncognitoRequest, IncognitoRun,
@@ -302,11 +302,11 @@ impl PrivateSession {
             return Err(IncognitoRefusal::Approval);
         }
 
-        let IncognitoPath { nodes } = serde_json::from_slice(&transfer.data)
+        let path = serde_json::from_slice::<IncognitoPath>(&transfer.data)
             .map_err(|_| IncognitoRefusal::Path)?;
         drop(transfer);
         let call = decision.as_ref().map(|decision| decision.call);
-        let path = Self::check_path(&run, &nodes, call)?;
+        let hash = Self::check_path(&run, &path, call)?;
         let permit = private.reserve(chat).ok_or(IncognitoRefusal::Busy)?;
 
         let (mut control, handle) = TurnControl::new();
@@ -319,7 +319,7 @@ impl PrivateSession {
             if receipt.turn != turn
                 || receipt.call != decision.call
                 || receipt.expires <= Instant::now()
-                || receipt.path != path.digest()
+                || receipt.path != hash.digest()
             {
                 return Err(IncognitoRefusal::Approval);
             }
@@ -339,7 +339,7 @@ impl PrivateSession {
         let mut output = Delivery {
             chat,
             turn,
-            path,
+            path: hash,
             tx: self.tx.clone(),
         };
         let task = tokio::spawn(async move {
@@ -349,7 +349,7 @@ impl PrivateSession {
                 home.incognito
                     .as_ref()
                     .expect("Private runner")
-                    .run(run, nodes, &mut control, &mut output)
+                    .run(run, path, &mut control, &mut output)
                     .await
             };
             let path = output.path.digest();
@@ -376,19 +376,32 @@ impl PrivateSession {
 
     fn check_path(
         run: &IncognitoRun,
-        nodes: &[Node],
+        input: &IncognitoPath,
         call: Option<NodeId>,
     ) -> Result<PathHash, IncognitoRefusal> {
+        let IncognitoPath { nodes, images } = input;
         let Some(first) = nodes.first() else {
             return Err(IncognitoRefusal::Path);
         };
         if !matches!(first.payload, Payload::User { .. }) {
             return Err(IncognitoRefusal::Path);
         }
+        let mut attached = HashMap::<NodeId, usize>::new();
+        for image in images {
+            let count = attached.entry(image.node).or_default();
+            *count += 1;
+            if *count > MAX_ATTACHMENTS {
+                return Err(IncognitoRefusal::Attachment);
+            }
+        }
+
         let mut seen = HashSet::new();
         let mut parent = None;
         let mut user = None;
         let mut path = PathHash::new(run);
+        if !images.is_empty() {
+            path.append(images);
+        }
         for node in nodes {
             if node.chat != run.chat
                 || node.parent != parent
@@ -413,6 +426,7 @@ impl PrivateSession {
                         return Err(IncognitoRefusal::Path);
                     }
                     user = Some((node.id, tz));
+                    attached.remove(&node.id);
                 }
                 Payload::Approval {
                     call, sig: None, ..
@@ -437,7 +451,7 @@ impl PrivateSession {
             path.node(node);
         }
 
-        if user != Some((run.turn, &run.tz)) {
+        if !attached.is_empty() || user != Some((run.turn, &run.tz)) {
             return Err(IncognitoRefusal::Path);
         }
         let head = nodes.last().expect("Nonempty path");

@@ -13,7 +13,7 @@ use std::{
 use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
     enclave::PrivacyLevel,
-    session::{IncognitoOutcome, IncognitoRefusal},
+    session::{IncognitoOutcome, IncognitoPath, IncognitoRefusal},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -385,9 +385,13 @@ const PRIVATE_BODY: &str = "private malformed upstream reply";
 #[tokio::test]
 async fn the_model_proxy_keeps_private_errors_out_of_diagnostics() {
     let world = World::new(HomeKind::Machine).await;
+    incognito::model_sees_images(&world);
+    let mut image =
+        incognito::png(NodeId::from_rng(&mut SysRng::new()), [9, 17, 47]);
+    let url = incognito::image_url(&image);
     let replies = [
         Reply::text("private answer"),
-        Reply::Status(400, PRIVATE_BODY.to_owned()),
+        Reply::Status(400, format!("{PRIVATE_BODY} {url}")),
     ];
     let listener = Listener::start(replies).await;
     let fake = FakeProxy::new(Acts::Loud(listener.address));
@@ -429,11 +433,23 @@ async fn the_model_proxy_keeps_private_errors_out_of_diagnostics() {
     ] {
         let (run, user) =
             incognito::open_turn(&running.home, world.device.writer);
-        incognito::run_path(&mut device, &run, &[user]).await;
+        image.node = user.id;
+        let path = IncognitoPath {
+            nodes: vec![user],
+            images: vec![image.clone()],
+        };
+        incognito::run_images(&mut device, &run, path).await;
         incognito::finished(&mut device, outcome).await;
+        assert_eq!(incognito::Saved::read(&world, &running.home), before);
     }
-    assert_eq!(listener.endpoint.requests().len(), 2);
-    assert_eq!(incognito::Saved::read(&world, &running.home), before);
+    let requests = listener.endpoint.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert_eq!(
+            incognito::image_urls(request).collect::<Vec<_>>(),
+            [url.as_str()]
+        );
+    }
     tinfoil.assert_undialed();
 
     // SAFETY: Only signals a child of this test.
@@ -449,6 +465,7 @@ async fn the_model_proxy_keeps_private_errors_out_of_diagnostics() {
         .await;
     assert!(!lines.contains(PRIVATE_BODY));
     assert!(!lines.contains("private answer"));
+    assert!(!lines.contains(&url));
     running.stop().await;
 }
 

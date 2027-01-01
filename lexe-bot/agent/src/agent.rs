@@ -70,7 +70,7 @@ use futures_util::FutureExt;
 use lexe_bot_core::{
     ids::{ChatId, Effort, ModelId, NodeId},
     log::{BlobRef, Gate, GateReason, Mode, Node, Part, Payload, Prompt},
-    session::DeltaField,
+    session::{DeltaField, IncognitoImage},
     text,
 };
 use serde_json::{Map, Value, json};
@@ -80,7 +80,7 @@ use crate::{
         history::{Batch, Call, Entry, Item, NOT_RUN},
         images::{Seen, Shown, Store},
     },
-    computer::{Computer, ComputerError},
+    computer::{Computer, ComputerError, NoComputer},
     harness::{
         Ask, Control, Harness, HarnessError, Turn, TurnControl, TurnEnd,
         TurnSink,
@@ -465,6 +465,59 @@ impl AgentHarness {
         self.tools.iter().find(|tool| tool.name() == name)
     }
 
+    /// Runs on the transferred path. Images live in this run's request
+    /// projection with no file or prepared-image store.
+    pub async fn run_incognito(
+        &self,
+        turn: Turn,
+        images: Vec<IncognitoImage>,
+        out: &mut dyn TurnSink,
+        ctl: &mut TurnControl,
+    ) -> Result<TurnEnd, HarnessError> {
+        let mut run = self.start(turn, &NoComputer, out, ctl)?;
+        let prepare =
+            images::inline(&run.items, images, run.config.sees_images);
+        let Some(shown) = run.ctl.until_stopped(prepare).await else {
+            return Ok(TurnEnd::Stopped);
+        };
+        run.inline = Some(
+            shown.map_err(|why| HarnessError::Attachment(why.to_string()))?,
+        );
+        run.run().await
+    }
+
+    fn start<'a>(
+        &'a self,
+        turn: Turn,
+        computer: &'a dyn Computer,
+        out: &'a mut dyn TurnSink,
+        ctl: &'a mut TurnControl,
+    ) -> Result<Run<'a>, HarnessError> {
+        let items = history::items(&turn.path, &turn.runs)?;
+        let prompt = self.pinned(&items).cloned();
+        Ok(Run {
+            harness: self,
+            config: self.models.of_turn(&turn),
+            model: turn.model,
+            effort: turn.effort,
+            mode: turn.mode,
+            unattended: turn.unattended,
+            pin_prompt: prompt.is_none(),
+            prompt: prompt.unwrap_or(turn.prompt),
+            sections: self.sections(turn.sections),
+            chat: helpers::chat(&turn.path),
+            chat_id: turn.chat,
+            items,
+            time_zone_set: None,
+            call_items: Vec::new(),
+            seen: Seen::new(),
+            inline: None,
+            computer,
+            out,
+            ctl,
+        })
+    }
+
     /// `model`'s response to a request for a summary of `items`, in at most
     /// `max_tokens`, shown the images `shown` shows. [`compact::summary`]
     /// reads the summary from it.
@@ -531,29 +584,7 @@ impl Harness for AgentHarness {
         out: &mut dyn TurnSink,
         ctl: &mut TurnControl,
     ) -> Result<TurnEnd, HarnessError> {
-        let items = history::items(&turn.path, &turn.runs)?;
-        let prompt = self.pinned(&items).cloned();
-        let run = Run {
-            harness: self,
-            config: self.models.of_turn(&turn),
-            model: turn.model,
-            effort: turn.effort,
-            mode: turn.mode,
-            unattended: turn.unattended,
-            pin_prompt: prompt.is_none(),
-            prompt: prompt.unwrap_or(turn.prompt),
-            sections: self.sections(turn.sections),
-            chat: helpers::chat(&turn.path),
-            chat_id: turn.chat,
-            items,
-            time_zone_set: None,
-            call_items: Vec::new(),
-            seen: Seen::new(),
-            computer,
-            out,
-            ctl,
-        };
-        run.run().await
+        self.start(turn, computer, out, ctl)?.run().await
     }
 
     /// A summary would stand for any call still to run, so this refuses a
@@ -618,6 +649,8 @@ struct Run<'a> {
     call_items: Vec<Option<NodeId>>,
     /// What each image of the path came to, as first read in the turn.
     seen: Seen,
+    /// The private run's prepared images, including an empty projection.
+    inline: Option<Shown>,
     computer: &'a dyn Computer,
     out: &'a mut dyn TurnSink,
     ctl: &'a mut TurnControl,
@@ -1270,6 +1303,9 @@ impl Run<'_> {
     /// How the next request shows the images of the path's messages, unless
     /// a stop comes first.
     async fn show(&mut self) -> Option<Shown> {
+        if let Some(inline) = &self.inline {
+            return Some(inline.clone());
+        }
         let sees = self.config.sees_images;
         let show = self.harness.images.show(
             self.computer,

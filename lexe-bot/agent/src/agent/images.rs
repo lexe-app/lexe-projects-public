@@ -1,6 +1,7 @@
 //! The images the model is shown: those the messages it reads attach, each
 //! checked and fitted to the bounds. Ordinary turns read files on the
-//! computer. [Restricted history](restricted) uses only sealed originals.
+//! computer, restricted history opens sealed originals, and incognito
+//! turns prepare the bytes sent with their path.
 //!
 //! - Only JPEG, PNG, GIF and WebP are shown, and only when both a file's label
 //!   and its bytes say one of them. It is sent under the type its bytes show.
@@ -43,7 +44,9 @@ use lexe_bot_core::{
     ids::{BlobHash, NodeId},
     log::{BlobRef, Node},
     seal::OpenError,
+    session::IncognitoImage,
 };
+use tokio::{sync::Semaphore, task::JoinSet};
 
 use crate::{
     agent::{
@@ -52,6 +55,7 @@ use crate::{
     },
     computer::{Computer, ComputerError},
     harness::RunOf,
+    incognito,
     provider::{Image, Message},
     uploads,
 };
@@ -77,6 +81,8 @@ const PER_REQUEST: usize = 16;
 /// The most bytes of the images a request carries, before base64, which
 /// makes them about 10.7 MiB.
 const REQUEST_BYTES: usize = 8 << 20;
+/// One private decoder can hold an image's full pixels at a time.
+static INLINE_DECODE: Semaphore = Semaphore::const_new(1);
 /// The qualities a scaled image's JPEG is tried at, until one fits.
 const QUALITIES: [u8; 3] = [85, 70, 50];
 /// Pixels a token, for the context's estimate. It is a little under Kimi's
@@ -102,8 +108,62 @@ pub(super) type Seen = BTreeMap<Key, Result<Prepared, NotShown>>;
 
 /// How a request shows each image the messages it carries attach. An
 /// attachment that isn't labelled an image has no entry.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Shown(BTreeMap<Key, Result<Prepared, NotShown>>);
+
+/// Prepares the images the turn can send, without a computer or a store.
+pub(super) async fn inline(
+    items: &[Item],
+    images: Vec<IncognitoImage>,
+    sees: bool,
+) -> Result<Shown, NotShown> {
+    let mut by_node = BTreeMap::<NodeId, Vec<Vec<u8>>>::new();
+    for image in images {
+        let format = image_format(&image.data)?;
+        let media = &image.media_type;
+        if !(media.eq_ignore_ascii_case(format.to_mime_type())
+            || format == ImageFormat::Jpeg
+                && media.eq_ignore_ascii_case("image/jpg"))
+        {
+            return Err(NotShown::Format);
+        }
+        by_node.entry(image.node).or_default().push(image.data);
+    }
+
+    let inputs = history::attachments(items)
+        .filter_map(|(node, _)| by_node.remove(&node).map(|data| (node, data)))
+        .collect::<Vec<_>>();
+    drop(by_node);
+    if !inputs.is_empty() && !sees {
+        return Err(NotShown::Blind);
+    }
+    if inputs.iter().map(|(_, images)| images.len()).sum::<usize>()
+        > PER_REQUEST
+    {
+        return Err(NotShown::Older);
+    }
+
+    let mut prepared = Shown::default();
+    let mut budget = Budget::default();
+    let mut decoder = JoinSet::new();
+    for (node, images) in inputs {
+        for (index, data) in images.into_iter().enumerate() {
+            let permit = INLINE_DECODE.acquire().await.expect("Open decoder");
+            decoder.spawn_blocking(move || {
+                // A started decode holds the slot even if its turn ends.
+                let _permit = permit;
+                incognito::sync(|| helpers::prepare(data))
+            });
+            let image = decoder
+                .join_next()
+                .await
+                .expect("One queued image")
+                .map_err(|_| NotShown::Damaged)??;
+            prepared.0.insert((node, index), Ok(budget.take(image)?));
+        }
+    }
+    Ok(prepared)
+}
 
 /// The projected messages own their attachment lists, so each image's
 /// node and index still identify the original reference at rendering.
@@ -220,15 +280,7 @@ pub enum Undecoded {
 /// its pixels' buffer is allocated. An animation decodes to its first
 /// frame.
 pub fn decode(data: &[u8]) -> Result<Decoded, Undecoded> {
-    let format = match image::guess_format(data) {
-        Ok(
-            format @ (ImageFormat::Gif
-            | ImageFormat::Jpeg
-            | ImageFormat::Png
-            | ImageFormat::WebP),
-        ) => format,
-        _ => return Err(Undecoded::NotImage),
-    };
+    let format = image_format(data)?;
     let reader = || ImageReader::with_format(Cursor::new(data), format);
 
     // The size its header gives, before anything is decoded.
@@ -260,6 +312,18 @@ pub fn decode(data: &[u8]) -> Result<Decoded, Undecoded> {
         image,
         orientation,
     })
+}
+
+fn image_format(data: &[u8]) -> Result<ImageFormat, Undecoded> {
+    match image::guess_format(data) {
+        Ok(
+            format @ (ImageFormat::Gif
+            | ImageFormat::Jpeg
+            | ImageFormat::Png
+            | ImageFormat::WebP),
+        ) => Ok(format),
+        _ => Err(Undecoded::NotImage),
+    }
 }
 
 /// Why an image isn't shown, as its line says.

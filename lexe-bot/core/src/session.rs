@@ -653,9 +653,21 @@ pub enum IncognitoRequest {
 }
 
 /// An incognito path, serialized once and split across `Path` requests.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct IncognitoPath {
     pub nodes: Vec<Node>,
+    /// Images in attachment order, tied to user nodes of this path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<IncognitoImage>,
+}
+
+/// A user image sent inside an incognito transfer.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct IncognitoImage {
+    pub node: NodeId,
+    pub media_type: String,
+    #[serde(with = "base64_or_bytes")]
+    pub data: Vec<u8>,
 }
 
 /// A new turn or a continuation after approval.
@@ -791,7 +803,7 @@ pub enum IncognitoRefusal {
     TooLarge,
     #[error("This incognito path is incomplete or invalid.")]
     Path,
-    #[error("This home supports text only in incognito.")]
+    #[error("This attachment can't be used in the incognito turn.")]
     Attachment,
     #[error(
         "The incognito chat already has a turn, or the home has too many running."
@@ -3729,6 +3741,27 @@ mod test {
         let mut home = new_home(rng, None);
         pump(&mut client, &mut home).unwrap();
         (client, home)
+    }
+
+    #[test]
+    fn incognito_paths_keep_text_only_encoding_and_carry_inline_images() {
+        let text = json!({ "nodes": [] });
+        let path: IncognitoPath = serde_json::from_value(text.clone()).unwrap();
+        assert!(path.images.is_empty());
+        assert_eq!(serde_json::to_value(path).unwrap(), text);
+
+        let node = NodeId::from_array([17; 16]);
+        let with_image = json!({
+            "nodes": [],
+            "images": [{ "node": node, "media_type": "image/png", "data": "AQID" }]
+        });
+        let path: IncognitoPath =
+            serde_json::from_value(with_image.clone()).unwrap();
+        let image = &path.images[0];
+        assert_eq!(image.node, node);
+        assert_eq!(image.media_type, "image/png");
+        assert_eq!(image.data, [1, 2, 3]);
+        assert_eq!(serde_json::to_value(path).unwrap(), with_image);
     }
 
     #[test]

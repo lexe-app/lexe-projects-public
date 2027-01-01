@@ -10,20 +10,19 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_agent::{
     agent::AgentHarness,
-    computer::NoComputer,
     harness::{
-        AttachError, Harness, HarnessError, SinkError, Turn, TurnControl,
-        TurnEnd, TurnSink,
+        AttachError, HarnessError, SinkError, Turn, TurnControl, TurnEnd,
+        TurnSink,
     },
+    incognito,
     tools::{Tool, ask::AskTool},
 };
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{BlobRef, Node, Part, Payload},
-    session::{DeltaField, IncognitoRefusal, IncognitoRun},
+    session::{DeltaField, IncognitoPath, IncognitoRefusal, IncognitoRun},
 };
 use lexe_crypto::rng::SysRng;
-use tracing::{instrument::WithSubscriber, subscriber::NoSubscriber};
 
 use crate::{
     agent, agent_memory,
@@ -39,15 +38,6 @@ const PROMPT_SECTION: (&str, &str) = (
     "incognito",
     "This chat has no computer tools. Shared memory is read-only.",
 );
-
-tokio::task_local! {
-    static PRIVATE_TURN: ();
-}
-
-/// Whether the panic hook is running inside a private turn.
-pub(crate) fn running() -> bool {
-    PRIVATE_TURN.try_with(|_| ()).is_ok()
-}
 
 pub(crate) struct Incognito {
     log: Arc<HomeLog>,
@@ -100,14 +90,13 @@ impl Incognito {
     pub(crate) async fn run(
         &self,
         request: IncognitoRun,
-        path: Vec<Node>,
+        path: IncognitoPath,
         ctl: &mut TurnControl,
         emit: &mut dyn Output,
     ) -> Result<TurnEnd, IncognitoRefusal> {
         let run = AssertUnwindSafe(self.run_inner(request, path, ctl, emit))
-            .catch_unwind()
-            .with_subscriber(NoSubscriber::default());
-        match PRIVATE_TURN.scope((), run).await {
+            .catch_unwind();
+        match incognito::scope(run).await {
             Ok(result) => result,
             Err(_) => {
                 tracing::error!("An incognito turn panicked");
@@ -119,7 +108,7 @@ impl Incognito {
     async fn run_inner(
         &self,
         request: IncognitoRun,
-        path: Vec<Node>,
+        path: IncognitoPath,
         ctl: &mut TurnControl,
         emit: &mut dyn Output,
     ) -> Result<TurnEnd, IncognitoRefusal> {
@@ -131,6 +120,10 @@ impl Incognito {
             cache,
             ..
         } = request;
+        let IncognitoPath {
+            nodes: path,
+            images,
+        } = path;
         if path.iter().any(|node| has_attachment(&node.payload)) {
             return Err(IncognitoRefusal::Attachment);
         }
@@ -139,7 +132,8 @@ impl Incognito {
         }
 
         let provider = self.tap.incognito(self.log.clone(), cache, confirmed);
-        let models = agent::models(self.tap.models(), &[], false);
+        let models =
+            agent::models(self.tap.models(), self.tap.sees_images(), false);
         let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(AskTool)];
         #[cfg(test)]
         let tools = tools
@@ -191,10 +185,11 @@ impl Incognito {
             sections: Vec::new(),
         };
         harness
-            .run(turn, &NoComputer, &mut sink, ctl)
+            .run_incognito(turn, images, &mut sink, ctl)
             .await
             .map_err(|error| match error {
                 HarnessError::NoCredit => IncognitoRefusal::NoCredit,
+                HarnessError::Attachment(_) => IncognitoRefusal::Attachment,
                 _ => IncognitoRefusal::Turn,
             })
     }

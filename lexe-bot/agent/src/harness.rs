@@ -304,8 +304,7 @@ pub enum HarnessError {
     Computer(#[from] ComputerError),
     #[error(transparent)]
     Sink(#[from] SinkError),
-    /// A message's attachment couldn't be put on the computer: why, in the
-    /// user's words, naming it.
+    /// A message's attachment couldn't be placed or prepared.
     #[error("{0}")]
     Attachment(String),
     /// The path can't be run from, such as one with another harness's

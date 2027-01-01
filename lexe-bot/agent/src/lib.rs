@@ -10,6 +10,7 @@
 pub mod agent;
 pub mod computer;
 pub mod harness;
+pub mod incognito;
 pub mod json;
 pub mod provider;
 #[cfg(any(test, feature = "test-utils"))]

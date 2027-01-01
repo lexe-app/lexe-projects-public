@@ -751,8 +751,8 @@ fn quoted(items: &[Item]) -> Option<(&Item, &[BlobRef])> {
     }
 }
 
-/// The messages the model reads that attach files, by node, in order: the
-/// one the last summary quotes, then those since it.
+/// The user messages the model reads and their attachment lists, in order:
+/// the one the last summary quotes, then those since it.
 pub(super) fn attachments(
     items: &[Item],
 ) -> impl DoubleEndedIterator<Item = (NodeId, &[BlobRef])> {
@@ -760,8 +760,7 @@ pub(super) fn attachments(
         since_summary(items)
             .iter()
             .filter_map(|item| match &item.payload {
-                Payload::User { attachments, .. }
-                    if !attachments.is_empty() =>
+                Payload::User { attachments, .. } =>
                     Some((item.id, attachments.as_slice())),
                 _ => None,
             });
