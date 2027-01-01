@@ -171,7 +171,7 @@ class Composer extends StatefulWidget {
     required this.run,
     this.opening,
     this.autofocus = false,
-    this.compactReply = false,
+    this.compact = false,
     this.onChat,
     this.onSend,
     this.pickFiles = openFiles,
@@ -189,14 +189,23 @@ class Composer extends StatefulWidget {
   final rs.RunView? run;
   final bool autofocus;
 
-  /// Places the reply field and its icon buttons on one row.
-  final bool compactReply;
+  /// Places the field and its icon buttons on one row, and the pickers on the
+  /// next.
+  final bool compact;
 
   static const _fieldInset = Space.s200 + 2;
-  static const _replyHint = "Reply to lexe.bot";
 
-  static bool replyHintWraps(BuildContext context, double composerWidth) =>
-      textWidths(context, _replyHint, style: Fonts.fontBody).line >
+  static String _hint(String? chat) =>
+      chat == null ? "Ask lexe.bot to do something" : "Reply to lexe.bot";
+
+  /// Whether the hint for `chat`, or for a new chat, takes more than a line in
+  /// a composer this wide.
+  static bool hintWraps(
+    BuildContext context,
+    double composerWidth, {
+    required String? chat,
+  }) =>
+      textWidths(context, _hint(chat), style: Fonts.fontBody).line >
       composerWidth - 2 * (Space.s200 + _fieldInset);
 
   final ValueChanged<String?>? onChat;
@@ -763,14 +772,11 @@ class ComposerState extends State<Composer> {
   Widget composer(BuildContext context) {
     final p = LxPalette.of(context);
     final files = this.files;
-    final compact = this.widget.compactReply;
+    final compact = this.widget.compact;
     final empty = this.controller.text.trim().isEmpty && files.isEmpty;
     final stops = this.widget.run != null && empty;
-    final hint = switch (this.widget.chat) {
-      null => "Ask lexe.bot to do something",
-      _ when compact => "Reply",
-      _ => Composer._replyHint,
-    };
+    final chat = this.widget.chat;
+    final hint = compact && chat != null ? "Reply" : Composer._hint(chat);
     final attach = IconButton(
       tooltip: "Attach files",
       onPressed: () => unawaited(this.attach()),
@@ -1032,6 +1038,7 @@ class ComposerState extends State<Composer> {
           ),
           decoration: InputDecoration(
             hintText: hint,
+            hintMaxLines: compact ? 1 : null,
             maintainHintSize: false,
             filled: false,
             border: InputBorder.none,

@@ -32,7 +32,8 @@ import 'connections_test.dart' show offerBlock;
 import 'credit_views.dart' show activePlan, creditsView;
 import 'credits_simple_test.dart' show creditSummary;
 import 'fake.dart' show drawUntil, startFake, untilShown;
-import 'fixtures.dart' show TestStore, cloudIn, cloudWith, homes, userBlock;
+import 'fixtures.dart'
+    show TestStore, cloudIn, cloudWith, homes, suggestions, userBlock;
 import 'phone_width_test.dart' show phone;
 import 'readable_text.dart' show expectReadableText;
 import 'storefront_test.dart' show inStore;
@@ -111,6 +112,23 @@ Future<rs.CreditsSummary> showNewChatOnPhone(
     ),
   );
   return summary;
+}
+
+/// Where each line of `text` is on the screen.
+List<Rect> linesOf(RenderParagraph text) {
+  final lines = <double, Rect>{};
+  for (final box in text.getBoxesForSelection(
+    TextSelection(baseOffset: 0, extentOffset: text.text.toPlainText().length),
+    boxHeightStyle: BoxHeightStyle.max,
+  )) {
+    final rect = box.toRect().shift(text.localToGlobal(Offset.zero));
+    lines.update(
+      rect.top,
+      (line) => line.expandToInclude(rect),
+      ifAbsent: () => rect,
+    );
+  }
+  return lines.values.toList();
 }
 
 final someWeekly = rs.AllowanceView(
@@ -1076,6 +1094,145 @@ void main() {
           expect(drawn.bottom, lessThanOrEqualTo(bounds.bottom));
         }
         expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      "new phone chat cuts no words at ${size.width} points",
+      (tester) async {
+        await showNewChatOnPhone(tester, size);
+        tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+        await tester.pumpAndSettle();
+        final welcome = tester.getRect(find.byType(NewChatWelcome));
+        final belowHeader =
+            size.height - tester.getBottomLeft(find.byType(ChatHeader)).dy;
+        final composer = find.byType(Composer);
+        debugPrint(
+          "At ${size.width} × ${size.height}: "
+          "welcome ${welcome.height} / $belowHeader, "
+          "composer ${tester.getSize(composer).height}",
+        );
+
+        // The welcome shows each line of its text whole, or none of it.
+        for (final text in tester.renderObjectList<RenderParagraph>(
+          find.descendant(
+            of: find.byType(NewChatWelcome),
+            matching: find.byType(RichText),
+          ),
+        )) {
+          for (final line in linesOf(text)) {
+            expect(
+              line.top >= welcome.top && line.bottom <= welcome.bottom ||
+                  line.top >= welcome.bottom,
+              isTrue,
+              reason: "${text.text.toPlainText()}: $line in $welcome",
+            );
+          }
+        }
+        final heading = tester.getRect(find.text("What should we do?"));
+        expect(heading.top, greaterThanOrEqualTo(welcome.top));
+        expect(heading.bottom, lessThanOrEqualTo(welcome.bottom));
+
+        // The hint starts at its first word, on the field's one line.
+        final hint = tester.renderObject<RenderParagraph>(
+          find.text("Ask lexe.bot to do something"),
+        );
+        expect(linesOf(hint), hasLength(1));
+        final word = hint
+            .getBoxesForSelection(
+              const TextSelection(baseOffset: 0, extentOffset: 3),
+            )
+            .single
+            .toRect()
+            .shift(hint.localToGlobal(Offset.zero));
+        final field = tester.getRect(find.byType(TextField));
+        final controls = tester.getRect(find.byType(CreditStatus));
+        for (final bounds in [field, controls]) {
+          expect(word.top, greaterThanOrEqualTo(bounds.top));
+          expect(word.bottom, lessThanOrEqualTo(bounds.bottom));
+          expect(word.left, greaterThanOrEqualTo(bounds.left - 0.1));
+          expect(word.right, lessThanOrEqualTo(bounds.right + 0.1));
+        }
+
+        // The pickers share a row, each with its name on one line.
+        final pickers = [
+          for (final label in [
+            "Model: ${models.first.name}",
+            "Reasoning effort: Default",
+          ])
+            find.byTooltip(label),
+        ];
+        for (final picker in pickers) {
+          expect(picker.hitTestable(), findsOne);
+          for (final text in tester.renderObjectList<RenderParagraph>(
+            find.descendant(of: picker, matching: find.byType(RichText)),
+          )) {
+            expect(linesOf(text), hasLength(1));
+            expect(text.didExceedMaxLines, isFalse);
+          }
+        }
+        expect(
+          tester.getCenter(pickers.first).dy,
+          tester.getCenter(pickers.last).dy,
+        );
+
+        // As much room as an open chat's messages get.
+        final share = size.width < 390 ? 0.4 : 0.6;
+        expect(welcome.height, greaterThanOrEqualTo(belowHeader * share));
+
+        // What starts below the fold is a scroll away.
+        final suggestion = find.text(suggestions.first);
+        await tester.ensureVisible(suggestion);
+        await tester.pumpAndSettle();
+        expect(suggestion.hitTestable(at: Alignment.topCenter), findsOne);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      "new phone chat keeps its standard layout at ${size.width} points",
+      (tester) async {
+        await showNewChatOnPhone(tester, size);
+        final top = tester.getTopLeft(find.byType(NewChatWelcome)).dy;
+        final rects = size.width < 390
+            ? const [
+                Rect.fromLTRB(0, 0, 320, 200),
+                Rect.fromLTRB(68.8, 32, 251.2, 68),
+                Rect.fromLTRB(49.3, 84, 270.7, 112),
+                Rect.fromLTRB(56, 193, 264, 235),
+                Rect.fromLTRB(12, 252, 308, 404),
+                Rect.fromLTRB(30, 256, 290, 304),
+                Rect.fromLTRB(68, 304, 244, 352),
+                Rect.fromLTRB(68, 352, 139.4, 396),
+              ]
+            : const [
+                Rect.fromLTRB(0, 0, 390, 520),
+                Rect.fromLTRB(103.8, 62, 286.2, 98),
+                Rect.fromLTRB(84.3, 114, 305.7, 142),
+                Rect.fromLTRB(56, 223, 334, 265),
+                Rect.fromLTRB(12, 572, 378, 680),
+                Rect.fromLTRB(30, 576, 360, 624),
+                Rect.fromLTRB(68, 624, 242.6, 672),
+                Rect.fromLTRB(242.6, 626, 314, 670),
+              ];
+        for (final (i, part) in [
+          find.byType(NewChatWelcome),
+          find.byType(LxLogo),
+          find.text("What should we do?"),
+          find.text(suggestions.first),
+          find.byType(Composer),
+          find.byType(TextField),
+          find.byTooltip("Model: ${models.first.name}"),
+          find.byTooltip("Reasoning effort: Default"),
+        ].indexed) {
+          expect(
+            tester.getRect(part).translate(0, -top),
+            rectMoreOrLessEquals(rects[i], epsilon: 0.1),
+            reason: "$part",
+          );
+        }
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );

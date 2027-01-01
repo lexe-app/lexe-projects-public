@@ -33,7 +33,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WakingHomeState;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
-    show BoxHitTestResult, BoxParentData, RenderShiftedBox;
+    show
+        BoxHitTestResult,
+        BoxParentData,
+        FlexParentData,
+        RenderFlex,
+        RenderShiftedBox;
 import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/credits.dart' show freeTimeLine;
 import 'package:lexe_bot/file_edit.dart' show editsOf;
@@ -63,7 +68,8 @@ import 'package:lexe_bot/widget/components.dart'
         Waited,
         announce,
         isDesktop,
-        phoneIconTarget;
+        phoneIconTarget,
+        textHeight;
 import 'package:lexe_bot/widget/composer.dart'
     show Composer, ComposerState, sendMessage;
 import 'package:lexe_bot/widget/connections.dart' show ConnectFlowStatus;
@@ -386,18 +392,16 @@ class ChatPaneState extends State<ChatPane> {
                     top: false,
                     child: LayoutBuilder(
                       builder: (context, room) {
-                        final compactReply =
-                            chat != null &&
-                            !isDesktop &&
-                            Composer.replyHintWraps(
-                              context,
-                              room.maxWidth - 2 * Space.s300,
-                            );
+                        final compact = _compacts(
+                          context,
+                          room.maxWidth,
+                          chat: chat?.id,
+                        );
                         final padding = EdgeInsets.fromLTRB(
                           Space.s300,
-                          compactReply ? Space.s100 : Space.s200,
+                          compact ? Space.s100 : Space.s200,
                           Space.s300,
-                          compactReply ? Space.s200 : Space.s300,
+                          compact ? Space.s200 : Space.s300,
                         );
                         final composer = Composer(
                           key: this.composer,
@@ -410,7 +414,7 @@ class ChatPaneState extends State<ChatPane> {
                           run: stops ? chat.run : null,
                           onChat: this.widget.onChat,
                           onSend: () => this.list.currentState?.toBottom(),
-                          compactReply: compactReply,
+                          compact: compact,
                           // Focus makes a new computer for a home whose
                           // computer was deleted, so the composer there
                           // waits for the user to focus it.
@@ -422,7 +426,7 @@ class ChatPaneState extends State<ChatPane> {
                           child: SingleChildScrollView(
                             primary: false,
                             // Show the warning first when the controls scroll.
-                            reverse: !compactReply || blocked == null,
+                            reverse: !compact || blocked == null,
                             child: ReadableWidth(
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
@@ -568,6 +572,12 @@ class ChatPaneState extends State<ChatPane> {
     );
   }
 }
+
+/// Whether the controls of `chat`, or of a new chat, take their compact
+/// layout in a pane this wide.
+bool _compacts(BuildContext context, double width, {required String? chat}) =>
+    !isDesktop &&
+    Composer.hintWraps(context, width - 2 * Space.s300, chat: chat);
 
 /// The children laid out by [_ChatPaneLayout].
 enum _ChatPart { header, banner, body, controls }
@@ -1413,31 +1423,36 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
         // once credits return reads itself out.
         final announced =
             this.unblocked && !MediaQuery.supportsAnnounceOf(context);
-        final Widget body;
+        final List<Widget> content;
         if (blocked != null) {
           final deleted = home == null || blocked.plan is rs.BrokenCreditsPlan
               ? null
               : computerDeleted(home);
-          body = ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: Column(
-              spacing: Space.s200,
-              children: [
-                if (deleted != null) Text(deleted, textAlign: TextAlign.center),
-                if (home != null && hostFailed(store.settings.value, home))
-                  HostFailedLine(onTap: () => openVerification(context, store)),
-                CreditLimit(summary: blocked, store: store),
-                if (home != null)
-                  _HomeChooser(
-                    home: home,
-                    homes: homes,
-                    credits: credits,
-                    onSelect: (home) =>
-                        store.dispatch(rs.SelectHomeIntent(home: home)),
-                  ),
-              ],
+          content = [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Column(
+                spacing: Space.s200,
+                children: [
+                  if (deleted != null)
+                    Text(deleted, textAlign: TextAlign.center),
+                  if (home != null && hostFailed(store.settings.value, home))
+                    HostFailedLine(
+                      onTap: () => openVerification(context, store),
+                    ),
+                  CreditLimit(summary: blocked, store: store),
+                  if (home != null)
+                    _HomeChooser(
+                      home: home,
+                      homes: homes,
+                      credits: credits,
+                      onSelect: (home) =>
+                          store.dispatch(rs.SelectHomeIntent(home: home)),
+                    ),
+                ],
+              ),
             ),
-          );
+          ];
         } else {
           final summary = credits.summary;
           final spent = cloudComputerSpent(home, summary);
@@ -1459,154 +1474,181 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           final connect = opening?.connect;
           final drawn = drawnOpening(home);
           final held = store.sendHold(null) != null;
-          body = Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: opening == null
-                ? CrossAxisAlignment.center
-                : CrossAxisAlignment.stretch,
-            children: [
-              if (opening != null)
-                OpeningMessage(opening: opening, announced: announced)
-              else
-                Semantics(
-                  header: true,
-                  liveRegion: announced,
+          content = [
+            if (opening != null)
+              OpeningMessage(opening: opening, announced: announced),
+            if (lead != null || spent) const SizedBox(height: Space.s200),
+            if (lead != null)
+              Text(lead, textAlign: align, style: secondary)
+            else if (spent)
+              CloudComputerNotice(
+                store: store,
+                showPlan: summary?.action == rs.CreditsAction.seePlan,
+                welcomeAlign: align,
+              ),
+            if (free != null) ...[
+              const SizedBox(height: Space.s200),
+              Text(
+                free,
+                textAlign: align,
+                style: Fonts.fontUI.copyWith(color: p.foreground, height: 1.4),
+              ),
+            ],
+            // A halted home refuses every send.
+            if (home?.state is! HaltedHomeState) ...[
+              const SizedBox(height: Space.s500),
+              for (final (i, text) in starts.indexed) ...[
+                if (i > 0) const SizedBox(height: Space.s200),
+                OutlinedButton(
+                  onPressed: held
+                      ? null
+                      : () => sendMessage(
+                          store,
+                          chat: null,
+                          opening: drawn,
+                          text: text,
+                        ),
+                  style: opening == null
+                      ? null
+                      : OutlinedButton.styleFrom(
+                          alignment: Alignment.centerLeft,
+                        ),
                   child: Text(
-                    heading,
-                    textAlign: TextAlign.center,
-                    style: Fonts.fontHeadline.copyWith(
-                      color: p.foreground,
-                      fontSize: Fonts.size600,
+                    text,
+                    textAlign: align,
+                    style: TextStyle(height: secondary.height),
+                    textHeightBehavior: const TextHeightBehavior(
+                      applyHeightToFirstAscent: false,
+                      applyHeightToLastDescent: false,
                     ),
                   ),
                 ),
-              if (lead != null || spent) const SizedBox(height: Space.s200),
-              if (lead != null)
-                Text(lead, textAlign: align, style: secondary)
-              else if (spent)
-                CloudComputerNotice(
+              ],
+              if (!held &&
+                  home != null &&
+                  connect != null &&
+                  drawn != null) ...[
+                const SizedBox(height: Space.s300),
+                ConnectLine(
+                  key: ValueKey((drawn, store.connectionKey(home.id))),
+                  home: home,
+                  settings: store.settings.value,
+                  line: connect,
+                  opening: drawn,
+                  picks: () => store.newChatPicks,
                   store: store,
-                  showPlan: summary?.action == rs.CreditsAction.seePlan,
-                  welcomeAlign: align,
                 ),
-              if (free != null) ...[
-                const SizedBox(height: Space.s200),
-                Text(
-                  free,
-                  textAlign: align,
-                  style: Fonts.fontUI.copyWith(
-                    color: p.foreground,
-                    height: 1.4,
-                  ),
+              ] else if (home != null &&
+                  drawn != null &&
+                  !startsAgain(home.connect.flow)) ...[
+                // The grant can arrive before the flow ends.
+                const SizedBox(height: Space.s300),
+                ConnectFlowStatus(
+                  current: () => drawnOpening(store.selectedHome) == drawn,
+                  home: home.id,
+                  flow: home.connect.flow!,
+                  store: store,
                 ),
-              ],
-              // A halted home refuses every send.
-              if (home?.state is! HaltedHomeState) ...[
-                const SizedBox(height: Space.s500),
-                for (final (i, text) in starts.indexed) ...[
-                  if (i > 0) const SizedBox(height: Space.s200),
-                  OutlinedButton(
-                    onPressed: held
-                        ? null
-                        : () => sendMessage(
-                            store,
-                            chat: null,
-                            opening: drawn,
-                            text: text,
-                          ),
-                    style: opening == null
-                        ? null
-                        : OutlinedButton.styleFrom(
-                            alignment: Alignment.centerLeft,
-                          ),
-                    child: Text(
-                      text,
-                      textAlign: align,
-                      style: TextStyle(height: secondary.height),
-                      textHeightBehavior: const TextHeightBehavior(
-                        applyHeightToFirstAscent: false,
-                        applyHeightToLastDescent: false,
-                      ),
-                    ),
-                  ),
-                ],
-                if (!held &&
-                    home != null &&
-                    connect != null &&
-                    drawn != null) ...[
-                  const SizedBox(height: Space.s300),
-                  ConnectLine(
-                    key: ValueKey((drawn, store.connectionKey(home.id))),
-                    home: home,
-                    settings: store.settings.value,
-                    line: connect,
-                    opening: drawn,
-                    picks: () => store.newChatPicks,
-                    store: store,
-                  ),
-                ] else if (home != null &&
-                    drawn != null &&
-                    !startsAgain(home.connect.flow)) ...[
-                  // The grant can arrive before the flow ends.
-                  const SizedBox(height: Space.s300),
-                  ConnectFlowStatus(
-                    current: () => drawnOpening(store.selectedHome) == drawn,
-                    home: home.id,
-                    flow: home.connect.flow!,
-                    store: store,
-                  ),
-                ],
-              ],
-              if (home != null) ...[
-                const SizedBox(height: Space.s500),
-                Align(
-                  alignment: opening == null
-                      ? Alignment.center
-                      : Alignment.centerLeft,
-                  child: _HomeChooser(
-                    home: home,
-                    homes: homes,
-                    credits: credits,
-                    onSelect: (home) =>
-                        store.dispatch(rs.SelectHomeIntent(home: home)),
-                  ),
-                ),
-                if (hostFailed(store.settings.value, home)) ...[
-                  const SizedBox(height: Space.s200),
-                  HostFailedLine(onTap: () => openVerification(context, store)),
-                ],
               ],
             ],
-          );
+            if (home != null) ...[
+              const SizedBox(height: Space.s500),
+              Align(
+                alignment: opening == null
+                    ? Alignment.center
+                    : Alignment.centerLeft,
+                child: _HomeChooser(
+                  home: home,
+                  homes: homes,
+                  credits: credits,
+                  onSelect: (home) =>
+                      store.dispatch(rs.SelectHomeIntent(home: home)),
+                ),
+              ),
+              if (hostFailed(store.settings.value, home)) ...[
+                const SizedBox(height: Space.s200),
+                HostFailedLine(onTap: () => openVerification(context, store)),
+              ],
+            ],
+          ];
         }
         return LayoutBuilder(
           builder: (context, room) {
-            const padding = EdgeInsets.all(Space.s600);
-            final logoHeight = room.maxHeight - padding.vertical;
+            if (opening != null) {
+              return Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(Space.s600),
+                  // The opening supplies its own ghost or tagged logo.
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: content,
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            const gap = Space.s400;
+            final headingStyle = Fonts.fontHeadline.copyWith(
+              color: p.foreground,
+              fontSize: Fonts.size600,
+            );
+            final compact =
+                blocked == null &&
+                _compacts(context, room.maxWidth, chat: null);
+            final fitted = compact
+                ? fitHeading(
+                    context,
+                    headingStyle,
+                    Size(
+                      room.maxWidth - 2 * Space.s600,
+                      room.maxHeight - 2 * Space.s100,
+                    ),
+                  )
+                : null;
+            // A tall heading takes room from the padding.
+            final padding = EdgeInsets.symmetric(
+              horizontal: Space.s600,
+              vertical: fitted == null
+                  ? Space.s600
+                  : min(Space.s600, (room.maxHeight - fitted.height) / 2),
+            );
+            final height = room.maxHeight - padding.vertical;
+            final logoHeight = fitted == null
+                ? height
+                : height - gap - fitted.height;
             return Center(
               child: SingleChildScrollView(
                 padding: padding,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+                child: _WelcomeColumn(
+                  fold: compact
+                      ? room.maxHeight - padding.top
+                      : double.infinity,
                   children: [
-                    // The opening supplies its own ghost or tagged logo.
-                    if (opening == null) ...[
-                      if (logoHeight >= Fonts.size800) ...[
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxHeight: logoHeight),
-                          child: const FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: LxLogo(size: Fonts.size800),
-                          ),
-                        ),
-                        const SizedBox(height: Space.s400),
-                      ],
-                      body,
-                    ] else
+                    if (logoHeight >= Fonts.size800) ...[
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 520),
-                        child: body,
+                        constraints: BoxConstraints(maxHeight: logoHeight),
+                        child: const FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: LxLogo(size: Fonts.size800),
+                        ),
                       ),
+                      const SizedBox(height: gap),
+                    ],
+                    if (blocked == null && (!compact || fitted != null))
+                      Semantics(
+                        header: true,
+                        liveRegion: announced,
+                        child: Text(
+                          heading,
+                          textAlign: TextAlign.center,
+                          style: fitted?.style ?? headingStyle,
+                        ),
+                      ),
+                    ...content,
                   ],
                 ),
               ),
@@ -1614,6 +1656,88 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           },
         );
       },
+    );
+  }
+
+  /// The heading in the largest type that shows it whole in `room`, no smaller
+  /// than the text below it. None if even that is too large.
+  static ({TextStyle style, double height})? fitHeading(
+    BuildContext context,
+    TextStyle style,
+    Size room,
+  ) {
+    for (var size = style.fontSize!; size >= Fonts.size300; size--) {
+      final fitted = style.copyWith(fontSize: size);
+      final height = textHeight(
+        context,
+        heading,
+        style: fitted,
+        maxWidth: room.width,
+      );
+      if (height <= room.height) return (style: fitted, height: height);
+    }
+    return null;
+  }
+}
+
+/// A centered column whose child across the `fold`, where the screen ends
+/// before any scrolling, starts below it instead of being cut.
+class _WelcomeColumn extends Column {
+  const _WelcomeColumn({required this.fold, super.children})
+    : super(mainAxisSize: MainAxisSize.min);
+
+  /// Down from the column's top; infinite to leave every child in place.
+  final double fold;
+
+  @override
+  _RenderWelcomeColumn createRenderObject(BuildContext context) =>
+      _RenderWelcomeColumn(
+        fold: this.fold,
+        textDirection: this.getEffectiveTextDirection(context),
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderWelcomeColumn renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.fold = this.fold;
+  }
+}
+
+class _RenderWelcomeColumn extends RenderFlex {
+  _RenderWelcomeColumn({required this._fold, super.textDirection})
+    : super(direction: Axis.vertical, mainAxisSize: MainAxisSize.min);
+
+  double _fold;
+
+  set fold(double value) {
+    if (this._fold == value) return;
+    this._fold = value;
+    this.markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    var shift = 0.0;
+    for (
+      var child = this.firstChild;
+      child != null;
+      child = this.childAfter(child)
+    ) {
+      final data = child.parentData! as FlexParentData;
+      final top = data.offset.dy;
+      if (shift == 0 &&
+          top < this._fold &&
+          top + child.size.height > this._fold) {
+        shift = this._fold - top;
+      }
+      data.offset = data.offset.translate(0, shift);
+    }
+    this.size = this.constraints.constrain(
+      Size(this.size.width, this.size.height + shift),
     );
   }
 }

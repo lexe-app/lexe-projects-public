@@ -969,6 +969,20 @@ TextStyle hintStyle(BuildContext context, {bool intro = false}) {
   return widths;
 }
 
+/// How tall a paragraph is within `maxWidth`, at the person's own text size.
+double textHeight(
+  BuildContext context,
+  String text, {
+  TextStyle? style,
+  required double maxWidth,
+}) {
+  final painter = _painter(context, text, style, null)
+    ..layout(maxWidth: maxWidth);
+  final height = painter.height;
+  painter.dispose();
+  return height;
+}
+
 /// Measures `text` as `context` would draw it, to be disposed of.
 TextPainter _painter(
   BuildContext context,
