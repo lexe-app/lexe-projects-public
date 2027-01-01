@@ -121,13 +121,10 @@ Future<void> showConnections(
   await press(tester, settingsEntry);
 }
 
-/// The lines under Connections that end inside a word, as `before|after`.
-List<String> splitWords(WidgetTester tester) {
+/// The lines in `part` that end inside a word, as `before|after`.
+List<String> splitWords(WidgetTester tester, Finder part) {
   final split = <String>[];
-  final shown = find.descendant(
-    of: find.byType(HomeConnections),
-    matching: find.byType(RichText),
-  );
+  final shown = find.descendant(of: part, matching: find.byType(RichText));
   for (final paragraph in tester.renderObjectList<RenderParagraph>(shown)) {
     // A field's label and hint are cut short rather than wrapped.
     if (paragraph.maxLines == 1 ||
@@ -169,7 +166,8 @@ void main() {
         await showConnections(tester, size: size, scale: scale);
         void check(String place) {
           expect(find.byType(HomeConnections), findsOne, reason: place);
-          expect(splitWords(tester), isEmpty, reason: place);
+          final split = splitWords(tester, find.byType(HomeConnections));
+          expect(split, isEmpty, reason: place);
           expect(tester.takeException(), isNull, reason: place);
         }
 

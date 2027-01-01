@@ -92,7 +92,15 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/widget/chooser.dart'
     show Chooser, ChooserState, LegendAs;
 import 'package:lexe_bot/widget/components.dart'
-    show Balanced, Spinner, UsageBar, confirmForGood, takesPayment;
+    show
+        Balanced,
+        Spinner,
+        UsageBar,
+        WholeWords,
+        confirmForGood,
+        fitsWords,
+        takesPayment,
+        wordScaler;
 import 'package:lexe_bot/widget/homes.dart' show computerDeleted;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 import 'package:lexe_bot/widget/payment.dart'
@@ -514,6 +522,9 @@ class _PlanPanelState extends State<PlanPanel> {
     final atApple = appleRenews(credits);
     final apple = this.apple;
 
+    const methodTitle = "Payment method";
+    final plain = Fonts.fontUI.copyWith(color: p.fgSecondary);
+    final warns = hint.copyWith(color: p.fgWarning);
     final methodSetting = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Space.s300,
@@ -524,13 +535,10 @@ class _PlanPanelState extends State<PlanPanel> {
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: Space.s100,
               children: [
-                Text("Payment method", style: name),
+                WholeWords(methodTitle, style: name),
                 if (!choosing) ...[
                   if (atApple)
-                    Text(
-                      appStoreMethod,
-                      style: Fonts.fontUI.copyWith(color: p.fgSecondary),
-                    )
+                    Text(appStoreMethod, style: plain)
                   else if (method != null)
                     Row(
                       children: [
@@ -544,25 +552,21 @@ class _PlanPanelState extends State<PlanPanel> {
                           ),
                         ),
                         const SizedBox(width: Space.s200),
-                        Flexible(
-                          child: Text(
-                            method.name,
-                            style: Fonts.fontUI.copyWith(color: p.fgSecondary),
-                          ),
-                        ),
+                        Flexible(child: WholeWords(method.name, style: plain)),
                       ],
                     )
                   else
-                    Text(
-                      "None yet",
-                      style: Fonts.fontUI.copyWith(color: p.fgSecondary),
-                    ),
-                  if (why != null)
-                    Text(why, style: hint.copyWith(color: p.fgWarning)),
+                    Text("None yet", style: plain),
+                  if (why != null) Text(why, style: warns),
                 ],
               ],
             ),
           ),
+          texts: [
+            (methodTitle, name),
+            if (method != null) (method.name, plain),
+            if (why != null) (why, warns),
+          ],
           action: !choosing && canPay && takesPayment && !atApple
               ? CreditButton(
                   label: method == null ? "Choose" : "Change",
@@ -611,53 +615,74 @@ class _PlanPanelState extends State<PlanPanel> {
         ),
       _ => null,
     };
-    final renewalSetting = MergeSemantics(
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              spacing: Space.s100,
-              children: [
-                Text("Renew automatically", style: name),
-                if (!showsSwitch && ends != null)
-                  Text(
-                    ends,
-                    style: Fonts.fontUI.copyWith(color: p.fgSecondary),
-                  ),
-                if (renewal != null)
-                  Balanced(child: Text(renewal, style: hint)),
-                if (managesAtApple(credits)) _Manage(store: this.widget.store),
-                if (appleRenewal != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: Space.s200),
-                    child: appleRenewal,
-                  ),
-              ],
-            ),
+    const renewalTitle = "Renew automatically";
+    final renewalWords = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: Space.s100,
+      children: [
+        WholeWords(renewalTitle, style: name),
+        if (!showsSwitch && ends != null) Text(ends, style: plain),
+        if (renewal != null) Balanced(child: Text(renewal, style: hint)),
+        if (managesAtApple(credits)) _Manage(store: this.widget.store),
+        if (appleRenewal != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: appleRenewal,
           ),
-          if (showsSwitch) ...[
-            const SizedBox(width: Space.s400),
-            if (switching) ...[
-              const Spinner(),
-              const SizedBox(width: Space.s200),
-            ],
-            // While its change is under way, it looks disabled but keeps focus.
-            Opacity(
-              opacity: switching ? 0.5 : 1,
-              child: Switch.adaptive(
-                padding: EdgeInsets.zero,
-                value: renews(credits),
-                onChanged: payer == null
-                    ? null
-                    : (on) {
-                        if (!switching) unawaited(this.switchRenewal(on));
-                      },
-              ),
+      ],
+    );
+    const spinner = Spinner();
+    final renewalSwitch = Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: Space.s200,
+      children: [
+        if (switching) spinner,
+        // While its change is under way, it looks disabled but keeps focus.
+        Opacity(
+          opacity: switching ? 0.5 : 1,
+          child: Switch.adaptive(
+            padding: EdgeInsets.zero,
+            value: renews(credits),
+            onChanged: payer == null
+                ? null
+                : (on) {
+                    if (!switching) unawaited(this.switchRenewal(on));
+                  },
+          ),
+        ),
+      ],
+    );
+    // The switch goes under the words where a column beside it would split
+    // one.
+    final renewalSetting = MergeSemantics(
+      child: !showsSwitch
+          ? renewalWords
+          : LayoutBuilder(
+              builder: (context, room) {
+                // Either platform's switch, and the spinner, so that the row
+                // stays as it is while the switch's change is under way.
+                final most = 60 + Space.s200 + spinner.size;
+                const gap = Space.s400;
+                final beside = fitsWords(context, room.maxWidth - most - gap, [
+                  (renewalTitle, name),
+                  if (renewal != null) (renewal, hint),
+                ]);
+                if (!beside) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: Space.s200,
+                    children: [renewalWords, renewalSwitch],
+                  );
+                }
+                return Row(
+                  spacing: gap,
+                  children: [
+                    Expanded(child: renewalWords),
+                    renewalSwitch,
+                  ],
+                );
+              },
             ),
-          ],
-        ],
-      ),
     );
 
     return Container(
@@ -702,7 +727,7 @@ class _Headline extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
     header: true,
-    child: Text(
+    child: WholeWords(
       this.text,
       style: Fonts.fontUI.copyWith(
         color: LxPalette.of(context).foreground,
@@ -731,30 +756,37 @@ class _Offer extends StatelessWidget {
       this.offer,
       apple: this.apple,
     );
+    final style = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size400,
+    );
+    final priceStyle = style.copyWith(
+      fontSize: Fonts.size800,
+      height: 1.15,
+      letterSpacing: -1.0,
+      fontVariations: [Fonts.weightSemiBold],
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: Space.s100,
       children: [
         // One text, so that a screen reader says it as one: "$25 a month".
         if (price != null)
-          Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: price,
-                  style: const TextStyle(
-                    fontSize: Fonts.size800,
-                    height: 1.15,
-                    letterSpacing: -1.0,
-                    fontVariations: [Fonts.weightSemiBold],
-                  ),
-                ),
-                TextSpan(text: " $covers"),
-              ],
-            ),
-            style: Fonts.fontUI.copyWith(
-              color: p.foreground,
-              fontSize: Fonts.size400,
+          LayoutBuilder(
+            builder: (context, room) => Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: price, style: priceStyle),
+                  TextSpan(text: " $covers"),
+                ],
+              ),
+              style: style,
+              textScaler: wordScaler(
+                context,
+                room.maxWidth,
+                price,
+                style: priceStyle,
+              ),
             ),
           ),
         if (after != null)
@@ -1013,6 +1045,14 @@ class _ExtraCreditsState extends State<ExtraCredits>
       height: 1.4,
     );
 
+    final title = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontVariations: [Fonts.weightMedium],
+    );
+    final balance = Fonts.fontUI.copyWith(
+      color: lacking(credits) ? p.error : p.fgSecondary,
+      fontFeatures: [Fonts.featTabularNumbers],
+    );
     final buy =
         this.widget.offered &&
             active &&
@@ -1053,24 +1093,13 @@ class _ExtraCreditsState extends State<ExtraCredits>
                     children: [
                       Semantics(
                         header: true,
-                        child: Text(
-                          "Extra credits",
-                          style: Fonts.fontUI.copyWith(
-                            color: p.foreground,
-                            fontVariations: [Fonts.weightMedium],
-                          ),
-                        ),
+                        child: Text("Extra credits", style: title),
                       ),
-                      Text(
-                        credits.balance,
-                        style: Fonts.fontUI.copyWith(
-                          color: lacking(credits) ? p.error : p.fgSecondary,
-                          fontFeatures: [Fonts.featTabularNumbers],
-                        ),
-                      ),
+                      Text(credits.balance, style: balance),
                     ],
                   ),
                 ),
+                texts: [("Extra credits", title), (credits.balance, balance)],
                 action: takesPayment ? buy : null,
               ),
             if (showBalance)
@@ -1227,6 +1256,7 @@ class _OnTheWebState extends State<OnTheWeb> {
               label: "Open ${Uri.parse(web).authority}",
               onPressed: () => unawaited(openLink("$web/credits")),
               small: true,
+              shrinks: true,
             ),
         ],
       );
@@ -1320,6 +1350,7 @@ class _ApplePacks extends StatelessWidget {
     final p = LxPalette.of(context);
     final apple = this.apple;
     final packs = this.packs;
+    final text = Fonts.fontUI.copyWith(color: p.foreground);
     if (packs.isEmpty) return const SizedBox.shrink();
     // Until StoreKit answers, if it can't, or if this Apple account can't
     // buy, one line says so for all of them.
@@ -1343,10 +1374,8 @@ class _ApplePacks extends StatelessWidget {
           for (final pack in packs)
             if (apple.price(pack.product) != null)
               Beside(
-                words: Text(
-                  pack.credit,
-                  style: Fonts.fontUI.copyWith(color: p.foreground),
-                ),
+                words: Text(pack.credit, style: text),
+                texts: [(pack.credit, text)],
                 action: _AppleBuy(
                   apple: apple,
                   product: pack.product,

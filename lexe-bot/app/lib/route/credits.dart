@@ -46,11 +46,14 @@ import 'package:lexe_bot/widget/components.dart'
     show
         SectionLabel,
         UsageBar,
+        WholeWords,
         dialogMargin,
+        fitsWords,
         insetAppBar,
         openPage,
         seconds,
-        takesPayment;
+        takesPayment,
+        wordScaler;
 import 'package:lexe_bot/widget/methods.dart' show MethodsPanel;
 import 'package:lexe_bot/widget/models.dart' show ModelPrices;
 import 'package:lexe_bot/widget/payment.dart'
@@ -489,7 +492,7 @@ class _Overview extends StatelessWidget {
         children: [
           Semantics(
             header: true,
-            child: Text(
+            child: WholeWords(
               balanceLine(summary),
               style: Fonts.fontUI.copyWith(
                 color: summary.standing is rs.LowCreditsStanding
@@ -817,7 +820,8 @@ class _Note extends StatelessWidget {
 
 /// A line of the history: what it was, with an adjustment's note, and when;
 /// and its amount, told apart by sign and color, with what it paid and
-/// where a charge came from.
+/// where a charge came from. The amount goes under the rest where a column
+/// beside it would split a word.
 class _EntryRow extends StatelessWidget {
   const _EntryRow({required this.entry});
 
@@ -828,64 +832,96 @@ class _EntryRow extends StatelessWidget {
     final p = LxPalette.of(context);
     final entry = this.entry;
     final (:amount, :paid, :under) = entryAmount(entry);
+    final label = entryLabel(entry);
+    final when = entryWhen(entry);
+    final tabular = [Fonts.featTabularNumbers];
     final small = Fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size100,
     );
-    final tabular = [Fonts.featTabularNumbers];
+    final noteStyle = small.copyWith(fontSize: Fonts.size200);
+    final amountStyle = Fonts.fontUI.copyWith(fontFeatures: tabular);
+    final underStyle = small.copyWith(fontFeatures: tabular);
+
+    final what = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        WholeWords(label, style: Fonts.fontUI),
+        if (entry.note case final note?) WholeWords(note, style: noteStyle),
+        Text(when, style: small),
+      ],
+    );
+    Widget amounts({required bool beside, TextScaler? scaler}) {
+      final align = beside ? TextAlign.end : TextAlign.start;
+      return Column(
+        crossAxisAlignment: beside
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        children: [
+          Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: amount,
+                  style: TextStyle(
+                    color: entry.micro > 0 ? p.success : p.foreground,
+                  ),
+                ),
+                if (paid != null)
+                  TextSpan(
+                    text: "  $paid",
+                    style: TextStyle(color: p.fgSecondary),
+                  ),
+              ],
+            ),
+            textAlign: align,
+            textScaler: scaler,
+            style: amountStyle,
+          ),
+          if (under != null) Text(under, textAlign: align, style: underStyle),
+        ],
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: Space.s400,
         vertical: Space.s200,
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
+      child: LayoutBuilder(
+        builder: (context, room) {
+          final beside = fitsWords(context, (room.maxWidth - Space.s300) / 2, [
+            (label, Fonts.fontUI),
+            if (entry.note case final note?) (note, noteStyle),
+            (when, small),
+            (amount, amountStyle),
+            if (paid != null) (paid, amountStyle),
+            if (under != null) (under, underStyle),
+          ]);
+          if (!beside) {
+            final scaler = wordScaler(
+              context,
+              room.maxWidth,
+              amount,
+              style: amountStyle,
+            );
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(entryLabel(entry), style: Fonts.fontUI),
-                if (entry.note case final note?)
-                  Text(note, style: small.copyWith(fontSize: Fonts.size200)),
-                Text(entryWhen(entry), style: small),
+                what,
+                amounts(beside: false, scaler: scaler),
               ],
-            ),
-          ),
-          const SizedBox(width: Space.s300),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: amount,
-                        style: TextStyle(
-                          color: entry.micro > 0 ? p.success : p.foreground,
-                        ),
-                      ),
-                      if (paid != null)
-                        TextSpan(
-                          text: "  $paid",
-                          style: TextStyle(color: p.fgSecondary),
-                        ),
-                    ],
-                  ),
-                  textAlign: TextAlign.end,
-                  style: Fonts.fontUI.copyWith(fontFeatures: tabular),
-                ),
-                if (under != null)
-                  Text(
-                    under,
-                    textAlign: TextAlign.end,
-                    style: small.copyWith(fontFeatures: tabular),
-                  ),
-              ],
-            ),
-          ),
-        ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: Space.s300,
+            children: [
+              Expanded(child: what),
+              Expanded(child: amounts(beside: true)),
+            ],
+          );
+        },
       ),
     );
   }

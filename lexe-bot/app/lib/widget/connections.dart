@@ -104,6 +104,7 @@ import 'package:lexe_bot/widget/components.dart'
         PartTitle,
         Spinner,
         WholeWords,
+        fitsWords,
         smallButtonOf,
         textWidths;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
@@ -740,7 +741,7 @@ class _DisclosedLine extends StatelessWidget {
       builder: (context, room) {
         final mark = textWidths(context, bullet, style: style).line;
         // Bold's the wider, so none of the line's words is wider than this.
-        final beside = _fitsWords(context, room.maxWidth - mark - Space.s200, [
+        final beside = fitsWords(context, room.maxWidth - mark - Space.s200, [
           ("${line.before}${line.bold}${line.after}", style.merge(bold)),
         ]);
         if (!beside) return words(before: "$bullet ");
@@ -756,16 +757,6 @@ class _DisclosedLine extends StatelessWidget {
     );
   }
 }
-
-/// Whether each text's longest word fits on a line `width` points wide.
-bool _fitsWords(
-  BuildContext context,
-  double width,
-  List<(String, TextStyle)> texts,
-) => texts.every((text) {
-  final (words, style) = text;
-  return textWidths(context, words, style: style).word.ceil() <= width;
-});
 
 /// A grant in a step's box: its tick where the user chooses, its icon and
 /// name, and what the agent may do with it, once known. The words go under
@@ -826,7 +817,7 @@ class _GrantRow extends StatelessWidget {
         (ticked != null ? tickSize + Space.s200 : 0.0) + iconSize + Space.s200;
     final row = LayoutBuilder(
       builder: (context, room) {
-        final beside = _fitsWords(context, room.maxWidth - marksWidth, [
+        final beside = fitsWords(context, room.maxWidth - marksWidth, [
           (name, _nameStyle(p)),
           if (line != null) (line, _lineStyle(p)),
         ]);

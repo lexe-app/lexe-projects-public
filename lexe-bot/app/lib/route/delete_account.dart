@@ -183,6 +183,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
                     Callout(
                       lines: const [appleKeepsCharging],
                       bad: false,
+                      inDialog: true,
                       children: [
                         Padding(
                           padding: const EdgeInsets.only(top: Space.s100),

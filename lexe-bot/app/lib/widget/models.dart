@@ -13,7 +13,8 @@ import 'package:lexe_bot/models.dart'
     show ModelOptions, hasPrices, modelChoices, modelsCaption, relativePrice;
 import 'package:lexe_bot/privacy.dart' show privacyModels;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
-import 'package:lexe_bot/widget/components.dart' show isDesktop, openPage;
+import 'package:lexe_bot/widget/components.dart'
+    show fitsWords, isDesktop, openPage;
 import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/pick_menu.dart'
     show PickCaption, PickMenu, PickPlacement, PickRow, PickWaits;
@@ -429,7 +430,8 @@ class _Units extends StatelessWidget {
 }
 
 /// What each kind of text a model is priced for is, by its name and the
-/// developers' word for it.
+/// developers' word for it: a table, or where a column would split a word,
+/// each meaning under its name.
 class _Terms extends StatelessWidget {
   const _Terms();
 
@@ -464,10 +466,26 @@ class _Terms extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final muted = Fonts.fontUI.copyWith(color: p.fgSecondary);
-    return Table(
+    final nameStyle = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size200,
+      fontVariations: [Fonts.weightMedium],
+    );
+    final wordStyle = muted.copyWith(fontSize: Fonts.size100);
+    final meaningStyle = muted.copyWith(fontSize: Fonts.size200, height: 1.4);
+    Widget term(String name, String word) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(name, style: nameStyle),
+        Text(word, style: wordStyle),
+      ],
+    );
+
+    const share = 0.4;
+    final table = Table(
       // As wide as the widest term, up to a share past which it wraps.
       columnWidths: const {
-        0: MinColumnWidth(IntrinsicColumnWidth(), FractionColumnWidth(0.4)),
+        0: MinColumnWidth(IntrinsicColumnWidth(), FractionColumnWidth(share)),
       },
       children: [
         for (final (i, (name, word, meaning)) in terms.indexed)
@@ -478,31 +496,44 @@ class _Terms extends StatelessWidget {
                   top: i == 0 ? 0 : Space.s300,
                   right: Space.s400,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      style: Fonts.fontUI.copyWith(
-                        color: p.foreground,
-                        fontSize: Fonts.size200,
-                        fontVariations: [Fonts.weightMedium],
-                      ),
-                    ),
-                    Text(word, style: muted.copyWith(fontSize: Fonts.size100)),
-                  ],
-                ),
+                child: term(name, word),
               ),
               Padding(
                 padding: EdgeInsets.only(top: i == 0 ? 0 : Space.s300),
-                child: Text(
-                  meaning,
-                  style: muted.copyWith(fontSize: Fonts.size200, height: 1.4),
-                ),
+                child: Text(meaning, style: meaningStyle),
               ),
             ],
           ),
       ],
+    );
+    return LayoutBuilder(
+      builder: (context, room) {
+        final width = room.maxWidth;
+        final names = fitsWords(context, width * share - Space.s400, [
+          for (final (name, word, _) in terms) ...[
+            (name, nameStyle),
+            (word, wordStyle),
+          ],
+        ]);
+        final meanings = fitsWords(context, width * (1 - share), [
+          for (final (_, _, meaning) in terms) (meaning, meaningStyle),
+        ]);
+        if (names && meanings) return table;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Space.s300,
+          children: [
+            for (final (name, word, meaning) in terms)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  term(name, word),
+                  Text(meaning, style: meaningStyle),
+                ],
+              ),
+          ],
+        );
+      },
     );
   }
 }

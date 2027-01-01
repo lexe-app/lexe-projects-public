@@ -41,7 +41,7 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/chooser.dart' show Chooser, LegendAs;
 import 'package:lexe_bot/widget/components.dart'
-    show Balanced, confirmForGood, takesPayment;
+    show Balanced, Marked, WholeWords, confirmForGood, fitsWords, takesPayment;
 import 'package:lexe_bot/widget/payment.dart'
     show Buttons, CreditButton, KeepFocus, Look, PaymentPanel, onPage;
 import 'package:lexe_bot/widget/wallet_connect.dart' show WalletConnect;
@@ -278,11 +278,14 @@ class _MethodsPanelState extends State<MethodsPanel> {
     );
     final button = this.rowButtons.putIfAbsent(method.key, FocusNode.new);
 
+    /// What the row says under its name.
+    final List<String> lines;
     final List<Widget> words;
-    final List<Widget> buttons;
+    final List<CreditButton> buttons;
     Widget? under;
     if (wallet == null) {
-      words = [Text("Card, through Stripe", style: small)];
+      lines = ["Card, through Stripe"];
+      words = [for (final line in lines) Text(line, style: small)];
       final portal = credits.portal;
       buttons = [
         if (takesPayment && portal == null)
@@ -314,16 +317,12 @@ class _MethodsPanelState extends State<MethodsPanel> {
       final ends =
           wallet.expiresAt != null && wallet.standing is! ExpiredWalletStanding;
       final warns = wallet.standing is! ReadyWalletStanding;
+      final summary = walletSummary(wallet);
+      final stands = walletLines(wallet);
+      lines = [summary, ...stands];
       words = [
-        // Each half whole, its dot by the first, where it breaks.
-        Text(
-          walletSummary(wallet)
-              .split(" · ")
-              .map((part) => part.replaceAll(" ", "\u00a0"))
-              .join("\u00a0· "),
-          style: small,
-        ),
-        for (final (i, line) in walletLines(wallet).indexed)
+        _Summary(summary, style: small),
+        for (final (i, line) in stands.indexed)
           Balanced(
             child: Text(
               line,
@@ -393,18 +392,16 @@ class _MethodsPanelState extends State<MethodsPanel> {
       }
     }
 
+    final nameStyle = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontVariations: [Fonts.weightMedium],
+    );
     final name = Wrap(
       spacing: Space.s200,
       runSpacing: Space.s100,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Text(
-          method.name,
-          style: Fonts.fontUI.copyWith(
-            color: p.foreground,
-            fontVariations: [Fonts.weightMedium],
-          ),
-        ),
+        WholeWords(method.name, style: nameStyle),
         for (final use in uses(credits, method)) _Pill(use),
       ],
     );
@@ -427,6 +424,18 @@ class _MethodsPanelState extends State<MethodsPanel> {
     final own = buttons.isNotEmpty && under == null
         ? CreditButton.tapRoom(context, small: true)
         : 0.0;
+
+    /// Whether `width` holds each word of the row whole.
+    bool fits(double width) =>
+        fitsWords(context, width, [
+          (method.name, nameStyle),
+          for (final line in lines) (line, small),
+        ]) &&
+        fitsWords(context, width - _Pill.padding * 2, [
+          for (final use in uses(credits, method)) (use, _Pill.style(context)),
+        ]) &&
+        buttons.every((button) => button.fits(context, width));
+
     return Container(
       padding: EdgeInsets.only(
         top: Space.s300,
@@ -445,35 +454,38 @@ class _MethodsPanelState extends State<MethodsPanel> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: Space.s200,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  icon,
-                  const SizedBox(width: Space.s300),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: Space.s100,
-                      children: [
-                        text,
-                        if (narrow && buttons.isNotEmpty)
-                          Buttons(children: buttons),
-                      ],
-                    ),
-                  ),
-                  if (!narrow && buttons.isNotEmpty) ...[
-                    const SizedBox(width: Space.s300),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: constraints.maxWidth * 0.6,
-                      ),
-                      child: Buttons(
-                        alignment: WrapAlignment.end,
-                        children: buttons,
+              Marked(
+                mark: icon,
+                width: 20,
+                gap: Space.s300,
+                fits: (width) => !narrow || fits(width),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: Space.s300,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: Space.s100,
+                        children: [
+                          text,
+                          if (narrow && buttons.isNotEmpty)
+                            Buttons(children: buttons),
+                        ],
                       ),
                     ),
+                    if (!narrow && buttons.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth * 0.6,
+                        ),
+                        child: Buttons(
+                          alignment: WrapAlignment.end,
+                          children: buttons,
+                        ),
+                      ),
                   ],
-                ],
+                ),
               ),
               if (under != null)
                 Padding(
@@ -499,29 +511,58 @@ class _MethodsPanelState extends State<MethodsPanel> {
   }
 }
 
+/// A wallet's summary in two halves, each whole, where a line fits one, and
+/// the dot by the first, where it breaks.
+class _Summary extends StatelessWidget {
+  const _Summary(this.text, {required this.style});
+
+  final String text;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final halves = this.text
+        .split(" · ")
+        .map((part) => part.replaceAll(" ", "\u00a0"))
+        .join("\u00a0· ");
+    return LayoutBuilder(
+      builder: (context, room) => Text(
+        fitsWords(context, room.maxWidth, [(halves, this.style)])
+            ? halves
+            : this.text,
+        style: this.style,
+      ),
+    );
+  }
+}
+
 /// Names what a method pays for with `Plan` or `Credit purchases`.
 class _Pill extends StatelessWidget {
   const _Pill(this.text);
 
   final String text;
 
+  static const double padding = Space.s200;
+
+  static TextStyle style(BuildContext context) => Fonts.fontUI.copyWith(
+    color: LxPalette.of(context).fgSecondary,
+    fontSize: Fonts.size100,
+    fontVariations: [Fonts.weightMedium],
+  );
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Space.s200, vertical: 2),
+      padding: const EdgeInsets.symmetric(
+        horizontal: _Pill.padding,
+        vertical: 2,
+      ),
       decoration: BoxDecoration(
         color: p.foreground.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(LxRadius.r400),
       ),
-      child: Text(
-        this.text,
-        style: Fonts.fontUI.copyWith(
-          color: p.fgSecondary,
-          fontSize: Fonts.size100,
-          fontVariations: [Fonts.weightMedium],
-        ),
-      ),
+      child: Text(this.text, style: _Pill.style(context)),
     );
   }
 }

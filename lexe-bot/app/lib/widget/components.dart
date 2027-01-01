@@ -848,17 +848,17 @@ class SectionLabel extends StatelessWidget {
         Space.s300,
         Space.s200,
       ),
-      child: Row(
+      child: OverflowBar(
+        alignment: MainAxisAlignment.spaceBetween,
+        overflowSpacing: Space.s100,
         children: [
-          Expanded(
-            child: Text(
-              this.label,
-              style: Fonts.fontUI.copyWith(
-                color: p.fgSecondary,
-                fontSize: Fonts.size100,
-                letterSpacing: 0.4,
-                fontVariations: [Fonts.weightSemiBold],
-              ),
+          Text(
+            this.label,
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: Fonts.size100,
+              letterSpacing: 0.4,
+              fontVariations: [Fonts.weightSemiBold],
             ),
           ),
           ?this.trailing,
@@ -983,6 +983,86 @@ double textHeight(
   return height;
 }
 
+/// Whether each text's longest word fits on a line `width` points wide.
+bool fitsWords(
+  BuildContext context,
+  double width,
+  List<(String, TextStyle)> texts,
+) => texts.every((text) {
+  final (words, style) = text;
+  return textWidths(context, words, style: style).word.ceil() <= width;
+});
+
+/// The scaler that shrinks `text` just enough for its longest word to fit on a
+/// line `width` points wide, or null where the word fits as it is.
+TextScaler? wordScaler(
+  BuildContext context,
+  double width,
+  String text, {
+  TextStyle? style,
+}) {
+  final size = DefaultTextStyle.of(context).style.merge(style).fontSize;
+  final word = textWidths(context, text, style: style).word;
+  if (size == null || width >= word || width <= 0) return null;
+  return TextScaler.linear(
+    MediaQuery.textScalerOf(context).scale(size) /
+        size *
+        // Leave room for the paragraph's pixel rounding.
+        (width - 1).clamp(0, width) /
+        word,
+  );
+}
+
+/// A small `mark`, `width` points wide, and `gap` from it, `child`. The child
+/// goes under the mark where a column beside the mark would split one of its
+/// words and the full width would not: `fits` says, as by [fitsWords], whether
+/// a width holds them whole. With no `fits` they stay beside each other, as a
+/// dialog needs: it asks for intrinsic sizes, which a [LayoutBuilder] lacks.
+class Marked extends StatelessWidget {
+  const Marked({
+    super.key,
+    required this.mark,
+    required this.width,
+    required this.gap,
+    required this.fits,
+    required this.child,
+    this.align = CrossAxisAlignment.start,
+  });
+
+  final Widget mark;
+  final double width;
+  final double gap;
+  final bool Function(double width)? fits;
+  final Widget child;
+
+  /// How the mark and the child stand beside each other.
+  final CrossAxisAlignment align;
+
+  @override
+  Widget build(BuildContext context) {
+    final beside = Row(
+      crossAxisAlignment: this.align,
+      spacing: this.gap,
+      children: [
+        this.mark,
+        Expanded(child: this.child),
+      ],
+    );
+    final fits = this.fits;
+    if (fits == null) return beside;
+    return LayoutBuilder(
+      builder: (context, room) {
+        final full = room.maxWidth;
+        if (fits(full - this.width - this.gap) || !fits(full)) return beside;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [this.mark, this.child],
+        );
+      },
+    );
+  }
+}
+
 /// Measures `text` as `context` would draw it, to be disposed of.
 TextPainter _painter(
   BuildContext context,
@@ -1010,26 +1090,17 @@ class WholeWords extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final style = DefaultTextStyle.of(context).style.merge(this.style);
-      final width = constraints.maxWidth;
-      final word = textWidths(context, this.text, style: this.style).word;
-      final size = style.fontSize;
-      return Text(
+    builder: (context, constraints) => Text(
+      this.text,
+      style: this.style,
+      textAlign: this.textAlign,
+      textScaler: wordScaler(
+        context,
+        constraints.maxWidth,
         this.text,
-        style: style,
-        textAlign: this.textAlign,
-        textScaler: size == null || width >= word || width <= 0
-            ? null
-            : TextScaler.linear(
-                MediaQuery.textScalerOf(context).scale(size) /
-                    size *
-                    // Leave room for the paragraph's pixel rounding.
-                    (width - 1).clamp(0, width) /
-                    word,
-              ),
-      );
-    },
+        style: this.style,
+      ),
+    ),
   );
 }
 

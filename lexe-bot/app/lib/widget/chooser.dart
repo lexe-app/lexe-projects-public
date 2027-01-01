@@ -23,7 +23,8 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/places.dart' show Places;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
-import 'package:lexe_bot/widget/components.dart' show Balanced;
+import 'package:lexe_bot/widget/components.dart'
+    show Balanced, Marked, WholeWords, fitsWords;
 import 'package:lexe_bot/widget/payment.dart'
     show
         BusyLine,
@@ -218,6 +219,14 @@ class ChooserState extends State<Chooser> {
       final enabled = !row.off && !(locked && selected != row.key);
       final picked = selected == row.key;
       final radio = this.radios.putIfAbsent(row.key, FocusNode.new);
+      final name = Fonts.fontUI.copyWith(
+        color: row.off ? p.fgSecondary : p.foreground,
+        fontVariations: [Fonts.weightMedium],
+      );
+      final line = hint.copyWith(
+        color: row.off ? p.warning : p.fgSecondary,
+        height: 1.3,
+      );
       return MergeSemantics(
         child: InkWell(
           onTap: enabled ? () => places.pick(place, row.key) : null,
@@ -234,48 +243,41 @@ class ChooserState extends State<Chooser> {
               Space.s400,
               Space.s200,
             ),
-            child: Row(
-              children: [
-                Radio<String>(
-                  value: row.key,
-                  enabled: enabled,
-                  focusNode: radio,
-                ),
-                const SizedBox(width: Space.s100),
-                Icon(
-                  switch (row.icon) {
-                    RowIcon.card => LxIcons.card,
-                    RowIcon.wallet => LxIcons.wallet,
-                    RowIcon.zap => LxIcons.effect,
-                  },
-                  size: 20,
-                  color: picked ? p.foreground : p.fgSecondary,
-                ),
-                const SizedBox(width: Space.s300),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        row.name,
-                        style: Fonts.fontUI.copyWith(
-                          color: row.off ? p.fgSecondary : p.foreground,
-                          fontVariations: [Fonts.weightMedium],
-                        ),
-                      ),
-                      Balanced(
-                        child: Text(
-                          row.line,
-                          style: hint.copyWith(
-                            color: row.off ? p.warning : p.fgSecondary,
-                            height: 1.3,
-                          ),
-                        ),
-                      ),
-                    ],
+            child: Marked(
+              align: CrossAxisAlignment.center,
+              mark: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: Space.s100,
+                children: [
+                  Radio<String>(
+                    value: row.key,
+                    enabled: enabled,
+                    focusNode: radio,
                   ),
-                ),
-              ],
+                  Icon(
+                    switch (row.icon) {
+                      RowIcon.card => LxIcons.card,
+                      RowIcon.wallet => LxIcons.wallet,
+                      RowIcon.zap => LxIcons.effect,
+                    },
+                    size: 20,
+                    color: picked ? p.foreground : p.fgSecondary,
+                  ),
+                ],
+              ),
+              width: kMinInteractiveDimension + Space.s100 + 20,
+              gap: Space.s300,
+              fits: (width) => fitsWords(context, width, [
+                (row.name, name),
+                (row.line, line),
+              ]),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  WholeWords(row.name, style: name),
+                  Balanced(child: Text(row.line, style: line)),
+                ],
+              ),
             ),
           ),
         ),

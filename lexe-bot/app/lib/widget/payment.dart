@@ -37,7 +37,7 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show Balanced, Spinner, copyText;
+    show Balanced, Marked, Spinner, WholeWords, copyText, fitsWords;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 import 'package:lexe_bot/widget/qr.dart' show QrCode;
 
@@ -59,6 +59,7 @@ class CreditButton extends StatelessWidget {
     this.small = false,
     this.wide = false,
     this.busy = false,
+    this.shrinks = false,
     this.icon,
     this.focusNode,
   });
@@ -69,6 +70,10 @@ class CreditButton extends StatelessWidget {
   final bool small;
   final bool wide;
   final bool busy;
+
+  /// Shrinks a label with a word too long for the button, as a web address,
+  /// by [WholeWords], which nothing that asks for intrinsic sizes may hold.
+  final bool shrinks;
 
   /// An icon before the label.
   final IconData? icon;
@@ -82,6 +87,15 @@ class CreditButton extends StatelessWidget {
 
   static TextStyle _text({required bool small}) => Fonts.fontButton.copyWith(
     fontSize: small ? Fonts.size200 : Fonts.size250,
+  );
+
+  double get _sides => this.small ? Space.s300 : Space.s400;
+
+  /// Whether a button `width` points wide holds each word of its label whole.
+  bool fits(BuildContext context, double width) => fitsWords(
+    context,
+    width - this._sides * 2,
+    [(this.label, CreditButton._text(small: this.small))],
   );
 
   /// The part of a button's tap target under what it draws, on one line, which
@@ -108,7 +122,7 @@ class CreditButton extends StatelessWidget {
       CreditButton._height(small: this.small),
     );
     final padding = EdgeInsets.symmetric(
-      horizontal: this.small ? Space.s300 : Space.s400,
+      horizontal: this._sides,
       vertical: CreditButton._room(small: this.small),
     );
     final text = CreditButton._text(small: this.small);
@@ -124,7 +138,11 @@ class CreditButton extends StatelessWidget {
           const SizedBox(width: 6),
         ],
         // Wraps where there is no room, as with large text on a phone.
-        Flexible(child: Text(this.label, textAlign: TextAlign.center)),
+        Flexible(
+          child: this.shrinks
+              ? WholeWords(this.label, textAlign: TextAlign.center)
+              : Text(this.label, textAlign: TextAlign.center),
+        ),
       ],
     );
     return switch (this.look) {
@@ -205,27 +223,46 @@ class Buttons extends StatelessWidget {
 
 /// `words`, and at their right what may be done about them, if anything,
 /// which wraps its own words, as with large text on a phone, past three
-/// fifths of the width.
+/// fifths of the width. It goes under the words where a column beside it might
+/// split a word of `texts`, which are those the words show.
 class Beside extends StatelessWidget {
-  const Beside({super.key, required this.words, required this.action});
+  const Beside({
+    super.key,
+    required this.words,
+    required this.texts,
+    required this.action,
+  });
 
   final Widget words;
+  final List<(String, TextStyle)> texts;
   final Widget? action;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) => Row(
-      children: [
-        Expanded(child: this.words),
-        if (this.action case final action?) ...[
-          const SizedBox(width: Space.s400),
+    builder: (context, constraints) {
+      final action = this.action;
+      if (action == null) return this.words;
+      const gap = Space.s400;
+      final most = constraints.maxWidth * 0.6;
+      final room = constraints.maxWidth - most - gap;
+      if (!fitsWords(context, room, this.texts)) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: Space.s200,
+          children: [this.words, action],
+        );
+      }
+      return Row(
+        spacing: gap,
+        children: [
+          Expanded(child: this.words),
           ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.6),
+            constraints: BoxConstraints(maxWidth: most),
             child: action,
           ),
         ],
-      ],
-    ),
+      );
+    },
   );
 }
 
@@ -300,6 +337,7 @@ class Callout extends StatelessWidget {
     this.color,
     this.icon,
     this.alert = true,
+    this.inDialog = false,
   });
 
   final String? title;
@@ -327,6 +365,9 @@ class Callout extends StatelessWidget {
   /// Read out as it shows, as something that just went wrong.
   final bool alert;
 
+  /// Keeps the words beside the icon, for [Marked] in a dialog.
+  final bool inDialog;
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -336,6 +377,7 @@ class Callout extends StatelessWidget {
       fontSize: Fonts.size200,
       height: 1.4,
     );
+    final titleStyle = text.copyWith(fontVariations: [Fonts.weightSemiBold]);
     final edge = color.withValues(alpha: 0.4);
     // A button's outline shows on the tint in its color.
     final outlined = OutlinedButton.styleFrom(
@@ -352,54 +394,50 @@ class Callout extends StatelessWidget {
           borderRadius: BorderRadius.circular(LxRadius.r300),
           border: Border.all(color: edge),
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 1),
-              child: Icon(
-                this.icon ?? LxIcons.warning,
-                size: 18,
-                color: color,
-                fill: 1,
-              ),
+        child: Marked(
+          mark: Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              this.icon ?? LxIcons.warning,
+              size: 18,
+              color: color,
+              fill: 1,
             ),
-            const SizedBox(width: Space.s200),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: Space.s100,
-                children: [
-                  if (this.title case final title?)
-                    Balanced(
-                      child: Text(
-                        title,
-                        style: text.copyWith(
-                          fontVariations: [Fonts.weightSemiBold],
-                        ),
-                      ),
-                    ),
-                  for (final line in this.lines)
-                    Balanced(child: Text(line, style: text)),
-                  if (this.note case final note?)
-                    _Note(note: note, style: text),
-                  if (this.after case final after?) ...[
-                    if (this.lines.isNotEmpty) const SizedBox.shrink(),
-                    Balanced(child: Text(after, style: text)),
-                  ],
-                  if (this.children.isNotEmpty)
-                    OutlinedButtonTheme(
-                      data: OutlinedButtonThemeData(style: outlined),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        spacing: Space.s100,
-                        children: this.children,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
+          ),
+          width: 18,
+          gap: Space.s200,
+          fits: this.inDialog
+              ? null
+              : (width) => fitsWords(context, width, [
+                  if (this.title case final title?) (title, titleStyle),
+                  for (final line in this.lines) (line, text),
+                  if (this.note case final note?) (note.text, text),
+                  if (this.after case final after?) (after, text),
+                ]),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: Space.s100,
+            children: [
+              if (this.title case final title?)
+                Balanced(child: Text(title, style: titleStyle)),
+              for (final line in this.lines)
+                Balanced(child: Text(line, style: text)),
+              if (this.note case final note?) _Note(note: note, style: text),
+              if (this.after case final after?) ...[
+                if (this.lines.isNotEmpty) const SizedBox.shrink(),
+                Balanced(child: Text(after, style: text)),
+              ],
+              if (this.children.isNotEmpty)
+                OutlinedButtonTheme(
+                  data: OutlinedButtonThemeData(style: outlined),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: Space.s100,
+                    children: this.children,
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -454,18 +492,15 @@ class Checks extends StatelessWidget {
       spacing: this.spacing,
       children: [
         for (final text in this.lines)
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                height: row,
-                child: Icon(LxIcons.check, size: 18, color: p.success),
-              ),
-              const SizedBox(width: Space.s300),
-              Expanded(
-                child: Balanced(child: Text(text, style: line)),
-              ),
-            ],
+          Marked(
+            mark: SizedBox(
+              height: row,
+              child: Icon(LxIcons.check, size: 18, color: p.success),
+            ),
+            width: 18,
+            gap: Space.s300,
+            fits: (width) => fitsWords(context, width, [(text, line)]),
+            child: Balanced(child: Text(text, style: line)),
           ),
       ],
     );
