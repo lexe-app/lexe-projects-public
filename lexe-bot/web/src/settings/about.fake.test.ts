@@ -67,22 +67,44 @@ async function start(path = NAME) {
     [...section()!.querySelectorAll("label.option")]
       .find((l) => words(l)?.startsWith(label))!
       .querySelector("input")!;
-  const select = () => section()!.querySelector("select");
+  /** The button that the label `label` of the time zone's box names. */
+  const box = (label: string) => {
+    const found = [
+      ...section()!.querySelectorAll<HTMLLabelElement>(".zone label"),
+    ].find((l) => words(l) === label)!;
+    return section()!.querySelector<HTMLElement>(`[id="${found.htmlFor}"]`)!;
+  };
   /** The time zone's boxes, by their labels, and what each shows. */
   const boxes = () =>
-    [...section()!.querySelectorAll(".zone label")].map((box) => {
-      const select = box.querySelector("select")!;
-      // By its value, as happy-dom may keep `selectedOptions` stale.
-      const option = [...select.options].find((o) => o.value === select.value);
-      return [words(box.querySelector(".label")), words(option)];
-    });
+    [...section()!.querySelectorAll(".zone label")].map((label) => [
+      words(label),
+      words(box(words(label)!)),
+    ]);
+  const rows = () => [
+    ...section()!.querySelectorAll<HTMLElement>("[role=menuitemradio]"),
+  ];
+  /** Opens the box `label` names, or closes it. */
+  const press = (label: string) => {
+    box(label).click();
+    flushSync();
+  };
+  /** What the box `label` names offers: its first rows, and the one checked. */
+  const offers = (label: string, first: number) => {
+    press(label);
+    const names = rows().slice(0, first).map(words);
+    const checked = rows()
+      .filter((row) => row.getAttribute("aria-checked") === "true")
+      .map(words);
+    const groups = [...section()!.querySelectorAll("[role=menu] legend")];
+    press(label);
+    return { names, checked, groups: groups.map(words) };
+  };
   /** Picks `option`, by its words, in the box `label` names. */
   const pick = (label: string, option: string) => {
-    const box = [...section()!.querySelectorAll(".zone label")]
-      .find((box) => words(box.querySelector(".label")) === label)!
-      .querySelector("select")!;
-    box.value = [...box.options].find((o) => words(o) === option)!.value;
-    box.dispatchEvent(new Event("change", { bubbles: true }));
+    press(label);
+    rows()
+      .find((row) => words(row) === option)!
+      .click();
     flushSync();
   };
   const lines = () => [...section()!.querySelectorAll("p")].map(words);
@@ -96,8 +118,8 @@ async function start(path = NAME) {
     type,
     leave,
     radio,
-    select,
     boxes,
+    offers,
     pick,
     lines,
   };
@@ -111,7 +133,7 @@ describe("About you, in Settings on the fake", () => {
   beforeEach(() => vi.resetModules());
 
   it("starts with neither set", { timeout: 30_000 }, async () => {
-    const { target, field, radio, select, lines, navigate, flushSync } =
+    const { target, field, radio, boxes, lines, navigate, flushSync } =
       await start();
     expect(words(target.querySelector("h1"))).toBe("Name");
     expect(lines()).toEqual([
@@ -126,7 +148,7 @@ describe("About you, in Settings on the fake", () => {
       `Same as my device (${city(LOCAL_TZ)} now)`,
     );
     expect(radio("Same").checked).toBe(true);
-    expect(select()).toBeNull();
+    expect(boxes()).toEqual([]);
   });
 
   it("saves the name on leaving the field or Enter, on one line", {
@@ -228,7 +250,7 @@ describe("About you, in Settings on the fake", () => {
 
   it("saves nothing for a country of several zones until a place is " +
     "picked, which stays shown", { timeout: 30_000 }, async () => {
-    const { dispatch, flushSync, sent, about, section, boxes, pick, lines } =
+    const { dispatch, flushSync, sent, about, boxes, offers, pick, lines } =
       await start(ZONE);
     dispatch({ kind: "set_about", field: { kind: "tz", tz: "Asia/Tokyo" } });
     await until(() => {
@@ -242,11 +264,14 @@ describe("About you, in Settings on the fake", () => {
       ["Country", "United States"],
       ["State or time zone", "Choose one"],
     ]);
-    const groups = section()!.querySelectorAll("optgroup");
-    expect([...groups].map((group) => group.label)).toEqual([
-      "By time zone",
-      "By state",
-    ]);
+    expect(offers("State or time zone", 1)).toEqual({
+      names: ["Eastern Time"],
+      checked: [],
+      groups: ["By time zone", "By state"],
+    });
+    // Picking the country shown again changes nothing.
+    pick("Country", "United States");
+    expect(sent()).toHaveLength(1);
     expect(lines()).not.toContainEqual(expect.stringMatching(/^It's /));
     expect(lines()).not.toContain("Time zone saved");
 
@@ -268,10 +293,12 @@ describe("About you, in Settings on the fake", () => {
     expect(lines()).toContainEqual(
       expect.stringMatching(clock("Central Time")),
     );
+    pick("Country", "United States");
+    expect(boxes()[1]).toEqual(["State or time zone", "Texas"]);
 
     // A country whose second list has no groups.
     pick("Country", "Canada");
-    expect(section()!.querySelector("optgroup")).toBeNull();
+    expect(offers("Province or territory", 0).groups).toEqual([]);
     pick("Province or territory", "Ontario");
     await until(() => expect(about().tz).toBe("America/Toronto"));
     expect(sent()).toHaveLength(3);
@@ -280,7 +307,7 @@ describe("About you, in Settings on the fake", () => {
   it("shows a saved zone's country and place when the page opens again", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, flushSync, about, boxes, pick, lines } =
+    const { dispatch, flushSync, about, boxes, offers, pick, lines } =
       await start(ZONE);
     dispatch({ kind: "set_about", field: { kind: "tz", tz: "Asia/Tokyo" } });
     await until(() => {
@@ -306,18 +333,30 @@ describe("About you, in Settings on the fake", () => {
         ["Province or territory", "Eastern Time"],
       ]);
     });
+    // It is offered as it shows, above the ones that the list names.
+    expect(offers("Province or territory", 2)).toEqual({
+      names: ["Eastern Time", "Alberta"],
+      checked: ["Eastern Time"],
+      groups: [],
+    });
     expect(lines()).toContainEqual(
       expect.stringMatching(clock("Eastern Time")),
     );
   });
 
   it("shows a zone of no country as it is", { timeout: 30_000 }, async () => {
-    const { dispatch, flushSync, about, boxes, lines } = await start(ZONE);
+    const { dispatch, flushSync, about, boxes, offers, lines } =
+      await start(ZONE);
     dispatch({ kind: "set_about", field: { kind: "tz", tz: "UTC" } });
     await until(() => expect(about().tz).toBe("UTC"));
     await until(() => {
       flushSync();
       expect(boxes()).toEqual([["Country", "UTC"]]);
+    });
+    expect(offers("Country", 2)).toEqual({
+      names: ["UTC", "Afghanistan"],
+      checked: ["UTC"],
+      groups: [],
     });
     expect(lines()).toContainEqual(expect.stringMatching(clock("UTC")));
 

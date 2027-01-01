@@ -9,6 +9,8 @@ import { now } from "../lib/clock.svelte";
 import { LOCAL_TZ } from "../lib/format";
 import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
+import Select from "../ui/Select.svelte";
+import type { Option } from "../ui/select";
 import {
   agentChanged,
   city,
@@ -32,6 +34,7 @@ let {
   field: "name" | "time_zone";
 } = $props();
 
+const id = $props.id();
 const kept = $derived(about.name ?? "");
 /** The user's name, while it differs from what is kept. */
 let draft = $state<string | null>(null);
@@ -88,6 +91,24 @@ const entries = $derived(several ? [...several.common, ...several.places] : []);
 const shown = $derived.by(() => {
   if (picked || !view) return "";
   return place?.zone === about.tz ? place.name : view.place;
+});
+/** The countries, under a zone of no country, as it is, while that is kept. */
+const countryOptions = $derived.by(() => {
+  const all = countries.map(({ code, name }) => ({ value: code, name }));
+  return country ? all : [{ value: "", name: about.tz ?? "" }, ...all];
+});
+/** The country's places, under the one shown where they leave it out. */
+const placeOptions = $derived.by(() => {
+  const options = (places: PlaceView[], group?: string): Option<string>[] =>
+    places.map(({ name }) => ({ value: name, name, group }));
+  const all = several?.common.length
+    ? [
+        ...options(several.common, "By time zone"),
+        ...options(several.places, "By state"),
+      ]
+    : options(several?.places ?? []);
+  const listed = !shown || entries.some(({ name }) => name === shown);
+  return listed ? all : [{ value: shown, name: shown }, ...all];
 });
 const clock = $derived(
   about.tz !== null && !picked
@@ -162,49 +183,28 @@ function setTz(tz: string | null) {
     />
     {#if about.tz !== null}
       <div class="zone">
-        <label class="field">
-          <span class="label">Country</span>
-          <select
+        <div class="field">
+          <label for="{id}-country">Country</label>
+          <Select
+            id="{id}-country"
+            label="Country"
             value={country?.code ?? ""}
-            onchange={(e) => pickCountry(e.currentTarget.value)}
-          >
-            <!-- A zone of no country, as it is. -->
-            {#if !country}<option value="">{about.tz}</option>{/if}
-            {#each countries as { code, name } (code)}
-              <option value={code}>{name}</option>
-            {/each}
-          </select>
-        </label>
+            options={countryOptions}
+            onpick={pickCountry}
+          />
+        </div>
         {#if several}
-          <label class="field">
-            <span class="label">{several.label}</span>
-            <select
+          <div class="field">
+            <label for="{id}-place">{several.label}</label>
+            <Select
+              id="{id}-place"
+              label={several.label}
               value={shown}
-              onchange={(e) => pickPlace(e.currentTarget.value)}
-            >
-              {#if !shown}
-                <option value="" disabled>Choose one</option>
-              {:else if !entries.some(({ name }) => name === shown)}
-                <option>{shown}</option>
-              {/if}
-              {#if several.common.length}
-                <optgroup label="By time zone">
-                  {#each several.common as { name } (name)}
-                    <option>{name}</option>
-                  {/each}
-                </optgroup>
-                <optgroup label="By state">
-                  {#each several.places as { name } (name)}
-                    <option>{name}</option>
-                  {/each}
-                </optgroup>
-              {:else}
-                {#each several.places as { name } (name)}
-                  <option>{name}</option>
-                {/each}
-              {/if}
-            </select>
-          </label>
+              options={placeOptions}
+              placeholder="Choose one"
+              onpick={pickPlace}
+            />
+          </div>
         {/if}
       </div>
       {#if clock}<p class="hint">{clock}</p>{/if}
