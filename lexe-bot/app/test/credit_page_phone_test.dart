@@ -1,14 +1,19 @@
-// The Credits page on a phone: its amount form over the keyboard, and its
-// buttons as text grows. These tests live apart from `credit_page_test.dart`
-// because the app's font stays loaded.
+// The Credits page on a phone: its amount form over the keyboard, the room
+// its rows end in, and its buttons, as text grows. These tests live apart from
+// `credit_page_test.dart` because the app's font stays loaded.
 
 import 'dart:math' as math;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         BuyCreditsIntent,
+        CreditEntryView,
+        CreditHistoryUpdate,
+        CreditHistoryView,
+        CreditKind,
         CreditsAction,
         CreditsView,
+        ModelsUpdate,
         NoPlanCreditsPlan,
         PaymentDueCreditsPlan,
         RenewsCreditsPlan,
@@ -18,9 +23,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/style.dart' show LxTheme, Space;
-import 'package:lexe_bot/widget/payment.dart' show CreditButton, Look;
+import 'package:lexe_bot/widget/payment.dart' show CreditButton, Look, rowEnd;
 
-import 'credit_page_test.dart' show day, openPage, subscribed, tap, until;
+import 'credit_page_test.dart'
+    show day, entry, openPage, pricedModel, show, subscribed, tap, until;
 import 'credit_views.dart';
 import 'credits_simple_test.dart' show creditSummary;
 import 'fixtures.dart' show TestStore;
@@ -199,6 +205,96 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
+
+  /// Opens the row `label` and gives the room from the lowest thing it draws
+  /// to the divider under it.
+  Future<double> roomUnder(WidgetTester tester, String label) async {
+    await tap(tester, label);
+    await tester.pumpAndSettle();
+    final row = find
+        .ancestor(of: find.text(label), matching: find.byType(Column))
+        .first;
+    // A button's face is its `Material`, less than its tap target.
+    final drawn = find.descendant(
+      of: row,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is RichText ||
+            widget is Switch ||
+            (widget is Material && widget.textStyle != null),
+      ),
+    );
+    final divider = find.descendant(of: row, matching: find.byType(Divider));
+    final bottoms = [
+      for (final element in drawn.evaluate())
+        tester.getRect(find.byWidget(element.widget)).bottom,
+    ];
+    return tester.getRect(divider.last).top - bottoms.reduce(math.max);
+  }
+
+  for (final scale in [1.0, 3.12]) {
+    testWidgets(
+      "each open row ends in the same room at $scale text",
+      (tester) async {
+        await phone(tester, size: const Size(390, 12000));
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final summary = creditSummary(plan: RenewsCreditsPlan(at: until));
+        final credits = subscribed(activePlan(until), summary: summary);
+        final t = await openPage(tester, credits, size: const Size(390, 12000));
+        void read(List<CreditEntryView> entries, {bool more = false}) =>
+            t.apply(
+              CreditHistoryUpdate(
+                history: CreditHistoryView(
+                  entries: entries,
+                  more: more,
+                  loading: false,
+                ),
+              ),
+            );
+        t.apply(const ModelsUpdate(models: [pricedModel]));
+        read([entry(CreditKind.compute)], more: true);
+        await tester.pump();
+        expect(await roomUnder(tester, "Payment methods"), rowEnd);
+        expect(await roomUnder(tester, "Model prices"), rowEnd);
+        expect(await roomUnder(tester, "Activity"), rowEnd);
+        expect(find.text("Load more"), findsOne);
+        // The switch is as tall as a tap wants, a little past the words.
+        expect(await roomUnder(tester, "Manage plan"), rowEnd);
+
+        // What each ends in otherwise.
+        await tap(tester, "Activity");
+        for (final entries in [
+          <CreditEntryView>[],
+          [entry(CreditKind.compute)],
+        ]) {
+          read(entries);
+          await tester.pump();
+          expect(await roomUnder(tester, "Activity"), rowEnd);
+          await tap(tester, "Activity");
+        }
+        await tap(tester, "Payment methods");
+        for (final methods in [
+          // A wallet's button, then no methods.
+          creditsView(
+            null,
+            addCard: false,
+            wallets: [walletView(1)],
+            summary: summary,
+          ),
+          creditsView(null, addCard: false, summary: summary),
+        ]) {
+          await show(tester, t, methods);
+          expect(await roomUnder(tester, "Payment methods"), rowEnd);
+          await tap(tester, "Payment methods");
+        }
+        await tap(tester, "Manage plan");
+        await show(tester, t, creditsView(null, summary: creditSummary()));
+        expect(await roomUnder(tester, "Plan details"), rowEnd);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
 
   for (final (small, height) in const [(false, 44.0), (true, 32.0)]) {
     testWidgets(

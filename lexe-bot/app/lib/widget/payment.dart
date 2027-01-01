@@ -3,6 +3,7 @@
 // that wait, and lists of checks. The web's `credits/PaymentPanel.svelte`.
 
 import 'dart:async' show Timer, unawaited;
+import 'dart:math' as math;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -43,6 +44,9 @@ import 'package:lexe_bot/widget/qr.dart' show QrCode;
 /// How a [CreditButton] looks: filled, outlined, or its words alone.
 enum Look { primary, secondary, ghost }
 
+/// The room under the last line of an open row on the Credits page.
+const double rowEnd = Space.s400;
+
 /// A button of the credit panels: `small` beside a line, or else as tall as
 /// a tap wants; `wide` across its column; with a spinner beside its label
 /// while `busy`, when it takes no presses.
@@ -70,18 +74,44 @@ class CreditButton extends StatelessWidget {
   final IconData? icon;
   final FocusNode? focusNode;
 
+  static double _height({required bool small}) => small ? 32 : 44;
+
+  /// The room over and under the label, which shows once large text outgrows
+  /// the height.
+  static double _room({required bool small}) => small ? Space.s200 : Space.s300;
+
+  static TextStyle _text({required bool small}) => Fonts.fontButton.copyWith(
+    fontSize: small ? Fonts.size200 : Fonts.size250,
+  );
+
+  /// The part of a button's tap target under what it draws, on one line, which
+  /// looks like room under it.
+  static double tapRoom(BuildContext context, {bool small = false}) {
+    final theme = Theme.of(context);
+    if (theme.materialTapTargetSize == MaterialTapTargetSize.shrinkWrap) {
+      return 0;
+    }
+    final text = CreditButton._text(small: small);
+    final drawn = math.max(
+      CreditButton._height(small: small),
+      MediaQuery.textScalerOf(context).scale(text.fontSize!) * text.height! +
+          CreditButton._room(small: small) * 2,
+    );
+    return math.max(0, kMinInteractiveDimension - drawn) / 2;
+  }
+
   @override
   Widget build(BuildContext context) {
     final onPressed = this.busy ? null : this.onPressed;
-    final size = Size(this.wide ? double.infinity : 0, this.small ? 32 : 44);
+    final size = Size(
+      this.wide ? double.infinity : 0,
+      CreditButton._height(small: this.small),
+    );
     final padding = EdgeInsets.symmetric(
       horizontal: this.small ? Space.s300 : Space.s400,
-      // Shows once large text outgrows the height.
-      vertical: this.small ? Space.s200 : Space.s300,
+      vertical: CreditButton._room(small: this.small),
     );
-    final text = this.small
-        ? Fonts.fontButton.copyWith(fontSize: Fonts.size200)
-        : Fonts.fontButton.copyWith(fontSize: Fonts.size250);
+    final text = CreditButton._text(small: this.small);
     final child = Row(
       mainAxisSize: this.wide ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,

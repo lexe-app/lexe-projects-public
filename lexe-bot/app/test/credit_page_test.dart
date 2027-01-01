@@ -309,6 +309,19 @@ bool enabled(WidgetTester tester, String label) => tester
     )
     .enabled;
 
+const pricedModel = ModelView(
+  id: "glm-5.3",
+  name: "GLM 5.3",
+  default_: true,
+  price: ModelPriceView(
+    reads: PriceView(perWords: "1.3", perTokens: "900"),
+    recent: PriceView(perWords: "0.02", perTokens: "15"),
+    writes: PriceView(perWords: "3.0", perTokens: "2,175"),
+  ),
+  seesImages: false,
+  level: PrivacyLevelView.tee,
+);
+
 CreditEntryView entry(CreditKind kind) => CreditEntryView(
   kind: kind,
   at: day(-2),
@@ -351,24 +364,7 @@ void main() {
       );
       expect(find.text("Model prices"), findsNothing);
       t
-        ..apply(
-          const ModelsUpdate(
-            models: [
-              ModelView(
-                id: "glm-5.3",
-                name: "GLM 5.3",
-                default_: true,
-                price: ModelPriceView(
-                  reads: PriceView(perWords: "1.3", perTokens: "900"),
-                  recent: PriceView(perWords: "0.02", perTokens: "15"),
-                  writes: PriceView(perWords: "3.0", perTokens: "2,175"),
-                ),
-                seesImages: false,
-                level: PrivacyLevelView.tee,
-              ),
-            ],
-          ),
-        )
+        ..apply(const ModelsUpdate(models: [pricedModel]))
         ..apply(
           CreditHistoryUpdate(
             history: CreditHistoryView(

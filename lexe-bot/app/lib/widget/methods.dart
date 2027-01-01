@@ -5,6 +5,7 @@
 // show, and a wallet disconnects, but nothing adds, manages or connects one.
 
 import 'dart:async' show unawaited;
+import 'dart:math' as math;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -48,10 +49,18 @@ import 'package:lexe_bot/widget/wallet_connect.dart' show WalletConnect;
 /// The payment methods: each card or wallet, what it pays for, and a way to
 /// disconnect or manage it, or to connect it again; then a way to add one.
 class MethodsPanel extends StatefulWidget {
-  const MethodsPanel({super.key, required this.store, required this.credits});
+  const MethodsPanel({
+    super.key,
+    required this.store,
+    required this.credits,
+    this.end = 0,
+  });
 
   final ClientStore store;
   final CreditsView credits;
+
+  /// The room under the last line.
+  final double end;
 
   @override
   State<MethodsPanel> createState() => _MethodsPanelState();
@@ -181,6 +190,7 @@ class _MethodsPanelState extends State<MethodsPanel> {
     final canAdd =
         takesPayment && chooserRows(credits, onlyNew: true).isNotEmpty;
     final keys = [for (final method in methods) method.key];
+    final end = this.widget.end;
 
     return KeepFocus(
       watch: (credits, adding, places.pasting),
@@ -191,18 +201,29 @@ class _MethodsPanelState extends State<MethodsPanel> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (methods.isEmpty)
-              Balanced(
-                child: Text(
-                  noMethodsLine(credits),
-                  style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+              Padding(
+                padding: EdgeInsets.only(bottom: adding || canAdd ? 0 : end),
+                child: Balanced(
+                  child: Text(
+                    noMethodsLine(credits),
+                    style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                  ),
                 ),
               )
             else
               for (final (at, method) in methods.indexed)
-                this.row(context, method, at),
+                this.row(
+                  context,
+                  method,
+                  at,
+                  end: adding || canAdd || at < methods.length - 1 ? null : end,
+                ),
             if (adding || canAdd)
               Padding(
-                padding: const EdgeInsets.only(top: Space.s200),
+                padding: EdgeInsets.only(
+                  top: Space.s200,
+                  bottom: math.max(0, end - CreditButton.tapRoom(context)),
+                ),
                 child: adding
                     ? Chooser(
                         places: places,
@@ -239,7 +260,13 @@ class _MethodsPanelState extends State<MethodsPanel> {
   /// A method's row: its icon, its name and what it pays for, what it is
   /// and how it stands, and its buttons, beside its words, or under them on
   /// a phone; then under it, Stripe's page for the card, or a wallet's flow.
-  Widget row(BuildContext context, Method method, int at) {
+  /// A rule closes it, or the room `end` if it ends the panel.
+  Widget row(
+    BuildContext context,
+    Method method,
+    int at, {
+    required double? end,
+  }) {
     final p = LxPalette.of(context);
     final credits = this.widget.credits;
     final places = this.places;
@@ -396,10 +423,19 @@ class _MethodsPanelState extends State<MethodsPanel> {
         color: p.fgSecondary,
       ),
     );
+    // What ends the panel may have tap room of its own under it.
+    final own = buttons.isNotEmpty && under == null
+        ? CreditButton.tapRoom(context, small: true)
+        : 0.0;
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: Space.s300),
+      padding: EdgeInsets.only(
+        top: Space.s300,
+        bottom: end == null ? Space.s300 : math.max(0, end - own),
+      ),
       decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: p.border)),
+        border: end == null
+            ? Border(bottom: BorderSide(color: p.border))
+            : null,
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {

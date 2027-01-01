@@ -5,6 +5,7 @@
 // iOS, Apple's buttons stand there, and the web's only in the US store.
 
 import 'dart:async' show unawaited;
+import 'dart:math' as math;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -117,6 +118,7 @@ class PlanPanel extends StatefulWidget {
     this.full = true,
     this.showCreditParts = true,
     this.extraPurchase,
+    this.end = 0,
   });
 
   final ClientStore store;
@@ -130,6 +132,9 @@ class PlanPanel extends StatefulWidget {
 
   /// The purchase controls when the Credits overview leaves them here.
   final Widget? extraPurchase;
+
+  /// The room under the last line.
+  final double end;
 
   @override
   State<PlanPanel> createState() => _PlanPanelState();
@@ -359,9 +364,16 @@ class _PlanPanelState extends State<PlanPanel> {
         this.settings(context, credits, choosing: choosing, canPay: canPay),
       ],
     };
-    if (apple != null && kind != PlanKind.unknown) {
-      children.add(_Restore(apple: apple));
-    }
+    final restore = apple != null && kind != PlanKind.unknown;
+    if (restore) children.add(_Restore(apple: apple));
+    // What the panel ends in may have tap room of its own under it.
+    final own = restore
+        ? apple.restored == null
+              ? CreditButton.tapRoom(context, small: true)
+              : 0.0
+        : kind != PlanKind.subscribed && takesPayment && canPay && extra == null
+        ? CreditButton.tapRoom(context)
+        : 0.0;
 
     // Focus that went with what closed goes to the button that acted, or,
     // once that went as the plan changed, to the panel's top; "Retry now"'s
@@ -373,7 +385,12 @@ class _PlanPanelState extends State<PlanPanel> {
         return onPage(this.retryPayment) ?? onPage(this.opener) ?? this.top;
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Space.s400),
+        padding: EdgeInsets.fromLTRB(
+          Space.s400,
+          0,
+          Space.s400,
+          math.max(0, this.widget.end - own),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           // Its top takes focus where nothing else can.

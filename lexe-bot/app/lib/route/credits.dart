@@ -54,7 +54,7 @@ import 'package:lexe_bot/widget/components.dart'
 import 'package:lexe_bot/widget/methods.dart' show MethodsPanel;
 import 'package:lexe_bot/widget/models.dart' show ModelPrices;
 import 'package:lexe_bot/widget/payment.dart'
-    show Callout, CreditButton, Look, ShowFocus;
+    show Callout, CreditButton, Look, ShowFocus, rowEnd;
 import 'package:lexe_bot/widget/plan.dart'
     show ExtraCredits, ExtraCreditsPlacement, PlanPanel;
 
@@ -156,7 +156,8 @@ class _CreditsPageState extends State<CreditsPage> {
 
   /// The history: its heading with "Refresh", then its first few rows, or
   /// what stands in their place, and "Load more" at their end, which shows
-  /// the rest read and then reads on; each a child of the page's list.
+  /// the rest read and then reads on; each a child of the page's list. Under
+  /// them all is an open row's room.
   List<Widget> history(CreditHistoryView? history) {
     final shown = HistoryShown.of(history);
     final loading = history?.loading ?? false;
@@ -193,6 +194,7 @@ class _CreditsPageState extends State<CreditsPage> {
         switch (shown) {
           HistoryShown.failed => _Inset(
             Callout(lines: [error!.message], children: [tryAgain]),
+            last: true,
           ),
           HistoryShown.empty => const _Quiet("No charges or payments yet"),
           _ => const _Skeleton(),
@@ -206,7 +208,10 @@ class _CreditsPageState extends State<CreditsPage> {
         if (moreFailed) _Inset(Callout(lines: [error.message])),
         if (folded || history.more || moreFailed)
           Padding(
-            padding: const EdgeInsets.all(Space.s400),
+            padding: EdgeInsets.only(
+              top: Space.s400,
+              bottom: rowEnd - CreditButton.tapRoom(this.context, small: true),
+            ),
             child: Center(
               child: CreditButton(
                 label: moreFailed ? "Try again" : "Load more",
@@ -217,7 +222,10 @@ class _CreditsPageState extends State<CreditsPage> {
                 small: true,
               ),
             ),
-          ),
+          )
+        else
+          // Past the last entry's own.
+          const SizedBox(height: rowEnd - Space.s200),
       ],
     ];
   }
@@ -372,6 +380,7 @@ class _CreditsPageState extends State<CreditsPage> {
             store: store,
             credits: credits,
             showCreditParts: false,
+            end: rowEnd,
             // New top-ups during grace start here.
             extraPurchase:
                 active && !canBuy && !buying && (!takesPayment || inGrace)
@@ -392,7 +401,7 @@ class _CreditsPageState extends State<CreditsPage> {
       this.detail(
         _Detail.methods,
         "Payment methods",
-        () => [MethodsPanel(store: store, credits: credits)],
+        () => [MethodsPanel(store: store, credits: credits, end: rowEnd)],
         active:
             places.isOpen(Place.add, credits) ||
             (flow?.startsWith("wallet:") ?? false),
@@ -401,13 +410,17 @@ class _CreditsPageState extends State<CreditsPage> {
         this.detail(
           _Detail.prices,
           "Model prices",
-          () => [_Note(credits.worth), _Inset(ModelPrices(models: models))],
+          () => [
+            _Note(credits.worth),
+            _Inset(ModelPrices(models: models), last: true),
+          ],
         ),
       this.detail(_Detail.activity, "Activity", () => this.history(history)),
     ];
   }
 
   /// Opens a disclosure in place and keeps it open while its flow is `active`.
+  /// Its `body` ends in [rowEnd] of room over the divider.
   Widget detail(
     _Detail detail,
     String label,
@@ -891,9 +904,11 @@ class _Skeleton extends StatelessWidget {
         children: [
           for (var i = 0; i < firstEntries; i++)
             Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: Space.s400,
-                vertical: Space.s300,
+              padding: EdgeInsets.fromLTRB(
+                Space.s400,
+                Space.s300,
+                Space.s400,
+                i < firstEntries - 1 ? Space.s300 : rowEnd,
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -944,17 +959,21 @@ class _Quiet extends StatelessWidget {
   );
 }
 
-/// A callout inset from the page's edges, as a section of its own.
+/// A callout inset from the page's edges, as a section of its own, which may
+/// be the `last` in an open row.
 class _Inset extends StatelessWidget {
-  const _Inset(this.child);
+  const _Inset(this.child, {this.last = false});
 
   final Widget child;
+  final bool last;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(
-      horizontal: Space.s400,
-      vertical: Space.s200,
+    padding: EdgeInsets.fromLTRB(
+      Space.s400,
+      Space.s200,
+      Space.s400,
+      this.last ? rowEnd : Space.s200,
     ),
     child: this.child,
   );
