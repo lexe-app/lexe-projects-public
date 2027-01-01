@@ -51,6 +51,7 @@ import 'package:lexe_bot/connections.dart'
     show
         AddressStep,
         ConnectStep,
+        Disclosed,
         ProviderStep,
         ServiceAbout,
         ServiceStep,
@@ -102,7 +103,9 @@ import 'package:lexe_bot/widget/components.dart'
         InCard,
         PartTitle,
         Spinner,
-        smallButtonOf;
+        WholeWords,
+        smallButtonOf,
+        textWidths;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// A home's flow: busy while it starts, the way back to its sign-in while
@@ -651,25 +654,7 @@ class _StepState extends State<_Step> {
         for (final line in disclosed)
           Padding(
             padding: const EdgeInsets.only(top: Space.s200),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text("•", style: _lineStyle(p)),
-                const SizedBox(width: Space.s200),
-                Expanded(
-                  child: Text.rich(
-                    TextSpan(
-                      children: [
-                        TextSpan(text: line.before),
-                        TextSpan(text: line.bold, style: _boldStyle(p)),
-                        TextSpan(text: line.after),
-                      ],
-                    ),
-                    style: _lineStyle(p),
-                  ),
-                ),
-              ],
-            ),
+            child: _DisclosedLine(line),
           ),
         Align(
           alignment: Alignment.centerLeft,
@@ -727,8 +712,65 @@ class _StepState extends State<_Step> {
   }
 }
 
+/// A bulleted line under a step's box. Its bullet moves into the text where
+/// the column beside it would split a word.
+class _DisclosedLine extends StatelessWidget {
+  const _DisclosedLine(this.line);
+
+  final Disclosed line;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final style = _lineStyle(p);
+    final bold = _boldStyle(p);
+    final line = this.line;
+    const bullet = "•";
+    Widget words({String before = ""}) => Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: "$before${line.before}"),
+          TextSpan(text: line.bold, style: bold),
+          TextSpan(text: line.after),
+        ],
+      ),
+      style: style,
+    );
+    return LayoutBuilder(
+      builder: (context, room) {
+        final mark = textWidths(context, bullet, style: style).line;
+        // Bold's the wider, so none of the line's words is wider than this.
+        final beside = _fitsWords(context, room.maxWidth - mark - Space.s200, [
+          ("${line.before}${line.bold}${line.after}", style.merge(bold)),
+        ]);
+        if (!beside) return words(before: "$bullet ");
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(bullet, style: style),
+            const SizedBox(width: Space.s200),
+            Expanded(child: words()),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Whether each text's longest word fits on a line `width` points wide.
+bool _fitsWords(
+  BuildContext context,
+  double width,
+  List<(String, TextStyle)> texts,
+) => texts.every((text) {
+  final (words, style) = text;
+  return textWidths(context, words, style: style).word.ceil() <= width;
+});
+
 /// A grant in a step's box: its tick where the user chooses, its icon and
-/// name, and what the agent may do with it, once known. The whole row ticks.
+/// name, and what the agent may do with it, once known. The words go under
+/// the tick and the icon where the column beside them would split a word. The
+/// whole row ticks.
 class _GrantRow extends StatelessWidget {
   const _GrantRow({
     required this.provider,
@@ -763,45 +805,51 @@ class _GrantRow extends StatelessWidget {
       Grant.calendar => LxIcons.calendar,
       Grant.files => LxIcons.folder,
     };
-    final row = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            if (ticked != null) ...[
-              Checkbox(
-                value: ticked,
-                onChanged: tick == null ? null : (on) => tick(on ?? false),
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                visualDensity: const VisualDensity(
-                  horizontal: VisualDensity.minimumDensity,
-                  vertical: VisualDensity.minimumDensity,
-                ),
-              ),
-              const SizedBox(width: Space.s200),
-            ],
-            Icon(icon, size: iconSize, color: p.fgSecondary),
-            const SizedBox(width: Space.s200),
-            Expanded(
-              child: Text(
-                grantLabel(this.provider, this.grant),
-                style: _nameStyle(p),
-              ),
-            ),
-          ],
-        ),
-        // Under the name.
-        if (line != null)
-          Padding(
-            padding: EdgeInsets.only(
-              left:
-                  (ticked != null ? tickSize + Space.s200 : 0) +
-                  iconSize +
-                  Space.s200,
-            ),
-            child: Text(line, style: _lineStyle(p)),
+    final name = grantLabel(this.provider, this.grant);
+    final marks = [
+      if (ticked != null) ...[
+        Checkbox(
+          value: ticked,
+          onChanged: tick == null ? null : (on) => tick(on ?? false),
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: const VisualDensity(
+            horizontal: VisualDensity.minimumDensity,
+            vertical: VisualDensity.minimumDensity,
           ),
+        ),
+        const SizedBox(width: Space.s200),
       ],
+      Icon(icon, size: iconSize, color: p.fgSecondary),
+      const SizedBox(width: Space.s200),
+    ];
+    final marksWidth =
+        (ticked != null ? tickSize + Space.s200 : 0.0) + iconSize + Space.s200;
+    final row = LayoutBuilder(
+      builder: (context, room) {
+        final beside = _fitsWords(context, room.maxWidth - marksWidth, [
+          (name, _nameStyle(p)),
+          if (line != null) (line, _lineStyle(p)),
+        ]);
+        final said = WholeWords(name, style: _nameStyle(p));
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                ...marks,
+                if (beside) Expanded(child: said),
+              ],
+            ),
+            if (!beside) said,
+            // Under the name.
+            if (line != null)
+              Padding(
+                padding: EdgeInsets.only(left: beside ? marksWidth : 0),
+                child: WholeWords(line, style: _lineStyle(p)),
+              ),
+          ],
+        );
+      },
     );
     final padded = Padding(padding: _Box.padding, child: row);
     if (ticked == null || tick == null) return padded;
@@ -1458,7 +1506,7 @@ class _Connection extends StatelessWidget {
         ],
       ),
       DisconnectedConnectionState(revoked: true) => (
-        Text("Disconnected", style: secondary),
+        WholeWords("Disconnected", style: secondary),
         const <Widget>[],
       ),
       DisconnectedConnectionState() => (
@@ -1608,7 +1656,9 @@ class _Connector extends StatelessWidget {
         if (line != null)
           Padding(
             padding: const EdgeInsets.only(top: Space.s100),
-            child: signIn ? ErrorLine(line) : Text(line, style: secondary),
+            child: signIn
+                ? ErrorLine(line)
+                : WholeWords(line, style: secondary),
           ),
         if (kept &&
             sendMode == SendMode.auto &&
