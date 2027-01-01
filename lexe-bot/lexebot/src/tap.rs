@@ -86,11 +86,22 @@ pub struct Tap {
 
 /// One private run's provider. It shares funding, checks and usage with
 /// the home, and holds only the cache values of this chat.
-struct IncognitoProvider {
+pub(crate) struct IncognitoProvider {
     tap: Arc<Tap>,
     log: Arc<HomeLog>,
     cache: IncognitoCache,
     confirmed: IncognitoPrivacy,
+}
+
+impl IncognitoProvider {
+    /// As [`Tap::ask`], for the chat's title.
+    pub(crate) async fn ask(
+        &self,
+        request: Request,
+    ) -> Result<Response, ProviderError> {
+        let asked = self.tap.send(request, Purpose::Background, Some(self));
+        asked.await?.response().await
+    }
 }
 
 #[async_trait]
@@ -348,13 +359,13 @@ impl Tap {
         log: Arc<HomeLog>,
         cache: IncognitoCache,
         confirmed: IncognitoPrivacy,
-    ) -> Arc<dyn Provider> {
-        Arc::new(IncognitoProvider {
+    ) -> IncognitoProvider {
+        IncognitoProvider {
             tap: self.clone(),
             log,
             cache,
             confirmed,
-        })
+        }
     }
 
     pub(crate) fn with_connection_declarations(

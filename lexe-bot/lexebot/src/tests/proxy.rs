@@ -394,6 +394,7 @@ async fn the_model_proxy_keeps_private_errors_out_of_diagnostics() {
         Reply::Status(400, format!("{PRIVATE_BODY} {url}")),
     ];
     let listener = Listener::start(replies).await;
+    listener.endpoint.set_aside(test_utils::is_title);
     let fake = FakeProxy::new(Acts::Loud(listener.address));
     let tinfoil = Tinfoil::new();
     let mut start = world.start_config().await;

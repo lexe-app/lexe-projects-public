@@ -24,12 +24,14 @@ use lexe_crypto::rng::SysRng;
 use lexe_sha256::sha256;
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 
-use crate::{home::Home, incognito::Output, plan};
+use crate::{home::Home, incognito::Output, plan, title::Opening};
 
 /// All private state drops with the owning session.
 pub(super) struct PrivateSession {
     transfer: Option<Transfer>,
     running: HashMap<ChatId, Running>,
+    /// First turns that are done, whose tasks may still offer a title.
+    titling: HashMap<ChatId, Running>,
     receipts: HashMap<ChatId, Receipt>,
     tx: mpsc::Sender<Queued>,
     rx: mpsc::Receiver<Queued>,
@@ -64,6 +66,8 @@ enum Queued {
         turn: NodeId,
         result: Result<TurnEnd, IncognitoRefusal>,
         path: sha256::Hash,
+        /// Whether the turn's task goes on to make a title.
+        titling: bool,
     },
 }
 
@@ -71,6 +75,7 @@ struct Delivery {
     chat: ChatId,
     turn: NodeId,
     path: PathHash,
+    opening: Option<Opening>,
     tx: mpsc::Sender<Queued>,
 }
 
@@ -94,6 +99,7 @@ impl PrivateSession {
         Self {
             transfer: None,
             running: HashMap::new(),
+            titling: HashMap::new(),
             receipts: HashMap::new(),
             tx,
             rx,
@@ -193,11 +199,15 @@ impl PrivateSession {
                     turn,
                     result,
                     path,
+                    titling,
                 } => {
-                    let stopped = self
-                        .running
-                        .remove(&chat)
-                        .is_some_and(|run| run.stop.is_none());
+                    let run = self.running.remove(&chat);
+                    let stopped =
+                        run.as_ref().is_some_and(|run| run.stop.is_none());
+                    self.titling.retain(|_, run| !run.task.is_finished());
+                    if titling && !stopped {
+                        self.titling.extend(run.map(|run| (chat, run)));
+                    }
                     let outcome =
                         self.finished(chat, turn, result, path, stopped);
                     IncognitoEvent::Finished {
@@ -336,32 +346,40 @@ impl PrivateSession {
         }
 
         let home = home.clone();
+        let (cache, privacy) = (run.cache, run.privacy);
         let mut output = Delivery {
             chat,
             turn,
             path: hash,
+            opening: Opening::of(&path.nodes),
             tx: self.tx.clone(),
         };
         let task = tokio::spawn(async move {
+            let private = home.incognito.as_ref().expect("Private runner");
             let result = {
                 let _permit = permit;
                 let _busy = home.in_use.private_turn();
-                home.incognito
-                    .as_ref()
-                    .expect("Private runner")
-                    .run(run, path, &mut control, &mut output)
-                    .await
+                private.run(run, path, &mut control, &mut output).await
             };
-            let path = output.path.digest();
-            let _ = output
-                .tx
-                .send(Queued::Finished {
-                    chat,
-                    turn,
-                    result,
-                    path,
-                })
-                .await;
+            let Delivery {
+                path, opening, tx, ..
+            } = output;
+            let opening = opening.filter(|_| result == Ok(TurnEnd::Done));
+            let finished = tx.send(Queued::Finished {
+                chat,
+                turn,
+                result,
+                path: path.digest(),
+                titling: opening.is_some(),
+            });
+            // The title's bound runs from the turn's end, even while the
+            // device is slow to take it.
+            let title = async { private.title(opening?, cache, privacy).await };
+            let (_, title) = tokio::join!(finished, title);
+            if let Some(title) = title {
+                let event = IncognitoEvent::Title { chat, turn, title };
+                let _ = tx.send(Queued::Output(event)).await;
+            }
         });
         self.running.insert(
             chat,
@@ -473,6 +491,7 @@ impl PrivateSession {
     }
 
     fn stop(&mut self, chat: ChatId, turn: NodeId) -> Option<IncognitoEvent> {
+        self.titling.remove(&chat);
         if let Some(active) =
             self.running.get_mut(&chat).filter(|run| run.turn == turn)
         {
@@ -555,6 +574,9 @@ impl Output for Delivery {
 
     async fn node(&mut self, node: Node) -> Result<(), SinkError> {
         self.path.node(&node);
+        if let Some(opening) = &mut self.opening {
+            opening.push(&node);
+        }
         let event = IncognitoEvent::Node {
             chat: self.chat,
             turn: self.turn,

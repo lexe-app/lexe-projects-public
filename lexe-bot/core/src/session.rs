@@ -746,6 +746,13 @@ pub enum IncognitoEvent {
         turn: NodeId,
         why: IncognitoRefusal,
     },
+    /// A better title for the chat, once its first turn is done. It may come
+    /// before or after that turn's [`Self::Finished`], or never.
+    Title {
+        chat: ChatId,
+        turn: NodeId,
+        title: String,
+    },
     /// A private event from a newer home.
     #[serde(other)]
     Unknown,
@@ -3816,6 +3823,17 @@ mod test {
                     chat,
                     turn,
                     why: IncognitoRefusal::Unknown,
+                },
+            ),
+            (
+                json!({
+                    "kind": "title", "chat": chat, "turn": turn,
+                    "title": "Quokkas", "by": "model",
+                }),
+                IncognitoEvent::Title {
+                    chat,
+                    turn,
+                    title: "Quokkas".to_owned(),
                 },
             ),
         ];

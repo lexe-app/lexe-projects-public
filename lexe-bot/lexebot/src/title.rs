@@ -5,11 +5,11 @@
 
 use std::{sync::Arc, time::Duration};
 
-use lexe_bot_agent::provider::{self, Message, Stop};
+use lexe_bot_agent::provider::{self, Message, Response, Stop};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
-        BlobRef, Body, Payload, Request,
+        BlobRef, Body, Node, Payload, Request,
         model::{Chat, Model, PendingRequest},
     },
     text,
@@ -36,6 +36,43 @@ const MAX_TOKENS: u32 = 2_048;
 /// How long the home waits for the model's title, and for the log to take
 /// it.
 pub(super) const BOUND: Duration = Duration::from_secs(20);
+
+/// What an incognito chat's title is made from: the person's one message,
+/// and what the model answered it.
+pub(crate) struct Opening {
+    wrote: String,
+    answers: Vec<String>,
+}
+
+impl Opening {
+    /// The opening of the chat whose path is `nodes`, unless the person has
+    /// written again.
+    pub(crate) fn of(nodes: &[Node]) -> Option<Self> {
+        let mut wrote = nodes.iter().filter_map(|node| match &node.payload {
+            Payload::User { text, .. } => Some(text),
+            _ => None,
+        });
+        let (Some(text), None) = (wrote.next(), wrote.next()) else {
+            return None;
+        };
+        let mut opening = Self {
+            wrote: text.clone(),
+            answers: Vec::new(),
+        };
+        nodes.iter().for_each(|node| opening.push(node));
+        Some(opening)
+    }
+
+    /// Adds what `node`, the path's next, answers.
+    pub(crate) fn push(&mut self, node: &Node) {
+        self.answers.extend(answer(node).map(str::to_owned));
+    }
+
+    /// Asks `writer` for the title.
+    pub(crate) fn request(self, writer: ModelId) -> provider::Request {
+        request(writer, &self.wrote, &[], &self.answers.join("\n\n"))
+    }
+}
 
 /// A new chat's title as the home creates it: its first message's first
 /// line without the marks of its quotes and emphasis ([`text::title_line`]),
@@ -70,7 +107,7 @@ pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
                     let rules = Rules::of(home);
                     let writer = writer(&rules, model, found)?;
                     let request =
-                        request(model, writer, found, text, attachments);
+                        chat_request(model, writer, found, text, attachments);
                     Some((request, model.user_node(&opener.re)))
                 }
                 Due::Never => None,
@@ -152,8 +189,9 @@ pub(super) fn writer(
     Some(writer.clone())
 }
 
-/// The first message, the names of its attachments and the visible answer.
-fn request(
+/// The request for the title of `chat`, which opened with `text` and
+/// `attachments`.
+fn chat_request(
     model: &Model,
     writer: ModelId,
     chat: &Chat,
@@ -163,18 +201,32 @@ fn request(
     let answer = model
         .path(&chat.id)
         .into_iter()
-        .filter_map(|node| match &node.payload {
-            Payload::Assistant { text, .. } => Some(text.trim()),
-            _ => None,
-        })
-        .filter(|text| !text.is_empty())
+        .filter_map(answer)
         .collect::<Vec<_>>()
         .join("\n\n");
     let names = attachments
         .iter()
         .filter_map(|blob| blob.name.as_deref())
         .collect::<Vec<_>>();
+    request(writer, text, &names, &answer)
+}
 
+/// What `node` says in answer to the person, if anything.
+fn answer(node: &Node) -> Option<&str> {
+    match &node.payload {
+        Payload::Assistant { text, .. } =>
+            Some(text.trim()).filter(|text| !text.is_empty()),
+        _ => None,
+    }
+}
+
+/// The first message, the names of its attachments and the visible answer.
+fn request(
+    writer: ModelId,
+    text: &str,
+    names: &[&str],
+    answer: &str,
+) -> provider::Request {
     let mut parts = Vec::new();
     let text = text.trim();
     if !text.is_empty() {
@@ -185,7 +237,7 @@ fn request(
         let names = names.join("\n");
         parts.push(format!("The person attached:\n{names}"));
     }
-    let began = cut(&answer, MAX_ANSWER);
+    let began = cut(answer, MAX_ANSWER);
     parts.push(format!("The answer began:\n{began}"));
     provider::Request {
         model: writer,
@@ -213,7 +265,7 @@ pub(super) async fn held_title(home: Arc<Home>, chat: ChatId, first: NodeId) {
     let (title, request) = home.log.read(|model| {
         let found = model.chat(&chat).unwrap();
         let writer = writer(&Rules::of(&home), model, found).unwrap();
-        let request = request(model, writer, found, &found.title, &[]);
+        let request = chat_request(model, writer, found, &found.title, &[]);
         (found.title.clone(), request)
     });
     write_model_title(&home, chat, Some(first), &title, request).await;
@@ -244,12 +296,7 @@ async fn write_model_title(
         home.usage_record(model, chat, message, called, usage)
     };
 
-    // A title cut off at the token bound may end mid-word.
-    let title = match response.stop {
-        Stop::Length => None,
-        _ => cleaned(&response.text),
-    };
-    let Some(title) = title.filter(|title| title != first) else {
+    let Some(title) = written(&response).filter(|title| title != first) else {
         if let Some(record) = home.log.read(record) {
             home.hand_usage(record);
         }
@@ -288,6 +335,15 @@ async fn write_model_title(
         if !wait || applied.changed().await.is_err() {
             return;
         }
+    }
+}
+
+/// The title `response` gives, unless it was cut off at the token bound,
+/// where it may end mid-word.
+pub(crate) fn written(response: &Response) -> Option<String> {
+    match response.stop {
+        Stop::Length => None,
+        _ => cleaned(&response.text),
     }
 }
 

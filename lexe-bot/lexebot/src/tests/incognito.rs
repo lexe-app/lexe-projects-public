@@ -1,3 +1,4 @@
+mod title;
 mod tools;
 
 use std::{
@@ -870,6 +871,9 @@ async fn private_requests_refuse_saved_references_and_stale_privacy() {
     running.stop().await;
 }
 
+/// In every private text of the tools' and titles' tests.
+const PRIVATE: &str = "quokka";
+
 const PROBE_CALL: (&str, &str, &str) =
     ("call-private", "probe", r#"{"text":"private tool input"}"#);
 
@@ -1174,6 +1178,56 @@ pub(super) async fn finished(
             event => panic!("Expected a turn outcome, got {event:?}"),
         }
     }
+}
+
+/// Reads `device`'s events to the turn's outcome, adding its nodes to
+/// `path`.
+async fn outcome(
+    device: &mut RelayClient,
+    path: &mut Vec<Node>,
+) -> IncognitoOutcome {
+    loop {
+        match private_event(device).await {
+            IncognitoEvent::Node { node, .. } => path.push(node),
+            IncognitoEvent::Delta { .. } => (),
+            IncognitoEvent::Finished { outcome, .. } => return outcome,
+            _ => panic!("Expected a turn's events"),
+        }
+    }
+}
+
+/// Reads `device`'s events until `text` streams, adding nodes to `path`.
+async fn until_text(
+    device: &mut RelayClient,
+    text: &str,
+    path: &mut Vec<Node>,
+) {
+    loop {
+        match private_event(device).await {
+            IncognitoEvent::Node { node, .. } => path.push(node),
+            IncognitoEvent::Delta { text: seen, .. } if seen == text => return,
+            IncognitoEvent::Delta { .. } => (),
+            IncognitoEvent::Finished { outcome, .. } =>
+                panic!("Ended early: {outcome:?}"),
+            _ => panic!("Expected a turn's events"),
+        }
+    }
+}
+
+async fn stop(device: &mut RelayClient, run: &IncognitoRun) {
+    let IncognitoRun { chat, turn, .. } = *run;
+    send(device, IncognitoRequest::Stop { chat, turn }).await;
+}
+
+/// Checks that `diagnostics`, which hold the public line, hold nothing
+/// private.
+fn no_private(diagnostics: &test_utils::Lines) {
+    let lines = diagnostics.lines();
+    assert!(lines.iter().any(|line| line.contains("public diagnostic")));
+    let private = lines.iter().find(|line| {
+        line.contains(PRIVATE) || line.contains("private title and input")
+    });
+    assert_eq!(private, None);
 }
 
 #[derive(Debug, Eq, PartialEq)]

@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -21,9 +22,13 @@ use lexe_bot_agent::{
     },
 };
 use lexe_bot_core::{
+    enclave::PrivacyLevel,
     ids::{ChatId, NodeId},
     log::{BlobRef, Node, Part, Payload, Prompt},
-    session::{DeltaField, IncognitoPath, IncognitoRefusal, IncognitoRun},
+    session::{
+        DeltaField, IncognitoCache, IncognitoPath, IncognitoPrivacy,
+        IncognitoRefusal, IncognitoRun,
+    },
 };
 use lexe_crypto::rng::SysRng;
 
@@ -37,6 +42,7 @@ use crate::{
     skills,
     tap::Tap,
     time,
+    title::{self, Opening},
     user_secrets::Reach,
     web::{Fetcher, ReadPage, host::HostFetcher, search::WebSearch},
 };
@@ -87,6 +93,10 @@ pub(crate) trait Output: Send {
 }
 
 impl Incognito {
+    /// How long after the first turn the home may hold what it makes the
+    /// title from.
+    pub(crate) const TITLE_BOUND: Duration = Duration::from_secs(10);
+
     pub(crate) fn new(
         log: Arc<HomeLog>,
         secrets: Arc<Secrets>,
@@ -134,6 +144,46 @@ impl Incognito {
         }
     }
 
+    /// A title for the chat that began with `opening`, by the cheapest model
+    /// in an enclave, or `None` within [`Self::TITLE_BOUND`]. `privacy` and
+    /// `cache` are the chat's.
+    pub(crate) async fn title(
+        &self,
+        opening: Opening,
+        cache: IncognitoCache,
+        privacy: IncognitoPrivacy,
+    ) -> Option<String> {
+        let title = AssertUnwindSafe(self.title_inner(opening, cache, privacy))
+            .catch_unwind();
+        let title = tokio::time::timeout(Self::TITLE_BOUND, title);
+        match incognito::scope(title).await {
+            Ok(Ok(title)) => title,
+            Ok(Err(_)) => {
+                tracing::error!("An incognito title panicked");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    async fn title_inner(
+        &self,
+        opening: Opening,
+        cache: IncognitoCache,
+        privacy: IncognitoPrivacy,
+    ) -> Option<String> {
+        let writer = self.tap.title_model()?.clone();
+        let level = PrivacyLevel::Tee;
+        if self.tap.authorize(&writer) != Ok(level) {
+            return None;
+        }
+        let confirmed = IncognitoPrivacy { level, ..privacy };
+        let provider = self.tap.incognito(self.log.clone(), cache, confirmed);
+        let response = provider.ask(opening.request(writer)).await.ok()?;
+        let title = title::written(&response)?;
+        Some(self.secrets.scrub(&title).into_owned())
+    }
+
     async fn run_inner(
         &self,
         request: IncognitoRun,
@@ -169,7 +219,7 @@ impl Incognito {
             .into_iter()
             .chain(self.test_tools.lock().unwrap().iter().cloned())
             .collect();
-        let harness = AgentHarness::new(provider, tools, models);
+        let harness = AgentHarness::new(Arc::new(provider), tools, models);
         let harness = match self.tools.site.has_computer() {
             true => harness,
             false => harness.without_computer(),
