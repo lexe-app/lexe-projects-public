@@ -3,6 +3,10 @@
 import type { CreditsSummary } from "../../wasm/lexe_bot_wasm.js";
 import { day, plural, time } from "../lib/format";
 
+/** Shown when the cloud computer is out of credits but chat can continue. */
+export const cloudComputerNotice =
+  "Your cloud computer is out of credits. Chat can continue without it.";
+
 export function refillWhen(at: number, now = Date.now()): string {
   const ms = at * 1000;
   const refill = new Date(ms).toDateString();

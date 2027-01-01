@@ -15,7 +15,12 @@ import ModelPrices from "./ModelPrices.svelte";
 import PlanPanel from "./PlanPanel.svelte";
 import { flowPlace, isOpen, paymentPlace, places } from "./places.svelte";
 import { date, summaryPlanPrice } from "./plan";
-import { balanceLine, outReason, refillLine } from "./simple";
+import {
+  balanceLine,
+  cloudComputerNotice,
+  outReason,
+  refillLine,
+} from "./simple";
 
 let { credits, activity }: { credits: CreditsView; activity: Snippet } =
   $props();
@@ -97,7 +102,7 @@ async function openPlan(choose: boolean) {
     {/if}
     {#if free && summary.computer_spent && summary.standing.kind !== "out"}
       <p class="explain">
-        Your cloud computer is out of credits. Chat can continue without it.
+        {cloudComputerNotice}
       </p>
     {/if}
   </div>

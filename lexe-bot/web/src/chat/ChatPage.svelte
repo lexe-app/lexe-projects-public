@@ -7,7 +7,7 @@ import ConnectLine from "../connections/ConnectLine.svelte";
 import CreditStatus from "../credits/CreditStatus.svelte";
 import { places } from "../credits/places.svelte";
 import { freeTimeLine } from "../credits/plan";
-import { composerLimit } from "../credits/simple";
+import { cloudComputerNotice, composerLimit } from "../credits/simple";
 import { deleteChat } from "../lib/actions";
 import {
   effectsAfter,
@@ -211,8 +211,6 @@ const starts = $derived(
 const spent = $derived(
   home?.kind === "cloud" && !deleted && summary?.computer_spent,
 );
-const computerNotice =
-  "Your cloud computer is out of credits. Chat can continue without it.";
 
 /** A turn runs in the open chat that Stop can stop. */
 const stoppable = $derived(!!chat && canStop(chat, home));
@@ -840,7 +838,7 @@ $effect.pre(() => {
         {#if deleted}
           <p class="muted">{deleted}</p>
         {:else if spent}
-          <p class="muted">{computerNotice}</p>
+          <p class="muted">{cloudComputerNotice}</p>
         {:else if !opening}
           <p class="muted">{newChatLead(home)}</p>
         {/if}
@@ -910,7 +908,7 @@ $effect.pre(() => {
     <div class="foot" bind:this={composer}>
       {#if chat && spent}
         <div class="spent" role="status">
-          <p>{computerNotice}</p>
+          <p>{cloudComputerNotice}</p>
           {#if summary?.action === "see_plan"}
             <a class="button secondary sm" href="/credits" onclick={startPlan}>
               See plan
