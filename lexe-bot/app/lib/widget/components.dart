@@ -452,6 +452,7 @@ class _AppAlertDialogState extends State<AppAlertDialog> {
             ? const EdgeInsets.symmetric(vertical: 12)
             : const EdgeInsets.only(top: 16, bottom: 24),
         insetPadding: insetPadding,
+        clipBehavior: Clip.antiAlias,
         actionsPadding: actionsPadding,
         scrollable: true,
         content: Column(
