@@ -17,6 +17,7 @@ import 'package:lexe_bot/widget/components.dart' show InCard, WholeWords;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
+import 'email_setting_test.dart' show account, hint;
 import 'fixtures.dart' show TestStore, homeAt, homes;
 import 'phone_width_test.dart' show phone;
 import 'privacy_test.dart' show prefs;
@@ -575,6 +576,61 @@ void main() {
       ]);
     }
   });
+
+  for (final (size, insets) in const [
+    (Size(390, 844), FakeViewPadding(top: 47, bottom: 34)),
+    (Size(320, 568), FakeViewPadding(top: 20)),
+  ]) {
+    for (final scale in [1.0, 3.12]) {
+      testWidgets(
+        "Email's buttons are on the first screen, over what an email is for, "
+        "at $size and $scale text",
+        (tester) async {
+          await phone(tester, size: size);
+          tester.view.padding = insets;
+          for (final (address, buttons) in const [
+            (null, ["Add"]),
+            ("user@example.com", ["Change", "Remove"]),
+          ]) {
+            final t = TestStore()
+              ..signIn()
+              ..apply(overviewSettings(cards: pictured))
+              ..apply(
+                rs.SessionUpdate(
+                  session: rs.ReadySessionView(
+                    account: account(email: address),
+                  ),
+                ),
+              );
+            await showSettings(tester, t.store, size: size, scale: scale);
+            await press(tester, settingsEntry);
+            await press(tester, row("Email"));
+
+            final faces = [
+              for (final label in buttons)
+                find.widgetWithText(OutlinedButton, label),
+            ];
+            for (final face in faces) {
+              expect(face.hitTestable(), findsOne);
+              expect(
+                tester.getRect(face).bottom,
+                lessThan(size.height - insets.bottom),
+              );
+            }
+            expect(
+              tester.getRect(faces.first).top,
+              tester.getRect(find.text(address ?? "None")).bottom + Space.s300,
+            );
+            expect(
+              tester.getRect(find.text(hint)).top,
+              tester.getRect(faces.last).bottom + Space.s300,
+            );
+          }
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
 
   for (final width in [390.0, 320.0]) {
     for (final scale in [1.0, 3.118]) {

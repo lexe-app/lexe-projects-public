@@ -655,22 +655,23 @@ class _EmailSettingState extends State<EmailSetting> {
         ListTile(title: AddressText(current ?? "None")),
         if (refused != null)
           Padding(
-            padding: inset.copyWith(top: Space.s200, bottom: Space.s200),
+            padding: inset.copyWith(top: Space.s200),
             child: refused,
           ),
+        Padding(
+          padding: inset.copyWith(top: Space.s300, bottom: Space.s300),
+          child: actions,
+        ),
+        // Under the actions, which large text would push off the screen.
         if (!this.editing)
           Padding(
-            padding: inset,
+            padding: inset.copyWith(bottom: Space.s300),
             child: const Description(
               "An email lets you sign in with your password and a code from "
               "your inbox. We also send security notices and, on request, "
               "a link to reset your account and clear your chats.",
             ),
           ),
-        Padding(
-          padding: inset.copyWith(top: Space.s300, bottom: Space.s300),
-          child: actions,
-        ),
       ],
     );
   }
