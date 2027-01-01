@@ -97,7 +97,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/credits.dart'
     show
-        allowanceLine,
         disconnectConfirm,
         endNow,
         expiredLine,
@@ -341,7 +340,10 @@ void main() {
         creditsView(
           null,
           plan: activePlan(until, allowance: allowance),
-          summary: creditSummary(plan: RenewsCreditsPlan(at: until)),
+          summary: creditSummary(
+            plan: RenewsCreditsPlan(at: until),
+            saved: 12345,
+          ),
           card: visa,
           planWith: const CardPayWith(),
           addCard: false,
@@ -389,10 +391,11 @@ void main() {
 
       // Top to bottom in this order.
       final said = [
+        "Weekly credits",
+        "3,515 of 5,000 left",
+        "Extra credits",
         "Manage plan",
         r"The plan is $25 a month, and includes 5,000 weekly credits.",
-        allowanceLine(allowance),
-        "Saved credits",
         "Payment method",
         "Renew automatically",
         "Payment methods",
@@ -619,7 +622,7 @@ void main() {
         "Cancel any time.",
         "Your own cloud computer, storage included",
         "5,000 credits each week. We use these credits before your "
-            "saved credits. Unused weekly credits don't roll over.",
+            "extra credits. Unused weekly credits don't roll over.",
       ]) {
         expect(find.text(line), findsOneWidget);
       }
@@ -1094,7 +1097,7 @@ void main() {
     expect(close, greaterThan(phoneClose));
   });
 
-  group("saved credits", () {
+  group("extra credits", () {
     /// An active plan, paid by Alby Hub, with a Visa, and invoices taken.
     CreditsView credits({PaymentView? payment, CardPayWith? topUpWith}) =>
         subscribed(
@@ -1111,7 +1114,7 @@ void main() {
     testWidgets("buys an amount by the way picked", (tester) async {
       final t = await openPage(tester, credits());
       expect(within(ExtraCredits, "12,345 credits"), findsOneWidget);
-      expect(find.text(extraAbout(credits())), findsOneWidget);
+      expect(find.text(extraAbout(credits())!), findsOneWidget);
       await tap(tester, "Buy credits");
       expect(amount(tester).controller!.text, "25");
       expect(find.text(r"From $10 to $1,000"), findsOneWidget);
@@ -1247,7 +1250,7 @@ void main() {
       for (final micro in [600, 0]) {
         final spent = creditsView(null, balanceMicro: micro, free: free(null));
         await show(tester, t, spent);
-        expect(find.text("Saved credits"), findsNothing);
+        expect(find.text("Extra credits"), findsNothing);
       }
     });
 
@@ -1260,7 +1263,7 @@ void main() {
       );
       expect(
         find.text(
-          "Saved credits are kept, and work again once the plan is "
+          "Extra credits are kept, and work again once the plan is "
           "paid.",
         ),
         findsOneWidget,
@@ -1270,7 +1273,7 @@ void main() {
 
     testWidgets("shows nothing with none left and none to buy", (tester) async {
       await openPage(tester, creditsView(null, balanceMicro: 0));
-      expect(find.text("Saved credits"), findsNothing);
+      expect(find.text("Extra credits"), findsNothing);
     });
   });
 

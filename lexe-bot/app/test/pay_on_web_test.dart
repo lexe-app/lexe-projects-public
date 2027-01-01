@@ -1,5 +1,5 @@
 // Where the app takes no payment, on iOS and in the stores' builds: the
-// plan, the saved credits and the payment methods keep their facts, with no
+// plan, the extra credits and the payment methods keep their facts, with no
 // control that starts or arranges a payment, and what stands in their
 // place, by the App Store's storefront on iOS; and that every other build
 // keeps its own.
@@ -53,14 +53,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/credits.dart'
-    show
-        allowanceLine,
-        dueCard,
-        endNow,
-        endedWords,
-        extraAbout,
-        headline,
-        walletLines;
+    show dueCard, endNow, endedWords, extraAbout, headline, walletLines;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/places.dart' show Place, placesOf;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
@@ -218,11 +211,12 @@ final ended = EndedPlanStanding(
   ),
 );
 
-CreditsSummary endedSummary() => creditSummary(
+CreditsSummary endedSummary({int saved = 0}) => creditSummary(
   left: 0,
   plan: EndedCreditsPlan(at: ended.on_, filesAt: ended.comeback.breaksAt),
   standing: const OutCreditsStanding(why: WhyOut.ended),
   dailyCredits: null,
+  saved: saved,
 );
 
 /// `credits`, as the core says with `message` why it is out.
@@ -527,7 +521,7 @@ void main() {
       says([
         "Your own cloud computer, storage included",
         "5,000 credits each week. We use these credits before your "
-            "saved credits. Unused weekly credits don't roll over.",
+            "extra credits. Unused weekly credits don't roll over.",
       ]);
       expect(find.textContaining("months"), findsNothing);
       expect(find.textContaining("Cancel"), findsNothing);
@@ -577,11 +571,12 @@ void main() {
     }, variant: ios);
 
     testWidgets("keeps an active plan's facts and its methods, and sells "
-        "saved credits on the web", (tester) async {
+        "extra credits on the web", (tester) async {
       inStore(tester, "USA");
       final credits = active(
         summary: creditSummary(
           plan: RenewsCreditsPlan(at: day(30)),
+          saved: 12345,
           dailyCredits: null,
         ),
       );
@@ -591,9 +586,9 @@ void main() {
       says([
         headline(credits),
         r"The plan is $25 a month, and includes 5,000 weekly credits.",
-        allowanceLine(allowance),
-        "12,345 credits",
-        extraAbout(credits),
+        "3,000 of 5,000 left",
+        "12,345",
+        extraAbout(credits)!,
         creditsOnWeb,
         "My Lexe wallet",
         ...walletLines(zeus),
@@ -610,7 +605,7 @@ void main() {
       expect(launcher.opened, ["https://app.lexe.bot/credits"]);
     }, variant: ios);
 
-    testWidgets("says elsewhere that saved credits can't be bought here", (
+    testWidgets("says elsewhere that extra credits can't be bought here", (
       tester,
     ) async {
       inStore(tester, "GBR");
@@ -699,10 +694,10 @@ void main() {
             "by ${dayOf(day(42))}, Cloud's computer and files will be deleted, "
             "which can't be undone. Your chats won't be deleted.",
         planElsewhere,
-        extraAbout(credits),
+        extraAbout(credits)!,
       ]);
       expect(find.textContaining("Pay by"), findsNothing);
-      // Saved credits aren't sold while the plan is paused.
+      // Extra credits aren't sold while the plan is paused.
       expect(find.text(creditsElsewhere), findsNothing);
       expect(buttons(tester), ["Disconnect", "Disconnect"]);
     }, variant: ios);
@@ -713,7 +708,7 @@ void main() {
       final credits = creditsView(
         WhyOut.ended,
         plan: planView(ended),
-        summary: endedSummary(),
+        summary: endedSummary(saved: 12345),
         card: visa,
         connectWallet: true,
         addCard: false,
@@ -727,7 +722,7 @@ void main() {
         words.why!,
         words.deleted,
         planOnWeb,
-        extraAbout(credits),
+        extraAbout(credits)!,
         visa.name,
       ]);
       expect(buttons(tester), [onWeb]);
@@ -890,7 +885,7 @@ void main() {
     }, variant: stores);
 
     testWidgets("an active plan's page keeps its facts and turning its "
-        "renewal off, and says saved credits can't be bought here", (
+        "renewal off, and says extra credits can't be bought here", (
       tester,
     ) async {
       final asked = inStore(tester, "USA");

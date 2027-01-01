@@ -942,8 +942,7 @@ class _Seconds extends ChangeNotifier {
   }
 }
 
-/// A thin bar filled to the share used, `value` from 0 to 1, in the warning
-/// color while `warn`.
+/// A thin bar filled to `value` from 0 to 1, in the warning color while `warn`.
 class UsageBar extends StatelessWidget {
   const UsageBar({
     super.key,

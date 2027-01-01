@@ -1,7 +1,7 @@
-// The Plan panel, with saved credits and the plan offer above Chats.
+// The Plan panel and the plan offer above Chats.
 // Where the app takes no payment, as in the stores' builds, the panel keeps
 // its facts, and in place of what would pay or arrange a payment says where
-// the plan and saved credits are sold. Where it sells through Apple, as on
+// the plan and extra credits are sold. Where it sells through Apple, as on
 // iOS, Apple's buttons stand there, and the web's only in the US store.
 
 import 'dart:async' show unawaited;
@@ -106,27 +106,29 @@ import 'package:lexe_bot/widget/payment.dart'
         ShowFocus,
         onPage;
 
-/// The plan. Not subscribed, its offer and a way to start it; subscribed,
-/// where it stands and this week's subscription credits, then the extra
-/// credits, then its payment method and its renewal; ended, when its
-/// computer goes and a way to restart it. Without the plan, the extra
-/// credits left, if any are. `full` says, once a plan broke, when its
-/// computer was deleted, as the new chat's page says it in its lead.
+/// Plan terms and controls for starting, paying, or renewing. The
+/// standalone panel also shows weekly and extra credits.
 class PlanPanel extends StatefulWidget {
   const PlanPanel({
     super.key,
     required this.store,
     required this.credits,
     this.full = true,
-    this.showTopUp = true,
+    this.showCreditParts = true,
+    this.extraPurchase,
   });
 
   final ClientStore store;
   final CreditsView credits;
+
+  /// Shows the computer's deletion date when the plan has ended.
   final bool full;
 
-  /// Shows the saved-credit controls here when the overview has none.
-  final bool showTopUp;
+  /// Shows amounts when there is no Credits overview above this panel.
+  final bool showCreditParts;
+
+  /// The purchase controls when the Credits overview leaves them here.
+  final Widget? extraPurchase;
 
   @override
   State<PlanPanel> createState() => _PlanPanelState();
@@ -295,7 +297,9 @@ class _PlanPanelState extends State<PlanPanel> {
             planPrice: credits.offer.planPrice,
           );
 
-    final extra = ExtraCredits(store: this.widget.store, credits: credits);
+    final extra = this.widget.showCreditParts
+        ? ExtraCredits(store: this.widget.store, credits: credits)
+        : this.widget.extraPurchase;
     final List<Widget> children = switch (kind) {
       PlanKind.unknown => [Text(unknownPlan, style: text)],
       PlanKind.none => [
@@ -320,7 +324,7 @@ class _PlanPanelState extends State<PlanPanel> {
             apple != null ? "Subscribe" : "Start the plan",
             wide: true,
           ),
-        if (this.widget.showTopUp) extra,
+        ?extra,
       ],
       PlanKind.ended => [
         if (credits.plan?.standing case final EndedPlanStanding ended) ...[
@@ -345,12 +349,12 @@ class _PlanPanelState extends State<PlanPanel> {
               )
               case final button?)
             Align(alignment: Alignment.centerLeft, child: button),
-          if (this.widget.showTopUp) extra,
+          ?extra,
         ],
       ],
       PlanKind.subscribed => [
         this.stands(context, credits, retrying: retrying, canPay: canPay),
-        if (this.widget.showTopUp) extra,
+        ?extra,
         this.settings(context, credits, choosing: choosing, canPay: canPay),
       ],
     };
@@ -360,8 +364,7 @@ class _PlanPanelState extends State<PlanPanel> {
 
     // Focus that went with what closed goes to the button that acted, or,
     // once that went as the plan changed, to the panel's top; "Retry now"'s
-    // goes to its payment. An open chooser keeps it, as saved credits do
-    // theirs.
+    // goes to its payment. An open chooser keeps focus.
     return KeepFocus(
       watch: (credits, choosing),
       target: () {
@@ -455,7 +458,8 @@ class _PlanPanelState extends State<PlanPanel> {
         Balanced(
           child: Text(termsLine(credits, apple: apple), style: soft),
         ),
-        if (allowance != null) _Allowance(allowance: allowance),
+        if (this.widget.showCreditParts && allowance != null)
+          _Allowance(allowance: allowance),
       ],
     );
   }
@@ -792,22 +796,28 @@ class _Allowance extends StatelessWidget {
   }
 }
 
-/// The Plan panel shows what saved credits pay for, including on Free.
-/// Only an active plan offers a way to buy more.
+/// Where extra-credit purchases are shown. The standalone plan includes
+/// their balance. Credits supplies its own balance panel.
+enum ExtraCreditsPlacement { plan, management, overview }
+
+/// The extra-credit purchase controls and, in a standalone plan, its balance.
 class ExtraCredits extends StatefulWidget {
   const ExtraCredits({
     super.key,
     required this.store,
     required this.credits,
-    this.overview = false,
+    this.placement = ExtraCreditsPlacement.plan,
+    this.offered = true,
     this.openOnMount = false,
   });
 
   final ClientStore store;
   final CreditsView credits;
 
-  /// Shows the purchase action without the plan panel's credit breakdown.
-  final bool overview;
+  final ExtraCreditsPlacement placement;
+
+  /// Whether a new purchase can start from the overview.
+  final bool offered;
 
   /// Opens the purchase controls on arrival from the composer's limit.
   final bool openOnMount;
@@ -833,7 +843,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
     super.initState();
     this.dollars.text = this.places.dollars ?? "";
     this.dollars.addListener(this.typed);
-    if (this.widget.openOnMount && takesPayment) {
+    if (this.widget.openOnMount && this.widget.offered && takesPayment) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!this.mounted) return;
         final credits = this.widget.credits;
@@ -890,8 +900,10 @@ class _ExtraCreditsState extends State<ExtraCredits> {
     final p = LxPalette.of(context);
     final credits = this.widget.credits;
     final places = this.places;
-    final overview = this.widget.overview;
-    if (!overview && !showsExtra(credits)) return const SizedBox.shrink();
+    final placement = this.widget.placement;
+    final showBalance = placement == ExtraCreditsPlacement.plan;
+    if (showBalance && !showsExtra(credits)) return const SizedBox.shrink();
+    final overview = placement == ExtraCreditsPlacement.overview;
     final offer = credits.offer;
     final active = extraActive(credits);
     final open = takesPayment && active && places.isOpen(Place.extra, credits);
@@ -921,14 +933,15 @@ class _ExtraCreditsState extends State<ExtraCredits> {
     );
 
     final buy =
-        active && !open && (takesPayment || (apple != null && !this.appleOpen))
+        this.widget.offered &&
+            active &&
+            !open &&
+            (takesPayment || (overview && apple != null && !this.appleOpen))
         ? CreditButton(
-            label: "Buy credits",
-            look: overview ? Look.primary : Look.secondary,
+            label: overview ? "Buy extra credits" : "Buy credits",
             onPressed: takesPayment
                 ? this.open
                 : () => this.setState(() => this.appleOpen = true),
-            wide: overview,
             small: !overview,
             focusNode: this.buyButton,
           )
@@ -950,7 +963,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: Space.s100,
           children: [
-            if (!overview)
+            if (showBalance)
               Beside(
                 words: MergeSemantics(
                   child: Column(
@@ -960,7 +973,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
                       Semantics(
                         header: true,
                         child: Text(
-                          "Saved credits",
+                          "Extra credits",
                           style: Fonts.fontUI.copyWith(
                             color: p.foreground,
                             fontVariations: [Fonts.weightMedium],
@@ -979,9 +992,11 @@ class _ExtraCreditsState extends State<ExtraCredits> {
                 ),
                 action: takesPayment ? buy : null,
               ),
-            if (!overview)
-              Balanced(child: Text(extraAbout(credits), style: hint)),
-            if (overview && buy != null) buy,
+            if (showBalance)
+              if (extraAbout(credits) case final line?)
+                Balanced(child: Text(line, style: hint)),
+            if (!showBalance && buy != null)
+              Align(alignment: Alignment.centerLeft, child: buy),
             if (active && apple != null && (!overview || this.appleOpen))
               _ApplePacks(apple: apple, packs: offer.apple!.packs),
             if (active &&
@@ -1021,6 +1036,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
                             prefixText: r"$ ",
                             helperText:
                                 "From ${offer.topUpMin} to ${offer.topUpMax}",
+                            helperMaxLines: 3,
                           ),
                         ),
                       ),

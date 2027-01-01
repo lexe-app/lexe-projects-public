@@ -2,6 +2,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/app_store.dart' show FakeAppStore;
@@ -56,6 +57,50 @@ Future<void> show(
   ),
 );
 
+final someWeekly = rs.AllowanceView(
+  left: "3,000",
+  size: "5,000",
+  percentUsed: 40,
+  usedUp: false,
+  resetsAt: refillAt,
+);
+
+const extraAfterWeekly =
+    "Used after weekly credits. They carry over from week to week.";
+const extraKept = "Extra credits are kept, and work again with a plan.";
+
+Future<void> creditOrder(
+  WidgetTester tester,
+  List<Finder> lines, {
+  bool checkText = false,
+}) async {
+  final scrollable = find.descendant(
+    of: find.byType(CreditsPage),
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is Scrollable && widget.axisDirection == AxisDirection.down,
+    ),
+  );
+  expect(scrollable, findsOne);
+  final position = tester.state<ScrollableState>(scrollable).position;
+  final tops = <double>[];
+  for (final line in lines) {
+    await tester.scrollUntilVisible(line, 100, scrollable: scrollable);
+    expect(line, findsOne);
+    tops.add(tester.getTopLeft(line).dy + position.pixels);
+    if (checkText) {
+      expect(
+        tester.renderObject<RenderParagraph>(line).didExceedMaxLines,
+        isFalse,
+      );
+      expectReadableText(tester);
+    }
+  }
+  expect(tops, orderedEquals([...tops]..sort()));
+  expect(find.text("Credit breakdown", skipOffstage: false), findsNothing);
+  expect(tester.takeException(), isNull);
+}
+
 void main() {
   const see = rs.CreditsAction.seePlan;
   const buy = rs.CreditsAction.buyCredits;
@@ -63,31 +108,46 @@ void main() {
   const add = rs.CreditsAction.addEmail;
   const none = rs.CreditsAction.none;
   for (final theme in [LxTheme.light(), LxTheme.dark()]) {
-    testWidgets(
-      "credit breakdown is readable in ${theme.brightness}",
-      (tester) async {
-        await phone(tester, size: const Size(390, 844));
-        final t = TestStore()..signIn();
-        t.store.credits.value = creditsView(
-          null,
-          summary: creditSummary(
-            plan: rs.RenewsCreditsPlan(at: refillAt),
-            saved: 12345,
-          ),
-        );
-        await show(tester, t, credits: true, theme: theme);
-        await tester.tap(find.text("Credit breakdown"));
-        await tester.pumpAndSettle();
-        for (final line in [
-          "3,000 weekly credits left",
-          "12,345 credits saved",
-        ]) {
-          expect(find.textContaining(line), findsOne);
-        }
-        expectReadableText(tester);
-      },
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-    );
+    for (final scale in [1.0, 3.12]) {
+      testWidgets(
+        "credit panels fit at $scale in ${theme.brightness}",
+        (tester) async {
+          await phone(tester, size: const Size(320, 640));
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final t = TestStore()..signIn();
+          t.store.credits.value = creditsView(
+            null,
+            plan: activePlan(refillAt, allowance: someWeekly),
+            summary: creditSummary(
+              action: buy,
+              left: 15345,
+              plan: rs.RenewsCreditsPlan(at: refillAt),
+              refill: rs.WeeklyCreditsRefill(at: refillAt),
+              saved: 12345,
+            ),
+          );
+          await show(tester, t, credits: true, theme: theme);
+          final title = tester.renderObject<RenderParagraph>(
+            find.text("Credits"),
+          );
+          expect(title.didExceedMaxLines, isFalse);
+          await creditOrder(tester, [
+            find.text("Active"),
+            find.text("15,345 credits left"),
+            find.text("Weekly credits"),
+            find.text("3,000 of 5,000 left"),
+            find.textContaining("Refills "),
+            find.text("Extra credits"),
+            find.text("12,345"),
+            find.text(extraAfterWeekly),
+            find.text("Buy extra credits"),
+            find.text("Manage plan"),
+          ], checkText: true);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.android),
+      );
+    }
     testWidgets(
       "credit warnings are readable in ${theme.brightness}",
       (tester) async {
@@ -458,16 +518,21 @@ void main() {
   });
 
   final date = formatDay(refillAt * 1000);
-  for (final (plan, lines) in [
-    (rs.RenewsCreditsPlan(at: refillAt), ["Renews on $date."]),
+  for (final (plan, word, lines) in [
+    (rs.RenewsCreditsPlan(at: refillAt), "Active", ["Renews on $date."]),
     (
       rs.EndsCreditsPlan(at: refillAt, filesAt: refillAt),
+      "Active",
       [
         "Ends on $date.",
         "Cloud files may be deleted from $date. Your chats stay.",
       ],
     ),
-    (rs.ComplimentaryCreditsPlan(until: refillAt), ["Free until $date."]),
+    (
+      rs.ComplimentaryCreditsPlan(until: refillAt),
+      "Active",
+      ["Free until $date."],
+    ),
     (
       rs.PaymentDueCreditsPlan(
         since: refillAt,
@@ -475,6 +540,7 @@ void main() {
         paused: false,
         failedPrice: r"$25",
       ),
+      "Payment due",
       [
         r"Your $25 payment failed.",
         "Chat works until ${formatDayAndTime(refillAt * 1000)}.",
@@ -486,41 +552,346 @@ void main() {
         graceUntil: refillAt,
         paused: true,
       ),
+      "Paused",
       ["Your plan payment is due.", "Paused since $date."],
     ),
     (
       rs.AppleRetryingCreditsPlan(since: refillAt),
+      "Paused",
       ["Apple has been retrying your payment since $date."],
     ),
-    (rs.EndedCreditsPlan(at: refillAt), ["Ended on $date."]),
-    (const rs.UnknownCreditsPlan(), ["The plan status is unavailable."]),
+    (rs.EndedCreditsPlan(at: refillAt), "Ended", ["Ended on $date."]),
+    (
+      const rs.UnknownCreditsPlan(),
+      "Unknown",
+      ["The plan status is unavailable."],
+    ),
   ]) {
     testWidgets("Credits shows ${lines.first}", (tester) async {
       final t = TestStore()..signIn();
-      final summary = creditSummary(
-        plan: plan,
-        left: 3000,
-        saved: 17,
-        action:
-            plan is rs.PaymentDueCreditsPlan ||
-                plan is rs.AppleRetryingCreditsPlan
-            ? review
-            : none,
+      t.store.credits.value = creditsView(
+        null,
+        summary: creditSummary(plan: plan, left: 3000, saved: 17),
       );
-      t.store.credits.value = creditsView(null, summary: summary);
       await show(tester, t, credits: true);
-      expect(find.text("3,000 credits left"), findsOne);
-      for (final line in lines) {
-        expect(find.text(line), findsOne);
-      }
+      await creditOrder(tester, [
+        find.text(word),
+        ...lines.map(find.text),
+        find.text("3,000 credits left"),
+        find.text("Extra credits"),
+        find.text("17"),
+        find.text("Manage plan"),
+      ]);
       expect(find.byType(PlanPanel), findsNothing);
-      final breakdown = find.text("Credit breakdown");
-      await tester.ensureVisible(breakdown);
-      await tester.tap(breakdown);
-      await tester.pump();
-      expect(find.textContaining("17 credits saved"), findsOne);
     });
   }
+
+  for (final (scenario, status, balance, weekly, fill, extra, about) in const [
+    (
+      "signed_in",
+      "Active",
+      "15,345 credits left",
+      "3,000",
+      0.6,
+      "12,345",
+      extraAfterWeekly,
+    ),
+    ("plan_no_extra", "Active", "3,000 credits left", "3,000", 0.6, null, null),
+    (
+      "plan_extra_in_use",
+      "Active",
+      "8,765 credits left",
+      "0",
+      0.0,
+      "8,765",
+      extraAfterWeekly,
+    ),
+    (
+      "plan_week_spent",
+      "Active",
+      "Out of credits",
+      "0",
+      0.0,
+      "0",
+      extraAfterWeekly,
+    ),
+    (
+      "plan_used_up",
+      "Active",
+      "Out of credits",
+      "0",
+      0.0,
+      "0",
+      extraAfterWeekly,
+    ),
+    ("free_day_left", "Free", "62 credits left", null, null, null, null),
+    ("plan_none", "No plan", "Out of credits", null, null, "12,345", extraKept),
+    (
+      "plan_due_card",
+      "Payment due",
+      "15,345 credits left",
+      "3,000",
+      0.6,
+      "12,345",
+      extraAfterWeekly,
+    ),
+    (
+      "plan_paused",
+      "Paused",
+      "Out of credits",
+      null,
+      null,
+      "12,345",
+      "Extra credits are kept, and work again once the plan is paid.",
+    ),
+    ("plan_lapsed", "Ended", "Out of credits", null, null, "12,345", extraKept),
+    (
+      "plan_apple_retrying",
+      "Paused",
+      "Out of credits",
+      null,
+      null,
+      "12,345",
+      extraKept,
+    ),
+    (
+      "computer_deleted",
+      "Ended",
+      "Out of credits",
+      null,
+      null,
+      "12,345",
+      extraKept,
+    ),
+    ("no_credit", "Active", "Out of credits", "0", 0.0, "0", extraAfterWeekly),
+  ]) {
+    testWidgets(
+      "Credits parts for $scenario",
+      (tester) async {
+        await phone(tester, size: const Size(390, 844));
+        final pays = scenario == "plan_no_extra"
+            ? rs.Pays.elsewhere
+            : rs.Pays.here;
+        final store = startFake(scenario, pays: pays);
+        await drawUntil(tester, () => store.credits.value?.summary != null);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: LxTheme.light(),
+            home: CreditsPage(store: store),
+          ),
+        );
+
+        final weeklyHeading = find.text("Weekly credits");
+        final extraHeading = find.text("Extra credits");
+        final figure = "$weekly of 5,000 left";
+        final weeklyNote = switch (scenario) {
+          "plan_due_card" => null,
+          "plan_used_up" =>
+            "Over by 1,234 credits, paid first from next week's credits. "
+                "Refills ",
+          "plan_extra_in_use" ||
+          "plan_week_spent" ||
+          "no_credit" => "Used up. Refills ",
+          _ => "Refills ",
+        };
+        final buyButton = find.widgetWithText(
+          OutlinedButton,
+          "Buy extra credits",
+        );
+        final canBuy = pays == rs.Pays.here && status == "Active";
+        await creditOrder(tester, [
+          find.text(status),
+          find.text(balance),
+          if (scenario == "free_day_left") find.textContaining("Back to 100"),
+          if (scenario == "plan_used_up") find.text("You owe 1,234 credits."),
+          if (scenario == "no_credit") find.text("You owe 420 credits."),
+          if (weekly != null) ...[
+            weeklyHeading,
+            find.text(figure),
+            if (weeklyNote != null) find.textContaining(weeklyNote),
+          ],
+          if (extra != null) ...[
+            extraHeading,
+            find.text(extra),
+            find.text(about!),
+          ],
+          if (canBuy) buyButton,
+          find.text(
+            status == "Free" || status == "No plan"
+                ? "Plan details"
+                : "Manage plan",
+          ),
+          find.text("Payment methods"),
+        ]);
+        expect(weeklyHeading, weekly == null ? findsNothing : findsOne);
+        expect(extraHeading, extra == null ? findsNothing : findsOne);
+        expect(buyButton, canBuy ? findsOne : findsNothing);
+        final bar = find.byType(LinearProgressIndicator);
+        if (fill == null) {
+          expect(bar, findsNothing);
+        } else {
+          expect(tester.widget<LinearProgressIndicator>(bar).value, fill);
+          expect(
+            tester.widget<LinearProgressIndicator>(bar).semanticsLabel,
+            figure,
+          );
+        }
+        for (final heading in [
+          if (weekly != null) weeklyHeading,
+          if (extra != null) extraHeading,
+        ]) {
+          expect(
+            find.ancestor(
+              of: heading,
+              matching: find.byWidgetPredicate(
+                (widget) =>
+                    widget is Semantics && widget.properties.header == true,
+              ),
+            ),
+            findsOne,
+          );
+        }
+        if (scenario == "plan_due_card") {
+          expect(find.textContaining("Refills "), findsNothing);
+          final manage = find.text("Manage plan");
+          await tester.ensureVisible(manage);
+          await tester.tap(manage);
+          await tester.pump();
+          expect(find.text("Buy credits"), findsOne);
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  testWidgets("a whole week has a full bar with no unpromised refill", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    t.store.credits.value = creditsView(
+      null,
+      summary: creditSummary(
+        plan: rs.EndsCreditsPlan(at: refillAt),
+        left: 5000,
+      ),
+      plan: activePlan(
+        refillAt,
+        renews: false,
+        allowance: rs.AllowanceView(
+          size: "5,000",
+          left: "5,000",
+          percentUsed: 0,
+          usedUp: false,
+          resetsAt: refillAt,
+        ),
+      ),
+    );
+    await show(tester, t, credits: true);
+    expect(find.text("5,000 of 5,000 left"), findsOne);
+    expect(find.textContaining("Refills "), findsNothing);
+    expect(find.text("Extra credits"), findsNothing);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      1,
+    );
+  });
+
+  testWidgets("shows debt that weekly credits still cover", (tester) async {
+    final t = TestStore()..signIn();
+    t.store.credits.value = creditsView(
+      null,
+      summary: creditSummary(
+        plan: rs.RenewsCreditsPlan(at: refillAt),
+        left: 2000,
+        owed: 1000,
+      ),
+      plan: activePlan(refillAt, allowance: someWeekly),
+    );
+    await show(tester, t, credits: true);
+    await creditOrder(tester, [
+      find.text("2,000 credits left"),
+      find.text("You owe 1,000 credits."),
+      find.text("3,000 of 5,000 left"),
+    ]);
+  });
+
+  testWidgets("gives the Free trial notice and debt once", (tester) async {
+    final t = TestStore()..signIn();
+    t.store.credits.value = creditsView(
+      rs.WhyOut.belowZero,
+      summary: creditSummary(
+        left: 0,
+        owed: 420,
+        standing: const rs.OutCreditsStanding(why: rs.WhyOut.belowZero),
+        trialWaiting: 2500,
+      ),
+    );
+    await show(tester, t, credits: true);
+    await creditOrder(tester, [
+      find.text("Free"),
+      find.text("Out of credits"),
+      find.text("You owe 420 credits."),
+      find.text("Your trial's 2,500 credits will arrive on a later day."),
+      find.text("Plan details"),
+    ]);
+    expect(find.textContaining("below zero"), findsNothing);
+    expect(find.text("Weekly credits"), findsNothing);
+    expect(find.text("Extra credits"), findsNothing);
+  });
+
+  testWidgets("Free shows the extra credits and the core's explanation", (
+    tester,
+  ) async {
+    const about = "Your cloud computer runs on them.";
+    final t = TestStore()..signIn();
+    t.store.credits.value = creditsView(
+      null,
+      free: const rs.FreeView(balance: about, routines: "", routineWait: ""),
+      summary: creditSummary(
+        saved: 12345,
+        refill: rs.DailyCreditsRefill(at: refillAt, credits: 100),
+      ),
+    );
+    await show(tester, t, credits: true);
+    await creditOrder(tester, [
+      find.text("Free"),
+      find.text("62 credits left"),
+      find.textContaining("Daily credits go back to 100"),
+      find.text("Extra credits"),
+      find.text("12,345"),
+      find.text(about),
+    ]);
+    expect(find.text("Weekly credits"), findsNothing);
+    expect(find.text("Buy extra credits"), findsNothing);
+  });
+
+  testWidgets(
+    "keeps an existing purchase with no new offer",
+    (tester) async {
+      final t = TestStore()..signIn();
+      t.store.credits.value = creditsView(
+        null,
+        summary: creditSummary(plan: rs.RenewsCreditsPlan(at: refillAt)),
+        plan: activePlan(refillAt, allowance: someWeekly),
+        payment: const rs.PaymentView(
+          purpose: rs.PaymentPurpose.topUp,
+          method: rs.PayMethod.invoice,
+          price: r"$40",
+          state: rs.ExpiredPaymentState(),
+        ),
+      );
+      await show(tester, t, credits: true);
+      await creditOrder(tester, [
+        find.text("Extra credits"),
+        find.text("0"),
+        find.textContaining("This invoice expired unpaid"),
+      ]);
+      expect(find.text("Buy extra credits"), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets(
     "keeps the amount above a long draft at the largest text size",
@@ -625,6 +996,29 @@ void main() {
       );
       expect(find.text(r"$29.99 a month"), findsOne);
       expect(find.textContaining(r"$25"), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    "Buy extra credits shows App Store packs with their store prices",
+    (tester) async {
+      await openApple(
+        tester,
+        creditsView(
+          null,
+          summary: creditSummary(
+            plan: rs.RenewsCreditsPlan(at: refillAt),
+            action: buy,
+          ),
+          plan: activePlan(refillAt),
+          offer: appleOffer,
+        ),
+      );
+      await tester.tap(find.text("Buy extra credits"));
+      await untilShown(tester, find.text(r"$11.99"));
+      expect(find.text("10,000 credits"), findsOne);
+      expect(find.byType(TextField), findsNothing);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
@@ -874,8 +1268,6 @@ void main() {
         await tester.ensureVisible(button);
         await tester.tap(button);
         await tester.pumpAndSettle();
-        expect(find.text("Only 8 credits left"), findsOne);
-        expect(find.text(refill), findsOne);
         final start = find.widgetWithText(FilledButton, "Start plan");
         await tester.scrollUntilVisible(
           start,
@@ -887,6 +1279,10 @@ void main() {
         );
         await tester.pump();
         expect(start.hitTestable(), findsOne);
+        await tester.ensureVisible(find.text(refill));
+        await tester.pumpAndSettle();
+        expect(find.text("Only 8 credits left"), findsOne);
+        expect(find.text(refill).hitTestable(), findsOne);
         expect(find.byType(PlanPanel), findsNothing);
         expect(tester.takeException(), isNull);
       },
@@ -909,12 +1305,29 @@ void main() {
         plan: activePlan(refillAt),
       );
       await show(tester, t, credits: true);
-      final buyButton = find.widgetWithText(FilledButton, "Buy credits");
+      final buyButton = find.widgetWithText(
+        OutlinedButton,
+        "Buy extra credits",
+      );
       expect(buyButton, findsOne);
       await tester.tap(buyButton);
-      await tester.pump();
-      expect(find.widgetWithText(TextField, "Amount"), findsOne);
+      await tester.pumpAndSettle();
+      final amount = find.widgetWithText(TextField, "Amount");
+      expect(tester.widget<TextField>(amount).focusNode!.hasFocus, isTrue);
       expect(find.text("Pay with"), findsOne);
+
+      final cancel = find.text("Cancel");
+      await tester.ensureVisible(cancel);
+      Focus.of(tester.element(cancel)).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(amount, findsNothing);
+      expect(
+        tester.widget<OutlinedButton>(buyButton).focusNode!.hasFocus,
+        isTrue,
+      );
+      expect(buyButton.hitTestable(), findsOne);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );

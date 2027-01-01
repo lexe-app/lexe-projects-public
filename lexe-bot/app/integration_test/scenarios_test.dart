@@ -670,6 +670,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.text("What should we do?"));
     await h.shoot("76-plan-none-started");
   },
+  "plan_no_extra": (t) => shootCredits(t, "77-plan-no-extra"),
   "plan_used_up": (t) async {
     await shootNewChat(t, "77-plan-used-up-new-chat");
     await shootCredits(t, "77-plan-used-up");
@@ -765,7 +766,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("82-checkout-paid");
 
     // Extra credits, once the plan is paid, for an amount typed.
-    await pressCredits(t, "Buy credits");
+    await pressCredits(t, "Buy extra credits");
     await t.type(t.field("Amount"), "40");
     await t.hideKeyboard();
     await showCredits(t, t.field("Amount"));
@@ -775,7 +776,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     expect(h.launcher.opened.last, startsWith("https://checkout.invalid/pay/"));
     await shootCreditsFrom(t, "Continue on Stripe", "87-extra-ready");
     await h.until(find.text("Paid. 40,000 credits were added."));
-    await shootCreditsFrom(t, "Buy credits", "88-extra-paid");
+    await shootCreditsFrom(t, "Buy extra credits", "88-extra-paid");
   },
   "checkout_fails": (t) async {
     await checkout(t);
@@ -908,7 +909,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await payInvoice(t);
     await h.shoot("48-invoice", settle: Duration.zero);
     await h.until(find.text("Paid. 25,000 credits were added."));
-    await shootCreditsFrom(t, "Buy credits", "48-invoice-paid");
+    await shootCreditsFrom(t, "Buy extra credits", "48-invoice-paid");
   },
   "invoice_expires": (t) async {
     await payInvoice(t);
@@ -939,12 +940,11 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await showCredits(t, t.text(r"Alby Hub pays $25"));
 
     // Extra credits, from the wallet picked for them.
-    await pressCredits(t, "Buy credits");
+    await pressCredits(t, "Buy extra credits");
     await shootCreditsFrom(t, "Pay with", "111-methods-extra");
     await pressCredits(t, r"Pay $25 with Coinos");
     await h.until(find.text("Paid. 25,000 credits were added."));
-    await openCreditDetail(t, "Credit breakdown");
-    await showCredits(t, t.text("37,345 credits saved."));
+    await showCredits(t, find.text("37,345"));
 
     // The plan's wallet disconnected: nothing renews the plan.
     await pressCredits(t, "Disconnect");
@@ -1759,7 +1759,7 @@ Future<void> shootConnect(Tour t, String name, String line) async {
 /// it.
 Future<void> payInvoice(Tour t) async {
   await openCredits(t);
-  await pressCredits(t, "Buy credits");
+  await pressCredits(t, "Buy extra credits");
   await pick(t, "Pay an invoice");
   await pressCredits(t, "Show the invoice");
   await t.h.until(find.text("Copy invoice"));

@@ -204,7 +204,7 @@ PlanOffer planOffer(OfferView offer, {ApplePlan? apple}) {
     includes: [
       "Your own cloud computer, storage included",
       "${offer.allowance} each week. We use these credits before your "
-          "saved credits. Unused weekly credits don't roll over.",
+          "extra credits. Unused weekly credits don't roll over.",
     ],
   );
 }
@@ -964,7 +964,7 @@ String useLabel(Choice choice) => switch (choice) {
   _ => "Continue to Stripe",
 };
 
-/// Saved credits' button for `choice`, of `price` once the amount is
+/// Extra credits' button for `choice`, of `price` once the amount is
 /// allowed: an invoice shows, the card goes through Stripe's page, and a
 /// wallet pays at once.
 String extraLabel(Choice choice, String? price) => switch (choice) {
@@ -1014,9 +1014,9 @@ bool renews(CreditsView credits) {
   return on && planPayer(credits) != null;
 }
 
-// --- Saved credits --- //
+// --- Extra credits --- //
 
-/// Saved credits' amount as the user types it in dollars, `25` or `25.50`,
+/// Extra credits' amount as the user types it in dollars, `25` or `25.50`,
 /// in cents; null if it isn't one. This is the one place the app reads
 /// money, to send the core its cents.
 int? centsOf(String dollars) {
@@ -1044,7 +1044,7 @@ bool allowed(int? cents, OfferView offer) =>
     cents >= offer.topUpMinCents &&
     cents <= offer.topUpMaxCents;
 
-/// Saved credits can be bought while the plan is paid or in its grace period.
+/// Extra credits can be bought while the plan is paid or in its grace period.
 bool extraActive(CreditsView credits) => switch (credits.plan?.standing) {
   ActivePlanStanding() => true,
   DuePlanStanding(:final due) => !due.paused,
@@ -1057,16 +1057,15 @@ bool showsExtra(CreditsView credits) {
   return extraActive(credits) || credits.balanceMicro > 0;
 }
 
-/// What saved credits pay for, or when they can be spent again.
-String extraAbout(CreditsView credits) {
+/// When extra credits are used. On Free, the core may supply the wording.
+String? extraAbout(CreditsView credits) {
   if (extraActive(credits)) {
-    return "Saved credits are used once this week's credits run out, and never "
-        "expire.";
+    return "Used after weekly credits. They carry over from week to week.";
   }
-  if (credits.free?.balance case final balance?) return balance;
+  if (credits.free case final free?) return free.balance;
   return credits.plan?.standing is DuePlanStanding
-      ? "Saved credits are kept, and work again once the plan is paid."
-      : "Saved credits are kept, and work again with a plan.";
+      ? "Extra credits are kept, and work again once the plan is paid."
+      : "Extra credits are kept, and work again with a plan.";
 }
 
 /// Out of credit for want of credits, as no plan or a lapsed one isn't.
@@ -1598,7 +1597,7 @@ String entryWhen(CreditEntryView entry, {DateTime? now}) {
       : date_format.formatDayAndTime(at, now: now);
 }
 
-/// What a row says where its amount stands, beside it (what saved credits
+/// What a row says where its amount stands, beside it (what extra credits
 /// bought paid) and under it.
 typedef EntryAmount = ({String amount, String? paid, String? under});
 
@@ -1638,6 +1637,6 @@ String? _owed(CreditEntryView entry) => switch (entry.owed) {
 String? _drawnFrom(DrawnFrom? from) => switch (from) {
   AllowanceDrawnFrom() => "from weekly credits",
   BothDrawnFrom(:final credits) =>
-    "from weekly credits, and $credits from saved credits",
+    "from weekly credits, and $credits from extra credits",
   CreditsDrawnFrom() || null => null,
 };

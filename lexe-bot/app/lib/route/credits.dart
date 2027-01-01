@@ -19,16 +19,22 @@ import 'package:lexe_bot/credits.dart'
         entryAmount,
         entryLabel,
         entryWhen,
+        extraAbout,
+        extraActive,
         firstEntries,
         kindsNote,
+        sellsThroughApple,
         summaryPlanPrice;
 import 'package:lexe_bot/credits_simple.dart'
     show
         balanceLine,
         cloudComputerNotice,
         countedCredits,
+        creditNumber,
         outReason,
-        refillLine;
+        planStatus,
+        refillLine,
+        weeklyLine;
 import 'package:lexe_bot/date_format.dart' show formatDay, formatDayAndTime;
 import 'package:lexe_bot/models.dart' show hasPrices;
 import 'package:lexe_bot/places.dart' show Place, placesOf;
@@ -39,6 +45,7 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/widget/components.dart'
     show
         SectionLabel,
+        UsageBar,
         dialogMargin,
         insetAppBar,
         openPage,
@@ -48,7 +55,8 @@ import 'package:lexe_bot/widget/methods.dart' show MethodsPanel;
 import 'package:lexe_bot/widget/models.dart' show ModelPrices;
 import 'package:lexe_bot/widget/payment.dart'
     show Callout, CreditButton, Look, ShowFocus;
-import 'package:lexe_bot/widget/plan.dart' show ExtraCredits, PlanPanel;
+import 'package:lexe_bot/widget/plan.dart'
+    show ExtraCredits, ExtraCreditsPlacement, PlanPanel;
 
 /// Opens the credit page: a page on a phone, a dialog on a wide screen.
 /// An `action` from chat can open payment controls on arrival.
@@ -66,7 +74,7 @@ Future<void> openCreditEmail(BuildContext context, ClientStore store) =>
     openSettings(context, store, onChat: store.openChat, email: true);
 
 /// Identifies each disclosure independently of its label.
-enum _Detail { breakdown, plan, methods, prices, activity }
+enum _Detail { plan, methods, prices, activity }
 
 /// The account's credit summary and details in a page or dialog.
 class CreditsPage extends StatefulWidget {
@@ -292,14 +300,24 @@ class _CreditsPageState extends State<CreditsPage> {
         summary.plan is! rs.NoPlanCreditsPlan;
     final places = placesOf(store);
     final flow = places.flowPlace(credits);
-    final topUp =
-        summary.action == CreditsAction.buyCredits ||
-        places.isOpen(Place.extra, credits);
+    final apple = applePurchasesOf(store);
+    final weekly = credits.plan?.allowance;
+    final active = extraActive(credits);
+    final inGrace = active && summary.plan is rs.PaymentDueCreditsPlan;
+    final canBuy =
+        active &&
+        summary.action == CreditsAction.buyCredits &&
+        (takesPayment ||
+            (apple != null &&
+                sellsThroughApple(credits.offer) &&
+                credits.offer.apple!.packs.isNotEmpty));
+    final buying =
+        active && takesPayment && places.isOpen(Place.extra, credits);
+    final showExtra = summary.saved > 0 || canBuy || buying;
     return [
-      _Overview(summary: summary),
-      _PlanCard(
+      _PlanTop(
         summary: summary,
-        price: summaryPlanPrice(summary, apple: applePurchasesOf(store)),
+        price: summaryPlanPrice(summary, apple: apple),
         action: switch (summary.action) {
           CreditsAction.seePlan => CreditButton(
             label: manage ? "Restart plan" : "Start plan",
@@ -321,37 +339,45 @@ class _CreditsPageState extends State<CreditsPage> {
           ),
           _ => null,
         },
-        purchase: topUp
-            ? ExtraCredits(
+      ),
+      _Overview(summary: summary, hasWeekly: weekly != null),
+      if (weekly != null) _WeeklyCredits(weekly, summary.refill),
+      if (showExtra)
+        _CreditPart(
+          title: "Extra credits",
+          amount: creditNumber(summary.saved),
+          muted: summary.standing is rs.OutCreditsStanding && weekly == null,
+          children: [
+            if (extraAbout(credits) case final line?) Text(line),
+            if (canBuy || buying)
+              ExtraCredits(
                 store: store,
                 credits: credits,
-                overview: true,
+                placement: ExtraCreditsPlacement.overview,
+                offered: canBuy,
                 openOnMount: this.widget.action == CreditsAction.buyCredits,
-              )
-            : null,
-      ),
-      if (manage || summary.saved > 0 || summary.owed > 0)
-        this.detail(
-          _Detail.breakdown,
-          "Credit breakdown",
-          () => [
-            if (manage)
-              _Note(
-                "${countedCredits(summary.weeklyLeft, unit: "weekly credit")} "
-                "left. Unused weekly credits expire at the refill.",
               ),
-            _Note(
-              "${countedCredits(summary.saved)} saved. Saved credits carry "
-              "over and are used after weekly credits.",
-            ),
-            if (summary.owed > 0)
-              _Note("You owe ${countedCredits(summary.owed)}."),
           ],
         ),
       this.detail(
         _Detail.plan,
         manage ? "Manage plan" : "Plan details",
-        () => [PlanPanel(store: store, credits: credits, showTopUp: !topUp)],
+        () => [
+          PlanPanel(
+            store: store,
+            credits: credits,
+            showCreditParts: false,
+            // New top-ups during grace start here.
+            extraPurchase:
+                active && !canBuy && !buying && (!takesPayment || inGrace)
+                ? ExtraCredits(
+                    store: store,
+                    credits: credits,
+                    placement: ExtraCreditsPlacement.management,
+                  )
+                : null,
+          ),
+        ],
         key: this.planRow,
         active:
             places.isOpen(Place.plan, credits) ||
@@ -414,19 +440,26 @@ class _CreditsPageState extends State<CreditsPage> {
 
 /// The usable balance, next refill and any account-wide spending notice.
 class _Overview extends StatelessWidget {
-  const _Overview({required this.summary});
+  const _Overview({required this.summary, required this.hasWeekly});
 
   final rs.CreditsSummary summary;
+  final bool hasWeekly;
 
   @override
   Widget build(BuildContext context) {
     final summary = this.summary;
     final p = LxPalette.of(context);
-    final refill = refillLine(summary);
-    final spent = switch (summary.standing) {
-      rs.OutCreditsStanding(why: rs.WhyOut.daySpent || rs.WhyOut.usedUp) =>
-        true,
-      _ => false,
+    final refill = summary.refill is rs.DailyCreditsRefill
+        ? refillLine(summary)
+        : null;
+    final reason = switch (summary.standing) {
+      rs.OutCreditsStanding(why: rs.WhyOut.daySpent) when refill != null =>
+        null,
+      rs.OutCreditsStanding(why: rs.WhyOut.usedUp) when this.hasWeekly => null,
+      rs.OutCreditsStanding(why: rs.WhyOut.belowZero) when summary.owed > 0 =>
+        null,
+      rs.OutCreditsStanding() => outReason(summary),
+      _ => null,
     };
     final soft = Fonts.fontUI.copyWith(color: p.fgSecondary);
     return Padding(
@@ -440,15 +473,21 @@ class _Overview extends StatelessWidget {
             child: Text(
               balanceLine(summary),
               style: Fonts.fontUI.copyWith(
+                color: summary.standing is rs.LowCreditsStanding
+                    ? p.fgWarning
+                    : p.foreground,
                 fontSize: Fonts.size700,
                 fontVariations: [Fonts.weightSemiBold],
                 fontFeatures: [Fonts.featTabularNumbers],
               ),
             ),
           ),
-          if (summary.standing is rs.OutCreditsStanding &&
-              (!spent || refill == null))
-            Text(outReason(summary), style: soft),
+          if (summary.owed > 0)
+            Text(
+              "You owe ${countedCredits(summary.owed)}.",
+              style: soft.copyWith(color: p.fgWarning),
+            ),
+          if (reason != null) Text(reason, style: soft),
           if (refill != null) Text(refill, style: soft),
           if (summary.trialWaiting case final waiting?)
             Text(
@@ -466,20 +505,16 @@ class _Overview extends StatelessWidget {
 }
 
 /// Shows the plan's cost, dates and the one action available from the overview.
-class _PlanCard extends StatelessWidget {
-  const _PlanCard({
+class _PlanTop extends StatelessWidget {
+  const _PlanTop({
     required this.summary,
     required this.price,
     required this.action,
-    required this.purchase,
   });
 
   final rs.CreditsSummary summary;
   final String? price;
   final Widget? action;
-
-  /// The saved-credit purchase controls when they replace the plan action.
-  final Widget? purchase;
 
   @override
   Widget build(BuildContext context) {
@@ -487,6 +522,7 @@ class _PlanCard extends StatelessWidget {
     final rs.CreditsSummary(:plan, action: next, :planWeeklyCredits) =
         this.summary;
     final free = plan is rs.FreeCreditsPlan;
+    final offers = free && next == CreditsAction.seePlan;
     final soft = Fonts.fontUI.copyWith(color: p.fgSecondary);
     final warning = soft.copyWith(color: p.fgWarning);
     String date(int at) => formatDay(at * 1000);
@@ -499,23 +535,27 @@ class _PlanCard extends StatelessWidget {
       _ => null,
     };
     return Container(
-      margin: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s400),
       padding: const EdgeInsets.all(Space.s400),
       decoration: BoxDecoration(
-        border: Border.all(color: p.border),
-        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border(bottom: BorderSide(color: p.border)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: Space.s200,
         children: [
-          if (free) const _PlanPrice("Free", r"$0"),
-          if (free && next == CreditsAction.seePlan) const Divider(),
-          if (!free || next == CreditsAction.seePlan) ...[
-            _PlanPrice(
-              "Plan",
-              this.price == null ? null : "${this.price} a month",
-            ),
+          _PlanPrice(plan: plan, price: free ? r"$0" : this.monthlyPrice),
+          if (offers) ...[
+            const Divider(height: Space.s300),
+            if (this.monthlyPrice case final price?)
+              Text(
+                price,
+                style: Fonts.fontUI.copyWith(
+                  fontVariations: [Fonts.weightSemiBold],
+                  fontFeatures: [Fonts.featTabularNumbers],
+                ),
+              ),
+          ],
+          if (!free || offers) ...[
             ...switch (plan) {
               rs.FreeCreditsPlan() || rs.NoPlanCreditsPlan() => [
                 Text(
@@ -573,35 +613,162 @@ class _PlanCard extends StatelessWidget {
               ),
           ],
           ?this.action,
-          ?this.purchase,
         ],
       ),
     );
   }
+
+  String? get monthlyPrice =>
+      this.price == null ? null : "${this.price} a month";
 }
 
 /// Pairs a plan name with its price when the storefront provides one.
 class _PlanPrice extends StatelessWidget {
-  const _PlanPrice(this.label, this.price);
+  const _PlanPrice({required this.plan, required this.price});
 
-  final String label;
+  final rs.CreditsPlan plan;
   final String? price;
 
   @override
   Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
     final style = Fonts.fontUI.copyWith(fontVariations: [Fonts.weightSemiBold]);
+    final warn =
+        this.plan is rs.PaymentDueCreditsPlan ||
+        this.plan is rs.AppleRetryingCreditsPlan;
     return OverflowBar(
       alignment: MainAxisAlignment.spaceBetween,
       spacing: Space.s200,
       overflowSpacing: Space.s100,
       children: [
-        Text(this.label, style: style),
+        Semantics(
+          header: true,
+          child: Wrap(
+            spacing: Space.s200,
+            runSpacing: Space.s100,
+            children: [
+              Text("Plan", style: style),
+              Text(
+                planStatus(this.plan),
+                style: style.copyWith(
+                  color: warn ? p.fgWarning : p.fgSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
         if (this.price case final price?)
           Text(
             price,
             style: style.copyWith(fontFeatures: [Fonts.featTabularNumbers]),
           ),
       ],
+    );
+  }
+}
+
+class _WeeklyCredits extends StatelessWidget {
+  const _WeeklyCredits(this.allowance, this.refill);
+
+  final rs.AllowanceView allowance;
+  final rs.CreditsRefill? refill;
+
+  @override
+  Widget build(BuildContext context) {
+    final allowance = this.allowance;
+    final left = "${allowance.left} of ${allowance.size} left";
+    return _CreditPart(
+      title: "Weekly credits",
+      amount: left,
+      warn: allowance.usedUp,
+      children: [
+        UsageBar(
+          value: (100 - allowance.percentUsed) / 100,
+          label: left,
+          warn: allowance.usedUp,
+        ),
+        if (weeklyLine(allowance, this.refill) case final line?) Text(line),
+      ],
+    );
+  }
+}
+
+class _CreditPart extends StatelessWidget {
+  const _CreditPart({
+    required this.title,
+    required this.amount,
+    required this.children,
+    this.warn = false,
+    this.muted = false,
+  });
+
+  final String title;
+  final String amount;
+  final List<Widget> children;
+  final bool warn;
+  final bool muted;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final radius = BorderRadius.circular(LxRadius.r300);
+    final style = Fonts.fontUI.copyWith(
+      fontVariations: [Fonts.weightSemiBold],
+      fontSize: Fonts.size300,
+    );
+    return Container(
+      margin: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s300),
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border.all(color: p.border),
+        borderRadius: radius,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ColoredBox(
+            color: p.sunken,
+            child: Padding(
+              padding: const EdgeInsets.all(Space.s300),
+              child: OverflowBar(
+                alignment: MainAxisAlignment.spaceBetween,
+                spacing: Space.s200,
+                overflowSpacing: Space.s100,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: Text(this.title, style: style),
+                  ),
+                  Text(
+                    this.amount,
+                    style: style.copyWith(
+                      color: this.warn
+                          ? p.fgWarning
+                          : this.muted
+                          ? p.fgSecondary
+                          : p.foreground,
+                      fontFeatures: [Fonts.featTabularNumbers],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (this.children.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.all(Space.s300),
+              child: DefaultTextStyle.merge(
+                style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: Space.s200,
+                  children: this.children,
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

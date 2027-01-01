@@ -8,10 +8,9 @@ import 'package:lexe_bot/date_format.dart' show formatDay, formatTime;
 const cloudComputerNotice =
     "Your cloud computer is out of credits. Chat can continue without it.";
 
-/// Formats a count and its unit, for example "1,000 weekly credits".
-String countedCredits(int count, {String unit = "credit"}) =>
-    "${creditNumber(count)} "
-    "$unit${count == 1 ? "" : "s"}";
+/// Formats a credit count with its unit, for example "1,000 credits".
+String countedCredits(int count) =>
+    "${creditNumber(count)} ${count == 1 ? "credit" : "credits"}";
 
 /// Formats a whole credit amount without its unit, defaulting to English.
 String creditNumber(int count, {String locale = "en"}) =>
@@ -42,6 +41,36 @@ String balanceLine(rs.CreditsSummary summary) {
   if (left == 0) return "Under 1 credit left";
   final lead = standing is rs.LowCreditsStanding ? "Only " : "";
   return "$lead${countedCredits(left)} left";
+}
+
+/// The short status shown beside the plan's heading on Credits.
+String planStatus(rs.CreditsPlan plan) => switch (plan) {
+  rs.FreeCreditsPlan() => "Free",
+  rs.NoPlanCreditsPlan() => "No plan",
+  rs.RenewsCreditsPlan() ||
+  rs.EndsCreditsPlan() ||
+  rs.ComplimentaryCreditsPlan() => "Active",
+  rs.PaymentDueCreditsPlan(paused: false) => "Payment due",
+  rs.PaymentDueCreditsPlan() || rs.AppleRetryingCreditsPlan() => "Paused",
+  rs.EndedCreditsPlan() || rs.BrokenCreditsPlan() => "Ended",
+  rs.UnknownCreditsPlan() => "Unknown",
+};
+
+/// The week's usage and the refill promised by the summary.
+String? weeklyLine(
+  rs.AllowanceView allowance,
+  rs.CreditsRefill? refill, {
+  DateTime? now,
+}) {
+  final lines = [
+    if (allowance.over case final over?)
+      "Over by $over, paid first from next week's credits."
+    else if (allowance.usedUp)
+      "Used up.",
+    if (refill case rs.WeeklyCreditsRefill(:final at))
+      "Refills ${refillWhen(at, now: now)}.",
+  ];
+  return lines.isEmpty ? null : lines.join(" ");
 }
 
 /// Gives a promised refill, for example "Back to 100 at 4:00 PM".

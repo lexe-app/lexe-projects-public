@@ -437,7 +437,7 @@ void main() {
         line: "Used up · resets ",
       ),
       (
-        state: "owing past them, with saved credits",
+        state: "owing past them, with extra credits",
         allowance: (left: "0", usedUp: true, over: "2,001 credits"),
         line: "Over by 2,001 credits, paid first from next week's credits · ",
       ),
@@ -479,7 +479,7 @@ void main() {
     const includes = [
       "Your own cloud computer, storage included",
       "5,000 credits each week. We use these credits before your "
-          "saved credits. Unused weekly credits don't roll over.",
+          "extra credits. Unused weekly credits don't roll over.",
     ];
 
     List<Object?> parts(OfferView offer) {
@@ -1508,17 +1508,16 @@ void main() {
     test("say what they are, or that they're kept", () {
       expect(
         extraAbout(view(activePlan(dec4))),
-        "Saved credits are used once this week's credits run out, and never "
-        "expire.",
+        "Used after weekly credits. They carry over from week to week.",
       );
       expect(
         extraAbout(view(duePlan(dec4, paused: true))),
-        "Saved credits are kept, and work again once the plan is paid.",
+        "Extra credits are kept, and work again once the plan is paid.",
       );
       for (final plan in [endedPlan(dec4), null]) {
         expect(
           extraAbout(view(plan, 1)),
-          "Saved credits are kept, and work again with a plan.",
+          "Extra credits are kept, and work again with a plan.",
         );
       }
     });
@@ -2339,7 +2338,7 @@ void main() {
       expect(under(const AllowanceDrawnFrom()), "from weekly credits");
       expect(
         under(const BothDrawnFrom(credits: "144 credits")),
-        "from weekly credits, and 144 credits from saved credits",
+        "from weekly credits, and 144 credits from extra credits",
       );
       expect(under(const CreditsDrawnFrom()), isNull);
       expect(under(null), isNull);
@@ -2441,7 +2440,7 @@ void main() {
         contains(
           matches(
             RegExp(
-              r"^from weekly credits, and [\d,]+ credits? from saved "
+              r"^from weekly credits, and [\d,]+ credits? from extra "
               r"credits$",
             ),
           ),
@@ -2714,7 +2713,7 @@ void main() {
       expect(extraActive(paused), isFalse);
       expect(
         extraAbout(paused),
-        "Saved credits are kept, and work again once the plan is paid.",
+        "Extra credits are kept, and work again once the plan is paid.",
       );
     });
   });
