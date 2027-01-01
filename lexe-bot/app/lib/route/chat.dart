@@ -2,6 +2,7 @@
 
 import 'dart:async' show unawaited;
 import 'dart:math' show max, min;
+import 'dart:ui' show BoxHeightStyle;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -39,6 +40,8 @@ import 'package:flutter/rendering.dart'
         BoxParentData,
         FlexParentData,
         RenderFlex,
+        RenderParagraph,
+        RenderProxyBox,
         RenderShiftedBox;
 import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/credits.dart' show freeTimeLine;
@@ -1480,7 +1483,9 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           final held = store.sendHold(null) != null;
           content = [
             if (opening != null)
-              OpeningMessage(opening: opening, announced: announced),
+              _FoldsByLine(
+                child: OpeningMessage(opening: opening, announced: announced),
+              ),
             if (lead != null || spent) const SizedBox(height: Space.s200),
             if (lead != null)
               Text(lead, textAlign: align, style: secondary)
@@ -1578,6 +1583,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
         }
         return LayoutBuilder(
           builder: (context, room) {
+            final large = _compacts(context, room.maxWidth, chat: null);
             if (opening != null) {
               return Center(
                 child: SingleChildScrollView(
@@ -1585,8 +1591,10 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                   // The opening supplies its own ghost or tagged logo.
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 520),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+                    child: _WelcomeColumn(
+                      fold: large
+                          ? room.maxHeight - Space.s600
+                          : double.infinity,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: content,
                     ),
@@ -1600,7 +1608,6 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
               color: p.foreground,
               fontSize: Fonts.size600,
             );
-            final large = _compacts(context, room.maxWidth, chat: null);
             final compact = blocked == null && large;
             final fitted = compact
                 ? fitHeading(
@@ -1732,11 +1739,15 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
   }
 }
 
-/// A centered column whose child across the `fold`, where the screen ends
-/// before any scrolling, starts below it instead of being cut.
+/// A column whose child across the `fold`, where the screen ends before any
+/// scrolling, starts below it instead of being cut. Of a [_FoldsByLine] child,
+/// only the line across the fold does.
 class _WelcomeColumn extends Column {
-  const _WelcomeColumn({required this.fold, super.children})
-    : super(mainAxisSize: MainAxisSize.min);
+  const _WelcomeColumn({
+    required this.fold,
+    super.crossAxisAlignment,
+    super.children,
+  }) : super(mainAxisSize: MainAxisSize.min);
 
   /// Down from the column's top; infinite to leave every child in place.
   final double fold;
@@ -1745,6 +1756,7 @@ class _WelcomeColumn extends Column {
   _RenderWelcomeColumn createRenderObject(BuildContext context) =>
       _RenderWelcomeColumn(
         fold: this.fold,
+        crossAxisAlignment: this.crossAxisAlignment,
         textDirection: this.getEffectiveTextDirection(context),
       );
 
@@ -1759,8 +1771,11 @@ class _WelcomeColumn extends Column {
 }
 
 class _RenderWelcomeColumn extends RenderFlex {
-  _RenderWelcomeColumn({required this._fold, super.textDirection})
-    : super(direction: Axis.vertical, mainAxisSize: MainAxisSize.min);
+  _RenderWelcomeColumn({
+    required this._fold,
+    super.crossAxisAlignment,
+    super.textDirection,
+  }) : super(direction: Axis.vertical, mainAxisSize: MainAxisSize.min);
 
   double _fold;
 
@@ -1784,13 +1799,53 @@ class _RenderWelcomeColumn extends RenderFlex {
       if (shift == 0 &&
           top < this._fold &&
           top + child.size.height > this._fold) {
-        shift = this._fold - top;
+        final fold = this._fold - top;
+        shift = child is _RenderFoldsByLine ? child.underLine(fold) : fold;
       }
       data.offset = data.offset.translate(0, shift);
     }
     this.size = this.constraints.constrain(
       Size(this.size.width, this.size.height + shift),
     );
+  }
+}
+
+/// Text that a [_WelcomeColumn] may part at its fold, between two lines.
+class _FoldsByLine extends SingleChildRenderObjectWidget {
+  const _FoldsByLine({required super.child});
+
+  @override
+  _RenderFoldsByLine createRenderObject(BuildContext context) =>
+      _RenderFoldsByLine();
+}
+
+class _RenderFoldsByLine extends RenderProxyBox {
+  /// How much of the line across `fold` is above it: how far down to move the
+  /// text for that line to start there.
+  double underLine(double fold) {
+    var under = 0.0;
+    void visit(RenderObject part) {
+      if (part is! RenderParagraph) return part.visitChildren(visit);
+      final top = MatrixUtils.transformPoint(
+        part.getTransformTo(this),
+        Offset.zero,
+      ).dy;
+      final lines = part.getBoxesForSelection(
+        TextSelection(
+          baseOffset: 0,
+          extentOffset: part.text.toPlainText().length,
+        ),
+        boxHeightStyle: BoxHeightStyle.max,
+      );
+      for (final line in lines) {
+        if (top + line.top < fold && top + line.bottom > fold) {
+          under = max(under, fold - top - line.top);
+        }
+      }
+    }
+
+    this.visitChildren(visit);
+    return under;
   }
 }
 

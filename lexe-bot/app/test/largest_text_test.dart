@@ -5,7 +5,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/credit_status.dart' show CreditLimit;
@@ -17,6 +17,7 @@ import 'credits_simple_test.dart' show creditSummary;
 import 'fixtures.dart';
 import 'phone_width_test.dart' show phone;
 import 'simple_credit_screens_test.dart' show linesOf, refillAt, spentComputer;
+import 'welcome_test.dart' show opening, openingIn;
 
 const largest = 3.12;
 
@@ -43,6 +44,20 @@ Future<void> hold(
   tester.platformDispatcher.textScaleFactorTestValue = scale;
   addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 }
+
+/// The paragraph that shows `text`, in `within` if given.
+RenderParagraph paragraphOf(
+  WidgetTester tester,
+  String text, {
+  Finder? within,
+}) => tester.renderObject<RenderParagraph>(
+  find.descendant(
+    of: within == null
+        ? find.text(text)
+        : find.descendant(of: within, matching: find.text(text)),
+    matching: find.byType(RichText),
+  ),
+);
 
 /// Expects each finder's widget at its place.
 void expectPlaces(WidgetTester tester, List<(Finder, Rect)> places) {
@@ -325,6 +340,45 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
+
+    testWidgets(
+      "a first chat's opening ends the screen between lines at ${named(held)}",
+      (tester) async {
+        await hold(tester, held);
+        final t = TestStore()..signIn();
+        t.store.credits.value = creditsView(null, summary: creditSummary());
+        t.apply(rs.HomesUpdate(homes: openingIn()));
+        await tester.pumpWidget(page(t));
+        await tester.pumpAndSettle();
+        final welcome = tester.getRect(find.byType(NewChatWelcome));
+        final texts = find.descendant(
+          of: find.byType(NewChatWelcome),
+          matching: find.byType(RichText),
+        );
+        for (final text in tester.renderObjectList<RenderParagraph>(texts)) {
+          for (final line in linesOf(text)) {
+            expect(
+              line.bottom <= welcome.bottom + 0.1 ||
+                  line.top >= welcome.bottom - 0.1,
+              isTrue,
+              reason: "${text.text.toPlainText()}: $line in $welcome",
+            );
+          }
+        }
+        expect(
+          linesOf(paragraphOf(tester, opening.paragraphs.last)).first.top,
+          greaterThan(welcome.top),
+        );
+
+        // Its last line is a scroll away.
+        await tester.drag(find.byType(NewChatWelcome), const Offset(0, -10000));
+        await tester.pumpAndSettle();
+        final end = tester.renderObjectList<RenderParagraph>(texts).last;
+        expectWithin(linesOf(end).last, welcome);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
   }
 
   // Where standard text puts these.
@@ -384,7 +438,7 @@ void main() {
           ),
         ]);
 
-        // A new chat.
+        // A new chat, with no credit and then with an opening.
         final fresh = TestStore()..signIn();
         fresh.store.credits.value = out;
         await tester.pumpWidget(page(fresh));
@@ -397,6 +451,30 @@ void main() {
                 : const Rect.fromLTRB(32, 412.4, 358, 534.4),
           ),
         ]);
+        fresh.store.credits.value = creditsView(null, summary: creditSummary());
+        fresh.apply(rs.HomesUpdate(homes: openingIn()));
+        await tester.pumpAndSettle();
+        expectPlaces(tester, [
+          (
+            find.text(opening.paragraphs.first),
+            small
+                ? const Rect.fromLTRB(32, 168, 238.9, 191)
+                : const Rect.fromLTRB(32, 239.5, 238.9, 262.5),
+          ),
+          (
+            find.text(opening.paragraphs.last),
+            small
+                ? const Rect.fromLTRB(32, 203, 288, 249)
+                : const Rect.fromLTRB(32, 274.5, 307.5, 297.5),
+          ),
+          (
+            find.byTooltip("Where new chats run"),
+            small
+                ? const Rect.fromLTRB(32, 469, 213.6, 513)
+                : const Rect.fromLTRB(32, 517.5, 213.6, 561.5),
+          ),
+        ]);
+
         expect(tester.takeException(), isNull);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
