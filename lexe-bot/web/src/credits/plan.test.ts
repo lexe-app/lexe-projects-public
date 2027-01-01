@@ -177,6 +177,9 @@ describe("an ended plan", () => {
     expect(restartHint(comeback, offer, now)).toBe(
       `$25 pays for the plan from today until ${kept("Dec 14")}.`,
     );
+    expect(restartHint({ ...comeback, price: "$30" }, offer, now)).toBe(
+      `$30 pays for the plan from today until ${kept("Dec 14")}.`,
+    );
     const free = { ...offer, plan_free_months: 1 };
     expect(restartHint(comeback, free, now)).toBe(
       `$25 pays for the plan from today until ${kept("Dec 14")}. You get ` +
@@ -228,12 +231,33 @@ describe("where a plan stands", () => {
     );
   });
 
+  it("uses the summary for renewal and payment-method prices", () => {
+    const view = credits(activePlan(DEC_4), {
+      summary: creditSummary({ plan_price: { kind: "usd", amount: "$32" } }),
+    });
+    const until = kept("Dec 4");
+    expect(renewalLine(view, now)).toBe(`Alby Hub pays $32 on ${until}.`);
+    expect(methodHint(view, now)).toBe(
+      `Nothing is charged now. The payment method you pick pays $32 on ${until}.`,
+    );
+    const withoutPrice = {
+      ...view,
+      summary: creditSummary({ plan_price: null }),
+    };
+    expect(renewalLine(withoutPrice, now)).toBe(`Alby Hub pays on ${until}.`);
+    expect(methodHint(withoutPrice, now)).toBe(
+      `Nothing is charged now. The payment method you pick pays on ${until}.`,
+    );
+  });
+
   it("says its terms, and a first payment's months free", () => {
-    const { offer } = credits(null);
-    expect(termsLine(offer)).toBe(
+    const view = credits(activePlan(DEC_4));
+    expect(termsLine(view)).toBe(
       "The plan is $25 a month, and includes 5,000 weekly credits.",
     );
-    expect(termsLine({ ...offer, plan_free_months: 1 })).toBe(
+    expect(
+      termsLine({ ...view, offer: { ...view.offer, plan_free_months: 1 } }),
+    ).toBe(
       "The plan is $25 a month, and includes 5,000 weekly credits. You get " +
         "your first two months for the price of one.",
     );

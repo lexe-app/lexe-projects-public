@@ -9,6 +9,7 @@
 import type {
   AllowanceView,
   ComebackView,
+  CreditsSummary,
   CreditsView,
   DueView,
   HomeView,
@@ -166,13 +167,22 @@ export function headline(credits: CreditsView, now = Date.now()): string {
   return `${renews(credits) ? "Renews" : "Ends"} on ${until}`;
 }
 
-/** What the plan costs and gives, under where it stands. */
-export function termsLine(offer: OfferView): string {
-  const { plan_price: price, weekly } = offer;
+/** What a held plan costs and includes. */
+export function termsLine({ summary, offer }: CreditsView): string {
+  const price = summaryPlanPrice(summary);
+  if (price === null) return `The plan includes ${offer.weekly}.`;
   return (
     `The plan is ${price} a month, and includes ` +
-    `${weekly}.${firstMonths(offer)}`
+    `${offer.weekly}.${firstMonths(offer)}`
   );
+}
+
+/** The summary's monthly price when the web can display it. */
+export function summaryPlanPrice(
+  summary: CreditsSummary | undefined,
+): string | null {
+  const price = summary?.plan_price;
+  return price?.kind === "usd" ? price.amount : null;
 }
 
 /** A plan's payment that is due, as its card says it. */
@@ -247,7 +257,7 @@ export function retryWhen(at: number, now = Date.now()): string {
 
 /** Under the choice of the plan's method: when what is picked pays. */
 export function methodHint(credits: CreditsView, now = Date.now()): string {
-  const { plan, methods, offer } = credits;
+  const { plan, methods, summary } = credits;
   const standing = plan?.standing;
   if (standing?.kind === "due") {
     return (
@@ -260,9 +270,11 @@ export function methodHint(credits: CreditsView, now = Date.now()): string {
     if (methods.plan) return "Nothing is charged now, and renewal stays off.";
   }
   const until = standing?.kind === "active" ? standing.until : 0;
+  const price = summaryPlanPrice(summary);
+  const amount = price === null ? "" : ` ${price}`;
   return (
-    "Nothing is charged now. The payment method you pick pays " +
-    `${offer.plan_price} on ${date(until, now)}.`
+    "Nothing is charged now. The payment method you pick pays" +
+    `${amount} on ${date(until, now)}.`
   );
 }
 
@@ -288,7 +300,9 @@ export function renewalLine(
   const until = date(standing.until, now);
   if (!payer) return `Choose a payment method to keep the plan after ${until}.`;
   if (renews(credits)) {
-    return `${payer.name} pays ${credits.offer.plan_price} on ${until}.`;
+    const price = summaryPlanPrice(credits.summary);
+    const amount = price === null ? "" : ` ${price}`;
+    return `${payer.name} pays${amount} on ${until}.`;
   }
   const kept =
     standing.breaks_at === null

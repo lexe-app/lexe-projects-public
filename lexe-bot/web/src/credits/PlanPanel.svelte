@@ -284,7 +284,7 @@ async function switchRenewal(on: boolean) {
           </div>
         </div>
       {/if}
-      <p class="soft">{termsLine(offer)}</p>
+      <p class="soft">{termsLine(credits)}</p>
       {#if allowance}
         <div class="allowance">
           <div

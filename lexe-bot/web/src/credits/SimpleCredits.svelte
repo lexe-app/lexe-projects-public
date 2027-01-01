@@ -14,7 +14,7 @@ import MethodsPanel from "./MethodsPanel.svelte";
 import ModelPrices from "./ModelPrices.svelte";
 import PlanPanel from "./PlanPanel.svelte";
 import { flowPlace, isOpen, paymentPlace, places } from "./places.svelte";
-import { date } from "./plan";
+import { date, summaryPlanPrice } from "./plan";
 import { balanceLine, outReason, refillLine } from "./simple";
 
 let { credits, activity }: { credits: CreditsView; activity: Snippet } =
@@ -24,9 +24,7 @@ const summary = $derived(credits.summary);
 const plan = $derived(summary?.plan);
 const free = $derived(plan?.kind === "free");
 const noPlan = $derived(plan?.kind === "no_plan");
-const price = $derived(
-  summary?.plan_price?.kind === "usd" ? summary.plan_price.amount : null,
-);
+const price = $derived(summaryPlanPrice(summary));
 const refill = $derived(summary ? refillLine(summary, now()) : null);
 const files = $derived(plan && "files_at" in plan ? plan.files_at : null);
 const manage = $derived(plan ? !free && !noPlan : !!credits.plan);

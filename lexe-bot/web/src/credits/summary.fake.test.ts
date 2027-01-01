@@ -159,6 +159,30 @@ describe("the Credits overview on the fake", () => {
     },
   );
 
+  it.each([
+    ["plan_due_card", "$25"],
+    ["plan_apple", null],
+    ["plan_apple_retrying", null],
+  ] as const)(
+    "agrees on the held plan price in %s",
+    async (scenario, price) => {
+      const { click, shows, target } = await open(scenario);
+      const card = words(target.querySelector(".purchase"))!;
+      if (price === null) expect(card).not.toContain("a month");
+      else expect(card).toContain(`${price} a month`);
+
+      click("Manage plan");
+      const terms =
+        price === null
+          ? "The plan includes 5,000 weekly credits."
+          : `The plan is ${price} a month, and includes 5,000 weekly credits.`;
+      await shows(terms);
+      if (price === null) {
+        expect(words(target.querySelector(".stands"))).not.toContain("a month");
+      }
+    },
+  );
+
   it("opens the credit purchase directly from chat's action", async () => {
     const { shows, target } = await open("plan_week_spent", "#buy-credits");
     await shows("Out of credits");

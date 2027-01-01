@@ -71,7 +71,7 @@ describe("the Plan panel's words on the fake", () => {
       const line = renewalLine(view);
       if (renewal) expect(line).toMatch(renewal);
       else expect(line).toBeNull();
-      if (kind === "subscribed") expect(termsLine(view.offer)).toBe(terms);
+      if (kind === "subscribed") expect(termsLine(view)).toBe(terms);
     });
   }
 
