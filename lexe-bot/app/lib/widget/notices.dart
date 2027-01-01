@@ -1,7 +1,8 @@
 import 'dart:math' show max, min;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/style.dart' show Fonts;
+import 'package:lexe_bot/style.dart' show LxPalette;
 
 /// Captures a sender that can be used after awaiting or closing a dialog.
 typedef NoticeSender = void Function(SnackBar notice, {bool replace});
@@ -15,7 +16,7 @@ NoticeSender noticeSender(BuildContext context) {
   return (notice, {replace = false}) {
     if (messenger == null || !messenger.mounted) return;
     if (replace) messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(notice);
+    messenger.showSnackBar(_Notice(notice));
   };
 }
 
@@ -90,7 +91,7 @@ class AppNotices extends NavigatorObserver {
       final messenger = this._active.currentState;
       if (messenger == null) return false;
       if (replace) messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(notice);
+      messenger.showSnackBar(_Notice(notice));
       return true;
     }
 
@@ -130,32 +131,213 @@ class _NoticeFloorScaffoldState extends State<NoticeFloorScaffold> {
   }
 
   @override
+  Widget build(BuildContext context) => _Floor(
+    height: this.floor,
+    child: Scaffold(body: this.widget.body),
+  );
+}
+
+/// The floor of the page's [NoticeFloorScaffold].
+class _Floor extends InheritedWidget {
+  const _Floor({required this.height, required super.child});
+
+  final double height;
+
+  static double of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_Floor>()?.height ?? 0;
+
+  @override
+  bool updateShouldNotify(_Floor old) => old.height != this.height;
+}
+
+/// Keeps `notice` whole on the screen, below the top safe area and above the
+/// keyboard or the page's bottom bar. It sits above the page's floor while it
+/// fits there, then covers as much of the floor as it needs, then scrolls its
+/// words.
+class _Notice extends SnackBar {
+  // What the messenger and the Scaffold read of a notice.
+  _Notice(this.notice, {Key? key, super.animation})
+    : super(
+        key: key ?? notice.key,
+        content: notice.content,
+        width: notice.width,
+        behavior: notice.behavior,
+        duration: _timeToRead(notice),
+        persist: notice.persist,
+      );
+
+  final SnackBar notice;
+
+  /// The notice's own time, or a second for every three words if longer.
+  static Duration _timeToRead(SnackBar notice) {
+    final words = switch (notice.content) {
+      Text(:final data?) => RegExp(r"\S+").allMatches(data).length,
+      _ => 0,
+    };
+    final reading = const Duration(seconds: 1) * (words / 3);
+    return reading > notice.duration ? reading : notice.duration;
+  }
+
+  @override
+  SnackBar withAnimation(Animation<double> newAnimation, {Key? fallbackKey}) =>
+      _Notice(
+        this.notice,
+        key: this.key ?? fallbackKey,
+        animation: newAnimation,
+      );
+
+  @override
+  State<SnackBar> createState() => _NoticeState();
+}
+
+class _NoticeState extends State<_Notice> {
+  /// Material's margin around a floating notice, and its padding over and
+  /// under the words.
+  static const _margin = EdgeInsets.fromLTRB(15, 5, 15, 10);
+  static const double _padding = 14;
+
+  /// The top of the page's bottom bar, known from the first paint, which alone
+  /// may read it.
+  double? barTop;
+
+  void setBarTop(double barTop) {
+    if (barTop == this.barTop) return;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (this.mounted) this.setState(() => this.barTop = barTop);
+      })
+      ..ensureVisualUpdate();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    // Where little height is left, as over a phone's keyboard at the largest
-    // text, a notice of four lines stays whole and covers part of the floor.
-    final text = MediaQuery.textScalerOf(context).scale(Fonts.size200);
-    final notice = 4.0 * text * Fonts.fontUI.height! + 48.0;
-    final height =
-        MediaQuery.heightOf(context) - MediaQuery.viewInsetsOf(context).bottom;
-    return Scaffold(
-      body: this.widget.body,
-      // A Scaffold shows its notices above its floating button. This one is
-      // empty: a margin on the notice would take the floor's place for a
-      // screen reader.
-      floatingActionButtonLocation: const _FloorLocation(),
-      floatingActionButton: SizedBox(
-        height: min(this.floor, max(0.0, height - notice)),
-      ),
+    final notice = this.widget.notice;
+    final scaffold = Scaffold.of(context);
+    // The Scaffold hides the top safe area from its notices.
+    final top = MediaQuery.paddingOf(scaffold.context).top;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final bottom = keyboard > 0
+        ? 0.0
+        : MediaQuery.viewPaddingOf(context).bottom;
+    final floor = max(0.0, _Floor.of(context) - bottom);
+    final margin = (notice.margin ?? _margin).resolve(TextDirection.ltr);
+    final barTop = scaffold.widget.bottomNavigationBar == null
+        ? double.infinity
+        : this.barTop;
+
+    return CustomPaint(
+      painter: _BarReader(Scaffold.geometryOf(context), this.setBarTop),
+      child: barTop == null
+          ? null
+          : LayoutBuilder(
+              builder: (context, page) {
+                final foot = min(barTop, page.maxHeight - keyboard - bottom);
+                final room = max(0.0, foot - top);
+                final words = room - margin.vertical - _padding * 2;
+                return ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: room),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SnackBar(
+                        content: _Words(
+                          maxHeight: max(0.0, words),
+                          child: notice.content,
+                        ),
+                        width: notice.width,
+                        margin: notice.margin,
+                        behavior: notice.behavior,
+                        // Leaves taps on the margin to the page.
+                        hitTestBehavior: HitTestBehavior.deferToChild,
+                        action: notice.action,
+                        // Under the words, the action would take more room.
+                        actionOverflowThreshold: 1,
+                        animation: this.widget.animation,
+                      ),
+                      // The floor's place, which gives way to a tall notice.
+                      Flexible(child: SizedBox(height: floor)),
+                    ],
+                  ),
+                );
+              },
+            ),
     );
   }
 }
 
-class _FloorLocation extends FloatingActionButtonLocation {
-  const _FloorLocation();
+/// Reads where the page's bottom bar starts each time the page is laid out.
+class _BarReader extends CustomPainter {
+  _BarReader(this.page, this.onBarTop) : super(repaint: page);
+
+  final ValueListenable<ScaffoldGeometry> page;
+  final ValueChanged<double> onBarTop;
 
   @override
-  Offset getOffset(ScaffoldPrelayoutGeometry geometry) => Offset(
-    0,
-    geometry.contentBottom - geometry.floatingActionButtonSize.height,
-  );
+  void paint(Canvas canvas, Size size) {
+    if (this.page.value.bottomNavigationBarTop case final top?) {
+      this.onBarTop(top);
+    }
+  }
+
+  /// Leaves taps beside the notice and on its floor to the page.
+  @override
+  bool hitTest(Offset position) => false;
+
+  @override
+  bool shouldRepaint(_BarReader old) => old.page != this.page;
+}
+
+/// A notice's words, which scroll past `maxHeight`. A screen reader has them
+/// whole either way.
+class _Words extends StatefulWidget {
+  const _Words({required this.maxHeight, required this.child});
+
+  final double maxHeight;
+  final Widget child;
+
+  @override
+  State<_Words> createState() => _WordsState();
+}
+
+class _WordsState extends State<_Words> {
+  final scroll = ScrollController();
+
+  @override
+  void dispose() {
+    this.scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final words = ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: this.widget.maxHeight),
+      child: RawScrollbar(
+        controller: this.scroll,
+        thumbVisibility: true,
+        thumbColor: LxPalette.of(context).background.withValues(alpha: 0.5),
+        thickness: 3,
+        radius: const Radius.circular(1.5),
+        // In the notice's padding, clear of the words.
+        crossAxisMargin: -10,
+        child: ScrollConfiguration(
+          // A desktop would add a scrollbar of its own.
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+          child: SingleChildScrollView(
+            controller: this.scroll,
+            child: this.widget.child,
+          ),
+        ),
+      ),
+    );
+    // A scroll view would keep the words out of the notice's live region.
+    return switch (this.widget.child) {
+      Text(:final data?) => Semantics(
+        label: data,
+        child: ExcludeSemantics(child: words),
+      ),
+      _ => words,
+    };
+  }
 }
