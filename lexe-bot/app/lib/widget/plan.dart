@@ -1256,7 +1256,6 @@ class _OnTheWebState extends State<OnTheWeb> {
               label: "Open ${Uri.parse(web).authority}",
               onPressed: () => unawaited(openLink("$web/credits")),
               small: true,
-              shrinks: true,
             ),
         ],
       );

@@ -182,20 +182,11 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
                     Callout(
                       lines: const [appleKeepsCharging],
                       bad: false,
-                      inDialog: true,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(top: Space.s100),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: CreditButton(
-                              label: "Manage subscriptions",
-                              onPressed: () => unawaited(manageAtApple(store)),
-                              small: true,
-                            ),
-                          ),
-                        ),
-                      ],
+                      button: CreditButton(
+                        label: "Manage subscriptions",
+                        onPressed: () => unawaited(manageAtApple(store)),
+                        small: true,
+                      ),
                     ),
                     const SizedBox(height: Space.s400),
                   ],

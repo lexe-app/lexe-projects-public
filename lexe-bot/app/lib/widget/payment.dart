@@ -37,7 +37,15 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show Balanced, Marked, Spinner, WholeWords, copyText, fitsWords, textHeight;
+    show
+        Balanced,
+        Marked,
+        Spinner,
+        WholeWords,
+        copyText,
+        fitsWords,
+        textHeight,
+        wordScaler;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 import 'package:lexe_bot/widget/qr.dart' show QrCode;
 
@@ -59,7 +67,6 @@ class CreditButton extends StatelessWidget {
     this.small = false,
     this.wide = false,
     this.busy = false,
-    this.shrinks = false,
     this.icon,
     this.focusNode,
   });
@@ -70,10 +77,6 @@ class CreditButton extends StatelessWidget {
   final bool small;
   final bool wide;
   final bool busy;
-
-  /// Shrinks a label with a word too long for the button, as a web address,
-  /// by [WholeWords], which nothing that asks for intrinsic sizes may hold.
-  final bool shrinks;
 
   /// An icon before the label.
   final IconData? icon;
@@ -151,11 +154,7 @@ class CreditButton extends StatelessWidget {
           const SizedBox(width: 6),
         ],
         // Wraps where there is no room, as with large text on a phone.
-        Flexible(
-          child: this.shrinks
-              ? WholeWords(this.label, textAlign: TextAlign.center)
-              : Text(this.label, textAlign: TextAlign.center),
-        ),
+        Flexible(child: WholeWords(this.label, textAlign: TextAlign.center)),
       ],
     );
     return switch (this.look) {
@@ -337,7 +336,9 @@ class _Note extends StatelessWidget {
 
 /// What went wrong, in the error color, or what stands in the way, in the
 /// warning color, or a note in a color and with an icon of its own: its
-/// `title`, its `lines`, its `note`, and what may be done under them.
+/// `title`, its `lines`, its `note`, and what may be done under them. Its words
+/// stay whole: they go under the icon where a column beside it would split
+/// one, and one too long even for that shrinks, but not below standard text.
 class Callout extends StatelessWidget {
   const Callout({
     super.key,
@@ -345,12 +346,12 @@ class Callout extends StatelessWidget {
     this.lines = const [],
     this.note,
     this.after,
+    this.button,
     this.children = const [],
     this.bad = true,
     this.color,
     this.icon,
     this.alert = true,
-    this.inDialog = false,
   });
 
   final String? title;
@@ -363,7 +364,10 @@ class Callout extends StatelessWidget {
   /// What follows, apart from the lines.
   final String? after;
 
-  /// Under the lines: what may be done.
+  /// Under the lines: what may be done, by one button.
+  final CreditButton? button;
+
+  /// Under the lines: what else may be done.
   final List<Widget> children;
 
   /// In the error color, else the warning color, unless in [color].
@@ -378,9 +382,6 @@ class Callout extends StatelessWidget {
   /// Read out as it shows, as something that just went wrong.
   final bool alert;
 
-  /// Keeps the words beside the icon, for [Marked] in a dialog.
-  final bool inDialog;
-
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -392,6 +393,7 @@ class Callout extends StatelessWidget {
     );
     final titleStyle = text.copyWith(fontVariations: [Fonts.weightSemiBold]);
     final edge = color.withValues(alpha: 0.4);
+    final button = this.button;
     // A button's outline shows on the tint in its color.
     final outlined = OutlinedButton.styleFrom(
       side: BorderSide(color: edge, width: 1.5),
@@ -419,37 +421,60 @@ class Callout extends StatelessWidget {
           ),
           width: 18,
           gap: Space.s200,
-          fits: this.inDialog
-              ? null
-              : (width) => fitsWords(context, width, [
-                  if (this.title case final title?) (title, titleStyle),
-                  for (final line in this.lines) (line, text),
-                  if (this.note case final note?) (note.text, text),
-                  if (this.after case final after?) (after, text),
-                ]),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: Space.s100,
-            children: [
-              if (this.title case final title?)
-                Balanced(child: Text(title, style: titleStyle)),
-              for (final line in this.lines)
-                Balanced(child: Text(line, style: text)),
-              if (this.note case final note?) _Note(note: note, style: text),
-              if (this.after case final after?) ...[
-                if (this.lines.isNotEmpty) const SizedBox.shrink(),
-                Balanced(child: Text(after, style: text)),
-              ],
-              if (this.children.isNotEmpty)
-                OutlinedButtonTheme(
-                  data: OutlinedButtonThemeData(style: outlined),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: Space.s100,
-                    children: this.children,
-                  ),
+          shrinks: true,
+          fits: (width) =>
+              fitsWords(context, width, [
+                if (this.title case final title?) (title, titleStyle),
+                for (final line in this.lines) (line, text),
+                if (this.note case final note?) (note.text, text),
+                if (this.after case final after?) (after, text),
+              ]) &&
+              (button?.fits(context, width) ?? true),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              Widget whole(String words, TextStyle style) => Balanced(
+                child: Text(
+                  words,
+                  style: style,
+                  textScaler: wordScaler(
+                    context,
+                    constraints.maxWidth,
+                    words,
+                    style: style,
+                  )?.clamp(minScaleFactor: 1),
                 ),
-            ],
+              );
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: Space.s100,
+                children: [
+                  if (this.title case final title?) whole(title, titleStyle),
+                  for (final line in this.lines) whole(line, text),
+                  if (this.note case final note?)
+                    _Note(note: note, style: text),
+                  if (this.after case final after?) ...[
+                    if (this.lines.isNotEmpty) const SizedBox.shrink(),
+                    whole(after, text),
+                  ],
+                  if (button != null || this.children.isNotEmpty)
+                    OutlinedButtonTheme(
+                      data: OutlinedButtonThemeData(style: outlined),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: Space.s100,
+                        children: [
+                          if (button != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: Space.s100),
+                              child: button,
+                            ),
+                          ...this.children,
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),

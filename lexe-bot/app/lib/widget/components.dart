@@ -1108,8 +1108,8 @@ TextScaler? wordScaler(
 /// A small `mark`, `width` points wide, and `gap` from it, `child`. The child
 /// goes under the mark where a column beside the mark would split one of its
 /// words and the full width would not: `fits` says, as by [fitsWords], whether
-/// a width holds them whole. With no `fits` they stay beside each other, as a
-/// dialog needs: it asks for intrinsic sizes, which a [LayoutBuilder] lacks.
+/// a width holds them whole. A child that `shrinks` a word too long for it goes
+/// under the mark for that word too, to shrink it the least.
 class Marked extends StatelessWidget {
   const Marked({
     super.key,
@@ -1119,40 +1119,40 @@ class Marked extends StatelessWidget {
     required this.fits,
     required this.child,
     this.align = CrossAxisAlignment.start,
+    this.shrinks = false,
   });
 
   final Widget mark;
   final double width;
   final double gap;
-  final bool Function(double width)? fits;
+  final bool Function(double width) fits;
   final Widget child;
 
   /// How the mark and the child stand beside each other.
   final CrossAxisAlignment align;
+  final bool shrinks;
 
   @override
-  Widget build(BuildContext context) {
-    final beside = Row(
-      crossAxisAlignment: this.align,
-      spacing: this.gap,
-      children: [
-        this.mark,
-        Expanded(child: this.child),
-      ],
-    );
-    final fits = this.fits;
-    if (fits == null) return beside;
-    return LayoutBuilder(
-      builder: (context, room) {
-        final full = room.maxWidth;
-        if (fits(full - this.width - this.gap) || !fits(full)) return beside;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [this.mark, this.child],
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, room) {
+      final full = room.maxWidth;
+      if (this.fits(full - this.width - this.gap) ||
+          !this.shrinks && !this.fits(full)) {
+        return Row(
+          crossAxisAlignment: this.align,
+          spacing: this.gap,
+          children: [
+            this.mark,
+            Expanded(child: this.child),
+          ],
         );
-      },
-    );
-  }
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [this.mark, this.child],
+      );
+    },
+  );
 }
 
 /// Measures `text` as `context` would draw it, to be disposed of.
@@ -1182,7 +1182,12 @@ class WholeWords extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => _Intrinsics(
-    painter: () => _painter(context, this.text, this.style, null),
+    painter: (maxWidth) => _painter(
+      context,
+      this.text,
+      this.style,
+      wordScaler(context, maxWidth, this.text, style: this.style),
+    ),
     child: LayoutBuilder(
       builder: (context, constraints) => Text(
         this.text,
@@ -1293,7 +1298,7 @@ class AddressText extends StatelessWidget {
     }
 
     return _Intrinsics(
-      painter: () => _painter(context, this.label, this.style, null),
+      painter: (_) => _painter(context, this.label, this.style, null),
       child: LayoutBuilder(
         builder: (context, constraints) =>
             this._fitted(context, constraints.maxWidth, pattern, words),
@@ -1363,13 +1368,14 @@ class AddressText extends StatelessWidget {
   }
 }
 
-/// Answers for the intrinsic size of its child, which a [LayoutBuilder]
-/// can't, with that of the text that `painter` measures. A dialog that
-/// scrolls asks for it.
+/// Answers for the intrinsic and the dry size of its child, which a
+/// [LayoutBuilder] can't, with those of the text that `painter` measures
+/// within a width. A dialog that scrolls asks for the one, and [Balanced] for
+/// the other.
 class _Intrinsics extends SingleChildRenderObjectWidget {
   const _Intrinsics({required this.painter, required Widget super.child});
 
-  final TextPainter Function() painter;
+  final TextPainter Function(double maxWidth) painter;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
@@ -1387,14 +1393,14 @@ class _Intrinsics extends SingleChildRenderObjectWidget {
 class _RenderIntrinsics extends RenderProxyBox {
   _RenderIntrinsics(this.painter);
 
-  TextPainter Function() painter;
+  TextPainter Function(double maxWidth) painter;
 
   /// What `read` says of the text, laid out within `maxWidth`.
-  double measure(
-    double Function(TextPainter) read, {
+  T measure<T>(
+    T Function(TextPainter) read, {
     double maxWidth = double.infinity,
   }) {
-    final painter = this.painter()..layout(maxWidth: maxWidth);
+    final painter = this.painter(maxWidth)..layout(maxWidth: maxWidth);
     final measured = read(painter);
     painter.dispose();
     return measured;
@@ -1415,6 +1421,11 @@ class _RenderIntrinsics extends RenderProxyBox {
   @override
   double computeMaxIntrinsicHeight(double width) =>
       this.computeMinIntrinsicHeight(width);
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) => constraints.constrain(
+    this.measure((text) => text.size, maxWidth: constraints.maxWidth),
+  );
 }
 
 /// A card's button, smaller than a page's: the answers to an approval, and
