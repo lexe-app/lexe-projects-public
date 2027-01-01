@@ -421,6 +421,7 @@ class _SettingsLineState extends State<_SettingsLine> {
     // Beyond 1.5× the 14-point base size, give the label the copy word's space
     // and let the value use a line of its own.
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 21;
+    final address = AddressText.containsAddress(label);
     final box = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(LxRadius.r400),
       side: BorderSide(color: p.warning.withValues(alpha: 0.55)),
@@ -447,9 +448,9 @@ class _SettingsLineState extends State<_SettingsLine> {
                 children: [
                   if (this.widget.leading case final leading?)
                     Icon(leading, size: 16, color: warning ? p.warning : null)
-                  else if (this.widget.leadingSpace)
+                  else if (this.widget.leadingSpace && (!largeText || !address))
                     const SizedBox(width: 16),
-                  Expanded(child: this.words(context, label, value, largeText)),
+                  Expanded(child: this.words(context, address, largeText)),
                   if (this.widget.trailing case final trailing?)
                     Icon(trailing, size: 16, color: p.fgSecondary),
                   if (this.widget.copy && !largeText) const Text("Copy"),
@@ -473,50 +474,56 @@ class _SettingsLineState extends State<_SettingsLine> {
         : line;
   }
 
-  Widget words(
-    BuildContext context,
-    String label,
-    String? value,
-    bool largeText,
-  ) {
-    final name = WholeWords(label);
+  Widget words(BuildContext context, bool address, bool largeText) {
+    final label = this.widget.label;
+    final value = this.widget.value;
+    final name = address ? AddressText(label) : WholeWords(label);
     if (value == null || value.isEmpty) return name;
     final quiet = TextStyle(color: LxPalette.of(context).fgSecondary);
+    final valueAddress = AddressText.containsAddress(value);
+    Widget detail({required bool stacked}) {
+      final style = stacked && address
+          ? quiet.copyWith(fontSize: Fonts.size100)
+          : quiet;
+      final align = stacked ? null : TextAlign.end;
+      return valueAddress
+          ? AddressText(value, style: style, textAlign: align)
+          : WholeWords(value, style: style, textAlign: align);
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final labelWidths = textWidths(context, label);
-        final valueWord = textWidths(context, value, style: quiet).word;
+        final valueWidths = textWidths(context, value, style: quiet);
+        final labelMin = address ? labelWidths.line : labelWidths.word;
+        final valueMin = valueAddress
+            ? valueWidths.line.ceilToDouble()
+            : valueWidths.word;
         const gap = Space.s200;
         // A text lane under 245 points is too narrow to share with the value.
-        if (width < 245 ||
-            largeText ||
-            labelWidths.word + gap + valueWord > width) {
+        if (width < 245 || largeText || labelMin + gap + valueMin > width) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              name,
-              WholeWords(value, style: quiet),
-            ],
+            children: [name, detail(stacked: true)],
           );
         }
+        final labelRoom = width - gap - valueMin;
         return Row(
           spacing: gap,
           children: [
             ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: min(labelWidths.line, width - gap - valueWord),
+                maxWidth: address
+                    ? labelRoom
+                    : min(labelWidths.line, labelRoom),
               ),
               child: name,
             ),
             Expanded(
               child: Align(
                 alignment: AlignmentDirectional.centerEnd,
-                child: WholeWords(
-                  value,
-                  style: quiet,
-                  textAlign: TextAlign.end,
-                ),
+                child: detail(stacked: false),
               ),
             ),
           ],
@@ -544,15 +551,15 @@ class _SettingsFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final titleStyle = Fonts.fontHeadline.copyWith(
+      fontSize: 24,
+      fontVariations: [Fonts.weightSemiBold],
+    );
     final title = Semantics(
       header: true,
-      child: WholeWords(
-        this.title,
-        style: Fonts.fontHeadline.copyWith(
-          fontSize: 24,
-          fontVariations: [Fonts.weightSemiBold],
-        ),
-      ),
+      child: AddressText.containsAddress(this.title)
+          ? AddressText(this.title, style: titleStyle)
+          : WholeWords(this.title, style: titleStyle),
     );
     final content = SafeArea(
       child: FocusTraversalGroup(

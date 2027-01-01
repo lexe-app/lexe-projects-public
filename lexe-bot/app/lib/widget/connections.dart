@@ -95,7 +95,7 @@ import 'package:lexe_bot/store.dart' show ClientStore, NewChatPicks;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, InCard, PartTitle, Spinner, smallButtonOf;
+    show AddressText, ErrorLine, InCard, PartTitle, Spinner, smallButtonOf;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// A home's flow: busy while it starts, the way back to its sign-in while
@@ -361,13 +361,14 @@ class ConnectSteps extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final step = this.step;
+    final title = step == null ? newAccount : stepTitle(step);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Semantics(
           header: true,
-          child: Text(
-            step == null ? newAccount : stepTitle(step),
+          child: AddressText(
+            title,
             style: Fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
@@ -1432,7 +1433,7 @@ class _Connection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
+        AddressText(
           connection.address,
           style: Fonts.fontUI.copyWith(
             fontSize: Fonts.size200,
@@ -1536,8 +1537,8 @@ class _Connector extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          connector.name,
+        AddressText(
+          name,
           style: Fonts.fontUI.copyWith(
             fontSize: Fonts.size200,
             fontVariations: [Fonts.weightMedium],

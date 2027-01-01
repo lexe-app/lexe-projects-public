@@ -902,6 +902,60 @@ class WholeWords extends StatelessWidget {
   );
 }
 
+/// Wraps email addresses at their parts, preserving the label for semantics
+/// and `find.text`.
+class AddressText extends StatelessWidget {
+  const AddressText(this.label, {super.key, this.style, this.textAlign});
+
+  final String label;
+  final TextStyle? style;
+  final TextAlign? textAlign;
+
+  static final _email = RegExp(r'([^\s@]+@)([^\s@]+)');
+  static final _localSeparators = RegExp(r'[.+_-]');
+
+  static bool containsAddress(String label) => _email.hasMatch(label);
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      const softBreak = "\u200b";
+      final wrapped = this.label.replaceAllMapped(_email, (match) {
+        final local = match[1]!.replaceAllMapped(
+          _localSeparators,
+          (separator) => "${separator[0]}$softBreak",
+        );
+        final domain = match[2]!.replaceAll(".", "$softBreak.");
+        final parts = "$local$softBreak$domain".split(softBreak);
+        final text = StringBuffer();
+        for (final (index, part) in parts.indexed) {
+          final joined = part.characters.join("\u2060");
+          final width = textWidths(context, joined, style: this.style).line;
+          final fits = width.ceilToDouble() <= constraints.maxWidth;
+          // Give an overlong part its own line before Flutter splits it.
+          if (!fits &&
+              (index > 0 ||
+                  (match.start > 0 && this.label[match.start - 1] != "\n"))) {
+            text.write("\n");
+          } else if (index > 0) {
+            text.write(softBreak);
+          }
+          text.write(fits ? joined : part);
+        }
+        return text.toString();
+      });
+      if (wrapped == this.label) {
+        return Text(this.label, style: this.style, textAlign: this.textAlign);
+      }
+      return Text.rich(
+        TextSpan(text: wrapped, semanticsLabel: this.label),
+        style: this.style,
+        textAlign: this.textAlign,
+      );
+    },
+  );
+}
+
 /// A card's button, smaller than a page's: the answers to an approval, and
 /// the ways to connect mail or calendar.
 final ButtonStyle smallButton = ButtonStyle(

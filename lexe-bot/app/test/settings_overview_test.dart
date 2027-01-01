@@ -402,7 +402,7 @@ void expectWholeWords(WidgetTester tester, String page) {
   for (final paragraph in tester.renderObjectList<RenderParagraph>(
     find.byType(RichText),
   )) {
-    final text = paragraph.text.toPlainText();
+    final text = paragraph.text.toPlainText(includeSemanticsLabels: false);
     if (paragraph.didExceedMaxLines || text.endsWith("…")) {
       faults.add('Shortened "$text"');
     }
@@ -419,6 +419,61 @@ void expectWholeWords(WidgetTester tester, String page) {
     }
   }
   expect(faults, isEmpty, reason: page);
+}
+
+List<String> addressLines(RenderParagraph paragraph, List<String> pieces) {
+  final width = paragraph.constraints.maxWidth;
+  final painter = TextPainter(
+    text: paragraph.text,
+    textDirection: paragraph.textDirection,
+    textScaler: paragraph.textScaler,
+    locale: paragraph.locale,
+  )..layout(maxWidth: width);
+  addTearDown(painter.dispose);
+
+  final drawn = paragraph.text.toPlainText(includeSemanticsLabels: false);
+  final breaks = <int>[0];
+  for (final piece in pieces) {
+    breaks.add(breaks.last + piece.length);
+  }
+  final lines = <String>[];
+  var plainEnd = 0;
+  for (var offset = 0; offset < drawn.length;) {
+    if (drawn[offset] == "\n") {
+      offset++;
+      continue;
+    }
+    final line = painter.getLineBoundary(TextPosition(offset: offset));
+    expect(line.end, greaterThan(offset));
+    expect(line.start, offset);
+    final text = line
+        .textInside(drawn)
+        .replaceAll(RegExp(r'[\n\u200b\u2060]'), '');
+    lines.add(text);
+    final plainStart = plainEnd;
+    plainEnd += text.length;
+    offset = line.end;
+    if (breaks.contains(plainEnd)) continue;
+
+    // A forced break is allowed when this piece starts the line and is too wide.
+    final pieceIndex = breaks.indexWhere((end) => end > plainEnd) - 1;
+    expect(plainStart, greaterThanOrEqualTo(breaks[pieceIndex]), reason: text);
+    final piece = TextPainter(
+      text: TextSpan(text: pieces[pieceIndex], style: paragraph.text.style),
+      textDirection: paragraph.textDirection,
+      textScaler: paragraph.textScaler,
+      locale: paragraph.locale,
+    )..layout();
+    expect(piece.width, greaterThan(width), reason: text);
+    piece.dispose();
+  }
+  expect(lines.join(), pieces.join());
+  expect(paragraph.didExceedMaxLines, isFalse);
+  expect(
+    painter.computeLineMetrics().map((line) => line.width),
+    everyElement(lessThanOrEqualTo(width)),
+  );
+  return lines;
 }
 
 void expectPadding(
@@ -520,6 +575,109 @@ void main() {
       ]);
     }
   });
+
+  for (final width in [390.0, 320.0]) {
+    for (final scale in [1.0, 3.118]) {
+      testWidgets(
+        "Settings wraps account addresses at $width points and $scale×",
+        (tester) async {
+          final size = Size(width, 844);
+          await phone(tester, size: size);
+          const accounts = [
+            (["user@", "example", ".com"], "Mail, Drive"),
+            (
+              [
+                "firstname.",
+                "lastname+",
+                "newsletters@",
+                "mail",
+                ".example-company",
+                ".co",
+                ".uk",
+              ],
+              "Files",
+            ),
+          ];
+          final t = TestStore()
+            ..signIn()
+            ..apply(
+              overviewSettings(
+                cards: [
+                  ...pictured.where(
+                    (card) => card.kind != rs.SettingsCardKind.connections,
+                  ),
+                  rs.SettingsCard(
+                    kind: rs.SettingsCardKind.connections,
+                    title: "Connections",
+                    rows: [
+                      for (final (index, (pieces, services))
+                          in accounts.indexed)
+                        rs.SettingsRow(
+                          item: rs.ConnectionSettingsItem(
+                            home: "cloud",
+                            connection: "$index",
+                          ),
+                          label: pieces.join(),
+                          value: services,
+                        ),
+                      const rs.SettingsRow(
+                        item: rs.ConnectServiceSettingsItem(homes: ["cloud"]),
+                        label: "Connect a service",
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          await show(tester, t, size: size, scale: scale);
+          await press(tester, settingsEntry);
+          final connect = find.text("Connect a service");
+          await tester.ensureVisible(connect);
+          await tester.pumpAndSettle();
+          final connectText = tester.renderObject<RenderParagraph>(connect);
+          final connectEdge = tester.getTopLeft(connect).dx;
+          double fontSize(RenderParagraph text) =>
+              text.textScaler.scale(text.text.style!.fontSize!);
+
+          for (final (index, (pieces, services)) in accounts.indexed) {
+            final row = find.byKey(
+              ValueKey<Object>((rs.ConnectionSettingsItem, "cloud", "$index")),
+            );
+            expect(row, findsOne);
+            await tester.ensureVisible(row);
+            await tester.pumpAndSettle();
+            final address = pieces.join();
+            final label = find.text(address);
+            final service = find.text(services);
+            expect(label.hitTestable(), findsOne);
+            expect(find.bySemanticsLabel("$address, $services"), findsOne);
+
+            final paragraph = tester.renderObject<RenderParagraph>(label);
+            final lines = addressLines(paragraph, pieces);
+            expect(fontSize(paragraph), fontSize(connectText));
+            expect(
+              fontSize(paragraph),
+              greaterThanOrEqualTo(
+                fontSize(tester.renderObject<RenderParagraph>(service)),
+              ),
+            );
+            if (scale == 1) {
+              expect(tester.getTopLeft(label).dx, connectEdge);
+              if (index == 0) expect(lines, [address]);
+            }
+            if (width == 390 && scale > 1 && index == 0) {
+              expect(
+                lines,
+                anyOf(equals([address]), equals(["user@", "example.com"])),
+              );
+            }
+          }
+          expect(tester.takeException(), isNull);
+        },
+        variant: const TargetPlatformVariant({TargetPlatform.iOS}),
+      );
+    }
+  }
 
   testWidgets("values end at the chevron or start below the label", (
     tester,

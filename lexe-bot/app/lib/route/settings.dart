@@ -64,6 +64,7 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/widget/about.dart' show AboutFields, AboutYou;
 import 'package:lexe_bot/widget/components.dart'
     show
+        AddressText,
         Description,
         DoneNote,
         ErrorLine,
@@ -650,8 +651,6 @@ class _EmailSettingState extends State<EmailSetting> {
             "takes a code from your inbox.",
           )
         : null;
-    final address = Text(current ?? "None");
-
     final inset = InCard.margin(
       context,
       const EdgeInsets.symmetric(horizontal: Space.s400),
@@ -659,7 +658,7 @@ class _EmailSettingState extends State<EmailSetting> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ListTile(title: address),
+        ListTile(title: AddressText(current ?? "None")),
         if (refused != null)
           Padding(
             padding: inset.copyWith(top: Space.s200, bottom: Space.s200),
