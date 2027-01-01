@@ -1641,9 +1641,11 @@ async fn another_account_offer_binds_the_source_and_name() {
     let added = connected(session.connect(another("Tasks work")).await);
     assert_ne!(added, first);
     let path = path_until(&world, chat, "assistant: Connected work").await;
-    assert!(path.contains(
-        &"result o2: {\"connected\":\"Tasks work\",\"tools\":2}".to_owned()
-    ));
+    let result = "result o2: {\"connected\":\"Tasks work\",\"note\":\"If no task \
+                  of the user's waits on this, tell them it is connected and \
+                  offer two or three things you can do with it now.\",\
+                  \"tools\":2}";
+    assert!(path.iter().any(|line| line == result), "{path:#?}");
     world.assert_clean().await;
     running.stop().await;
 }
@@ -2014,7 +2016,10 @@ async fn an_offer_to_sign_in_again_goes_on_once_signed_in() {
         connector: connector.id,
     };
     assert_eq!(connected(session.connect(again).await), connector.id);
-    let result = "result o1: {\"connected\":\"Tasks\",\"tools\":2}";
+    let result = "result o1: {\"connected\":\"Tasks\",\"note\":\"If no task of \
+                  the user's waits on this, tell them it is connected and \
+                  offer two or three things you can do with it now.\",\
+                  \"tools\":2}";
     let rest = ["allowed", result, "assistant: Signed in"];
     world
         .path_is(chat, &[&offered[..], &rest[..]].concat())

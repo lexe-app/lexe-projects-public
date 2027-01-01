@@ -46,7 +46,7 @@ use super::{
     },
     microsoft::{calendar::OutlookCalendar, outlook::Outlook},
 };
-use crate::untrusted;
+use crate::{CONNECTED_OFFER_NOTE, untrusted};
 
 pub(crate) mod declarations;
 mod files;
@@ -958,9 +958,6 @@ impl OfferConnection {
         };
         let connected = self.0.name(&connection);
         let mut answer = json!({ "connected": connected, "grants": kind });
-        if let Some(named) = named.filter(|named| named.id != connection.id) {
-            answer["note"] = json!(self.instead(&named, &connection));
-        }
         if !approved {
             let providers = source.providers();
             answer["providers"] =
@@ -971,6 +968,12 @@ impl OfferConnection {
                  `providers`, `account` to connect a connected account again, \
                  or `another` for one more account."
             );
+        } else if let Some(named) =
+            named.filter(|named| named.id != connection.id)
+        {
+            answer["note"] = json!(self.instead(&named, &connection));
+        } else {
+            answer["note"] = json!(CONNECTED_OFFER_NOTE);
         }
         Ok(answer.to_string())
     }

@@ -1599,7 +1599,7 @@ pub(crate) mod test {
         log.result_text(
             id(4),
             id(6),
-            r#"{"connected":"My HEY","tools":2}"#,
+            r#"{"connected":"My HEY","note":"Suggest next steps.","tools":2}"#,
             false,
         );
         assert_eq!(state_of(&mut log, id(4)), connected("My HEY"));

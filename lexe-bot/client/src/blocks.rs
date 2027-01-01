@@ -2707,7 +2707,8 @@ pub(crate) mod test {
             })
         };
         assert_eq!(log.offer_state(id(3)), connected(bob));
-        let text = r#"{"connected":"carol@outlook.com","grants":"mail"}"#;
+        let text = "{\"connected\":\"carol@outlook.com\",\"grants\":\"mail\",\
+                    \"note\":\"Suggest next steps.\"}";
         let result = Payload::ToolResult {
             call: format!("call_{}", id(3)),
             output: vec![Part::Text {

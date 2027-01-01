@@ -82,6 +82,13 @@ pub mod user_secrets;
 pub mod vault;
 mod web;
 
+/// Approved connector and account offers use this note so the model
+/// suggests next steps after confirming sign-in. Account mismatches keep
+/// their own note. Remeasure the wording on the model before changing it.
+const CONNECTED_OFFER_NOTE: &str = "If no task of the user's waits on this, \
+    tell them it is connected and offer two or three things you can do with \
+    it now.";
+
 /// Installs ring as rustls' crypto provider, for TLS to the backend.
 pub fn install_crypto() {
     let _ = rustls::crypto::ring::default_provider().install_default();

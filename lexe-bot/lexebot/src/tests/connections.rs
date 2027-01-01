@@ -1726,6 +1726,11 @@ async fn an_open_flow_sent_again_gives_its_url_again() {
 const OFFERED: [&str; 3] =
     ["user: Read my mail", "assistant: ", "call o1 (gated)"];
 
+const ADA_OFFER_RESULT: &str = "result o1: {\"connected\":\"ada@example.com\",\
+    \"grants\":\"mail\",\"note\":\"If no task of the user's waits on this, \
+    tell them it is connected and offer two or three things you can do with \
+    it now.\"}";
+
 /// The model's replies: an offer of a connection for mail, then `after`.
 fn offering(after: &str) -> [Reply; 2] {
     offering_as(json!({ "kind": "mail" }), after)
@@ -1750,9 +1755,8 @@ async fn an_offer_goes_on_once_connected() {
 
     google.consent(give(ada()));
     connected(client.connect(&[Grant::Mail]).await);
-    let result =
-        "result o1: {\"connected\":\"ada@example.com\",\"grants\":\"mail\"}";
-    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    let expected =
+        offered(&["allowed", ADA_OFFER_RESULT, "assistant: Connected"]);
     world.path_is(chat, &expected).await;
     world.assert_clean().await;
     running.stop().await;
@@ -1805,9 +1809,8 @@ async fn an_offer_goes_on_after_a_restart() {
     world.set_vault(1, &vault_of(&[&ada]));
     world.write_as_home(vec![record]);
     let running = world.start_agent(&endpoint).await;
-    let result =
-        "result o1: {\"connected\":\"ada@example.com\",\"grants\":\"mail\"}";
-    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    let expected =
+        offered(&["allowed", ADA_OFFER_RESULT, "assistant: Connected"]);
     world.path_is(chat, &expected).await;
     world.assert_clean().await;
     running.stop().await;
@@ -1908,8 +1911,8 @@ async fn an_offer_of_a_provider_waits_for_it() {
     world.write_as_home(vec![record]);
     let running = world.start_agent(&endpoint).await;
     let result =
-        "result o1: {\"connected\":\"carol@outlook.com\",\"grants\":\"mail\"}";
-    let expected = offered(&["allowed", result, "assistant: Connected"]);
+        ADA_OFFER_RESULT.replace("ada@example.com", "carol@outlook.com");
+    let expected = offered(&["allowed", &result, "assistant: Connected"]);
     world.path_is(chat, &expected).await;
     world.assert_clean().await;
     running.stop().await;
@@ -1933,9 +1936,8 @@ async fn an_offer_of_another_account_waits_for_one() {
     world.path_is(chat, &OFFERED).await;
     google.consent(give(bob()));
     connected(client.connect(&[Grant::Mail]).await);
-    let result =
-        "result o1: {\"connected\":\"bob@example.com\",\"grants\":\"mail\"}";
-    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    let result = ADA_OFFER_RESULT.replace("ada@example.com", "bob@example.com");
+    let expected = offered(&["allowed", &result, "assistant: Connected"]);
     world.path_is(chat, &expected).await;
     world.assert_clean().await;
     running.stop().await;
@@ -1960,9 +1962,8 @@ async fn an_offer_of_an_account_suggests_it() {
     world.path_is(first, &OFFERED).await;
     google.consent(give(ada()));
     let id = connected(client.connect(&[Grant::Mail]).await);
-    let result =
-        "result o1: {\"connected\":\"ada@example.com\",\"grants\":\"mail\"}";
-    let expected = offered(&["allowed", result, "assistant: Connected"]);
+    let expected =
+        offered(&["allowed", ADA_OFFER_RESULT, "assistant: Connected"]);
     world.path_is(first, &expected).await;
     assert_eq!(google.hints(), [None]);
 
@@ -1980,7 +1981,7 @@ async fn an_offer_of_an_account_suggests_it() {
     assert_eq!(connected(client.connect(&[Grant::Mail]).await), id);
     let hint = Some("ada@example.com".to_owned());
     assert_eq!(google.hints(), [None, hint]);
-    let expected = offered(&["allowed", result, "assistant: Mended"]);
+    let expected = offered(&["allowed", ADA_OFFER_RESULT, "assistant: Mended"]);
     world.path_is(second, &expected).await;
     world.assert_clean().await;
     running.stop().await;

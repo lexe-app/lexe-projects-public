@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Connectors, catalog::Listed, mcp::tools::ToolList};
-use crate::home::Home;
+use crate::{CONNECTED_OFFER_NOTE, home::Home};
 
 /// The connector tools of a home whose connectors are `connectors`.
 pub(crate) fn tools(connectors: Arc<Connectors>) -> Vec<Arc<dyn Tool>> {
@@ -298,6 +298,7 @@ impl OfferConnector {
         let list = self.0.tools(&connector).await?;
         let answer = json!({
             "connected": connector.name,
+            "note": CONNECTED_OFFER_NOTE,
             "tools": list.tools.len(),
         });
         Ok(answer.to_string())
