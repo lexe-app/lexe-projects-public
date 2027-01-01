@@ -41,14 +41,14 @@ mod test;
 /// the browser's tools, which `read_page` points to, and `fetcher` fetches
 /// its pages.
 pub fn tools(
-    search: Option<search::WebSearch>,
+    search: Option<Arc<search::WebSearch>>,
     browser: bool,
     fetcher: Fetcher,
     shell: Arc<dyn Tool>,
 ) -> Vec<Arc<dyn Tool>> {
     let read_page = ReadPage::new(browser, fetcher);
     let shell = GuardedShell::new(shell, read_page.refusals.clone());
-    let search = search.map(|search| Arc::new(search) as Arc<dyn Tool>);
+    let search = search.map(|search| search as Arc<dyn Tool>);
     let read_page = Arc::new(read_page) as Arc<dyn Tool>;
     let shell = Arc::new(shell) as Arc<dyn Tool>;
     search.into_iter().chain([read_page, shell]).collect()

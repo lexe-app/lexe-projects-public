@@ -10,43 +10,69 @@ use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_agent::{
     agent::AgentHarness,
-    computer::NoComputer,
+    computer::Computer,
     harness::{
         AttachError, HarnessError, SinkError, Turn, TurnControl, TurnEnd,
         TurnSink,
     },
     incognito,
-    tools::{Tool, ask::AskTool},
+    tools::{
+        Tool, ask::AskTool, list::ListTool, read::ReadTool, search::SearchTool,
+    },
 };
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
-    log::{BlobRef, Node, Part, Payload},
+    log::{BlobRef, Node, Part, Payload, Prompt},
     session::{DeltaField, IncognitoPath, IncognitoRefusal, IncognitoRun},
 };
 use lexe_crypto::rng::SysRng;
 
 use crate::{
-    agent, agent_memory,
+    agent::{self, Site},
+    agent_memory,
     home::Home,
     log::HomeLog,
     plan, privacy,
     secrets::{Secrets, Streamed},
+    skills,
     tap::Tap,
     time,
+    user_secrets::Reach,
+    web::{Fetcher, ReadPage, host::HostFetcher, search::WebSearch},
 };
 
+/// What the model is told such a chat can and can't do, over what the
+/// prompt says of every chat.
 const PROMPT_SECTION: (&str, &str) = (
     "incognito",
-    "This chat has no computer tools. Shared memory is read-only.",
+    "This chat is incognito: lexe.bot keeps no record of it. Whatever the \
+     rest of this prompt says, your tools here only read: files on the \
+     computer if you have one, the web, and your skills. You can also ask \
+     the user a question. You can't change or save files, run programs, use \
+     the browser, show cards or pictures, use mail, calendars, cloud files \
+     or other connected services, make routines, or change memory or \
+     settings. A skill's step that needs one of these is left out. When the \
+     user asks for one, say plainly that an incognito chat can't do it and \
+     that an ordinary chat can, and do the rest.",
 );
 
 pub(crate) struct Incognito {
     log: Arc<HomeLog>,
     secrets: Arc<Secrets>,
     tap: Arc<Tap>,
+    tools: Tools,
     active: Arc<Mutex<HashSet<ChatId>>>,
     #[cfg(test)]
     test_tools: Mutex<Vec<Arc<dyn Tool>>>,
+}
+
+/// What the tools of a home's incognito chats work on and through.
+pub(crate) struct Tools {
+    pub computer: Arc<dyn Computer>,
+    pub search: Option<Arc<WebSearch>>,
+    pub site: Site,
+    /// Where a home without a computer reaches the sites it reads.
+    pub sites: Reach,
 }
 
 pub(crate) struct Permit {
@@ -65,11 +91,13 @@ impl Incognito {
         log: Arc<HomeLog>,
         secrets: Arc<Secrets>,
         tap: Arc<Tap>,
+        tools: Tools,
     ) -> Self {
         Self {
             log,
             secrets,
             tap,
+            tools,
             active: Arc::default(),
             #[cfg(test)]
             test_tools: Mutex::default(),
@@ -135,13 +163,17 @@ impl Incognito {
         let provider = self.tap.incognito(self.log.clone(), cache, confirmed);
         let models =
             agent::models(self.tap.models(), self.tap.sees_images(), false);
-        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(AskTool)];
+        let tools = self.tools.of_run();
         #[cfg(test)]
         let tools = tools
             .into_iter()
             .chain(self.test_tools.lock().unwrap().iter().cloned())
             .collect();
         let harness = AgentHarness::new(provider, tools, models);
+        let harness = match self.tools.site.has_computer() {
+            true => harness,
+            false => harness.without_computer(),
+        };
         let (prompt, mode) = self.log.read(|account| {
             if account.has_chat(&chat)
                 || path.iter().any(|node| account.node(&node.id).is_some())
@@ -154,7 +186,7 @@ impl Incognito {
                 .map_err(|_| IncognitoRefusal::Model)?;
             privacy::incognito(account, level, confirmed)
                 .map_err(|_| IncognitoRefusal::Model)?;
-            let prompt = harness.prompt(&[PROMPT_SECTION]);
+            let prompt = self.tools.prompt(&harness);
             let prompt = if privacy::allows_memory(account, level) {
                 agent_memory::prompt(
                     account,
@@ -186,7 +218,7 @@ impl Incognito {
             sections: Vec::new(),
         };
         harness
-            .run_incognito(turn, images, &NoComputer, &mut sink, ctl)
+            .run_incognito(turn, images, &*self.tools.computer, &mut sink, ctl)
             .await
             .map_err(|error| match error {
                 HarnessError::NoCredit => IncognitoRefusal::NoCredit,
@@ -194,6 +226,41 @@ impl Incognito {
                 HarnessError::TooManyImages => IncognitoRefusal::TooLarge,
                 _ => IncognitoRefusal::Turn,
             })
+    }
+}
+
+impl Tools {
+    /// The tools of one run, none of which writes or keeps what it is given
+    /// or finds. `read_page` is made anew, as it remembers the sites that
+    /// refused it.
+    fn of_run(&self) -> Vec<Arc<dyn Tool>> {
+        let fetcher = match self.site.has_computer() {
+            true => Fetcher::Computer,
+            false => Fetcher::Host(HostFetcher::incognito(self.sites.clone())),
+        };
+        let search = self.search.clone().map(|search| search as Arc<dyn Tool>);
+        let tools: [Arc<dyn Tool>; 5] = [
+            Arc::new(ReadPage::new(false, fetcher)),
+            Arc::new(ReadTool),
+            Arc::new(SearchTool),
+            Arc::new(ListTool),
+            Arc::new(AskTool),
+        ];
+        // No kits, which a skill writes to the computer.
+        let skills = skills::tools(None);
+        let tools = search.into_iter().chain(skills).chain(tools);
+        self.site.guarded(tools)
+    }
+
+    /// What such a chat starts from, its own section last.
+    fn prompt(&self, harness: &AgentHarness) -> Prompt {
+        let skills = skills::section(false);
+        let mut sections = vec![("skills", skills.as_str())];
+        if let Site::Cloud(Some(_)) = self.site {
+            sections.push(("computer", Site::NOT_THEIRS));
+        }
+        sections.push(PROMPT_SECTION);
+        harness.prompt(&sections)
     }
 }
 

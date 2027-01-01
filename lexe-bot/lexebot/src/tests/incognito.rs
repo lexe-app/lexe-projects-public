@@ -1,3 +1,5 @@
+mod tools;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -909,11 +911,12 @@ pub(super) fn image_urls(request: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|part| part["image_url"]["url"].as_str())
 }
 
-async fn start_session_home(
+/// Has the home's model answer with `replies`, and its account share memory
+/// with any model.
+async fn script(
     world: &mut World,
-    enabled: bool,
     replies: impl IntoIterator<Item = Reply>,
-) -> (ScriptedEndpoint, Running) {
+) -> ScriptedEndpoint {
     memory::set_memory(world, "A shared note the model can read");
     for change in [
         PrivacyChange::TeeOnly(false),
@@ -927,11 +930,22 @@ async fn start_session_home(
     }
     let provider = ScriptedEndpoint::start(replies).await;
     world.account.provider_url = provider.url().to_owned();
-    world.account.write_state_dir(
-        world.dir.path(),
-        &world.backend.url,
-        world.home,
-    );
+    if world.kind == HomeKind::Machine {
+        world.account.write_state_dir(
+            world.dir.path(),
+            &world.backend.url,
+            world.home,
+        );
+    }
+    provider
+}
+
+async fn start_session_home(
+    world: &mut World,
+    enabled: bool,
+    replies: impl IntoIterator<Item = Reply>,
+) -> (ScriptedEndpoint, Running) {
+    let provider = script(world, replies).await;
     let running = wire_home(world, enabled).await;
     (provider, running)
 }
@@ -941,17 +955,27 @@ async fn wire_home(world: &World, enabled: bool) -> Running {
         computer: world.computer(),
         sites: Reach::Public,
     };
-    let running = Running::start_with_gates(
-        world.start_config().await,
-        &wiring,
-        ReleaseGates {
-            incognito: enabled,
-            ..ReleaseGates::default()
-        },
-        None,
-    )
-    .await
-    .unwrap();
+    wire(world, world.start_config().await, &wiring, enabled).await
+}
+
+/// Starts the home from `start`, its incognito chats with [`Probe`] too.
+async fn wire(
+    world: &World,
+    start: Start,
+    wiring: &TapWiring,
+    enabled: bool,
+) -> Running {
+    let gates = ReleaseGates {
+        incognito: enabled,
+        ..ReleaseGates::default()
+    };
+    let running = Running::start_with_gates(start, wiring, gates, None)
+        .await
+        .unwrap();
+    if !world.has_computer {
+        // It writes nothing until a device says how far it read.
+        chat_only::vouch(&running, None);
+    }
     world.prompt_saved(&running).await;
     world.read_by(&running).await;
     if let Some(private) = &running.home.incognito {

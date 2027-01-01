@@ -149,6 +149,17 @@ impl Site {
         !matches!(self, Self::Cloud(None))
     }
 
+    /// `tools` as the agent has them here: on a machine, within its walls.
+    pub(crate) fn guarded(
+        &self,
+        tools: impl IntoIterator<Item = Arc<dyn Tool>>,
+    ) -> Vec<Arc<dyn Tool>> {
+        match self {
+            Self::Machine(walls) => guarded(walls, tools).collect(),
+            Self::Cloud(_) => tools.into_iter().collect(),
+        }
+    }
+
     /// `harness` as the agent runs here: without a computer, it leaves out
     /// the tools that work on one, and tells the model it has none.
     pub fn harness(&self, harness: AgentHarness) -> Arc<dyn Agent> {

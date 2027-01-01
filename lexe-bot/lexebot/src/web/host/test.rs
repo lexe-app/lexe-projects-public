@@ -185,7 +185,7 @@ async fn a_name_off_the_public_internet_isnt_fetched() {
     let (own, port) = own_listener();
     let local = format!("http://localhost:{port}/");
     let site = site(vec![local.clone()]).await;
-    let host = HostFetcher::resolving(SiteOrPublic(site));
+    let host = HostFetcher::resolving(SiteOrPublic(site), usize::MAX);
     let tool = ReadPage::new(false, Fetcher::Host(host));
     let why = "Couldn't fetch the page: localhost isn't on the public internet";
     for url in [local.as_str(), "http://example.com/to/0"] {

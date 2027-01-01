@@ -41,17 +41,30 @@ impl HostFetcher {
 
     /// A fetcher that reaches the sites as `reach` says.
     pub(crate) fn new(reach: Reach) -> Self {
+        Self::reaching(reach, usize::MAX)
+    }
+
+    /// A fetcher for an incognito turn. It keeps no connection to a site
+    /// once it has the answer, as the client tends those in tasks of its
+    /// own, which log the site's name outside the turn's private scope.
+    pub(crate) fn incognito(reach: Reach) -> Self {
+        Self::reaching(reach, 0)
+    }
+
+    fn reaching(reach: Reach, max_idle: usize) -> Self {
         match reach {
-            Reach::Public => Self::resolving(PublicOnly),
+            Reach::Public => Self::resolving(PublicOnly, max_idle),
             #[cfg(any(test, feature = "test-utils"))]
-            Reach::Local(addr) => Self::resolving(Everywhere(addr)),
+            Reach::Local(addr) => Self::resolving(Everywhere(addr), max_idle),
         }
     }
 
     /// A fetcher whose client resolves names with `resolver`, follows no
-    /// redirect itself, and uses no proxy from the environment.
-    fn resolving(resolver: impl Resolve + 'static) -> Self {
+    /// redirect itself, uses no proxy from the environment, and keeps at
+    /// most `max_idle` idle connections to a site.
+    fn resolving(resolver: impl Resolve + 'static, max_idle: usize) -> Self {
         let http = reqwest::Client::builder()
+            .pool_max_idle_per_host(max_idle)
             .redirect(Policy::none())
             .no_proxy()
             .user_agent(ReadPage::USER_AGENT)

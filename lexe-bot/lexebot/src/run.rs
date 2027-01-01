@@ -53,7 +53,7 @@ use crate::{
     home::Home,
     hub::{Hub, HubKind},
     in_use::InUse,
-    incognito::Incognito,
+    incognito::{self, Incognito},
     lanes,
     local::{self, LocalReply},
     log::{Gate, HomeLog, Reader, Replica},
@@ -587,11 +587,13 @@ impl Running {
         let (proxy, proxy_task) = tinfoil_proxy
             .map(|proxy| helpers::run_proxy(&tasks, proxy, gates.incognito))
             .unzip();
-        // Its searches' proxy too, if any, which no turn waits for.
+        // Its searches' proxy too, if any, which no turn waits for. Either
+        // may say what an incognito chat asked.
         let (search, search_task) = match search {
             Some(Search::Host(url)) => (Some(Server::host(url)), None),
             Some(Search::Proxy(proxy)) => {
-                let (proxied, task) = helpers::run_proxy(&tasks, proxy, false);
+                let (proxied, task) =
+                    helpers::run_proxy(&tasks, proxy, gates.incognito);
                 (Some(Server::Proxy(proxied)), Some(task))
             }
             None => (None, None),
@@ -936,7 +938,7 @@ impl Running {
         );
         let search = search.map(|server| {
             let tap = tap.clone();
-            WebSearch::new(server, Arc::new(move || tap.key()))
+            Arc::new(WebSearch::new(server, Arc::new(move || tap.key())))
         });
         // Only a cloud home's computer has a browser for the agent, and only
         // a cloud home keeps the user's secrets.
@@ -983,7 +985,12 @@ impl Running {
             ))
             .chain(agent_memory::tools(log.clone(), id, tap.clone()))
             .chain(about::tools(log.clone(), id))
-            .chain(web::tools(search, browser.is_some(), fetcher, shell))
+            .chain(web::tools(
+                search.clone(),
+                browser.is_some(),
+                fetcher,
+                shell,
+            ))
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper))
             .chain(browsing.unwrap_or_default())
@@ -1049,9 +1056,19 @@ impl Running {
         let tools = tools.chain(tool).collect();
         let harness = wiring.harness(tap.clone(), tools, &site, started.bots);
         let prompt = site.prompt(&*harness);
-        let incognito = gates
-            .incognito
-            .then(|| Incognito::new(log.clone(), secrets.clone(), tap.clone()));
+        let incognito = gates.incognito.then(|| {
+            Incognito::new(
+                log.clone(),
+                secrets.clone(),
+                tap.clone(),
+                incognito::Tools {
+                    computer: computer.clone(),
+                    search,
+                    site,
+                    sites: wiring.sites(),
+                },
+            )
+        });
         let home = Arc::new(Home {
             psk: session_psk,
             config,
