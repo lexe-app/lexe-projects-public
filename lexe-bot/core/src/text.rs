@@ -130,7 +130,7 @@ pub struct QuoteLine {
 
 /// `text`'s lines, with the quotes each is in. A quote is a CommonMark block
 /// quote whose first line's `>` is followed by a space, at the top of the
-/// text or straight inside another quote, at most [`MAX_QUOTE_DEPTH`] deep.
+/// text or straight inside another quote, at most `MAX_QUOTE_DEPTH` deep.
 /// Any other `>` is text, as in `>:(`.
 ///
 /// Two quotes are never on adjacent lines without being one, so the lines'
