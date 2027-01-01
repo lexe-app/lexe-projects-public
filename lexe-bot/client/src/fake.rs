@@ -9985,6 +9985,7 @@ impl FakeHome {
             selects_model: self.selects_model,
             shares_files: self.shares_files && !no_computer,
             enforces_tee_only: self.enforces_tee_only,
+            incognito: false,
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.

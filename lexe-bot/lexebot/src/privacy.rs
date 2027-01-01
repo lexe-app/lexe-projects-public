@@ -10,6 +10,7 @@ use lexe_bot_core::{
     enclave::PrivacyLevel,
     ids::ModelId,
     log::{Outcome, model::Model},
+    session::IncognitoPrivacy,
 };
 
 pub const TEE_ONLY: &str = "This account sends chats to TEE models only. \
@@ -26,6 +27,24 @@ pub fn authorize(
 ) -> Result<(), &'static str> {
     if model.privacy().tee_only && level != PrivacyLevel::Tee {
         return Err(TEE_ONLY);
+    }
+    Ok(())
+}
+
+pub(crate) fn incognito(
+    account: &Model,
+    level: PrivacyLevel,
+    confirmed: IncognitoPrivacy,
+) -> Result<(), &'static str> {
+    authorize(account, level)?;
+    let policy = account.privacy();
+    if confirmed.level != level
+        || confirmed.revision != IncognitoPrivacy::revision(policy.revision)
+        || (level != PrivacyLevel::Tee
+            && policy.warn_on_switch
+            && !confirmed.confirmed)
+    {
+        return Err("Confirm the incognito model and privacy settings again.");
     }
     Ok(())
 }

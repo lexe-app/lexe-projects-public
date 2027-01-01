@@ -1,9 +1,9 @@
 //! A private turn whose output belongs to one device.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     panic::AssertUnwindSafe,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
@@ -18,9 +18,9 @@ use lexe_bot_agent::{
     tools::{Tool, ask::AskTool},
 };
 use lexe_bot_core::{
-    ids::{ChatId, Effort, ModelId, NodeId},
+    ids::{ChatId, NodeId},
     log::{BlobRef, Node, Part, Payload},
-    session::DeltaField,
+    session::{DeltaField, IncognitoRefusal, IncognitoRun},
 };
 use lexe_crypto::rng::SysRng;
 use tracing::{instrument::WithSubscriber, subscriber::NoSubscriber};
@@ -49,45 +49,24 @@ pub(crate) fn running() -> bool {
     PRIVATE_TURN.try_with(|_| ()).is_ok()
 }
 
-/// Random provider cache values owned by one device for one chat.
-pub(crate) struct Cache {
-    pub key: [u8; 16],
-    pub namespace: [u8; 32],
-}
-
-pub(crate) struct Input {
-    pub chat: ChatId,
-    pub effort: Option<Effort>,
-    pub model: ModelId,
-    pub path: Vec<Node>,
-}
-
 pub(crate) struct Incognito {
     log: Arc<HomeLog>,
     secrets: Arc<Secrets>,
     tap: Arc<Tap>,
-    tools: Vec<Arc<dyn Tool>>,
+    active: Arc<Mutex<HashSet<ChatId>>>,
+    #[cfg(test)]
+    test_tools: Mutex<Vec<Arc<dyn Tool>>>,
 }
 
-// TODO(ai): Remove the allowance once sessions forward private output.
-#[allow(dead_code)]
-pub(crate) enum Output {
-    Delta(NodeId, DeltaField, String),
-    Node(Node),
+pub(crate) struct Permit {
+    active: Arc<Mutex<HashSet<ChatId>>>,
+    chat: ChatId,
 }
 
-#[derive(Debug, thiserror::Error, Eq, PartialEq)]
-pub(crate) enum Failed {
-    #[error("This home supports text only in incognito.")]
-    Attachment,
-    #[error("This home's account log isn't ready.")]
-    Checking,
-    #[error("{0}")]
-    Model(&'static str),
-    #[error("The account is out of credit.")]
-    NoCredit,
-    #[error("The incognito turn couldn't finish.")]
-    Turn,
+#[async_trait]
+pub(crate) trait Output: Send {
+    fn delta(&mut self, item: NodeId, field: DeltaField, text: String);
+    async fn node(&mut self, node: Node) -> Result<(), SinkError>;
 }
 
 impl Incognito {
@@ -100,81 +79,99 @@ impl Incognito {
             log,
             secrets,
             tap,
-            tools: vec![Arc::new(AskTool)],
+            active: Arc::default(),
+            #[cfg(test)]
+            test_tools: Mutex::default(),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_tool(&self, tool: Arc<dyn Tool>) -> Self {
-        let mut next =
-            Self::new(self.log.clone(), self.secrets.clone(), self.tap.clone());
-        next.tools.push(tool);
-        next
+    pub(crate) fn reserve(&self, chat: ChatId) -> Option<Permit> {
+        self.active.lock().unwrap().insert(chat).then(|| Permit {
+            active: self.active.clone(),
+            chat,
+        })
     }
 
-    // TODO(ai): Remove the allowance once sessions run private turns.
-    #[allow(dead_code)]
+    #[cfg(test)]
+    pub(crate) fn add_tool(&self, tool: Arc<dyn Tool>) {
+        self.test_tools.lock().unwrap().push(tool);
+    }
+
     pub(crate) async fn run(
         &self,
-        input: Input,
-        cache: Cache,
+        request: IncognitoRun,
+        path: Vec<Node>,
         ctl: &mut TurnControl,
-        emit: impl FnMut(Output) + Send,
-    ) -> Result<TurnEnd, Failed> {
-        let run = AssertUnwindSafe(self.run_inner(input, cache, ctl, emit))
+        emit: &mut dyn Output,
+    ) -> Result<TurnEnd, IncognitoRefusal> {
+        let run = AssertUnwindSafe(self.run_inner(request, path, ctl, emit))
             .catch_unwind()
             .with_subscriber(NoSubscriber::default());
         match PRIVATE_TURN.scope((), run).await {
             Ok(result) => result,
             Err(_) => {
                 tracing::error!("An incognito turn panicked");
-                Err(Failed::Turn)
+                Err(IncognitoRefusal::Turn)
             }
         }
     }
 
     async fn run_inner(
         &self,
-        input: Input,
-        cache: Cache,
+        request: IncognitoRun,
+        path: Vec<Node>,
         ctl: &mut TurnControl,
-        emit: impl FnMut(Output) + Send,
-    ) -> Result<TurnEnd, Failed> {
-        let Input {
+        emit: &mut dyn Output,
+    ) -> Result<TurnEnd, IncognitoRefusal> {
+        let IncognitoRun {
             chat,
             effort,
             model,
-            path,
-        } = input;
+            privacy: confirmed,
+            cache,
+            ..
+        } = request;
         if path.iter().any(|node| has_attachment(&node.payload)) {
-            return Err(Failed::Attachment);
+            return Err(IncognitoRefusal::Attachment);
         }
         if !self.log.is_checked() || self.log.halted().is_some() {
-            return Err(Failed::Checking);
+            return Err(IncognitoRefusal::Checking);
         }
 
-        let provider = self.tap.incognito(self.log.clone(), cache);
+        let provider = self.tap.incognito(self.log.clone(), cache, confirmed);
         let models = agent::models(self.tap.models(), &[], false);
-        let harness = AgentHarness::new(provider, self.tools.clone(), models);
-        let (prompt, mode) = self
-            .log
-            .read(|account| {
-                let level = self.tap.authorize(&model)?;
-                privacy::authorize(account, level)?;
-                let prompt = harness.prompt(&[PROMPT_SECTION]);
-                let prompt = if privacy::allows_memory(account, level) {
-                    agent_memory::prompt(
-                        account,
-                        &self.log.memory(account),
-                        plan::opening_zone(&path),
-                        &prompt,
-                    )
-                } else {
-                    prompt
-                };
-                Ok((prompt, Home::mode(account)))
-            })
-            .map_err(Failed::Model)?;
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(AskTool)];
+        #[cfg(test)]
+        let tools = tools
+            .into_iter()
+            .chain(self.test_tools.lock().unwrap().iter().cloned())
+            .collect();
+        let harness = AgentHarness::new(provider, tools, models);
+        let (prompt, mode) = self.log.read(|account| {
+            if account.has_chat(&chat)
+                || path.iter().any(|node| account.node(&node.id).is_some())
+            {
+                return Err(IncognitoRefusal::Path);
+            }
+            let level = self
+                .tap
+                .authorize(&model)
+                .map_err(|_| IncognitoRefusal::Model)?;
+            privacy::incognito(account, level, confirmed)
+                .map_err(|_| IncognitoRefusal::Model)?;
+            let prompt = harness.prompt(&[PROMPT_SECTION]);
+            let prompt = if privacy::allows_memory(account, level) {
+                agent_memory::prompt(
+                    account,
+                    &self.log.memory(account),
+                    plan::opening_zone(&path),
+                    &prompt,
+                )
+            } else {
+                prompt
+            };
+            Ok((prompt, Home::mode(account)))
+        })?;
         let mut sink = Sink {
             chat,
             parent: path.last().map(|node| node.id),
@@ -197,23 +194,29 @@ impl Incognito {
             .run(turn, &NoComputer, &mut sink, ctl)
             .await
             .map_err(|error| match error {
-                HarnessError::NoCredit => Failed::NoCredit,
-                _ => Failed::Turn,
+                HarnessError::NoCredit => IncognitoRefusal::NoCredit,
+                _ => IncognitoRefusal::Turn,
             })
     }
 }
 
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.active.lock().unwrap().remove(&self.chat);
+    }
+}
+
 /// The sink has no access to the account log, the computer, or other sessions.
-struct Sink<'a, Emit> {
+struct Sink<'a> {
     chat: ChatId,
     parent: Option<NodeId>,
     secrets: &'a Secrets,
     streams: HashMap<(NodeId, DeltaField), Streamed>,
-    emit: Emit,
+    emit: &'a mut dyn Output,
 }
 
 #[async_trait]
-impl<Emit: FnMut(Output) + Send> TurnSink for Sink<'_, Emit> {
+impl TurnSink for Sink<'_> {
     fn begin(&mut self) -> NodeId {
         NodeId::from_rng(&mut SysRng::new())
     }
@@ -228,7 +231,7 @@ impl<Emit: FnMut(Output) + Send> TurnSink for Sink<'_, Emit> {
                 .push(self.secrets, text),
         };
         if !text.is_empty() {
-            (self.emit)(Output::Delta(item, field, text));
+            self.emit.delta(item, field, text);
         }
     }
 
@@ -239,7 +242,7 @@ impl<Emit: FnMut(Output) + Send> TurnSink for Sink<'_, Emit> {
         harness: Option<String>,
     ) -> Result<u64, SinkError> {
         if has_attachment(&payload) {
-            return Err(SinkError(Failed::Attachment.to_string()));
+            return Err(SinkError(IncognitoRefusal::Attachment.to_string()));
         }
         self.streams.retain(|(node, field), streamed| {
             if *node != item {
@@ -247,7 +250,7 @@ impl<Emit: FnMut(Output) + Send> TurnSink for Sink<'_, Emit> {
             }
             let rest = std::mem::take(streamed).finish(self.secrets);
             if !rest.is_empty() {
-                (self.emit)(Output::Delta(item, *field, rest));
+                self.emit.delta(item, *field, rest);
             }
             false
         });
@@ -255,15 +258,17 @@ impl<Emit: FnMut(Output) + Send> TurnSink for Sink<'_, Emit> {
         let harness =
             harness.map(|entry| self.secrets.scrub(&entry).into_owned());
         let at = time::now_ms();
-        (self.emit)(Output::Node(Node {
-            chat: self.chat,
-            id: item,
-            parent: self.parent.replace(item),
-            at,
-            re: None,
-            payload,
-            harness,
-        }));
+        self.emit
+            .node(Node {
+                chat: self.chat,
+                id: item,
+                parent: self.parent.replace(item),
+                at,
+                re: None,
+                payload,
+                harness,
+            })
+            .await?;
         Ok(at)
     }
 
@@ -274,7 +279,9 @@ impl<Emit: FnMut(Output) + Send> TurnSink for Sink<'_, Emit> {
         if attachments.is_empty() {
             return Ok(());
         }
-        Err(AttachError::Unplaced(Failed::Attachment.to_string()))
+        Err(AttachError::Unplaced(
+            IncognitoRefusal::Attachment.to_string(),
+        ))
     }
 }
 

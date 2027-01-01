@@ -2019,6 +2019,11 @@ impl Model {
         self.chats.get(chat)
     }
 
+    /// Whether this ID belongs to a saved chat, including a deleted one.
+    pub fn has_chat(&self, chat: &ChatId) -> bool {
+        self.chats.contains_key(chat) || self.deleted.contains(chat)
+    }
+
     /// Every chat but the deleted.
     pub fn chats(&self) -> impl Iterator<Item = &Chat> {
         self.chats

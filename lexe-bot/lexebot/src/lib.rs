@@ -56,6 +56,7 @@ mod pairing;
 mod pictures;
 mod plan;
 mod privacy;
+mod private_session;
 pub mod proxy;
 mod relay;
 pub mod release;

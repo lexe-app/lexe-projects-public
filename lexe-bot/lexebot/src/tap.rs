@@ -26,6 +26,7 @@ use lexe_bot_core::{
     ids::{ChatId, Effort, HomeId, ModelId, NodeId},
     keys::CacheSecret,
     log::{ModelTarget, Usage, model::Model},
+    session::{IncognitoCache, IncognitoPrivacy},
 };
 use lexe_byte_array::ByteArray;
 use lexe_hex::hex;
@@ -38,8 +39,8 @@ use tokio::{
 };
 
 use crate::{
-    connections::tools::declarations::Declarations, incognito::Cache,
-    log::HomeLog, privacy, secrets::Secrets,
+    connections::tools::declarations::Declarations, log::HomeLog, privacy,
+    secrets::Secrets,
 };
 
 /// Makes a client of the provider from what `home/start` gives for it.
@@ -88,7 +89,8 @@ pub struct Tap {
 struct IncognitoProvider {
     tap: Arc<Tap>,
     log: Arc<HomeLog>,
-    cache: Cache,
+    cache: IncognitoCache,
+    confirmed: IncognitoPrivacy,
 }
 
 #[async_trait]
@@ -344,12 +346,14 @@ impl Tap {
     pub(crate) fn incognito(
         self: &Arc<Self>,
         log: Arc<HomeLog>,
-        cache: Cache,
+        cache: IncognitoCache,
+        confirmed: IncognitoPrivacy,
     ) -> Arc<dyn Provider> {
         Arc::new(IncognitoProvider {
             tap: self.clone(),
             log,
             cache,
+            confirmed,
         })
     }
 
@@ -785,7 +789,11 @@ impl Tap {
                 }?;
                 let allows_memory = match account {
                     Some(account) => {
-                        privacy::authorize(account, level)?;
+                        if let Some(run) = incognito {
+                            privacy::incognito(account, level, run.confirmed)?;
+                        } else {
+                            privacy::authorize(account, level)?;
+                        }
                         privacy::allows_memory(account, level)
                     }
                     None => true,

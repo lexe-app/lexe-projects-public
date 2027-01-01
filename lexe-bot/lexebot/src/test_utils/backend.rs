@@ -552,6 +552,10 @@ impl FakeBackend {
             .cloned()
     }
 
+    pub fn blobs(&self) -> BTreeMap<String, Vec<u8>> {
+        self.state.blobs.lock().unwrap().clone()
+    }
+
     /// How many uploads of a blob came.
     pub fn blob_puts(&self) -> usize {
         self.state.blob_puts.load(Ordering::SeqCst)

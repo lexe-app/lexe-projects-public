@@ -1,0 +1,570 @@
+//! One device's private transfers, turns and approval receipts.
+
+use std::{
+    collections::{HashMap, HashSet},
+    future,
+    sync::Arc,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use lexe_bot_agent::harness::{
+    Approval, SinkError, TurnControl, TurnEnd, TurnHandle,
+};
+use lexe_bot_core::{
+    ids::{ChatId, NodeId},
+    log::{Gate, Node, Part, Payload},
+    session::{
+        DeltaField, IncognitoEvent, IncognitoOutcome, IncognitoPath,
+        IncognitoRefusal, IncognitoRequest, IncognitoRun,
+        MAX_INCOGNITO_MESSAGE_LEN, MAX_INCOGNITO_PATH_LEN,
+    },
+};
+use lexe_crypto::rng::SysRng;
+use lexe_sha256::sha256;
+use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
+
+use crate::{home::Home, incognito::Output, plan};
+
+/// All private state drops with the owning session.
+pub(super) struct PrivateSession {
+    transfer: Option<Transfer>,
+    running: HashMap<ChatId, Running>,
+    receipts: HashMap<ChatId, Receipt>,
+    tx: mpsc::Sender<Queued>,
+    rx: mpsc::Receiver<Queued>,
+}
+
+struct Transfer {
+    id: NodeId,
+    data: Vec<u8>,
+    encoded_len: usize,
+    complete: bool,
+    expires: Instant,
+}
+
+struct Running {
+    turn: NodeId,
+    task: JoinHandle<()>,
+    stop: Option<TurnHandle>,
+}
+
+struct Receipt {
+    id: NodeId,
+    call: NodeId,
+    turn: NodeId,
+    path: sha256::Hash,
+    expires: Instant,
+}
+
+enum Queued {
+    Output(IncognitoEvent),
+    Finished {
+        chat: ChatId,
+        turn: NodeId,
+        result: Result<TurnEnd, IncognitoRefusal>,
+        path: sha256::Hash,
+    },
+}
+
+struct Delivery {
+    chat: ChatId,
+    turn: NodeId,
+    path: PathHash,
+    tx: mpsc::Sender<Queued>,
+}
+
+struct PathHash(sha256::Context);
+
+struct Decision {
+    allow: bool,
+    call: NodeId,
+    receipt: NodeId,
+}
+
+impl PrivateSession {
+    const QUEUE: usize = 16;
+    const MAX_RUNS: usize = 4;
+    const MAX_RECEIPTS: usize = 16;
+    const TRANSFER_IDLE: Duration = Duration::from_secs(30);
+    const APPROVAL_TIME: Duration = Duration::from_secs(15 * 60);
+
+    pub(super) fn new() -> Self {
+        let (tx, rx) = mpsc::channel(Self::QUEUE);
+        Self {
+            transfer: None,
+            running: HashMap::new(),
+            receipts: HashMap::new(),
+            tx,
+            rx,
+        }
+    }
+
+    pub(super) fn take(
+        &mut self,
+        home: &Arc<Home>,
+        request: IncognitoRequest,
+        encoded_len: usize,
+    ) -> Option<IncognitoEvent> {
+        let enabled = home.incognito.is_some();
+        let failure = if encoded_len > MAX_INCOGNITO_MESSAGE_LEN {
+            Err(IncognitoRefusal::TooLarge)
+        } else if !enabled {
+            Err(IncognitoRefusal::Unsupported)
+        } else {
+            Ok(())
+        };
+
+        match request {
+            IncognitoRequest::Path {
+                transfer,
+                offset,
+                data,
+                last,
+            } => {
+                let taken = failure.and_then(|()| {
+                    self.stage(transfer, offset, data, last, encoded_len)
+                });
+                Some(match taken {
+                    Ok(taken) => IncognitoEvent::PathTaken { transfer, taken },
+                    Err(why) => {
+                        self.transfer = None;
+                        IncognitoEvent::PathRefused { transfer, why }
+                    }
+                })
+            }
+            IncognitoRequest::Run { transfer, run } =>
+                self.request_run(home, transfer, run, None, failure),
+            IncognitoRequest::Approve {
+                transfer,
+                run,
+                call,
+                receipt,
+                allow,
+            } => self.request_run(
+                home,
+                transfer,
+                run,
+                Some(Decision {
+                    allow,
+                    call,
+                    receipt,
+                }),
+                failure,
+            ),
+            IncognitoRequest::Stop { chat, turn } => {
+                if let Err(why) = failure {
+                    return Some(IncognitoEvent::Refused { chat, turn, why });
+                }
+                self.stop(chat, turn)
+            }
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> IncognitoEvent {
+        loop {
+            let expires = self
+                .receipts
+                .values()
+                .map(|receipt| receipt.expires)
+                .chain(self.transfer.iter().map(|transfer| transfer.expires))
+                .min();
+            let queued = tokio::select! {
+                queued = self.rx.recv() => queued.expect("The session owns a sender"),
+                () = async {
+                    match expires {
+                        Some(expires) => tokio::time::sleep_until(expires).await,
+                        None => future::pending().await,
+                    }
+                } => {
+                    let now = Instant::now();
+                    self.receipts.retain(|_, receipt| receipt.expires > now);
+                    if self.transfer.as_ref().is_some_and(|transfer| transfer.expires <= now) {
+                        self.transfer = None;
+                    }
+                    continue;
+                }
+            };
+            return match queued {
+                Queued::Output(event) => event,
+                Queued::Finished {
+                    chat,
+                    turn,
+                    result,
+                    path,
+                } => {
+                    let stopped = self
+                        .running
+                        .remove(&chat)
+                        .is_some_and(|run| run.stop.is_none());
+                    let outcome =
+                        self.finished(chat, turn, result, path, stopped);
+                    IncognitoEvent::Finished {
+                        chat,
+                        turn,
+                        outcome,
+                    }
+                }
+            };
+        }
+    }
+
+    fn stage(
+        &mut self,
+        id: NodeId,
+        offset: usize,
+        data: Vec<u8>,
+        last: bool,
+        encoded_len: usize,
+    ) -> Result<usize, IncognitoRefusal> {
+        let expires = Instant::now() + Self::TRANSFER_IDLE;
+        if offset == 0 {
+            if self.transfer.as_ref().is_some_and(|transfer| {
+                transfer.id == id && transfer.expires > Instant::now()
+            }) {
+                return Err(IncognitoRefusal::Path);
+            }
+            self.transfer = Some(Transfer {
+                id,
+                data: Vec::new(),
+                encoded_len: 0,
+                complete: false,
+                expires,
+            });
+        }
+        let transfer = self
+            .transfer
+            .as_mut()
+            .filter(|transfer| {
+                transfer.id == id
+                    && transfer.data.len() == offset
+                    && !transfer.complete
+                    && transfer.expires > Instant::now()
+                    && !data.is_empty()
+            })
+            .ok_or(IncognitoRefusal::Path)?;
+        transfer.encoded_len += encoded_len;
+        if transfer.encoded_len > MAX_INCOGNITO_PATH_LEN {
+            return Err(IncognitoRefusal::TooLarge);
+        }
+        transfer.data.extend_from_slice(&data);
+        transfer.complete = last;
+        transfer.expires = expires;
+        Ok(transfer.data.len())
+    }
+
+    fn request_run(
+        &mut self,
+        home: &Arc<Home>,
+        transfer: NodeId,
+        run: IncognitoRun,
+        decision: Option<Decision>,
+        allowed: Result<(), IncognitoRefusal>,
+    ) -> Option<IncognitoEvent> {
+        let (chat, turn) = (run.chat, run.turn);
+        let transfer = self.transfer.take().filter(|path| {
+            path.id == transfer
+                && path.complete
+                && path.expires > Instant::now()
+        });
+        let result = allowed.and_then(|()| {
+            let transfer = transfer.ok_or(IncognitoRefusal::Path)?;
+            self.start(home, run, transfer, decision)
+        });
+        result
+            .err()
+            .map(|why| IncognitoEvent::Refused { chat, turn, why })
+    }
+
+    fn start(
+        &mut self,
+        home: &Arc<Home>,
+        run: IncognitoRun,
+        transfer: Transfer,
+        decision: Option<Decision>,
+    ) -> Result<(), IncognitoRefusal> {
+        let private = home
+            .incognito
+            .as_ref()
+            .ok_or(IncognitoRefusal::Unsupported)?;
+        let IncognitoRun { chat, turn, .. } = run;
+        if self.running.contains_key(&chat)
+            || self.running.len() == Self::MAX_RUNS
+        {
+            return Err(IncognitoRefusal::Busy);
+        }
+        if decision.is_none()
+            && self.receipts.get(&chat).is_some_and(|receipt| {
+                receipt.turn == turn && receipt.expires > Instant::now()
+            })
+        {
+            return Err(IncognitoRefusal::Approval);
+        }
+
+        let IncognitoPath { nodes } = serde_json::from_slice(&transfer.data)
+            .map_err(|_| IncognitoRefusal::Path)?;
+        drop(transfer);
+        let call = decision.as_ref().map(|decision| decision.call);
+        let path = Self::check_path(&run, &nodes, call)?;
+        let permit = private.reserve(chat).ok_or(IncognitoRefusal::Busy)?;
+
+        let (mut control, handle) = TurnControl::new();
+        if let Some(decision) = decision {
+            let receipt = self
+                .receipts
+                .get(&chat)
+                .filter(|receipt| receipt.id == decision.receipt)
+                .ok_or(IncognitoRefusal::Approval)?;
+            if receipt.turn != turn
+                || receipt.call != decision.call
+                || receipt.expires <= Instant::now()
+                || receipt.path != path.digest()
+            {
+                return Err(IncognitoRefusal::Approval);
+            }
+            self.receipts.remove(&chat);
+            assert!(handle.approve(Approval {
+                node: NodeId::from_rng(&mut SysRng::new()),
+                call: decision.call,
+                allow: decision.allow,
+                sig: None,
+            }));
+        } else {
+            // A fresh user node abandons the old turn and its pending call.
+            self.receipts.remove(&chat);
+        }
+
+        let home = home.clone();
+        let mut output = Delivery {
+            chat,
+            turn,
+            path,
+            tx: self.tx.clone(),
+        };
+        let task = tokio::spawn(async move {
+            let result = {
+                let _permit = permit;
+                let _busy = home.in_use.private_turn();
+                home.incognito
+                    .as_ref()
+                    .expect("Private runner")
+                    .run(run, nodes, &mut control, &mut output)
+                    .await
+            };
+            let path = output.path.digest();
+            let _ = output
+                .tx
+                .send(Queued::Finished {
+                    chat,
+                    turn,
+                    result,
+                    path,
+                })
+                .await;
+        });
+        self.running.insert(
+            chat,
+            Running {
+                turn,
+                task,
+                stop: Some(handle),
+            },
+        );
+        Ok(())
+    }
+
+    fn check_path(
+        run: &IncognitoRun,
+        nodes: &[Node],
+        call: Option<NodeId>,
+    ) -> Result<PathHash, IncognitoRefusal> {
+        let Some(first) = nodes.first() else {
+            return Err(IncognitoRefusal::Path);
+        };
+        if !matches!(first.payload, Payload::User { .. }) {
+            return Err(IncognitoRefusal::Path);
+        }
+        let mut seen = HashSet::new();
+        let mut parent = None;
+        let mut user = None;
+        let mut path = PathHash::new(run);
+        for node in nodes {
+            if node.chat != run.chat
+                || node.parent != parent
+                || node.re.is_some()
+                || !seen.insert(node.id)
+            {
+                return Err(IncognitoRefusal::Path);
+            }
+            match &node.payload {
+                Payload::User {
+                    attachments,
+                    from: None,
+                    tz,
+                    ..
+                } => {
+                    if !attachments.is_empty() {
+                        return Err(IncognitoRefusal::Attachment);
+                    }
+                    if plan::zone(tz.as_deref()) != *tz
+                        || node.harness.is_some()
+                    {
+                        return Err(IncognitoRefusal::Path);
+                    }
+                    user = Some((node.id, tz));
+                }
+                Payload::Approval {
+                    call, sig: None, ..
+                } if Some(*call) == parent => (),
+                Payload::ToolResult { output, .. }
+                    if output
+                        .iter()
+                        .any(|part| matches!(part, Part::Blob { .. })) =>
+                    return Err(IncognitoRefusal::Attachment),
+                Payload::User { .. }
+                | Payload::Approval { .. }
+                | Payload::Unknown => return Err(IncognitoRefusal::Path),
+                _ => (),
+            }
+            parent = Some(node.id);
+            path.node(node);
+        }
+
+        if user != Some((run.turn, &run.tz)) {
+            return Err(IncognitoRefusal::Path);
+        }
+        let head = nodes.last().expect("Nonempty path");
+        match call {
+            Some(call)
+                if head.id == call
+                    && matches!(
+                        head.payload,
+                        Payload::ToolCall {
+                            gate: Some(Gate::Approval),
+                            ..
+                        }
+                    ) =>
+                Ok(path),
+            Some(_) => Err(IncognitoRefusal::Approval),
+            None if head.id == run.turn => Ok(path),
+            None => Err(IncognitoRefusal::Path),
+        }
+    }
+
+    fn stop(&mut self, chat: ChatId, turn: NodeId) -> Option<IncognitoEvent> {
+        if let Some(active) =
+            self.running.get_mut(&chat).filter(|run| run.turn == turn)
+        {
+            if let Some(handle) = active.stop.take() {
+                let _ = handle.stop();
+            }
+        } else if self
+            .receipts
+            .get(&chat)
+            .is_some_and(|receipt| receipt.turn == turn)
+        {
+            self.receipts.remove(&chat);
+            return Some(IncognitoEvent::Finished {
+                chat,
+                turn,
+                outcome: IncognitoOutcome::Stopped,
+            });
+        }
+        None
+    }
+
+    fn finished(
+        &mut self,
+        chat: ChatId,
+        turn: NodeId,
+        result: Result<TurnEnd, IncognitoRefusal>,
+        path: sha256::Hash,
+        stopped: bool,
+    ) -> IncognitoOutcome {
+        match result {
+            Ok(TurnEnd::Done) => IncognitoOutcome::Done,
+            Ok(TurnEnd::Cut) => IncognitoOutcome::Cut,
+            Ok(TurnEnd::Stopped) => IncognitoOutcome::Stopped,
+            Ok(TurnEnd::Approval { .. }) if stopped =>
+                IncognitoOutcome::Stopped,
+            Ok(TurnEnd::Approval { call }) => {
+                let now = Instant::now();
+                self.receipts.retain(|_, receipt| receipt.expires > now);
+                if self.receipts.len() == Self::MAX_RECEIPTS {
+                    return IncognitoOutcome::Failed {
+                        why: IncognitoRefusal::Busy,
+                    };
+                }
+                let id = NodeId::from_rng(&mut SysRng::new());
+                self.receipts.insert(
+                    chat,
+                    Receipt {
+                        id,
+                        call,
+                        turn,
+                        path,
+                        expires: now + Self::APPROVAL_TIME,
+                    },
+                );
+                IncognitoOutcome::Approval { call, receipt: id }
+            }
+            Err(why) => IncognitoOutcome::Failed { why },
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[async_trait]
+impl Output for Delivery {
+    fn delta(&mut self, item: NodeId, field: DeltaField, text: String) {
+        let event = IncognitoEvent::Delta {
+            chat: self.chat,
+            turn: self.turn,
+            item,
+            field,
+            text,
+        };
+        let _ = self.tx.try_send(Queued::Output(event));
+    }
+
+    async fn node(&mut self, node: Node) -> Result<(), SinkError> {
+        self.path.node(&node);
+        let event = IncognitoEvent::Node {
+            chat: self.chat,
+            turn: self.turn,
+            node,
+        };
+        self.tx
+            .send(Queued::Output(event))
+            .await
+            .map_err(|_| SinkError("The incognito session ended.".to_owned()))
+    }
+}
+
+impl PathHash {
+    fn new(run: &IncognitoRun) -> Self {
+        let mut hash = Self(sha256::Context::new());
+        hash.append(run);
+        hash
+    }
+
+    fn node(&mut self, node: &Node) {
+        self.append(node);
+    }
+
+    fn append(&mut self, value: &impl serde::Serialize) {
+        serde_json::to_writer(&mut self.0, value)
+            .expect("Private values serialize");
+        // JSON strings escape newlines, so each line binds one value.
+        self.0.update(b"\n");
+    }
+
+    fn digest(&self) -> sha256::Hash {
+        self.0.clone().finish()
+    }
+}

@@ -47,13 +47,15 @@ use snow::{
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 use crate::{
-    enclave::Enclaves,
+    enclave::{Enclaves, PrivacyLevel},
     ids::{
-        ChatId, ConnectFlowId, ConnectionId, ConnectorId, FileHash, HomeId,
-        NodeId, UploadId,
+        ChatId, ConnectFlowId, ConnectionId, ConnectorId, Effort, FileHash,
+        HomeId, ModelId, NodeId, UploadId,
     },
     keys::SessionPsk,
-    log::{ConnectionProvider, Grant, RecordRef, SecretUse},
+    log::{
+        ConnectionProvider, Grant, Node, PrivacyRevision, RecordRef, SecretUse,
+    },
     release::Release,
     secret::Refusal,
     share::ShareId,
@@ -67,6 +69,10 @@ pub const PIECE_LEN: usize = 65_000;
 pub const MAX_MESSAGE_LEN: usize = 4 * 1024 * 1024;
 /// The largest file a `file` message carries: its base64 fits in a message.
 pub const MAX_FILE_LEN: u64 = 2 * 1024 * 1024;
+/// The most encoded JSON bytes in one incognito request.
+pub const MAX_INCOGNITO_MESSAGE_LEN: usize = 1024 * 1024;
+/// The most encoded JSON bytes across an incognito path transfer.
+pub const MAX_INCOGNITO_PATH_LEN: usize = 16 * 1024 * 1024;
 /// The most entries a `files` message lists.
 pub const MAX_FILE_ENTRIES: usize = 1000;
 /// The most of a file that a `read_file_range` reads, or a `write_file`
@@ -120,6 +126,9 @@ pub enum ToHome {
         /// The client shows offers to add another account to a connector.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shows_another_connector: bool,
+        /// The client can read incognito events on this session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reads_incognito: bool,
     },
     /// Stream this chat's run to me; `None` to stop.
     Watch { chat: Option<ChatId> },
@@ -363,6 +372,8 @@ pub enum ToHome {
     ShareReceiver,
     /// Publish one copy at the person's request in Files. Never replayed.
     ShareFile { request: NodeId, path: String },
+    /// A request on a session whose status advertises incognito.
+    Incognito { request: IncognitoRequest },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -470,7 +481,12 @@ pub enum ToClient {
         /// preferences. Absent when false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         enforces_tee_only: bool,
+        /// This home can run incognito turns on this session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        incognito: bool,
     },
+    /// A reply or turn event for the incognito chat's owning session.
+    Incognito { event: IncognitoEvent },
     /// More of an item still being made. After `watch`, a first delta per
     /// open item carries all of it so far.
     Delta {
@@ -599,6 +615,185 @@ pub enum ToClient {
     /// A kind this version doesn't know, which the client ignores.
     #[serde(other)]
     Unknown,
+}
+
+/// An incognito chat's commands on its owning session.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IncognitoRequest {
+    /// A fragment of the serialized path. Start at offset zero with a new
+    /// transfer ID. Wait for `PathTaken` before sending the next fragment
+    /// or starting the run.
+    Path {
+        transfer: NodeId,
+        /// Bytes of the path already acknowledged for this transfer.
+        offset: usize,
+        #[serde(with = "base64_or_bytes")]
+        data: Vec<u8>,
+        last: bool,
+    },
+    Run {
+        transfer: NodeId,
+        run: IncognitoRun,
+    },
+    Approve {
+        transfer: NodeId,
+        run: IncognitoRun,
+        call: NodeId,
+        receipt: NodeId,
+        allow: bool,
+    },
+    Stop {
+        chat: ChatId,
+        turn: NodeId,
+    },
+}
+
+/// An incognito path, serialized once and split across `Path` requests.
+#[derive(Serialize, Deserialize)]
+pub struct IncognitoPath {
+    pub nodes: Vec<Node>,
+}
+
+/// A new turn or a continuation after approval.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncognitoRun {
+    pub chat: ChatId,
+    /// The ID of the user node that opened the turn.
+    pub turn: NodeId,
+    pub model: ModelId,
+    pub effort: Option<Effort>,
+    pub privacy: IncognitoPrivacy,
+    pub tz: Option<String>,
+    pub cache: IncognitoCache,
+}
+
+/// The route and account privacy settings the device confirmed.
+#[derive(Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncognitoPrivacy {
+    pub level: PrivacyLevel,
+    pub revision: Option<FileHash>,
+    /// The device confirmed sending on a route outside a TEE.
+    pub confirmed: bool,
+}
+
+impl IncognitoPrivacy {
+    /// An opaque name for the revision of the account's privacy settings.
+    pub fn revision(revision: Option<PrivacyRevision>) -> Option<FileHash> {
+        revision.map(|revision| {
+            let bytes =
+                serde_json::to_vec(&revision).expect("Revision serializes");
+            FileHash::of(&bytes)
+        })
+    }
+}
+
+/// Random values kept by the owning device for the chat's provider cache.
+#[derive(Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IncognitoCache {
+    #[serde(with = "hexstr_or_bytes")]
+    pub key: [u8; 16],
+    #[serde(with = "hexstr_or_bytes")]
+    pub namespace: [u8; 32],
+}
+
+/// Incognito replies and turn events, sent only to the requesting session.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IncognitoEvent {
+    PathTaken {
+        transfer: NodeId,
+        taken: usize,
+    },
+    PathRefused {
+        transfer: NodeId,
+        why: IncognitoRefusal,
+    },
+    Delta {
+        chat: ChatId,
+        turn: NodeId,
+        item: NodeId,
+        field: DeltaField,
+        text: String,
+    },
+    Node {
+        chat: ChatId,
+        turn: NodeId,
+        node: Node,
+    },
+    Finished {
+        chat: ChatId,
+        turn: NodeId,
+        outcome: IncognitoOutcome,
+    },
+    Refused {
+        chat: ChatId,
+        turn: NodeId,
+        why: IncognitoRefusal,
+    },
+}
+
+impl fmt::Debug for IncognitoRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IncognitoRequest(..)")
+    }
+}
+
+impl fmt::Debug for IncognitoEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IncognitoEvent(..)")
+    }
+}
+
+/// The result of a turn that began.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IncognitoOutcome {
+    Done,
+    Cut,
+    Stopped,
+    Approval { call: NodeId, receipt: NodeId },
+    Failed { why: IncognitoRefusal },
+}
+
+/// A private request failure that carries no content from the turn.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Eq,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    thiserror::Error
+)]
+#[serde(rename_all = "snake_case")]
+pub enum IncognitoRefusal {
+    #[error("This home doesn't offer incognito chats.")]
+    Unsupported,
+    #[error(
+        "This incognito chat is too large to continue. Try sending fewer or \
+         smaller images, or start a new incognito chat."
+    )]
+    TooLarge,
+    #[error("This incognito path is incomplete or invalid.")]
+    Path,
+    #[error("This home supports text only in incognito.")]
+    Attachment,
+    #[error(
+        "The incognito chat already has a turn, or the home has too many running."
+    )]
+    Busy,
+    #[error("This incognito approval is no longer available.")]
+    Approval,
+    #[error("This home's account log isn't ready.")]
+    Checking,
+    #[error("The incognito model or privacy choice is no longer available.")]
+    Model,
+    #[error("The account is out of credit.")]
+    NoCredit,
+    #[error("The incognito turn couldn't finish.")]
+    Turn,
 }
 
 /// The computer the agent's tools act on.
@@ -1392,6 +1587,8 @@ pub struct Abilities {
     pub shows_connectors: bool,
     /// It shows offers to add another account to a connector.
     pub shows_another_connector: bool,
+    /// It reads incognito events.
+    pub reads_incognito: bool,
 }
 
 impl ClientSession {
@@ -1474,6 +1671,7 @@ impl ClientSession {
             | ToHome::DesktopControl { .. }
             | ToHome::ShareReceiver
             | ToHome::ShareFile { .. }
+            | ToHome::Incognito { .. }
             | ToHome::Seen { .. } => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
@@ -1540,6 +1738,7 @@ impl ClientSession {
                     sends_seen: abilities.sends_seen,
                     shows_connectors: abilities.shows_connectors,
                     shows_another_connector: abilities.shows_another_connector,
+                    reads_incognito: abilities.reads_incognito,
                 };
                 channel.send(&auth, out)?;
                 let state = ClientState::Open {
@@ -1675,6 +1874,11 @@ pub enum HomeEvent {
         abilities: Abilities,
     },
     Message(ToHome),
+    /// A private request and its length before JSON decoding.
+    Incognito {
+        request: IncognitoRequest,
+        encoded_len: usize,
+    },
     /// The device wants to pair: call [`HomeSession::pair`].
     PairRequested,
     /// The device is paired: keep its key with the home's paired keys, and
@@ -1843,6 +2047,7 @@ impl HomeSession {
                     sends_seen,
                     shows_connectors,
                     shows_another_connector,
+                    reads_incognito,
                 } = message
                 else {
                     return Err(SessionError::NotAuthenticated);
@@ -1873,6 +2078,7 @@ impl HomeSession {
                         sends_seen,
                         shows_connectors,
                         shows_another_connector,
+                        reads_incognito,
                     },
                 };
                 if admitted {
@@ -1934,15 +2140,21 @@ impl HomeSession {
                 mut channel,
                 device_pk,
             } => {
-                let message = channel.recv::<ToHome>(message)?;
+                let message = channel.recv_counted::<ToHome>(message)?;
                 let event = match message {
                     None => None,
-                    Some(
+                    Some((
                         ToHome::Auth { .. }
                         | ToHome::PairStart { .. }
                         | ToHome::PairConfirm { .. },
-                    ) => return Err(SessionError::Unexpected),
-                    Some(message) => Some(HomeEvent::Message(message)),
+                        _,
+                    )) => return Err(SessionError::Unexpected),
+                    Some((ToHome::Incognito { request }, encoded_len)) =>
+                        Some(HomeEvent::Incognito {
+                            request,
+                            encoded_len,
+                        }),
+                    Some((message, _)) => Some(HomeEvent::Message(message)),
                 };
                 Ok((HomeState::Admitted { channel, device_pk }, event))
             }
@@ -2130,6 +2342,13 @@ impl Channel {
         &mut self,
         sealed: &[u8],
     ) -> Result<Option<T>, SessionError> {
+        Ok(self.recv_counted(sealed)?.map(|(message, _)| message))
+    }
+
+    fn recv_counted<T: Message>(
+        &mut self,
+        sealed: &[u8],
+    ) -> Result<Option<(T, usize)>, SessionError> {
         if sealed.len() > noise::MAX_LEN {
             return Err(SessionError::Malformed);
         }
@@ -2154,7 +2373,7 @@ impl Channel {
                 let json = mem::take(&mut self.partial);
                 let message = serde_json::from_slice::<T>(&json)
                     .map_err(|_| SessionError::Malformed)?;
-                Ok(Some(message).filter(|message| !message.is_unknown()))
+                Ok((!message.is_unknown()).then_some((message, json.len())))
             }
             _ => Err(SessionError::Malformed),
         }
@@ -2507,6 +2726,7 @@ mod test {
                 sends_seen: false,
                 shows_connectors: false,
                 shows_another_connector: false,
+                reads_incognito: false,
             };
             self.send(&auth, home)
         }
@@ -2545,6 +2765,7 @@ mod test {
                 search: Some(EnclaveCheck::Failed),
             }),
             enforces_tee_only: true,
+            incognito: false,
         }
     }
 
@@ -2770,6 +2991,7 @@ mod test {
             sends_seen: false,
             shows_connectors: false,
             shows_another_connector: false,
+            reads_incognito: false,
         };
         assert_eq!(raw.send(&auth, &mut home), Err(SessionError::BadDeviceSig));
 
@@ -2789,6 +3011,7 @@ mod test {
             sends_seen: false,
             shows_connectors: false,
             shows_another_connector: false,
+            reads_incognito: false,
         };
         assert_eq!(
             raw.send(&auth, &mut home),
@@ -3299,6 +3522,7 @@ mod test {
                     no_computer: false,
                     enclaves: None,
                     enforces_tee_only: false,
+                    incognito: false,
                 }),
                 ClientEvent::Message(ToClient::Delta {
                     chat: ChatId::from_array([2; 16]),
@@ -3373,10 +3597,128 @@ mod test {
             selects_model: false,
             shares_files: false,
             enforces_tee_only: false,
+            incognito: false,
             no_computer: false,
             enclaves: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
+    }
+
+    #[test]
+    fn pre_incognito_peers_keep_their_session_messages() {
+        #[serde_as]
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OlderHome {
+            Auth {
+                device_pk: ed25519::PublicKey,
+                #[serde_as(as = "DisplayFromStr")]
+                account_sig: ed25519::Signature,
+                #[serde_as(as = "DisplayFromStr")]
+                device_sig: ed25519::Signature,
+            },
+            Watch {
+                chat: Option<ChatId>,
+            },
+        }
+
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OlderDevice {
+            Status {
+                runs: Vec<Run>,
+                computer: ComputerState,
+            },
+            Paired,
+        }
+
+        let pk = ed25519::PublicKey::new([1; 32]);
+        let account_sig = ed25519::Signature::new([2; 64]);
+        let device_sig = ed25519::Signature::new([3; 64]);
+        let auth = ToHome::Auth {
+            device_pk: pk,
+            account_sig,
+            device_sig,
+            client: None,
+            sends_seen: false,
+            shows_connectors: false,
+            shows_another_connector: false,
+            reads_incognito: true,
+        };
+        let modern_auth = serde_json::to_value(auth).unwrap();
+        assert_eq!(modern_auth["reads_incognito"], true);
+        let older = serde_json::from_value::<OlderHome>(modern_auth).unwrap();
+        assert_eq!(
+            older,
+            OlderHome::Auth {
+                device_pk: pk,
+                account_sig,
+                device_sig
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<OlderHome>(
+                json!({ "kind": "watch", "chat": null })
+            )
+            .unwrap(),
+            OlderHome::Watch { chat: None },
+        );
+
+        let older_status =
+            json!({ "kind": "status", "runs": [], "computer": "ready" });
+        let status = serde_json::from_value::<ToClient>(older_status).unwrap();
+        assert!(matches!(
+            status,
+            ToClient::Status {
+                incognito: false,
+                ..
+            }
+        ));
+        let newer = serde_json::to_value(status).unwrap();
+        assert!(newer.get("incognito").is_none());
+        assert_eq!(
+            serde_json::from_value::<OlderDevice>(newer).unwrap(),
+            OlderDevice::Status {
+                runs: Vec::new(),
+                computer: ComputerState::Ready
+            },
+        );
+        assert_eq!(
+            serde_json::from_value::<OlderDevice>(json!({ "kind": "paired" }))
+                .unwrap(),
+            OlderDevice::Paired,
+        );
+    }
+
+    #[test]
+    fn private_request_length_counts_unknown_fields_on_the_wire() {
+        let (mut client, mut home) = open(&mut FastRng::from_u64(1), None, 1);
+        let ClientState::Open { channel, .. } = &mut client.state else {
+            panic!("Not open");
+        };
+        let request = IncognitoRequest::Stop {
+            chat: ChatId::from_array([1; 16]),
+            turn: NodeId::from_array([2; 16]),
+        };
+        let message = ToHome::Incognito {
+            request: request.clone(),
+        };
+        let mut wire = serde_json::to_value(message).unwrap();
+        wire["extra"] = json!("x".repeat(PIECE_LEN));
+        let encoded_len = serde_json::to_vec(&wire).unwrap().len();
+        let mut pieces = Vec::new();
+        channel.send(&wire, &mut pieces).unwrap();
+        let [first, last] = pieces.as_slice() else {
+            panic!("Expected two pieces");
+        };
+        assert_eq!(home.recv(first), Ok(None));
+        assert_eq!(
+            home.recv(last),
+            Ok(Some(HomeEvent::Incognito {
+                request,
+                encoded_len
+            })),
+        );
     }
 
     /// An older client's read of a range, which says nothing of a refresh,
@@ -3536,6 +3878,7 @@ mod test {
                 sends_seen: false,
                 shows_connectors: false,
                 shows_another_connector: false,
+                reads_incognito: false,
                 ..
             }
         ));
@@ -3555,6 +3898,7 @@ mod test {
                     sends_seen: false,
                     shows_connectors: false,
                     shows_another_connector: false,
+                    reads_incognito: false,
                 },
                 json!({
                     "kind": "auth",
@@ -3573,6 +3917,7 @@ mod test {
                     sends_seen: true,
                     shows_connectors: true,
                     shows_another_connector: true,
+                    reads_incognito: false,
                 },
                 json!({
                     "kind": "auth",
@@ -4154,6 +4499,7 @@ mod test {
                     selects_model: false,
                     shares_files: false,
                     enforces_tee_only: false,
+                    incognito: false,
                     no_computer: false,
                     enclaves: None,
                 },
@@ -4187,6 +4533,7 @@ mod test {
                     selects_model: false,
                     shares_files: false,
                     enforces_tee_only: false,
+                    incognito: false,
                     no_computer: false,
                     enclaves: None,
                 },

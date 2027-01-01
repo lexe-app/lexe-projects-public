@@ -64,8 +64,6 @@ pub struct Home {
     pub log: Arc<HomeLog>,
     pub hub: Arc<Hub>,
     pub harness: Arc<dyn Agent>,
-    // TODO(ai): Remove the allowance once sessions run private turns.
-    #[allow(dead_code)]
     pub(crate) incognito: Option<Incognito>,
     pub computer: Arc<dyn Computer>,
     pub(crate) share_store: Option<Arc<dyn ShareStore>>,
@@ -617,6 +615,7 @@ impl Home {
                     connections.delete_secret(name).await
                 }),
             ToHome::Auth { .. }
+            | ToHome::Incognito { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
             | ToHome::ShareReceiver

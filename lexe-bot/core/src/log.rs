@@ -681,7 +681,7 @@ pub struct WalletBudget {
 
 /// A node of a chat's tree: a message, a tool call or its result, or
 /// something that stands for what precedes it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub id: NodeId,
     /// The chat it was written for. A fork's nodes descend from another
@@ -702,7 +702,7 @@ pub struct Node {
 
 /// What a node holds, tagged by its `kind`.
 #[serde_as]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Payload {
     User {

@@ -424,6 +424,7 @@ mod test {
                 selects_model: false,
                 shares_files: false,
                 enforces_tee_only: false,
+                incognito: false,
                 no_computer: false,
                 enclaves: Some(Enclaves {
                     models,

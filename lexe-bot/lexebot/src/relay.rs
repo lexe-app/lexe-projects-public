@@ -22,12 +22,15 @@ use futures_util::{FutureExt, SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{RelayEvent, RelayMessage},
     session::{
-        Abilities, HomeEvent, HomeSession, HomeSessionConfig, MAX_MESSAGE_LEN,
-        PIECE_LEN, ToHome,
+        Abilities, HomeEvent, HomeSession, HomeSessionConfig, IncognitoEvent,
+        MAX_MESSAGE_LEN, PIECE_LEN, ToClient, ToHome,
     },
 };
 use lexe_crypto::rng::SysRng;
-use tokio::{sync::mpsc, task::JoinSet};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinSet,
+};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
@@ -35,6 +38,7 @@ use crate::{
     connectors::Showing,
     home::Home,
     hub::{ClientId, Hub, Outbound},
+    private_session::PrivateSession,
     time,
 };
 
@@ -132,14 +136,14 @@ async fn serve(
                             socket_tx.send(Message::Binary(data.into())).await?;
                             continue;
                         }
-                        let (ingress, rx) = Ingress::new();
+                        let (ingress, rx, closed) = Ingress::new();
                         let pending = Pending::new(&unauthenticated);
                         let session = Session::new(
                             home.clone(), conn, &out_tx, pending,
                             ingress.authenticated.clone(),
                         );
                         sessions.insert(conn, ingress);
-                        tasks.spawn(session.run(rx));
+                        tasks.spawn(session.run(rx, closed));
                     }
                     // A client that floods its session is hung up on.
                     RelayEvent::Data(data) => {
@@ -158,6 +162,8 @@ async fn serve(
             Some(message) = out_rx.recv() => {
                 if message.event == RelayEvent::Close {
                     sessions.remove(&message.conn);
+                } else if home.incognito.is_some() && !sessions.contains_key(&message.conn) {
+                    continue;
                 }
                 let data = message.encode();
                 socket_tx.send(Message::Binary(data.into())).await?;
@@ -174,19 +180,23 @@ async fn serve(
 
 struct Ingress {
     queue: mpsc::Sender<Vec<u8>>,
+    _closed: oneshot::Sender<()>,
     authenticated: Arc<AtomicBool>,
 }
 
 impl Ingress {
-    fn new() -> (Self, mpsc::Receiver<Vec<u8>>) {
+    fn new() -> (Self, mpsc::Receiver<Vec<u8>>, oneshot::Receiver<()>) {
         let (queue, rx) = mpsc::channel(SESSION_QUEUE);
         let authenticated = Arc::default();
+        let (_closed, closed) = oneshot::channel();
         (
             Self {
                 queue,
                 authenticated,
+                _closed,
             },
             rx,
+            closed,
         )
     }
 
@@ -214,6 +224,7 @@ struct Session {
     authenticated: Arc<AtomicBool>,
     /// What the admitted client can show, as it said in `Auth`.
     abilities: Abilities,
+    private: Option<PrivateSession>,
     /// Once admitted, if it shows connectors: counts it as one that shows
     /// an offer's card, while it lasts.
     showing: Option<Showing>,
@@ -243,6 +254,7 @@ enum Input {
     Client(Vec<u8>),
     /// A message for the client.
     Hub(Outbound),
+    Incognito(IncognitoEvent),
 }
 
 impl Session {
@@ -273,6 +285,7 @@ impl Session {
             pending: Some(pending),
             authenticated,
             abilities: Abilities::default(),
+            private: None,
             showing: None,
             rng,
         }
@@ -281,9 +294,19 @@ impl Session {
     /// Runs the session on the client's messages, `inbound`, then closes
     /// the client's end however the session ended, even by a panic, which
     /// the panic hook logs.
-    async fn run(mut self, inbound: mpsc::Receiver<Vec<u8>>) {
+    async fn run(
+        mut self,
+        inbound: mpsc::Receiver<Vec<u8>>,
+        closed: oneshot::Receiver<()>,
+    ) {
+        let private_enabled = self.home.incognito.is_some();
         let served = AssertUnwindSafe(self.serve(inbound)).catch_unwind();
-        if served.await.is_err() {
+        let panicked = tokio::select! {
+            biased;
+            _ = closed, if private_enabled => false,
+            result = served => result.is_err(),
+        };
+        if panicked {
             self.home.end_if_poisoned();
         }
         let (conn, out) = (self.conn, self.out.clone());
@@ -312,6 +335,12 @@ impl Session {
                     Some(data) => Input::Client(data),
                     None => break,
                 },
+                event = async {
+                    match self.private.as_mut() {
+                        Some(private) => private.next().await,
+                        None => future::pending().await,
+                    }
+                } => Input::Incognito(event),
                 outbound = Self::next_outbound(&mut self.client) =>
                     match outbound {
                         Some(outbound) => Input::Hub(outbound),
@@ -321,8 +350,15 @@ impl Session {
             };
             let fine = match input {
                 Input::Client(data) => self.take(&data),
-                Input::Hub(Outbound::Session(message)) =>
-                    self.session.send(&message).is_ok(),
+                Input::Hub(Outbound::Session(mut message)) => {
+                    if let ToClient::Status { incognito, .. } = &mut message {
+                        *incognito = self.private.is_some()
+                            && self.home.incognito.is_some();
+                    }
+                    self.session.send(&message).is_ok()
+                }
+                Input::Incognito(event) =>
+                    self.session.send(&ToClient::Incognito { event }).is_ok(),
                 Input::Hub(Outbound::Answered { .. }) => true,
             };
             if !fine || !self.flush().await {
@@ -380,6 +416,19 @@ impl Session {
                 if let Some((client, _)) = &self.client {
                     self.home.take(*client, message);
                 },
+            HomeEvent::Incognito {
+                request,
+                encoded_len,
+            } => {
+                if let Some(event) = self.private.as_mut().and_then(|private| {
+                    private.take(&self.home, request, encoded_len)
+                }) {
+                    return self
+                        .session
+                        .send(&ToClient::Incognito { event })
+                        .is_ok();
+                }
+            }
             HomeEvent::PairRequested => {
                 let home = &self.home;
                 let mut pairing =
@@ -412,6 +461,7 @@ impl Session {
     /// it lasts if it shows connectors.
     fn admit(&mut self) {
         self.showing = self.home.connectors.hello(self.abilities);
+        self.private = self.abilities.reads_incognito.then(PrivateSession::new);
         let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         let client = self.home.hub.connect(tx);
         self.client = Some((client, rx));
@@ -457,7 +507,7 @@ mod tests {
 
     #[test]
     fn auth_does_not_get_a_larger_queue() {
-        let (ingress, _rx) = Ingress::new();
+        let (ingress, _rx, _closed) = Ingress::new();
         for _ in 0..AUTH_QUEUE {
             assert!(ingress.push(vec![0]));
         }
@@ -505,7 +555,7 @@ mod tests {
         };
         client.send(&message).unwrap();
         let burst = client.outgoing();
-        let (ingress, mut rx) = Ingress::new();
+        let (ingress, mut rx, _closed) = Ingress::new();
         ingress.authenticated.store(true, Ordering::Release);
 
         // The socket task can read the entire burst before the session runs.

@@ -1662,6 +1662,7 @@ impl AccountState {
                 no_computer,
                 enclaves,
                 enforces_tee_only,
+                incognito: _,
             } => {
                 // The session keeps a cloud home's report, which Settings
                 // shows too.
@@ -1895,6 +1896,7 @@ impl AccountState {
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed
+            | ToClient::Incognito { .. }
             | ToClient::Unknown => (),
             // A live view's answer changes no view.
             ToClient::BrowserFrame { request, outcome } => {
@@ -7414,6 +7416,7 @@ mod test {
             selects_model: false,
             shares_files: false,
             enforces_tee_only: false,
+            incognito: false,
             no_computer: false,
             enclaves: None,
         };
@@ -7598,6 +7601,7 @@ mod test {
             selects_model: false,
             shares_files: false,
             enforces_tee_only: false,
+            incognito: false,
             no_computer: false,
             enclaves: models.map(|models| Enclaves {
                 models,

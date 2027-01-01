@@ -576,6 +576,7 @@ impl HubState {
             selects_model: self.selects_model,
             shares_files: self.shares_files,
             enforces_tee_only: self.enforces_tee_only,
+            incognito: false,
             no_computer: self.kind == HubKind::ChatOnly,
             enclaves: Some(self.enclaves.clone()),
         }
@@ -725,6 +726,7 @@ mod test {
             selects_model: false,
             shares_files: false,
             enforces_tee_only: false,
+            incognito: false,
             no_computer: false,
             enclaves: Some(DIRECT),
         };

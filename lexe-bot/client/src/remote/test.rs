@@ -639,6 +639,7 @@ impl FakeLexebot {
             selects_model: false,
             shares_files: false,
             enforces_tee_only: false,
+            incognito: false,
             no_computer: false,
             enclaves: None,
         }]
@@ -3522,7 +3523,11 @@ async fn lexebot(
                 }
                 received.lock().unwrap().push(message);
             }
-            Some(HomeEvent::Authenticated { .. } | HomeEvent::PairFailed)
+            Some(
+                HomeEvent::Authenticated { .. }
+                | HomeEvent::PairFailed
+                | HomeEvent::Incognito { .. },
+            )
             | None => (),
         }
         for message in session.outgoing() {

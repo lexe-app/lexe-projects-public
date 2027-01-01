@@ -891,6 +891,7 @@ impl Ctx {
             sends_seen: self.sends_seen(home),
             shows_connectors: self.config.shows_connectors,
             shows_another_connector: self.config.shows_another_connector,
+            reads_incognito: false,
         };
         let mut session = self.with_keys(|keys| {
             let psk = keys.agent.derive_session_psk(&home);

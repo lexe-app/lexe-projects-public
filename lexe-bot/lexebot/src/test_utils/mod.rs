@@ -640,6 +640,10 @@ pub struct Lines(Arc<Mutex<Vec<u8>>>);
 impl Lines {
     /// Collects the lines logged on this thread until the guard drops.
     pub fn capture() -> (Self, DefaultGuard) {
+        Self::capture_at(tracing::Level::INFO)
+    }
+
+    pub fn capture_at(level: tracing::Level) -> (Self, DefaultGuard) {
         // While tracing knows of only one dispatcher, the first thread to
         // reach a callsite decides for every thread whether it logs there,
         // so another test's thread, which logs nowhere, could turn a
@@ -652,6 +656,7 @@ impl Lines {
         let lines = Self::default();
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
+            .with_max_level(level)
             .with_writer({
                 let lines = lines.clone();
                 move || lines.clone()

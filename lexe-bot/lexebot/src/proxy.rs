@@ -180,7 +180,10 @@ impl Proxy {
     /// Runs the proxy, again after the house backoff whenever it exits or
     /// fails, until the returned future is dropped, which kills it. The
     /// returned [`Proxied`] tells its state, and makes its clients.
-    pub fn run(self) -> (Proxied, impl Future<Output = Infallible>) {
+    pub fn run(
+        self,
+        quiet_while_serving: bool,
+    ) -> (Proxied, impl Future<Output = Infallible>) {
         let (state, receiver) = watch::channel(State::Starting);
         let proxied = Proxied {
             state: receiver,
@@ -191,7 +194,7 @@ impl Proxy {
             let enclave = self.serves.enclave();
             let mut backoff = Backoff::new();
             loop {
-                match self.once(&state).await {
+                match self.once(&state, quiet_while_serving).await {
                     Ok(status) => {
                         tracing::warn!(
                             "tinfoil-proxy for {enclave} exited ({status}); \
@@ -232,6 +235,7 @@ impl Proxy {
     async fn once(
         &self,
         state: &watch::Sender<State>,
+        quiet_while_serving: bool,
     ) -> Result<ExitStatus, String> {
         let program = self.program.as_deref().map_err(String::clone)?;
         helpers::ensure_ours(program)?;
@@ -255,9 +259,9 @@ impl Proxy {
                     if helpers::go(stdin).await.is_ok() {
                         return Ok(address);
                     }
-                    log.read(&mut lines).await;
+                    log.read(&mut lines, true).await;
                 }
-                () = log.read(&mut lines) => (),
+                () = log.read(&mut lines, true) => (),
             }
             Err(child.wait().await)
         };
@@ -278,7 +282,8 @@ impl Proxy {
         );
         state.send_replace(State::Ready { address, version });
 
-        log.read(&mut lines).await;
+        // Requests can reach the child as soon as it reads `go`.
+        log.read(&mut lines, !quiet_while_serving).await;
         let status = child.wait().await.map_err(|e| e.to_string())?;
         // A concurrent fork can hold the stdin reader until exec, so a
         // successful write doesn't mean the proxy read `go`.
@@ -487,15 +492,22 @@ impl StartupLog {
     /// proxy version bump.
     const SERVING: &str = "starting HTTP proxy server";
 
-    /// Reads stderr to EOF, keeping the first error and the acknowledgement.
-    async fn read(&mut self, lines: &mut Lines<BufReader<ChildStderr>>) {
+    /// Drains stderr and observes the acknowledgement. When quiet, no
+    /// serving-phase stderr reaches diagnostics or a returned error.
+    async fn read(
+        &mut self,
+        lines: &mut Lines<BufReader<ChildStderr>>,
+        forward: bool,
+    ) {
         while let Ok(Some(line)) = lines.next_line().await {
-            tracing::debug!("tinfoil-proxy: {line}");
-            self.record(&line);
+            if forward {
+                tracing::debug!("tinfoil-proxy: {line}");
+            }
+            self.record(&line, forward);
         }
     }
 
-    fn record(&mut self, line: &str) {
+    fn record(&mut self, line: &str, forward: bool) {
         #[derive(Deserialize)]
         struct Line {
             #[serde(default)]
@@ -506,6 +518,9 @@ impl StartupLog {
         }
 
         let Ok(line) = serde_json::from_str::<Line>(line) else {
+            if !forward {
+                return;
+            }
             // What it prints as it exits, such as its usage.
             let line = line.trim();
             if !line.is_empty() {
@@ -514,7 +529,8 @@ impl StartupLog {
             return;
         };
         self.acknowledged_go |= line.msg == Self::SERVING;
-        if matches!(line.level.as_str(), "error" | "fatal" | "panic") {
+        if forward && matches!(line.level.as_str(), "error" | "fatal" | "panic")
+        {
             let msg = line.msg;
             self.first_error.get_or_insert_with(|| match line.error {
                 Some(error) => format!("{msg}: {error}"),
@@ -921,18 +937,18 @@ mod test {
     fn the_log_says_what_failed() {
         let mut log = StartupLog::default();
         let starting = r#"{"level":"info","msg":"initializing secure client"}"#;
-        log.record(starting);
+        log.record(starting, true);
         assert_eq!(log.first_error, None);
 
-        log.record(FAILURE_LOG);
-        log.record("Error: attestation failed");
+        log.record(FAILURE_LOG, true);
+        log.record("Error: attestation failed", true);
         let said = "failed to create HTTP client: attestation failed";
         assert_eq!(log.first_error.as_deref(), Some(said));
 
         let mut log = StartupLog::default();
-        log.record("");
-        log.record("Error: unknown flag: --port");
-        log.record("Usage:");
+        log.record("", true);
+        log.record("Error: unknown flag: --port", true);
+        log.record("Usage:", true);
         let said = "Error: unknown flag: --port";
         assert_eq!(log.first_error.as_deref(), Some(said));
     }
@@ -973,7 +989,7 @@ mod test {
         );
         let (state, receiver) = watch::channel(State::Starting);
         let proxy = fake.proxy();
-        let once = proxy.once(&state);
+        let once = proxy.once(&state, false);
         let exited = tokio::time::timeout(Duration::from_secs(10), once);
         assert!(exited.await.unwrap().unwrap().success());
 
@@ -997,7 +1013,7 @@ mod test {
         for (version, is) in cases {
             let fake = Fake::new(version, &format!("echo '{READY}'"));
             let (state, _) = watch::channel(State::Starting);
-            let error = fake.proxy().once(&state).await.unwrap_err();
+            let error = fake.proxy().once(&state, false).await.unwrap_err();
             let shown = fake.program.display();
             let said = format!(
                 "tinfoil-proxy {is}, and lexebot runs 0.4.1; put \
@@ -1018,7 +1034,7 @@ mod test {
         let mode = fs::Permissions::from_mode(0o775);
         fs::set_permissions(&fake.program, mode).unwrap();
         let (state, _) = watch::channel(State::Starting);
-        let error = fake.proxy().once(&state).await.unwrap_err();
+        let error = fake.proxy().once(&state, false).await.unwrap_err();
         assert!(error.contains("is writable by others"), "{error}");
         assert!(!fake.ran("version"));
         assert!(!fake.ran("started"));
@@ -1037,7 +1053,7 @@ mod test {
         for body in bodies {
             let fake = Fake::new(Proxy::VERSION, &body);
             let (state, _) = watch::channel(State::Starting);
-            let error = fake.proxy().once(&state).await.unwrap_err();
+            let error = fake.proxy().once(&state, false).await.unwrap_err();
             assert_eq!(error, START_FAILURE, "{body}");
         }
     }
@@ -1061,11 +1077,12 @@ mod test {
         let deadline = Duration::from_secs(10);
         let proxy = fake.proxy();
         let (state, observed) = watch::channel(State::Starting);
-        let result = tokio::time::timeout(deadline, proxy.once(&state)).await;
+        let result =
+            tokio::time::timeout(deadline, proxy.once(&state, false)).await;
         assert_eq!(result.unwrap().unwrap_err(), START_FAILURE);
         assert!(matches!(*observed.borrow(), State::Ready { .. }));
 
-        let (mut proxied, run) = proxy.run();
+        let (mut proxied, run) = proxy.run(false);
         let failed = async {
             loop {
                 if let State::Failed(why) = proxied.state() {
@@ -1096,8 +1113,10 @@ mod test {
         );
         let (state, observed) = watch::channel(State::Starting);
         let proxy = fake.proxy();
-        let exited =
-            tokio::time::timeout(Duration::from_secs(10), proxy.once(&state));
+        let exited = tokio::time::timeout(
+            Duration::from_secs(10),
+            proxy.once(&state, false),
+        );
         assert_eq!(exited.await.unwrap().unwrap().code(), Some(1));
         assert!(matches!(*observed.borrow(), State::Ready { .. }));
     }

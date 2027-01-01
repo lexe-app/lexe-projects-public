@@ -585,13 +585,13 @@ impl Running {
             .and_then(|proxy| proxy.program.clone().ok());
         let tasks = Tasks::new();
         let (proxy, proxy_task) = tinfoil_proxy
-            .map(|proxy| helpers::run_proxy(&tasks, proxy))
+            .map(|proxy| helpers::run_proxy(&tasks, proxy, gates.incognito))
             .unzip();
         // Its searches' proxy too, if any, which no turn waits for.
         let (search, search_task) = match search {
             Some(Search::Host(url)) => (Some(Server::host(url)), None),
             Some(Search::Proxy(proxy)) => {
-                let (proxied, task) = helpers::run_proxy(&tasks, proxy);
+                let (proxied, task) = helpers::run_proxy(&tasks, proxy, false);
                 (Some(Server::Proxy(proxied)), Some(task))
             }
             None => (None, None),
@@ -1243,8 +1243,12 @@ mod helpers {
     use super::*;
 
     /// Runs `proxy` in a task of its own, until the task is dropped.
-    pub(super) fn run_proxy(tasks: &Tasks, proxy: Proxy) -> (Proxied, Task) {
-        let (proxied, running) = proxy.run();
+    pub(super) fn run_proxy(
+        tasks: &Tasks,
+        proxy: Proxy,
+        quiet_while_serving: bool,
+    ) -> (Proxied, Task) {
+        let (proxied, running) = proxy.run(quiet_while_serving);
         (proxied, tasks.spawn(async move { match running.await {} }))
     }
 

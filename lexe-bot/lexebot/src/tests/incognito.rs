@@ -1,27 +1,35 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
-    harness::Approval,
+    harness::{Approval, SinkError, TurnHandle},
     test_utils::endpoint::Reply,
     tools::{Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::{
-    api::UsageReport,
+    api::{LogEntry, UsageReport},
     ids::{BlobHash, WriterId},
-    log::{BlobRef, Gate, Mode, Privacy, PrivacyChange, Usage},
+    log::{
+        BlobRef, Gate, Mode, Privacy, PrivacyChange, Usage,
+        model::{Chat, memory::HomeMemory},
+    },
+    session::{
+        Abilities, IncognitoCache, IncognitoEvent, IncognitoOutcome,
+        IncognitoPath, IncognitoPrivacy, IncognitoRefusal, IncognitoRequest,
+        IncognitoRun, MAX_INCOGNITO_MESSAGE_LEN, MAX_INCOGNITO_PATH_LEN,
+        ToHome,
+    },
 };
 use lexe_byte_array::ByteArray;
+use lexe_crypto::ed25519;
 use serde_json::{Value, json};
 
-use super::*;
-use crate::{
-    incognito::{Cache, Failed, Input, Output},
-    run::ReleaseGates,
-};
+use super::{sessions::RelayClient, *};
+use crate::{home::Home, incognito::Output, run::ReleaseGates};
 
 #[tokio::test]
 async fn a_private_turn_has_no_saved_chat_or_tool_output() {
@@ -76,23 +84,22 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     let (diagnostics, _capture) = test_utils::Lines::capture();
     trace_probe("public diagnostic");
 
-    let private = home.incognito.as_ref().unwrap().with_tool(Arc::new(Probe));
+    let private = home.incognito.as_ref().unwrap();
+    private.add_tool(Arc::new(Probe));
     let model = home.tap.default_model().clone();
-    let turn = open_turn(model.clone(), world.device.writer);
+    let (turn, user) = open_turn(home, world.device.writer);
     let chat = turn.chat;
-    let mut path = turn.path.clone();
+    let mut output = TestOutput::default();
     let mut ctl = TurnControl::new().0;
     let end = tokio::time::timeout(
         PATIENCE,
-        private.run(turn, cache(), &mut ctl, |out| {
-            if let Output::Node(node) = out {
-                path.push(node);
-            }
-        }),
+        private.run(turn.clone(), vec![user.clone()], &mut ctl, &mut output),
     )
     .await
     .unwrap()
     .unwrap();
+    let mut path = vec![user];
+    path.extend(output.nodes);
     let TurnEnd::Approval { call } = end else {
         panic!("Expected an approval, got {end:?}");
     };
@@ -103,12 +110,6 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     ));
     assert_eq!(world.backend.log(), before_log);
 
-    let turn = Input {
-        chat,
-        effort: None,
-        model: model.clone(),
-        path,
-    };
     let (mut ctl, handle) = TurnControl::new();
     let approval = Approval {
         node: NodeId::from_array([6; 16]),
@@ -117,25 +118,19 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
         sig: None,
     };
     assert!(handle.approve(approval.clone()));
-    let mut continued = Vec::new();
-    let mut stopped_item = None;
+    let mut output = TestOutput {
+        stop: Some(handle),
+        ..TestOutput::default()
+    };
     let end = tokio::time::timeout(
         PATIENCE,
-        private.run(turn, cache(), &mut ctl, |out| match out {
-            Output::Delta(item, DeltaField::Text, text)
-                if text == "private partial answer" =>
-            {
-                assert!(handle.stop());
-                stopped_item = Some(item);
-            }
-            Output::Node(node) => continued.push(node),
-            Output::Delta(..) => (),
-        }),
+        private.run(turn, path, &mut ctl, &mut output),
     )
     .await
     .unwrap();
     assert_eq!(end, Ok(TurnEnd::Stopped));
-    assert!(stopped_item.is_some());
+    assert!(output.stopped);
+    let continued = output.nodes;
     assert!(matches!(
         &continued[0],
         Node { id, payload: Payload::Approval { allow: true, .. }, .. }
@@ -148,9 +143,8 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     ));
     assert_eq!(continued[1].parent, Some(approval.node));
 
-    let mut image_turn = open_turn(model.clone(), world.device.writer);
-    let Payload::User { attachments, .. } = &mut image_turn.path[0].payload
-    else {
+    let (image_turn, mut user) = open_turn(home, world.device.writer);
+    let Payload::User { attachments, .. } = &mut user.payload else {
         unreachable!();
     };
     attachments.push(BlobRef {
@@ -160,14 +154,14 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
         size: 20,
         rest: Default::default(),
     });
+    let mut output = TestOutput::default();
     assert_eq!(
         private
-            .run(image_turn, cache(), &mut ctl, |_| panic!(
-                "Unexpected output"
-            ))
+            .run(image_turn, vec![user], &mut ctl, &mut output)
             .await,
-        Err(Failed::Attachment)
+        Err(IncognitoRefusal::Attachment)
     );
+    assert!(output.nodes.is_empty());
 
     let captures = provider.requests();
     assert_eq!(captures.len(), 2);
@@ -212,11 +206,13 @@ async fn a_private_turn_has_no_saved_chat_or_tool_output() {
     );
 }
 
-fn open_turn(model: ModelId, author: WriterId) -> Input {
+pub(super) fn open_turn(home: &Home, author: WriterId) -> (IncognitoRun, Node) {
     let chat = chat_id();
+    let id = NodeId::from_rng(&mut SysRng::new());
+    let tz = Some("America/Los_Angeles".to_owned());
     let user = Node {
         chat,
-        id: NodeId::from_array([5; 16]),
+        id,
         parent: None,
         re: None,
         at: 0,
@@ -225,22 +221,54 @@ fn open_turn(model: ModelId, author: WriterId) -> Input {
             attachments: Vec::new(),
             author,
             from: None,
-            tz: None,
+            tz: tz.clone(),
         },
         harness: None,
     };
-    Input {
+    let model = home.tap.default_model().clone();
+    let level = home.tap.authorize(&model).unwrap();
+    let revision = home.log.read(|account| account.privacy().revision);
+    let turn = IncognitoRun {
         chat,
-        path: vec![user],
+        turn: id,
         model,
         effort: None,
-    }
+        privacy: IncognitoPrivacy {
+            level,
+            revision: IncognitoPrivacy::revision(revision),
+            confirmed: true,
+        },
+        tz,
+        cache: IncognitoCache {
+            key: [42; 16],
+            namespace: [43; 32],
+        },
+    };
+    (turn, user)
 }
 
-fn cache() -> Cache {
-    Cache {
-        key: [42; 16],
-        namespace: [43; 32],
+#[derive(Default)]
+struct TestOutput {
+    nodes: Vec<Node>,
+    stop: Option<TurnHandle>,
+    stopped: bool,
+}
+
+#[async_trait]
+impl Output for TestOutput {
+    fn delta(&mut self, _: NodeId, field: DeltaField, text: String) {
+        if field == DeltaField::Text
+            && text == "private partial answer"
+            && let Some(stop) = self.stop.take()
+        {
+            assert!(stop.stop());
+            self.stopped = true;
+        }
+    }
+
+    async fn node(&mut self, node: Node) -> Result<(), SinkError> {
+        self.nodes.push(node);
+        Ok(())
     }
 }
 
@@ -292,5 +320,690 @@ impl Tool for Probe {
         assert_eq!(text, "private tool input");
         trace_probe(text);
         Ok("private tool output".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn a_private_session_keeps_its_turn_and_approval_to_itself() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (provider, running) = start_session_home(
+        &mut world,
+        true,
+        [
+            Reply::calls("private answer", &[PROBE_CALL]).with_usage(23, 5),
+            Reply::stall("private partial answer"),
+        ],
+    )
+    .await;
+    let home = &running.home;
+    let mut owner = connect(&world, true).await;
+    let mut other = connect(&world, true).await;
+    let mut old = connect(&world, false).await;
+    assert!(capable(&mut owner).await);
+    assert!(capable(&mut other).await);
+    assert!(!capable(&mut old).await);
+    let before = Saved::read(&world, home);
+    let (diagnostics, _capture) = test_utils::Lines::capture();
+    trace_probe("public diagnostic");
+
+    let (run, user) = open_turn(home, world.device.writer);
+    let chat = run.chat;
+    other.send(ToHome::Watch { chat: Some(chat) }).await;
+    ordinary(&mut other, chat).await;
+    let mut nodes = vec![user];
+    run_path(&mut owner, &run, &nodes).await;
+    let mut streamed = false;
+    let (call, receipt) = loop {
+        match private_event(&mut owner).await {
+            IncognitoEvent::Delta {
+                chat: seen, turn, ..
+            } => {
+                assert_eq!((seen, turn), (chat, run.turn));
+                streamed = true;
+            }
+            IncognitoEvent::Node {
+                chat: seen,
+                turn,
+                node,
+            } => {
+                assert_eq!((seen, turn), (chat, run.turn));
+                nodes.push(node);
+            }
+            IncognitoEvent::Finished {
+                outcome: IncognitoOutcome::Approval { call, receipt },
+                ..
+            } => break (call, receipt),
+            event => panic!("Expected an approval, got {event:?}"),
+        }
+    };
+    assert!(streamed);
+    assert_eq!(nodes.last().unwrap().id, call);
+    assert!(!home.in_use.working(Instant::now()));
+    ordinary(&mut other, chat).await;
+
+    approve(&mut other, &run, &nodes, call, receipt).await;
+    refused(&mut other, IncognitoRefusal::Approval).await;
+
+    let mut changed = nodes.clone();
+    let Payload::User { text, .. } = &mut changed[0].payload else {
+        unreachable!();
+    };
+    text.push_str(" edited");
+    approve(&mut owner, &run, &changed, call, receipt).await;
+    refused(&mut owner, IncognitoRefusal::Approval).await;
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(Saved::read(&world, home), before);
+
+    approve(&mut owner, &run, &nodes, call, receipt).await;
+    let mut got_result = false;
+    let mut streamed_partial = false;
+    while !got_result || !streamed_partial {
+        match private_event(&mut owner).await {
+            IncognitoEvent::Node { node, .. } => {
+                if let Payload::ToolResult { output, .. } = node.payload {
+                    assert_eq!(
+                        output,
+                        [Part::Text {
+                            text: "private tool output".to_owned()
+                        }]
+                    );
+                    got_result = true;
+                }
+            }
+            IncognitoEvent::Delta {
+                field: DeltaField::Text,
+                text,
+                ..
+            } if text == "private partial answer" => streamed_partial = true,
+            IncognitoEvent::Delta { .. } => (),
+            event => panic!("Expected an active turn, got {event:?}"),
+        }
+    }
+    run_path(&mut other, &run, &nodes[..1]).await;
+    refused(&mut other, IncognitoRefusal::Busy).await;
+    send(
+        &mut owner,
+        IncognitoRequest::Stop {
+            chat,
+            turn: run.turn,
+        },
+    )
+    .await;
+    finished(&mut owner, IncognitoOutcome::Stopped).await;
+
+    approve(&mut owner, &run, &nodes, call, receipt).await;
+    refused(&mut owner, IncognitoRefusal::Approval).await;
+    ordinary(&mut other, chat).await;
+    ordinary(&mut old, chat).await;
+    assert_eq!(Saved::read(&world, home), before);
+    assert_eq!(provider.requests().len(), 2);
+    let lines = diagnostics.lines().join("\n");
+    assert!(lines.contains("public diagnostic"));
+    assert!(!lines.contains("private "));
+    running.stop().await;
+    assert_eq!(world.backend.log(), before.log);
+    assert!(world.backend.slow().is_empty());
+}
+
+#[tokio::test]
+async fn a_closed_gate_refuses_private_requests() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (provider, running) = start_session_home(&mut world, false, []).await;
+    let home = &running.home;
+    let mut device = connect(&world, true).await;
+    let before = Saved::read(&world, home);
+    assert!(!capable(&mut device).await);
+    let (run, _) = open_turn(home, world.device.writer);
+    ordinary(&mut device, run.chat).await;
+    send(
+        &mut device,
+        IncognitoRequest::Run {
+            transfer: run.turn,
+            run,
+        },
+    )
+    .await;
+    refused(&mut device, IncognitoRefusal::Unsupported).await;
+    assert_eq!(Saved::read(&world, home), before);
+    assert!(provider.requests().is_empty());
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_session_checks_path_order_and_size_as_it_arrives() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (provider, running) = start_session_home(&mut world, true, []).await;
+    let before = Saved::read(&world, &running.home);
+    let mut device = connect(&world, true).await;
+    assert!(capable(&mut device).await);
+    let (run, user) = open_turn(&running.home, world.device.writer);
+    let transfer = run.turn;
+
+    let event = piece(&mut device, transfer, 0, vec![b'x'], false).await;
+    assert_eq!(event, IncognitoEvent::PathTaken { transfer, taken: 1 });
+    send(
+        &mut device,
+        IncognitoRequest::Run {
+            transfer,
+            run: run.clone(),
+        },
+    )
+    .await;
+    refused(&mut device, IncognitoRefusal::Path).await;
+    assert_eq!(
+        piece(&mut device, transfer, 1, vec![b'x'], true).await,
+        IncognitoEvent::PathRefused {
+            transfer,
+            why: IncognitoRefusal::Path
+        }
+    );
+
+    let mut out_of_order = user;
+    out_of_order.parent = Some(transfer);
+    run_path(&mut device, &run, &[out_of_order]).await;
+    refused(&mut device, IncognitoRefusal::Path).await;
+
+    let oversized = vec![b'x'; MAX_INCOGNITO_MESSAGE_LEN * 3 / 4];
+    assert_eq!(
+        piece(&mut device, transfer, 0, oversized, true).await,
+        IncognitoEvent::PathRefused {
+            transfer,
+            why: IncognitoRefusal::TooLarge
+        }
+    );
+
+    let data = vec![b'x'; 700 * 1024];
+    let mut encoded = 0;
+    let mut offset = 0;
+    loop {
+        let request = ToHome::Incognito {
+            request: IncognitoRequest::Path {
+                transfer,
+                offset,
+                data: data.clone(),
+                last: false,
+            },
+        };
+        let len = serde_json::to_vec(&request).unwrap().len();
+        assert!(len <= MAX_INCOGNITO_MESSAGE_LEN);
+        encoded += len;
+        device.send(request).await;
+        let reply = private_event(&mut device).await;
+        if encoded > MAX_INCOGNITO_PATH_LEN {
+            assert_eq!(
+                reply,
+                IncognitoEvent::PathRefused {
+                    transfer,
+                    why: IncognitoRefusal::TooLarge
+                }
+            );
+            break;
+        }
+        offset += data.len();
+        assert_eq!(
+            reply,
+            IncognitoEvent::PathTaken {
+                transfer,
+                taken: offset
+            }
+        );
+    }
+
+    assert_eq!(Saved::read(&world, &running.home), before);
+    assert!(provider.requests().is_empty());
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_lost_session_discards_its_run_transfer_and_receipt() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (provider, running) = start_session_home(
+        &mut world,
+        true,
+        [
+            Reply::calls("private answer", &[PROBE_CALL]),
+            Reply::stall("private partial answer"),
+        ],
+    )
+    .await;
+    let home = &running.home;
+    let mut owner = connect(&world, true).await;
+    let mut runner = connect(&world, true).await;
+    assert!(capable(&mut owner).await);
+    assert!(capable(&mut runner).await);
+    let before = Saved::read(&world, home);
+
+    let (gated, user) = open_turn(home, world.device.writer);
+    let mut path = vec![user];
+    run_path(&mut owner, &gated, &path).await;
+    let (call, receipt) = loop {
+        match private_event(&mut owner).await {
+            IncognitoEvent::Node { node, .. } => path.push(node),
+            IncognitoEvent::Delta { .. } => (),
+            IncognitoEvent::Finished {
+                outcome: IncognitoOutcome::Approval { call, receipt },
+                ..
+            } => break (call, receipt),
+            event => panic!("Expected approval, got {event:?}"),
+        }
+    };
+
+    let (run, user) = open_turn(home, world.device.writer);
+    run_path(&mut runner, &run, &[user]).await;
+    loop {
+        if matches!(
+            private_event(&mut runner).await,
+            IncognitoEvent::Delta { .. }
+        ) {
+            break;
+        }
+    }
+    assert!(home.in_use.working(Instant::now()));
+    let transfer = run.turn;
+    assert_eq!(
+        piece(&mut runner, transfer, 0, vec![b'x'], false).await,
+        IncognitoEvent::PathTaken { transfer, taken: 1 }
+    );
+    drop(runner);
+    world
+        .until("the stranded turn to drop", |_| {
+            (!home.in_use.working(Instant::now())).then_some(())
+        })
+        .await;
+
+    runner = connect(&world, true).await;
+    assert!(capable(&mut runner).await);
+    assert_eq!(
+        piece(&mut runner, transfer, 1, vec![b'y'], true).await,
+        IncognitoEvent::PathRefused {
+            transfer,
+            why: IncognitoRefusal::Path
+        }
+    );
+    assert_eq!(Saved::read(&world, home), before);
+    running.stop().await;
+
+    world
+        .until("the old relay connection to close", |_| {
+            (!world.backend.relay_connected(&world.home)).then_some(())
+        })
+        .await;
+    let restarted = wire_home(&world, true).await;
+    let restarted_before = Saved::read(&world, &restarted.home);
+    let mut next = connect(&world, true).await;
+    assert!(capable(&mut next).await);
+    approve(&mut next, &gated, &path, call, receipt).await;
+    refused(&mut next, IncognitoRefusal::Approval).await;
+    assert_eq!(provider.requests().len(), 2);
+    assert_eq!(Saved::read(&world, &restarted.home), restarted_before);
+    restarted.stop().await;
+}
+
+#[tokio::test]
+async fn private_requests_refuse_saved_references_and_stale_privacy() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (provider, running) = start_session_home(
+        &mut world,
+        true,
+        [Reply::calls("private answer", &[PROBE_CALL])],
+    )
+    .await;
+    let home = &running.home;
+    let mut device = connect(&world, true).await;
+    assert!(capable(&mut device).await);
+    let saved_chat = chat_id();
+    world.write_as_home(vec![Body::Chat {
+        chat: saved_chat,
+        home: world.home,
+        title: "Saved".to_owned(),
+        model: None,
+        effort: None,
+        level: None,
+        re: None,
+    }]);
+    world.read_by(&running).await;
+    assert!(home.log.read(|model| model.has_chat(&saved_chat)));
+    let before = Saved::read(&world, home);
+
+    let (mut run, mut user) = open_turn(home, world.device.writer);
+    run.chat = saved_chat;
+    user.chat = saved_chat;
+    run_path(&mut device, &run, &[user]).await;
+    finished(
+        &mut device,
+        IncognitoOutcome::Failed {
+            why: IncognitoRefusal::Path,
+        },
+    )
+    .await;
+
+    let (run, mut user) = open_turn(home, world.device.writer);
+    let Payload::User { attachments, .. } = &mut user.payload else {
+        unreachable!();
+    };
+    attachments.push(BlobRef {
+        hash: BlobHash::from_array([9; 32]),
+        name: Some("example.png".to_owned()),
+        media_type: "image/png".to_owned(),
+        size: 12,
+        rest: Default::default(),
+    });
+    run_path(&mut device, &run, &[user]).await;
+    refused(&mut device, IncognitoRefusal::Attachment).await;
+    assert_eq!(Saved::read(&world, home), before);
+
+    let (mut missing, user) = open_turn(home, world.device.writer);
+    missing.model = ModelId::from("unknown-model");
+    run_path(&mut device, &missing, &[user]).await;
+    finished(
+        &mut device,
+        IncognitoOutcome::Failed {
+            why: IncognitoRefusal::Model,
+        },
+    )
+    .await;
+    assert!(provider.requests().is_empty());
+
+    let (run, user) = open_turn(home, world.device.writer);
+    let mut path = vec![user];
+    run_path(&mut device, &run, &path).await;
+    let (call, receipt) = loop {
+        match private_event(&mut device).await {
+            IncognitoEvent::Node { node, .. } => path.push(node),
+            IncognitoEvent::Delta { .. } => (),
+            IncognitoEvent::Finished {
+                outcome: IncognitoOutcome::Approval { call, receipt },
+                ..
+            } => break (call, receipt),
+            event => panic!("Expected approval, got {event:?}"),
+        }
+    };
+    let (next, user) = open_turn(home, world.device.writer);
+    let after = world.model().privacy().revision;
+    world.device.write(
+        &world.backend,
+        Body::Privacy(Privacy::V1 {
+            after,
+            change: PrivacyChange::TeeOnly(true),
+        }),
+    );
+    world.read_by(&running).await;
+    assert!(home.log.read(|model| model.privacy().tee_only));
+    let before = Saved::read(&world, home);
+    approve(&mut device, &run, &path, call, receipt).await;
+    finished(
+        &mut device,
+        IncognitoOutcome::Failed {
+            why: IncognitoRefusal::Model,
+        },
+    )
+    .await;
+    run_path(&mut device, &next, &[user]).await;
+    finished(
+        &mut device,
+        IncognitoOutcome::Failed {
+            why: IncognitoRefusal::Model,
+        },
+    )
+    .await;
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(Saved::read(&world, home), before);
+    running.stop().await;
+}
+
+const PROBE_CALL: (&str, &str, &str) =
+    ("call-private", "probe", r#"{"text":"private tool input"}"#);
+
+async fn start_session_home(
+    world: &mut World,
+    enabled: bool,
+    replies: impl IntoIterator<Item = Reply>,
+) -> (ScriptedEndpoint, Running) {
+    memory::set_memory(world, "A shared note the model can read");
+    for change in [
+        PrivacyChange::TeeOnly(false),
+        PrivacyChange::NonTeeMemory(true),
+    ] {
+        let after = world.model().privacy().revision;
+        world.device.write(
+            &world.backend,
+            Body::Privacy(Privacy::V1 { after, change }),
+        );
+    }
+    let provider = ScriptedEndpoint::start(replies).await;
+    world.account.provider_url = provider.url().to_owned();
+    world.account.write_state_dir(
+        world.dir.path(),
+        &world.backend.url,
+        world.home,
+    );
+    let running = wire_home(world, enabled).await;
+    (provider, running)
+}
+
+async fn wire_home(world: &World, enabled: bool) -> Running {
+    let wiring = TapWiring {
+        computer: world.computer(),
+        sites: Reach::Public,
+    };
+    let running = Running::start_with_gates(
+        world.start_config().await,
+        &wiring,
+        ReleaseGates {
+            incognito: enabled,
+            ..ReleaseGates::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    world.prompt_saved(&running).await;
+    world.read_by(&running).await;
+    if let Some(private) = &running.home.incognito {
+        private.add_tool(Arc::new(Probe));
+    }
+    running
+}
+
+pub(super) async fn connect(
+    world: &World,
+    reads_incognito: bool,
+) -> RelayClient {
+    let own_key = world.device.own_key.as_ref().unwrap();
+    let key = ed25519::KeyPair::from_seed(own_key.secret_key());
+    RelayClient::connect_with(
+        world,
+        key,
+        Abilities {
+            reads_incognito,
+            ..Abilities::default()
+        },
+    )
+    .await
+}
+
+pub(super) async fn capable(device: &mut RelayClient) -> bool {
+    device
+        .message(|message| match message {
+            ToClient::Status { incognito, .. } => Some(*incognito),
+            _ => None,
+        })
+        .await
+}
+
+async fn ordinary(device: &mut RelayClient, chat: ChatId) {
+    device
+        .send(ToHome::ListFiles {
+            request: 19,
+            path: String::new(),
+            after: None,
+        })
+        .await;
+    device
+        .message(|message| match message {
+            ToClient::Files { request: 19, .. } => Some(()),
+            ToClient::Incognito { .. } =>
+                panic!("A different device got a private event"),
+            ToClient::Delta { chat: seen, .. }
+            | ToClient::Item { chat: seen, .. }
+                if *seen == chat =>
+                panic!("Private output reached the hub"),
+            ToClient::Status { runs, .. } => {
+                assert!(!runs.iter().any(|run| run.chat == chat));
+                None
+            }
+            _ => None,
+        })
+        .await;
+}
+
+async fn private_event(device: &mut RelayClient) -> IncognitoEvent {
+    device
+        .message(|message| match message {
+            ToClient::Incognito { event } => Some(event.clone()),
+            _ => None,
+        })
+        .await
+}
+
+async fn send(device: &mut RelayClient, request: IncognitoRequest) {
+    device.send(ToHome::Incognito { request }).await;
+}
+
+async fn piece(
+    device: &mut RelayClient,
+    transfer: NodeId,
+    offset: usize,
+    data: Vec<u8>,
+    last: bool,
+) -> IncognitoEvent {
+    send(
+        device,
+        IncognitoRequest::Path {
+            transfer,
+            offset,
+            data,
+            last,
+        },
+    )
+    .await;
+    private_event(device).await
+}
+
+async fn path_to(device: &mut RelayClient, nodes: &[Node]) -> NodeId {
+    let transfer = NodeId::from_rng(&mut SysRng::new());
+    let path = IncognitoPath {
+        nodes: nodes.to_vec(),
+    };
+    let json = serde_json::to_vec(&path).unwrap();
+    let split = json.len() / 2;
+    let last = json.len();
+    let reply = piece(device, transfer, 0, json[..split].to_vec(), false).await;
+    assert_eq!(
+        reply,
+        IncognitoEvent::PathTaken {
+            transfer,
+            taken: split
+        }
+    );
+    let reply =
+        piece(device, transfer, split, json[split..].to_vec(), true).await;
+    assert_eq!(
+        reply,
+        IncognitoEvent::PathTaken {
+            transfer,
+            taken: last
+        }
+    );
+    transfer
+}
+
+pub(super) async fn run_path(
+    device: &mut RelayClient,
+    run: &IncognitoRun,
+    nodes: &[Node],
+) {
+    let transfer = path_to(device, nodes).await;
+    send(
+        device,
+        IncognitoRequest::Run {
+            transfer,
+            run: run.clone(),
+        },
+    )
+    .await;
+}
+
+async fn approve(
+    device: &mut RelayClient,
+    run: &IncognitoRun,
+    nodes: &[Node],
+    call: NodeId,
+    receipt: NodeId,
+) {
+    let transfer = path_to(device, nodes).await;
+    send(
+        device,
+        IncognitoRequest::Approve {
+            transfer,
+            run: run.clone(),
+            call,
+            receipt,
+            allow: true,
+        },
+    )
+    .await;
+}
+
+async fn refused(device: &mut RelayClient, expected: IncognitoRefusal) {
+    let event = private_event(device).await;
+    assert!(
+        matches!(event, IncognitoEvent::Refused { why, .. } if why == expected),
+        "{event:?}"
+    );
+}
+
+pub(super) async fn finished(
+    device: &mut RelayClient,
+    expected: IncognitoOutcome,
+) {
+    loop {
+        match private_event(device).await {
+            IncognitoEvent::Node { .. } | IncognitoEvent::Delta { .. } => (),
+            IncognitoEvent::Finished { outcome, .. } => {
+                assert_eq!(outcome, expected);
+                return;
+            }
+            event => panic!("Expected a turn outcome, got {event:?}"),
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Saved {
+    log: Vec<LogEntry>,
+    blobs: BTreeMap<String, Vec<u8>>,
+    blob_puts: usize,
+    blob_reads: usize,
+    disk: BTreeMap<PathBuf, Vec<u8>>,
+    chats: Vec<Chat>,
+    memory: HomeMemory,
+    writes: usize,
+    execs: usize,
+}
+
+impl Saved {
+    pub(super) fn read(world: &World, home: &Home) -> Self {
+        Self {
+            log: world.backend.log(),
+            blobs: world.backend.blobs(),
+            blob_puts: world.backend.blob_puts(),
+            blob_reads: world.backend.blob_reads(),
+            disk: disk(world.dir.path()),
+            chats: home.log.read(|model| model.chats().cloned().collect()),
+            memory: home.log.read(|model| home.log.memory(model)),
+            writes: world.computer.writes(),
+            execs: world.computer.execs().len(),
+        }
     }
 }

@@ -55,6 +55,7 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
         selects_model: false,
         shares_files: false,
         enforces_tee_only: false,
+        incognito: false,
         no_computer: false,
         enclaves: None,
     };

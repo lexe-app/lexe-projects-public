@@ -92,6 +92,11 @@ impl InUse {
         busy
     }
 
+    /// Notes a private turn without a log position or chat ID.
+    pub fn private_turn(&self) -> Busy<'_> {
+        self.busy()
+    }
+
     /// Notes a connect flow open until the guard drops.
     pub fn flow(&self) -> Busy<'_> {
         self.busy()

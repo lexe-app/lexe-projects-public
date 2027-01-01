@@ -11,7 +11,10 @@ use std::{
 };
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
-use lexe_bot_core::enclave::PrivacyLevel;
+use lexe_bot_core::{
+    enclave::PrivacyLevel,
+    session::{IncognitoOutcome, IncognitoRefusal},
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -19,9 +22,10 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::{models, *};
+use super::{incognito, models, *};
 use crate::{
     proxy::{Proxy, Serves, State, write_fake_proxy},
+    run::ReleaseGates,
     start::Search,
     test_utils::search::FakeSearch,
     web::search::WebSearch,
@@ -32,6 +36,8 @@ enum Acts {
     /// Says it listens at this address, waits for `go`, and runs until
     /// killed.
     Ready(SocketAddr),
+    /// Runs as `Ready` and prints a diagnostic containing provider data.
+    Loud(SocketAddr),
     /// Says why its checks failed, and exits.
     Fails,
     /// Fails its first starts, this many, then acts as `Ready`.
@@ -61,12 +67,13 @@ impl FakeProxy {
             .find(|sleep| sleep.is_file())
             .expect("sleep is on PATH");
         let sleep = sleep.display();
-        let ready = |address: SocketAddr| {
+        let ready = |address: SocketAddr, stderr: &str| {
             format!(
                 "echo '{{\"event\":\"ready\",\"listen\":\"{address}\"}}'\n\
                  read go\n\
                  [ \"$go\" = go ] || exit 1\n\
                  echo '{{\"level\":\"info\",\"msg\":\"starting HTTP proxy server\"}}' >&2\n\
+                 {stderr}\n\
                  : > \"$dir/serving-$$\"\n\
                  exec '{sleep}' 3600"
             )
@@ -76,14 +83,18 @@ impl FakeProxy {
                      \"msg\":\"failed to create HTTP client\"}' >&2\n\
                      exit 1";
         let acts = match acts {
-            Acts::Ready(address) => ready(address),
+            Acts::Ready(address) => ready(address, ""),
+            Acts::Loud(address) => ready(
+                address,
+                &format!("echo 'malformed upstream body: {PRIVATE_BODY}' >&2"),
+            ),
             Acts::Fails => fails.to_owned(),
             Acts::FailsThenReady(n, address) => format!(
                 "if [ $(wc -l < '{shown}/pids') -le {n} ]; then\n\
                  {fails}\n\
                  fi\n\
                  {ready}",
-                ready = ready(address),
+                ready = ready(address, ""),
             ),
             Acts::Hangs => format!("exec '{sleep}' 3600"),
         };
@@ -366,6 +377,78 @@ async fn turns_go_through_the_proxy_alone() {
     let keys = listener.endpoint.keys();
     assert_eq!(keys, [Some("fake-provider-key".to_owned())]);
     tinfoil.assert_undialed();
+    running.stop().await;
+}
+
+const PRIVATE_BODY: &str = "private malformed upstream reply";
+
+#[tokio::test]
+async fn the_model_proxy_keeps_private_errors_out_of_diagnostics() {
+    let world = World::new(HomeKind::Machine).await;
+    let replies = [
+        Reply::text("private answer"),
+        Reply::Status(400, PRIVATE_BODY.to_owned()),
+    ];
+    let listener = Listener::start(replies).await;
+    let fake = FakeProxy::new(Acts::Loud(listener.address));
+    let tinfoil = Tinfoil::new();
+    let mut start = world.start_config().await;
+    start.provider_url = tinfoil.url();
+    start.tinfoil_proxy = Some(FakeProxy::proxy(fake.program(), PATIENCE));
+    let wiring = TapWiring {
+        computer: world.computer(),
+        sites: Reach::Public,
+    };
+    let (diagnostics, _capture) =
+        test_utils::Lines::capture_at(tracing::Level::DEBUG);
+    let running = Running::start_with_gates(
+        start,
+        &wiring,
+        ReleaseGates {
+            incognito: true,
+            ..ReleaseGates::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    world.prompt_saved(&running).await;
+    world.read_by(&running).await;
+    assert_eq!(settled(&running).await, listener.ready());
+    let pid = fake.started(1).await[0];
+    fake.acknowledged_go(pid).await;
+    let mut device = incognito::connect(&world, true).await;
+    assert!(incognito::capable(&mut device).await);
+    let before = incognito::Saved::read(&world, &running.home);
+
+    for outcome in [
+        IncognitoOutcome::Done,
+        IncognitoOutcome::Failed {
+            why: IncognitoRefusal::Turn,
+        },
+    ] {
+        let (run, user) =
+            incognito::open_turn(&running.home, world.device.writer);
+        incognito::run_path(&mut device, &run, &[user]).await;
+        incognito::finished(&mut device, outcome).await;
+    }
+    assert_eq!(listener.endpoint.requests().len(), 2);
+    assert_eq!(incognito::Saved::read(&world, &running.home), before);
+    tinfoil.assert_undialed();
+
+    // SAFETY: Only signals a child of this test.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    // The restart warning follows the stderr drain and child reaping.
+    let lines = world
+        .until("the proxy to report its exit", |_| {
+            let lines = diagnostics.lines().join("\n");
+            lines
+                .contains("tinfoil-proxy for Tinfoil's router enclave exited")
+                .then_some(lines)
+        })
+        .await;
+    assert!(!lines.contains(PRIVATE_BODY));
+    assert!(!lines.contains("private answer"));
     running.stop().await;
 }
 
