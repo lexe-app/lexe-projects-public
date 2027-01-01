@@ -1,0 +1,291 @@
+// The words of the app's dialogs, whole on a phone at the largest text, in
+// the app's font. These tests live apart from the others because the font
+// stays loaded.
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter_test/flutter_test.dart';
+
+import 'accessibility_dialogs_test.dart' show alerts;
+import 'address_text_test.dart' show largest;
+import 'fixtures.dart' show TestStore;
+import 'phone_width_test.dart' show phone;
+
+/// A phone's size, its safe areas and its keyboard's height.
+typedef Screen = ({Size size, double top, double bottom, double keyboard});
+
+const tall = (size: Size(390, 844), top: 47.0, bottom: 34.0, keyboard: 336.0);
+const notched = (
+  size: Size(320, 568),
+  top: 47.0,
+  bottom: 34.0,
+  keyboard: 346.0,
+);
+const small = (size: Size(320, 568), top: 20.0, bottom: 0.0, keyboard: 260.0);
+const screens = [tall, notched, small];
+
+/// What a screen reader calls each field of each alert that has one, in
+/// order: its label, or its example, or its text alone.
+const names = {
+  "remove Work laptop": ["Type the home's name to confirm"],
+  "pair a computer": ["0000 0000"],
+  "remove email": ["Password"],
+  "delete account": ["Password"],
+  "rename chat": [""],
+  "new routine": [
+    "Message to the agent\nSummarize what changed in my notes",
+    "Name (optional)",
+    "Time zone",
+  ],
+  "edit routine": ["Message to the agent", "Name (optional)", "Time zone"],
+  "report reply": ["What was wrong (optional)"],
+  "share feedback": ["Your feedback"],
+  "rename file": [""],
+};
+
+/// Where each field and button is at standard text, by the dialog and the
+/// screen's width: left, top, right and bottom. Only the dialogs that showed
+/// a label or a word cut there are left out, as they have moved.
+const standard = <(String, int), List<(double, double, double, double)>>{
+  ("remove Work laptop", 390): [
+    (64, 448, 326, 504),
+    (138.1, 528, 208.6, 576),
+    (216.6, 528, 326, 576),
+  ],
+  ("pair a computer", 390): [
+    (64, 420, 326, 482),
+    (151.5, 506, 222, 554),
+    (230, 506, 326, 554),
+  ],
+  ("pair a computer", 320): [
+    (64, 304.5, 256, 366.5),
+    (81.5, 390.5, 152, 438.5),
+    (160, 390.5, 256, 438.5),
+  ],
+  ("remove email", 390): [
+    (64, 441, 326, 497),
+    (93.1, 521, 163.6, 569),
+    (171.6, 521, 326, 569),
+  ],
+  ("remove email", 320): [
+    (64, 317, 256, 373),
+    (185.5, 390, 256, 438),
+    (101.6, 438, 256, 486),
+  ],
+  ("delete account", 390): [
+    (64, 644, 326, 700),
+    (84.3, 714, 154.8, 762),
+    (162.8, 714, 326, 762),
+  ],
+  ("delete account", 320): [
+    (64, 779, 256, 835),
+    (185.5, 390, 256, 438),
+    (92.8, 438, 256, 486),
+  ],
+  ("rename chat", 390): [
+    (64, 387, 326, 443),
+    (137.7, 467, 208.1, 511),
+    (216.1, 467, 326, 511),
+  ],
+  ("rename chat", 320): [
+    (64, 249, 256, 305),
+    (67.7, 329, 138.1, 373),
+    (146.1, 329, 256, 373),
+  ],
+  ("new routine", 390): [
+    (64, 144, 326, 224),
+    (64, 236, 326, 312),
+    (64, 471, 326, 527),
+    (64, 351, 195, 399),
+    (195, 351, 326, 399),
+    (110.6, 718, 181.1, 762),
+    (189.1, 718, 326, 762),
+  ],
+  ("edit routine", 390): [
+    (64, 144, 326, 224),
+    (64, 236, 326, 312),
+    (64, 579, 326, 635),
+    (64, 351, 195, 399),
+    (195, 351, 326, 399),
+    (151.5, 718, 222, 762),
+    (230, 718, 326, 762),
+  ],
+  ("report reply", 390): [
+    (64, 413, 326, 517),
+    (109.3, 541, 179.7, 589),
+    (187.7, 541, 326, 589),
+  ],
+  ("share feedback", 390): [
+    (64, 271, 326, 399),
+    (84.4, 579, 154.8, 627),
+    (162.8, 579, 326, 627),
+  ],
+  ("share feedback", 320): [
+    (64, 136, 256, 264),
+    (185.5, 390, 256, 438),
+    (92.8, 438, 256, 486),
+  ],
+  ("rename file", 390): [
+    (64, 385, 326, 441),
+    (137.7, 465, 208.1, 513),
+    (216.1, 465, 326, 513),
+  ],
+  ("rename file", 320): [
+    (64, 259.5, 256, 315.5),
+    (67.7, 339.5, 138.1, 387.5),
+    (146.1, 339.5, 256, 387.5),
+  ],
+};
+
+final dialog = find.byType(AlertDialog).last;
+Finder inDialog(Type type) => find.descendant(
+  of: dialog,
+  matching: find.byWidgetPredicate((widget) => widget.runtimeType == type),
+);
+final fields = inDialog(TextField);
+
+/// Raises the keyboard to `inset`, over the bottom safe area.
+void raise(WidgetTester tester, Screen screen, double inset) {
+  tester.view.viewInsets = FakeViewPadding(bottom: inset);
+  tester.view.viewPadding = FakeViewPadding(
+    top: screen.top,
+    bottom: screen.bottom,
+  );
+  tester.view.padding = FakeViewPadding(
+    top: screen.top,
+    bottom: inset > 0 ? 0 : screen.bottom,
+  );
+}
+
+/// Opens the alert `name` on `screen`, then sets the text to `scale`.
+Future<void> show(
+  WidgetTester tester,
+  String name,
+  Screen screen,
+  double scale,
+) async {
+  await phone(tester, size: screen.size);
+  raise(tester, screen, 0);
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  final open = alerts.singleWhere((alert) => alert.$1 == name).$2;
+  await open(tester, TestStore()..signIn());
+  tester.platformDispatcher.textScaleFactorTestValue = scale;
+  await tester.pumpAndSettle();
+  expect(dialog, findsOne);
+}
+
+/// Focuses field `i` and raises the keyboard under it.
+Future<void> type(WidgetTester tester, int i, Screen screen) async {
+  await tester.ensureVisible(fields.at(i));
+  await tester.pumpAndSettle();
+  await tester.showKeyboard(fields.at(i));
+  raise(tester, screen, screen.keyboard);
+  await tester.pumpAndSettle();
+}
+
+/// The texts in `part` that show cut: those that need more height than they
+/// have, set free of their own limits.
+List<String> cutTexts(WidgetTester tester, Finder part) {
+  final shown = find.descendant(of: part, matching: find.byType(RichText));
+  return [
+    for (final paragraph in tester.renderObjectList<RenderParagraph>(shown))
+      if (_cut(paragraph)) paragraph.text.toPlainText(),
+  ];
+}
+
+bool _cut(RenderParagraph paragraph) {
+  final painter = TextPainter(
+    text: paragraph.text,
+    textDirection: paragraph.textDirection,
+    textScaler: paragraph.textScaler,
+    locale: paragraph.locale,
+  )..layout(maxWidth: paragraph.constraints.maxWidth);
+  final height = painter.height;
+  painter.dispose();
+  return height > paragraph.size.height + 0.5;
+}
+
+/// What a screen reader calls `field`.
+String nameOf(WidgetTester tester, Finder field) => tester
+    .getSemantics(
+      find.descendant(of: field, matching: find.byType(EditableText)),
+    )
+    .label;
+
+/// A larger text at which the alerts keep their standard layout.
+const middling = 1.65;
+
+/// Runs `test` on each screen, at standard, middling and the largest text.
+void everywhere(
+  String what,
+  Future<void> Function(WidgetTester tester, Screen screen, double scale) test,
+) {
+  for (final screen in screens) {
+    for (final scale in [1.0, middling, largest]) {
+      testWidgets(
+        "$what, ${screen.size.width.round()} points wide with a "
+        "${screen.keyboard.round()} point keyboard at $scale×",
+        (tester) => test(tester, screen, scale),
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
+}
+
+void main() {
+  for (final MapEntry(key: name, value: labels) in names.entries) {
+    everywhere("$name shows its labels whole", (tester, screen, scale) async {
+      await show(tester, name, screen, scale);
+      // Only the labels are checked here, whatever else the dialog does.
+      tester.takeException();
+      expect(fields, findsNWidgets(labels.length));
+      final shown = [for (final label in labels) label.split("\n").first];
+      bool isLabel(String text) => shown.contains(text) && text != "0000 0000";
+
+      for (final (i, label) in labels.indexed) {
+        expect(cutTexts(tester, dialog).where(isLabel), isEmpty);
+        expect(nameOf(tester, fields.at(i)), label);
+        await type(tester, i, screen);
+        tester.takeException();
+        expect(cutTexts(tester, dialog).where(isLabel), isEmpty);
+        // An example goes by its own name only while it shows.
+        expect(nameOf(tester, fields.at(i)), startsWith(shown[i]));
+        expect(
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<EditableText>(),
+          isNotNull,
+          reason: "the field keeps its focus",
+        );
+      }
+    });
+  }
+
+  for (final MapEntry(key: (name, width), value: places) in standard.entries) {
+    testWidgets(
+      "$name at standard text stays where it was, $width points",
+      (tester) async {
+        await show(tester, name, width == 390 ? tall : notched, 1);
+        tester.takeException();
+        final controls = [
+          for (final type in [TextField, TextButton, FilledButton])
+            ...inDialog(type).evaluate(),
+        ];
+        expect(controls, hasLength(places.length));
+        for (final (i, (left, top, right, bottom)) in places.indexed) {
+          final at = tester.getRect(
+            find.byElementPredicate((element) => element == controls[i]),
+          );
+          expect(
+            at,
+            rectMoreOrLessEquals(
+              Rect.fromLTRB(left, top, right, bottom),
+              epsilon: 0.1,
+            ),
+            reason: "${controls[i].widget.runtimeType} $i",
+          );
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+}

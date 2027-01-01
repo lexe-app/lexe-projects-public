@@ -50,6 +50,7 @@ import 'package:lexe_bot/widget/components.dart'
         UsageBar,
         WarningCallout,
         WholeWords,
+        WordedField,
         cardTitleStyle,
         confirmForGood,
         hintStyle,
@@ -1077,16 +1078,17 @@ class _RemoveHomeDialogState extends State<_RemoveHomeDialog> {
                     ),
                   ),
                   const SizedBox(height: Space.s400),
-                  TextField(
-                    controller: this.typed,
-                    autofocus: true,
-                    enabled: !working,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: const InputDecoration(
-                      labelText: "Type the home's name to confirm",
+                  WordedField(
+                    label: "Type the home's name to confirm",
+                    field: (decoration) => TextField(
+                      controller: this.typed,
+                      autofocus: true,
+                      enabled: !working,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: decoration,
+                      onSubmitted: (_) => this.remove(home),
                     ),
-                    onSubmitted: (_) => this.remove(home),
                   ),
                   if (failed != null) ...[
                     const SizedBox(height: Space.s300),

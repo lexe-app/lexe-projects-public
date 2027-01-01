@@ -36,7 +36,13 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show AppAlertDialog, FieldDialog, Spinner, confirmForGood, openPage;
+    show
+        AppAlertDialog,
+        FieldDialog,
+        Spinner,
+        WordedField,
+        confirmForGood,
+        openPage;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 
 /// Opens the routines: a page on a phone, a dialog on a wide screen. Their
@@ -1117,28 +1123,28 @@ class _RoutineEditorState extends State<_RoutineEditor> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextField(
-                controller: this.prompt,
-                autofocus: !editing,
-                onChanged: this.edited,
-                minLines: compact ? 1 : 2,
-                maxLines: compact ? 2 : 6,
+              WordedField(
+                label: "Message to the agent",
                 decoration: const InputDecoration(
-                  label: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: AlignmentDirectional.centerStart,
-                    child: Text("Message to the agent"),
-                  ),
                   hintText: "Summarize what changed in my notes",
+                ),
+                field: (decoration) => TextField(
+                  controller: this.prompt,
+                  autofocus: !editing,
+                  onChanged: this.edited,
+                  minLines: compact ? 1 : 2,
+                  maxLines: compact ? 2 : 6,
+                  decoration: decoration,
                 ),
               ),
               const SizedBox(height: Space.s300),
-              TextField(
-                controller: this.name,
-                maxLength: _maxName,
-                decoration: const InputDecoration(
-                  labelText: "Name (optional)",
-                  hintText: "Notes summary",
+              WordedField(
+                label: "Name (optional)",
+                decoration: const InputDecoration(hintText: "Notes summary"),
+                field: (decoration) => TextField(
+                  controller: this.name,
+                  maxLength: _maxName,
+                  decoration: decoration,
                 ),
               ),
               const SizedBox(height: Space.s400),
@@ -1215,21 +1221,26 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 ],
                 if (this.repeat == Repeat.custom) ...[
                   const SizedBox(height: Space.s300),
-                  TextField(
-                    controller: this.cron,
-                    onChanged: this.edited,
+                  WordedField(
+                    label: "Cron expression",
+                    decoration: const InputDecoration(hintText: "30 7 * * 1"),
                     style: Fonts.fontMono,
-                    decoration: const InputDecoration(
-                      labelText: "Cron expression",
-                      hintText: "30 7 * * 1",
+                    field: (decoration) => TextField(
+                      controller: this.cron,
+                      onChanged: this.edited,
+                      style: Fonts.fontMono,
+                      decoration: decoration,
                     ),
                   ),
                 ],
                 const SizedBox(height: Space.s300),
-                TextField(
-                  controller: this.tz,
-                  onChanged: (_) => this.setState(() {}),
-                  decoration: const InputDecoration(labelText: "Time zone"),
+                WordedField(
+                  label: "Time zone",
+                  field: (decoration) => TextField(
+                    controller: this.tz,
+                    onChanged: (_) => this.setState(() {}),
+                    decoration: decoration,
+                  ),
                 ),
               ],
               const SizedBox(height: Space.s200),

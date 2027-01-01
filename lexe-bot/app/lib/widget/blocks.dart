@@ -113,6 +113,7 @@ import 'package:lexe_bot/widget/components.dart'
         ReadableWidth,
         Spinner,
         Waited,
+        WordedField,
         WrapButton,
         WrappableLines,
         copyText,
@@ -2023,13 +2024,16 @@ class _ReportDialogState extends State<_ReportDialog> {
                 ),
               ),
               const SizedBox(height: Space.s400),
-              TextField(
-                controller: this.note,
-                enabled: !this.sending,
-                minLines: compact ? 1 : 3,
-                maxLines: compact ? 2 : 6,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: InputDecoration(labelText: report.note),
+              WordedField(
+                label: report.note,
+                field: (decoration) => TextField(
+                  controller: this.note,
+                  enabled: !this.sending,
+                  minLines: compact ? 1 : 3,
+                  maxLines: compact ? 2 : 6,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: decoration,
+                ),
               ),
               if (this.failed case final failed?) ...[
                 const SizedBox(height: Space.s300),

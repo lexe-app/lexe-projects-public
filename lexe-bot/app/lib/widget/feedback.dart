@@ -11,7 +11,7 @@ import 'package:lexe_bot/store.dart' show SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show AppAlertDialog, ErrorLine, Spinner, announce, isDesktop;
+    show AppAlertDialog, ErrorLine, Spinner, WordedField, announce, isDesktop;
 import 'package:lexe_bot/widget/notices.dart' show noticeSender;
 import 'package:mime/mime.dart' show lookupMimeType;
 
@@ -286,17 +286,20 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
-              controller: this.text,
-              enabled: !this.sending,
-              autofocus: isDesktop,
-              minLines: compact ? 1 : 4,
-              maxLines: compact ? 2 : 8,
-              textCapitalization: TextCapitalization.sentences,
+            WordedField(
+              label: feedback.label,
               decoration: InputDecoration(
-                labelText: feedback.label,
-                hintText: feedback.placeholder,
                 floatingLabelBehavior: FloatingLabelBehavior.always,
+                hintText: feedback.placeholder,
+              ),
+              field: (decoration) => TextField(
+                controller: this.text,
+                enabled: !this.sending,
+                autofocus: isDesktop,
+                minLines: compact ? 1 : 4,
+                maxLines: compact ? 2 : 8,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: decoration,
               ),
             ),
             const SizedBox(height: Space.s300),

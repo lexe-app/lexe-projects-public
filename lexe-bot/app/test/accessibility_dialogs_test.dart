@@ -347,123 +347,124 @@ void _check(
   );
 }
 
-void main() {
-  final alerts = <(String, OpenDialog, bool)>[
-    (
-      "destructive confirmation",
-      (tester, t) => _open(
-        tester,
-        (context) => confirmForGood(
-          context,
-          title: "Discard this shared draft?",
-          body: "This draft and everything attached to it will be removed.",
-          cancel: "Keep editing",
-          action: "Discard",
+/// The app's alerts: each one's name, what opens it, and whether it has a
+/// field.
+final alerts = <(String, OpenDialog, bool)>[
+  (
+    "destructive confirmation",
+    (tester, t) => _open(
+      tester,
+      (context) => confirmForGood(
+        context,
+        title: "Discard this shared draft?",
+        body: "This draft and everything attached to it will be removed.",
+        cancel: "Keep editing",
+        action: "Discard",
+      ),
+    ),
+    false,
+  ),
+  (
+    "sign out",
+    (tester, t) => _open(tester, (context) => confirmSignOut(context, t.store)),
+    false,
+  ),
+  ("remove Work laptop", _removeHome, true),
+  (
+    "pair a computer",
+    (tester, t) => _open(
+      tester,
+      (context) => showPairDialog(context, t.store, homes.last.id),
+    ),
+    true,
+  ),
+  ("remove email", _removeEmail, true),
+  (
+    "delete account",
+    (tester, t) =>
+        _open(tester, (context) => confirmDeleteAccount(context, t.store)),
+    true,
+  ),
+  (
+    "show a mailed code",
+    (tester, t) async {
+      final code = ValueNotifier("1234-5678");
+      addTearDown(code.dispose);
+      await _open(tester, (context) => showMailedCode(context, code));
+    },
+    false,
+  ),
+  (
+    "disconnect an account",
+    (tester, t) => _open(
+      tester,
+      (context) => confirmDisconnect(
+        context,
+        "cloud",
+        const rs.ConnectionView(
+          id: "connection",
+          provider: rs.ConnectionProvider.google,
+          address: "person@example.com",
+          grants: [rs.Grant.mail],
+          state: rs.ConnectedConnectionState(),
+          alsoOn: ["Work laptop", "Another computer"],
         ),
+        (_) {},
       ),
-      false,
     ),
-    (
-      "sign out",
-      (tester, t) =>
-          _open(tester, (context) => confirmSignOut(context, t.store)),
-      false,
-    ),
-    ("remove Work laptop", _removeHome, true),
-    (
-      "pair a computer",
-      (tester, t) => _open(
-        tester,
-        (context) => showPairDialog(context, t.store, homes.last.id),
+    false,
+  ),
+  (
+    "who can read",
+    (tester, t) => _open(
+      tester,
+      (context) => showWhoCanRead(
+        context,
+        t.store,
+        chatAt(rs.PrivacyLevelView.tee),
+        rs.PrivacyLevelView.tee,
       ),
-      true,
     ),
-    ("remove email", _removeEmail, true),
-    (
-      "delete account",
-      (tester, t) =>
-          _open(tester, (context) => confirmDeleteAccount(context, t.store)),
-      true,
+    false,
+  ),
+  (
+    "rename chat",
+    (tester, t) => _open(
+      tester,
+      (context) => renameChat(context, (_) {}, chatView.id, "A garden plan"),
     ),
-    (
-      "show a mailed code",
-      (tester, t) async {
-        final code = ValueNotifier("1234-5678");
-        addTearDown(code.dispose);
-        await _open(tester, (context) => showMailedCode(context, code));
-      },
-      false,
+    true,
+  ),
+  (
+    "export chat",
+    (tester, t) => _open(
+      tester,
+      (context) => chooseExport(context, (_, _) async {}, chatView.id),
     ),
-    (
-      "disconnect an account",
-      (tester, t) => _open(
-        tester,
-        (context) => confirmDisconnect(
-          context,
-          "cloud",
-          const rs.ConnectionView(
-            id: "connection",
-            provider: rs.ConnectionProvider.google,
-            address: "person@example.com",
-            grants: [rs.Grant.mail],
-            state: rs.ConnectedConnectionState(),
-            alsoOn: ["Work laptop", "Another computer"],
-          ),
-          (_) {},
-        ),
+    false,
+  ),
+  ("new routine", _routine, true),
+  ("edit routine", (tester, t) => _routine(tester, t, edit: true), true),
+  ("report reply", (tester, t) async => openReport(tester), true),
+  (
+    "share feedback",
+    (tester, t) => _open(
+      tester,
+      (context) => shareFeedback(
+        context,
+        t.store.sendFeedback!,
+        chat: (id: chatView.id, title: chatView.title, held: false),
       ),
-      false,
     ),
-    (
-      "who can read",
-      (tester, t) => _open(
-        tester,
-        (context) => showWhoCanRead(
-          context,
-          t.store,
-          chatAt(rs.PrivacyLevelView.tee),
-          rs.PrivacyLevelView.tee,
-        ),
-      ),
-      false,
-    ),
-    (
-      "rename chat",
-      (tester, t) => _open(
-        tester,
-        (context) => renameChat(context, (_) {}, chatView.id, "A garden plan"),
-      ),
-      true,
-    ),
-    (
-      "export chat",
-      (tester, t) => _open(
-        tester,
-        (context) => chooseExport(context, (_, _) async {}, chatView.id),
-      ),
-      false,
-    ),
-    ("new routine", _routine, true),
-    ("edit routine", (tester, t) => _routine(tester, t, edit: true), true),
-    ("report reply", (tester, t) async => openReport(tester), true),
-    (
-      "share feedback",
-      (tester, t) => _open(
-        tester,
-        (context) => shareFeedback(
-          context,
-          t.store.sendFeedback!,
-          chat: (id: chatView.id, title: chatView.title, held: false),
-        ),
-      ),
-      true,
-    ),
-    ("rewind past effects", _effect, false),
-    ("file changed", _changedFile, false),
-    ("share a file", (tester, t) => _fileAction(tester, t, "Share"), false),
-    ("rename file", (tester, t) => _fileAction(tester, t, "Rename"), true),
-  ];
+    true,
+  ),
+  ("rewind past effects", _effect, false),
+  ("file changed", _changedFile, false),
+  ("share a file", (tester, t) => _fileAction(tester, t, "Share"), false),
+  ("rename file", (tester, t) => _fileAction(tester, t, "Rename"), true),
+];
 
+void main() {
   for (final (size, inset) in [
     (const Size(320, 568), 346.0),
     (const Size(390, 844), 336.0),

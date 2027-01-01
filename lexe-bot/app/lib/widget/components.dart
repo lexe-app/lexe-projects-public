@@ -329,6 +329,7 @@ class AppAlertDialog extends StatelessWidget {
         MediaQuery.sizeOf(context).height - keyboard < 300;
     // Two rows of actions can fill the space just above the keyboard.
     final scrollActions = shortViewport && !this.pinActions;
+    final content = _HeightUnasked(child: this.content);
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (notification) {
         if (!largeText || keyboard == 0 || notification.depth != 0) {
@@ -375,7 +376,7 @@ class AppAlertDialog extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  this.content,
+                  content,
                   if (scrollActions) ...[
                     const SizedBox(height: Space.s300),
                     OverflowBar(
@@ -391,13 +392,32 @@ class AppAlertDialog extends StatelessWidget {
                   ],
                 ],
               )
-            : this.content,
+            : content,
         actions: scrollActions ? null : this.actions,
         actionsOverflowButtonSpacing: this.actionsOverflowButtonSpacing,
         actionsOverflowDirection: this.actionsOverflowDirection,
       ),
     );
   }
+}
+
+/// An alert's content, which the alert asks how wide it is, and along the way
+/// how tall, though its width doesn't depend on that. This answers for the
+/// height, which a [LayoutBuilder] in the content can't.
+class _HeightUnasked extends SingleChildRenderObjectWidget {
+  const _HeightUnasked({required Widget super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderHeightUnasked();
+}
+
+class _RenderHeightUnasked extends RenderProxyBox {
+  @override
+  double computeMinIntrinsicHeight(double width) => 0;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => 0;
 }
 
 /// A form dialog with padded actions and a smaller heading at large text.
@@ -1839,6 +1859,100 @@ void hideTextSelectionOverlay(FocusNode? focus) {
   ContextMenuController.removeAny();
 }
 
+/// A text field whose label shows whole at any text size.
+///
+/// The label rests in the field or floats on its border, as Material draws
+/// it, where it fits there on one line. Elsewhere it stands above the field
+/// as text that wraps, and still names the field for a screen reader.
+class WordedField extends StatelessWidget {
+  const WordedField({
+    super.key,
+    this.decoration = const InputDecoration(),
+    required this.field,
+    this.label,
+    this.style,
+    this.suffixWidth = 0,
+  });
+
+  /// The rest of the field's decoration.
+  final InputDecoration decoration;
+
+  /// Builds the field with its whole decoration.
+  final Widget Function(InputDecoration decoration) field;
+  final String? label;
+
+  /// The field's own style.
+  final TextStyle? style;
+
+  /// The width of an icon at the field's end, which a resting label stops at.
+  final double suffixWidth;
+
+  /// The size of a floating label to that of a resting one, as Material has
+  /// it.
+  static const double _floating = 0.75;
+
+  /// A decoration's inset at each side: its padding, and the gap that an
+  /// outline leaves beside a label.
+  static const double _inset = Space.s400 + 4;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final theme = Theme.of(context);
+      final inputs = theme.inputDecorationTheme;
+      final base = (theme.textTheme.bodyLarge ?? const TextStyle()).merge(
+        this.style,
+      );
+      final width = constraints.maxWidth - 2 * _inset;
+
+      final label = this.label;
+      final labelWidth = label == null
+          ? 0.0
+          : textWidths(
+              context,
+              label,
+              style: base.merge(inputs.labelStyle),
+            ).line.ceilToDouble();
+      final above = labelWidth * _floating > width;
+
+      final decoration = this.decoration.copyWith(
+        floatingLabelBehavior: labelWidth > width - this.suffixWidth
+            ? FloatingLabelBehavior.always
+            : null,
+        // Above the field, the label leaves its name here, where a screen
+        // reader looks for it and the example waits for the focus.
+        label: above
+            ? Semantics(label: label, child: const SizedBox.shrink())
+            : null,
+        labelText: above ? null : label,
+      );
+
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Space.s100,
+        children: [
+          if (label != null && above)
+            ExcludeSemantics(
+              child: WholeWords(
+                label,
+                style: Fonts.fontUI.copyWith(
+                  color: LxPalette.of(context).fgSecondary,
+                  fontSize: Fonts.size100,
+                ),
+              ),
+            ),
+          // Keyed, so that the field keeps its focus as its label moves.
+          KeyedSubtree(
+            key: const ValueKey("field"),
+            child: this.field(decoration),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 /// A password field, whose text the user can reveal.
 class PasswordField extends StatefulWidget {
   const PasswordField({
@@ -1876,24 +1990,10 @@ class _PasswordFieldState extends State<PasswordField> {
   bool obscured = true;
 
   @override
-  Widget build(BuildContext context) => TextField(
-    controller: this.widget.controller,
-    focusNode: this.widget.focusNode,
-    autofocus: this.widget.autofocus,
-    enabled: this.widget.enabled,
-    obscureText: this.obscured,
-    scrollPadding: this.widget.scrollPadding,
-    autocorrect: false,
-    enableSuggestions: false,
-    autofillHints: [
-      this.widget.newPassword
-          ? AutofillHints.newPassword
-          : AutofillHints.password,
-    ],
-    textInputAction: TextInputAction.done,
-    onSubmitted: (_) => this.widget.onSubmitted?.call(),
+  Widget build(BuildContext context) => WordedField(
+    label: this.widget.label,
+    suffixWidth: kMinInteractiveDimension + Space.s100,
     decoration: InputDecoration(
-      labelText: this.widget.label,
       errorText: this.widget.errorText,
       errorMaxLines: 3,
       suffixIcon: Padding(
@@ -1907,6 +2007,24 @@ class _PasswordFieldState extends State<PasswordField> {
           onPressed: () => this.setState(() => this.obscured = !this.obscured),
         ),
       ),
+    ),
+    field: (decoration) => TextField(
+      controller: this.widget.controller,
+      focusNode: this.widget.focusNode,
+      autofocus: this.widget.autofocus,
+      enabled: this.widget.enabled,
+      obscureText: this.obscured,
+      scrollPadding: this.widget.scrollPadding,
+      autocorrect: false,
+      enableSuggestions: false,
+      autofillHints: [
+        this.widget.newPassword
+            ? AutofillHints.newPassword
+            : AutofillHints.password,
+      ],
+      textInputAction: TextInputAction.done,
+      onSubmitted: (_) => this.widget.onSubmitted?.call(),
+      decoration: decoration,
     ),
   );
 }
