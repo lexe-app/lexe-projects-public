@@ -73,7 +73,8 @@ import 'package:lexe_bot/widget/components.dart'
         announce,
         isDesktop,
         phoneIconTarget,
-        textHeight;
+        textHeight,
+        textWidths;
 import 'package:lexe_bot/widget/composer.dart'
     show Composer, ComposerState, sendMessage;
 import 'package:lexe_bot/widget/connections.dart' show ConnectFlowStatus;
@@ -980,21 +981,7 @@ class ChatHeader extends StatelessWidget {
                         min: Size(0, isDesktop ? 0 : _LevelButton.reach),
                         child: Row(
                           children: [
-                            Flexible(
-                              child: Text(
-                                chat?.title ?? "New chat",
-                                maxLines: 2,
-                                textScaler: MediaQuery.textScalerOf(
-                                  context,
-                                ).clamp(maxScaleFactor: 1.5),
-                                overflow: TextOverflow.ellipsis,
-                                style: Fonts.fontUI.copyWith(
-                                  color: p.foreground,
-                                  fontSize: Fonts.size300,
-                                  fontVariations: [Fonts.weightSemiBold],
-                                ),
-                              ),
-                            ),
+                            Flexible(child: _Title(chat?.title ?? "New chat")),
                             if (chat?.level case final level?) ...[
                               _LevelButton(
                                 level: level,
@@ -1089,6 +1076,59 @@ class ChatHeader extends StatelessWidget {
                 TabsButton(store: store, chat: chat.id, home: chat.home),
             ],
           ),
+        );
+      },
+    );
+  }
+}
+
+/// A chat's title, on two lines at most. Its type shrinks as far as the
+/// standard size to keep each word on a line. With a word too long even then,
+/// it is cut short on one line.
+class _Title extends StatelessWidget {
+  const _Title(this.title);
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Fonts.fontUI.copyWith(
+      color: LxPalette.of(context).foreground,
+      fontSize: Fonts.size300,
+      fontVariations: [Fonts.weightSemiBold],
+    );
+    final usual = min(
+      1.5,
+      MediaQuery.textScalerOf(context).scale(Fonts.size300) / Fonts.size300,
+    );
+    final least = min(1.0, usual);
+
+    return LayoutBuilder(
+      builder: (context, room) {
+        final width = room.maxWidth;
+        double longestWord(double scale) => textWidths(
+          context,
+          this.title,
+          style: style,
+          textScaler: TextScaler.linear(scale),
+        ).word;
+
+        // The font's letters are wider for their size in smaller type, so one
+        // step can fall short.
+        var scale = usual;
+        var word = longestWord(scale);
+        while (word > width && scale > least) {
+          scale = max(least, scale * (width - 1) / word);
+          word = longestWord(scale);
+        }
+        final whole = word <= width;
+        return Text(
+          this.title,
+          maxLines: whole ? 2 : 1,
+          softWrap: whole,
+          textScaler: TextScaler.linear(scale),
+          overflow: TextOverflow.ellipsis,
+          style: style,
         );
       },
     );
