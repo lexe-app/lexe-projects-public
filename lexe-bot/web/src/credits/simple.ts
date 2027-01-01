@@ -7,6 +7,7 @@ import { day, plural, time } from "../lib/format";
 export const cloudComputerNotice =
   "Your cloud computer is out of credits. Chat can continue without it.";
 
+/** Gives the refill time in the local calendar. */
 export function refillWhen(at: number, now = Date.now()): string {
   const ms = at * 1000;
   const refill = new Date(ms).toDateString();
@@ -18,12 +19,14 @@ export function refillWhen(at: number, now = Date.now()): string {
   return `${date} at ${time(ms)}`;
 }
 
+/** Shows the available credits or whether they have run out. */
 export function balanceLine({ left, standing }: CreditsSummary): string {
   if (standing.kind === "out") return "Out of credits";
   if (left === 0) return "Under 1 credit left";
   return `${standing.kind === "low" ? "Only " : ""}${plural(left, "credit")} left`;
 }
 
+/** Says when the weekly or daily credits refill, if they do. */
 export function refillLine(
   { refill, saved, standing }: CreditsSummary,
   now = Date.now(),
@@ -39,6 +42,7 @@ export function refillLine(
   return `${lead} ${amount} ${when}`;
 }
 
+/** Explains why credits or a plan are needed to continue. */
 export function outReason(summary: CreditsSummary, now = Date.now()): string {
   const { standing, daily_credits, owed, plan } = summary;
   if (standing.kind !== "out") return "";
@@ -80,6 +84,7 @@ export function outReason(summary: CreditsSummary, now = Date.now()): string {
   }
 }
 
+/** Gives the reason shown where credits or a plan prevent a chat. */
 export function composerLimit(
   summary: CreditsSummary,
   now = Date.now(),

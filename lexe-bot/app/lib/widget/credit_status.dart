@@ -166,6 +166,7 @@ class _ComposerScrollPhysics extends ScrollPhysics {
       _ComposerScrollPhysics(parent: this.buildParent(ancestor));
 }
 
+/// Lays out the credit amount, optional refill, and composer in that order.
 class _CreditComposer extends MultiChildRenderObjectWidget {
   const _CreditComposer({required this.amountHeight, required super.children});
 
@@ -182,6 +183,7 @@ class _CreditComposer extends MultiChildRenderObjectWidget {
   ) => renderObject.amountHeight = this.amountHeight;
 }
 
+/// Stores each credit composer child's offset and links to its siblings.
 class _CreditComposerData extends ContainerBoxParentData<RenderBox> {}
 
 /// Gives the composer the space after the amount. The refill uses any room
