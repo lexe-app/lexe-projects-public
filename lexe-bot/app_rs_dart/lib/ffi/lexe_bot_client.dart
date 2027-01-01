@@ -11369,7 +11369,6 @@ class RoutineView {
   final String? name;
   final RoutineChatView posts;
   final bool chatDeleted;
-  final String? chat;
   final bool enabled;
   final bool done;
   final bool auto;
@@ -11387,7 +11386,6 @@ class RoutineView {
     this.name,
     required this.posts,
     required this.chatDeleted,
-    this.chat,
     required this.enabled,
     required this.done,
     required this.auto,
@@ -11409,7 +11407,6 @@ class RoutineView {
           name == other.name &&
           posts == other.posts &&
           chatDeleted == other.chatDeleted &&
-          chat == other.chat &&
           enabled == other.enabled &&
           done == other.done &&
           auto == other.auto &&
@@ -11428,7 +11425,6 @@ class RoutineView {
     name,
     posts,
     chatDeleted,
-    chat,
     enabled,
     done,
     auto,
@@ -11483,11 +11479,6 @@ class FfiConverterRoutineView {
     );
     final chatDeleted = chatDeleted_lifted.value;
     new_offset += chatDeleted_lifted.bytesRead;
-    final chat_lifted = FfiConverterOptionalString.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final chat = chat_lifted.value;
-    new_offset += chat_lifted.bytesRead;
     final enabled_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -11542,7 +11533,6 @@ class FfiConverterRoutineView {
         name: name,
         posts: posts,
         chatDeleted: chatDeleted,
-        chat: chat,
         enabled: enabled,
         done: done,
         auto: auto,
@@ -11566,7 +11556,6 @@ class FfiConverterRoutineView {
         FfiConverterOptionalString.allocationSize(value.name) +
         FfiConverterRoutineChatView.allocationSize(value.posts) +
         FfiConverterBool.allocationSize(value.chatDeleted) +
-        FfiConverterOptionalString.allocationSize(value.chat) +
         FfiConverterBool.allocationSize(value.enabled) +
         FfiConverterBool.allocationSize(value.done) +
         FfiConverterBool.allocationSize(value.auto) +
@@ -11610,10 +11599,6 @@ class FfiConverterRoutineView {
     );
     new_offset += FfiConverterBool.write(
       value.chatDeleted,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterOptionalString.write(
-      value.chat,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterBool.write(
@@ -11663,7 +11648,6 @@ class FfiConverterRoutineView {
         FfiConverterOptionalString.allocationSize(value.name) +
         FfiConverterRoutineChatView.allocationSize(value.posts) +
         FfiConverterBool.allocationSize(value.chatDeleted) +
-        FfiConverterOptionalString.allocationSize(value.chat) +
         FfiConverterBool.allocationSize(value.enabled) +
         FfiConverterBool.allocationSize(value.done) +
         FfiConverterBool.allocationSize(value.auto) +

@@ -47,7 +47,6 @@ function routine(change: Partial<RoutineView> = {}): RoutineView {
     name: null,
     posts: { kind: "chat", id: "notes" },
     chat_deleted: false,
-    chat: "notes",
     enabled: false,
     done: false,
     auto: true,

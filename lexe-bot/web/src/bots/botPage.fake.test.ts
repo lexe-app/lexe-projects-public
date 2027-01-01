@@ -149,7 +149,10 @@ describe("a bot's page, on the fake", () => {
     await until(() =>
       expect(
         views.routines.find((r) => r.prompt.includes("Porto")),
-      ).toMatchObject({ chat: chat.id, home: chat.home }),
+      ).toMatchObject({
+        posts: { kind: "chat", id: chat.id },
+        home: chat.home,
+      }),
     );
   });
 });

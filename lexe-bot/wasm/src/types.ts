@@ -3256,17 +3256,16 @@ home: string, schedule: ScheduleView, prompt: string,
 /**
  * What the person calls it, if it has a name.
  */
-name: string | null, posts: RoutineChatView, 
+name: string | null, 
+/**
+ * Where its runs post.
+ */
+posts: RoutineChatView, 
 /**
  * The chat it posted to was deleted, so its next run makes another,
  * as `posts` says.
  */
-chat_deleted: boolean, 
-/**
- * The chat it posts to, deleted or not; `None` for a new chat each
- * time.
- */
-chat: string | null, enabled: boolean, 
+chat_deleted: boolean, enabled: boolean, 
 /**
  * It runs once, and has run, so it won't again: it waits for no
  * device, and its row shows when it ran, not a switch.

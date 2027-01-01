@@ -16372,7 +16372,7 @@ mod test {
             .collect::<Vec<_>>();
         assert_eq!(waiting, [("Morning brief".to_owned(), brief.id.clone())]);
         let routines = ui.mirror.routines.iter();
-        let loose = routines.filter(|routine| routine.chat.is_none());
+        let loose = routines.filter(|r| r.posts == RoutineChatView::Fresh);
         let mut loose =
             loose.filter_map(|r| r.name.as_deref()).collect::<Vec<_>>();
         loose.sort();
@@ -16419,10 +16419,12 @@ mod test {
         client.dispatch(Intent::EndBot {
             chat: shopper.clone(),
         });
+        let in_shopper = RoutineChatView::Chat {
+            id: shopper.clone(),
+        };
         let ended = |m: &Mirror| {
             let mut routines = m.routines.iter();
-            shown(m).is_none()
-                && !routines.any(|r| r.chat.as_ref() == Some(&shopper))
+            shown(m).is_none() && !routines.any(|r| r.posts == in_shopper)
         };
         ui.until("the bot ended", ended).await;
 

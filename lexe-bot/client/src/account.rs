@@ -4912,7 +4912,6 @@ impl AccountState {
                 name: routine.name.clone(),
                 posts: posts.into(),
                 chat_deleted: next_makes && routine.chat.is_some(),
-                chat: routine.chat.map(|chat| chat.to_string()),
                 enabled: routine.enabled,
                 done,
                 auto: routine.auto,

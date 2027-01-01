@@ -957,14 +957,11 @@ pub struct RoutineView {
     pub prompt: String,
     /// What the person calls it, if it has a name.
     pub name: Option<String>,
+    /// Where its runs post.
     pub posts: RoutineChatView,
     /// The chat it posted to was deleted, so its next run makes another,
     /// as `posts` says.
     pub chat_deleted: bool,
-    /// The chat it posts to, deleted or not; `None` for a new chat each
-    /// time.
-    // TODO(ai): Remove once the web and the app read `posts`.
-    pub chat: Option<String>,
     pub enabled: bool,
     /// It runs once, and has run, so it won't again: it waits for no
     /// device, and its row shows when it ran, not a switch.
