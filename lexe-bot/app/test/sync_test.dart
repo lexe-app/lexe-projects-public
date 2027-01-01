@@ -21,13 +21,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
-import 'package:lexe_bot/route/chat.dart' show ChatHeader;
+import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
+import 'package:lexe_bot/style.dart' show LxTheme, Space;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
-import 'package:lexe_bot/widget/sync.dart' show SyncOfflineLine;
+import 'package:lexe_bot/widget/sync.dart'
+    show SyncOfflineLine, SyncRefusedBanner;
 
 import 'fake.dart';
 import 'fixtures.dart';
+import 'phone_width_test.dart' show phone;
 
 /// The core's words while lexe.bot can't be reached.
 const String unreachable = "Can't reach lexe.bot. Trying again.";
@@ -56,6 +59,10 @@ OfflineSyncState offline(String message) => OfflineSyncState(
   error: ErrorView(kind: ErrorKind.network, message: message),
 );
 
+const refusal = RefusedSyncState(
+  error: ErrorView(kind: ErrorKind.other, message: refused),
+);
+
 /// The offline line's words, as drawn.
 RenderParagraph words(WidgetTester tester, String text) =>
     tester.renderObject<RenderParagraph>(
@@ -66,6 +73,104 @@ RenderParagraph words(WidgetTester tester, String text) =>
     );
 
 void main() {
+  for (final newChat in [false, true]) {
+    for (final (size, scale) in [
+      (const Size(390, 844), 1.0),
+      (const Size(320, 568), 3.12),
+      (const Size(390, 844), 3.12),
+    ]) {
+      final pane = newChat ? "new chat" : "open chat";
+      testWidgets("refused sync leaves the composer usable in $pane at "
+          "${size.width} x ${size.height}, text scale $scale", (tester) async {
+        await phone(tester, size: size);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final t = TestStore()..signIn();
+        const message = "Summarize my notes.";
+        if (!newChat) t.openChat([userBlock("first", message)]);
+        t.apply(syncing(refusal));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: LxTheme.light(),
+            home: Scaffold(body: ChatPane(store: t.store)),
+          ),
+        );
+
+        final banner = find.byType(SyncRefusedBanner);
+        final warning = find.text("This device stopped syncing");
+        final signOut = find.widgetWithText(OutlinedButton, "Sign out");
+        final input = find.byType(TextField);
+        final send = find.byTooltip("Send");
+        expect(warning.hitTestable(at: Alignment.topLeft), findsOne);
+        expect(input.hitTestable(), findsOne);
+        expect(send.hitTestable(), findsOne);
+        expect(
+          tester.getRect(input).top,
+          greaterThan(tester.getRect(banner).bottom),
+        );
+
+        if (scale == 1) {
+          final bottomPadding =
+              tester.getRect(banner).bottom - tester.getRect(signOut).bottom;
+          expect(bottomPadding, closeTo(Space.s300 + 1, 0.1));
+          if (!newChat) {
+            expect(find.text(message).hitTestable(), findsOne);
+          }
+        } else {
+          await tester.ensureVisible(signOut);
+          await tester.pump();
+          expect(signOut.hitTestable(), findsOne);
+          expect(input.hitTestable(), findsOne);
+          expect(send.hitTestable(), findsOne);
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets("refused sync leaves Chats usable at the largest text size", (
+    tester,
+  ) async {
+    await phone(tester, size: const Size(320, 568));
+    tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpApp(tester, refusal, size: const Size(320, 568));
+
+    final warning = find.text("This device stopped syncing");
+    final signOut = find.widgetWithText(OutlinedButton, "Sign out");
+    final list = find.byType(CustomScrollView);
+    final newChat = find.text("New chat");
+    final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+    final bottomBar = find.byWidget(scaffold.bottomNavigationBar!);
+    final bodyHeight =
+        tester.getTopLeft(bottomBar).dy -
+        tester.getBottomLeft(find.byType(AppBar)).dy;
+    // The 312-point body leaves at least 156 points for chats.
+    final minimumListHeight = bodyHeight / 2;
+    final listHeight = tester.getSize(list).height;
+    final bannerHeight = tester.getSize(find.byType(SyncRefusedBanner)).height;
+    final bottomBarHeight = tester.getSize(bottomBar).height;
+    debugPrint(
+      "At 320 x 568, text scale 3.12: body $bodyHeight, banner $bannerHeight, "
+      "list $listHeight (at least $minimumListHeight), bottom bar $bottomBarHeight",
+    );
+
+    expect(warning.hitTestable(at: Alignment.topLeft), findsOne);
+    final chat = find.widgetWithText(ChatTile, "Look at my notes");
+    final listScroll = find
+        .descendant(of: list, matching: find.byType(Scrollable))
+        .first;
+    await tester.scrollUntilVisible(chat, 100, scrollable: listScroll);
+    await tester.pump();
+    expect(listHeight, greaterThanOrEqualTo(minimumListHeight - 0.1));
+    expect(chat.hitTestable(), findsOne);
+    expect(newChat.hitTestable(), findsOne);
+    await tester.ensureVisible(signOut);
+    await tester.pump();
+    expect(signOut.hitTestable(), findsOne);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final (window, size) in [
     ("wide", const Size(1280, 800)),
     ("phone", const Size(390, 844)),

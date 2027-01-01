@@ -560,18 +560,19 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
       width.copyWith(maxHeight: size.height),
     );
     final belowHeader = size.height - header.height;
-    final banner = this.layoutChild(
-      _ChatPart.banner,
-      width.copyWith(maxHeight: belowHeader),
-    );
-    final belowBanner = belowHeader - banner.height;
     final controls = this.layoutChild(
       _ChatPart.controls,
-      width.copyWith(maxHeight: min(size.height * 0.75, belowBanner)),
+      width.copyWith(maxHeight: min(size.height * 0.75, belowHeader)),
+    );
+    // The warning can scroll, leaving room for the chat and its composer.
+    final aboveControls = belowHeader - controls.height;
+    final banner = this.layoutChild(
+      _ChatPart.banner,
+      width.copyWith(maxHeight: aboveControls / 2),
     );
     this.layoutChild(
       _ChatPart.body,
-      width.tighten(height: belowBanner - controls.height),
+      width.tighten(height: aboveControls - banner.height),
     );
     this.positionChild(_ChatPart.header, Offset.zero);
     this.positionChild(_ChatPart.banner, Offset(0, header.height));

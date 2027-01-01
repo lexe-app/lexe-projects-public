@@ -170,54 +170,58 @@ class SyncRefusedBanner extends StatelessWidget {
         );
         return Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(
-            horizontal: Space.s400,
-            vertical: Space.s300,
-          ),
           decoration: BoxDecoration(
             color: p.error.withValues(alpha: 0.08),
             border: Border(bottom: BorderSide(color: p.error)),
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(LxIcons.error, size: 18, color: p.error, fill: 1),
-              const SizedBox(width: Space.s200),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      "This device stopped syncing",
-                      style: text.copyWith(
-                        fontVariations: [Fonts.weightSemiBold],
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s400,
+              vertical: Space.s300,
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(LxIcons.error, size: 18, color: p.error, fill: 1),
+                const SizedBox(width: Space.s200),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        "This device stopped syncing",
+                        style: text.copyWith(
+                          fontVariations: [Fonts.weightSemiBold],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: Space.s100),
-                    Text(state.error.message, style: text),
-                    const SizedBox(height: Space.s100),
-                    Text(
-                      "This device keeps its own copy, and sends nothing. To "
-                      "use the server's copy, sign out and sign in again. "
-                      "Anything that only this device has is then lost.",
-                      style: text.copyWith(
-                        color: p.fgSecondary,
-                        fontSize: Fonts.size100,
+                      const SizedBox(height: Space.s100),
+                      Text(state.error.message, style: text),
+                      const SizedBox(height: Space.s100),
+                      Text(
+                        "This device keeps its own copy, and sends nothing. To "
+                        "use the server's copy, sign out and sign in again. "
+                        "Anything that only this device has is then lost.",
+                        style: text.copyWith(
+                          color: p.fgSecondary,
+                          fontSize: Fonts.size100,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: Space.s200),
-                    OutlinedButton(
-                      onPressed: this.onSignOut,
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 32),
-                        visualDensity: VisualDensity.compact,
+                      const SizedBox(height: Space.s200),
+                      OutlinedButton(
+                        onPressed: this.onSignOut,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 32),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text("Sign out"),
                       ),
-                      child: const Text("Sign out"),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },

@@ -432,27 +432,32 @@ class _NarrowHome extends StatelessWidget {
             const SizedBox(width: Space.s100),
           ],
         ),
-        body: Column(
-          children: [
-            SyncRefusedBanner(
-              session: store.session,
-              onSignOut: () => confirmSignOut(context, store),
-            ),
-            Expanded(
-              child: ChatsList(
-                store: store,
-                padding: const EdgeInsets.only(bottom: 96),
-                onOpen: openChat,
-                onHome: (home) => openSettings(
-                  context,
-                  store,
-                  onChat: openChat,
-                  homeOf: home,
+        body: LayoutBuilder(
+          builder: (context, room) => Column(
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: room.maxHeight / 2),
+                child: SyncRefusedBanner(
+                  session: store.session,
+                  onSignOut: () => confirmSignOut(context, store),
                 ),
-                plan: PlanWelcome(store: store),
               ),
-            ),
-          ],
+              Expanded(
+                child: ChatsList(
+                  store: store,
+                  padding: const EdgeInsets.only(bottom: 96),
+                  onOpen: openChat,
+                  onHome: (home) => openSettings(
+                    context,
+                    store,
+                    onChat: openChat,
+                    homeOf: home,
+                  ),
+                  plan: PlanWelcome(store: store),
+                ),
+              ),
+            ],
+          ),
         ),
         bottomNavigationBar: SafeArea(
           child: Padding(
