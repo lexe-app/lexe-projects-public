@@ -3507,27 +3507,10 @@ class ApprovalCard extends StatelessWidget {
               ),
               const SizedBox(width: Space.s200),
               Expanded(
-                child: Text.rich(
-                  TextSpan(
-                    text: "Allow: $action",
-                    children: [
-                      if (detail != null)
-                        TextSpan(
-                          text: "  $detail",
-                          style: Fonts.fontUI.copyWith(
-                            color: p.fgSecondary,
-                            fontSize: Fonts.size200,
-                            fontVariations: [Fonts.weightNormal],
-                          ),
-                        ),
-                    ],
-                  ),
+                child: _ApprovalQuestion(
+                  action: action,
+                  detail: detail,
                   maxLines: sharing ? null : 2,
-                  overflow: sharing ? null : TextOverflow.ellipsis,
-                  style: Fonts.fontUI.copyWith(
-                    fontSize: Fonts.size250,
-                    fontVariations: [Fonts.weightSemiBold],
-                  ),
                 ),
               ),
             ],
@@ -3602,6 +3585,100 @@ class ApprovalCard extends StatelessWidget {
           footer,
         ],
       ),
+    );
+  }
+}
+
+/// What an approval asks: whether to allow `action`, and after it, quieter,
+/// its `detail`, such as a command. The detail goes on a line of its own where
+/// beside the action it would show less than its first word. Each takes up to
+/// `maxLines`.
+class _ApprovalQuestion extends StatelessWidget {
+  const _ApprovalQuestion({
+    required this.action,
+    required this.detail,
+    required this.maxLines,
+  });
+
+  final String action;
+  final String? detail;
+  final int? maxLines;
+
+  /// Whether `question` shows `word`, at `width` wide, whole or for most of a
+  /// line.
+  bool _shows(
+    BuildContext context,
+    TextSpan question,
+    TextRange word,
+    double width,
+  ) {
+    double shown({int? maxLines}) {
+      final painter = TextPainter(
+        text: TextSpan(
+          style: DefaultTextStyle.of(context).style,
+          children: [question],
+        ),
+        ellipsis: maxLines == null ? null : "…",
+        maxLines: maxLines,
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: width);
+      final boxes = painter.getBoxesForSelection(
+        TextSelection(baseOffset: word.start, extentOffset: word.end),
+      );
+      painter.dispose();
+      return boxes.fold(0, (sum, box) => sum + box.right - box.left);
+    }
+
+    return shown(maxLines: this.maxLines) >= min(shown() - 1, width * 0.8);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Fonts.fontUI.copyWith(
+      fontSize: Fonts.size250,
+      fontVariations: [Fonts.weightSemiBold],
+    );
+    final quiet = Fonts.fontUI.copyWith(
+      color: LxPalette.of(context).fgSecondary,
+      fontSize: Fonts.size200,
+      fontVariations: [Fonts.weightNormal],
+    );
+    Widget text(TextSpan span, TextStyle style) => Text.rich(
+      span,
+      style: style,
+      maxLines: this.maxLines,
+      overflow: this.maxLines == null ? null : TextOverflow.ellipsis,
+    );
+    final action = TextSpan(text: "Allow: ${this.action}");
+    final detail = this.detail;
+    final first = detail == null ? null : RegExp(r"\S+").firstMatch(detail);
+    if (detail == null || first == null) return text(action, style);
+
+    final beside = TextSpan(
+      text: "${action.text}  ",
+      children: [TextSpan(text: detail, style: quiet)],
+    );
+    final start = beside.text!.length;
+    final word = TextRange(start: start + first.start, end: start + first.end);
+    return LayoutBuilder(
+      builder: (context, constraints) =>
+          this._shows(
+            context,
+            TextSpan(style: style, children: [beside]),
+            word,
+            constraints.maxWidth,
+          )
+          ? text(beside, style)
+          : MergeSemantics(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  text(action, style),
+                  text(TextSpan(text: detail), quiet),
+                ],
+              ),
+            ),
     );
   }
 }

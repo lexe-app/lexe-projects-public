@@ -75,13 +75,15 @@ const PreviewView moved = PreviewView(
   notes: [],
 );
 
-/// The card of an approval of `shell` in `state`, with `why`, saying what the
-/// call will do as `preview` lays it out, on a page `width` by `height`.
+/// The card of an approval of `shell` to run `detail` in `state`, with `why`,
+/// saying what the call will do as `preview` lays it out, on a page `width` by
+/// `height`.
 Future<void> pumpCard(
   WidgetTester tester, {
   String? why,
   PreviewView? preview,
   ApprovalState state = const AskedApprovalState(signed: false),
+  String detail = command,
   double width = 800,
   double height = 900,
 }) async {
@@ -96,8 +98,8 @@ Future<void> pumpCard(
           approval: ApprovalBlockContent(
             call: "n-call",
             name: "shell",
-            title: const ToolTitle(action: "Running", detail: command),
-            input: '{"command": "$command"}',
+            title: ToolTitle(action: "Running", detail: detail),
+            input: '{"command": "$detail"}',
             preview: preview,
             state: state,
             why: why,
