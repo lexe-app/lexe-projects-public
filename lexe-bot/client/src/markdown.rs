@@ -38,7 +38,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    iter,
+    iter, mem,
     ops::Range,
     slice,
 };
@@ -443,9 +443,10 @@ impl MarkdownStream {
     /// text itself when it has nothing open. Each emphasis, strong,
     /// strikethrough or code span open is closed there, a link whose address
     /// has begun ends with no address, and a mark at the very end that opens
-    /// nothing yet is left out. A text past `bracket_math::MAX_ROUNDS` is the
-    /// exception: its settled blocks may keep formulas that [`parse`] leaves
-    /// as text.
+    /// nothing yet is left out. None of this changes which blocks the text
+    /// has: where it would, the text is drawn as written. A text past
+    /// `bracket_math::MAX_ROUNDS` is the exception: its settled blocks may
+    /// keep formulas that [`parse`] leaves as text.
     pub fn blocks(&self) -> Vec<MdBlock> {
         debug_assert!(!self.unsettled, "A stream's blocks before it settled");
         let rest = self.cut.map(|cut| rest_block(&self.text[cut..]));
@@ -532,15 +533,15 @@ impl MarkdownStream {
         // If the last leaf has a mark open, the rest of the tail is parsed
         // again, closed. The leaf is past the tail's new start, so the
         // closed text is the text itself up to that start.
-        if let Some(closed) = closed {
-            let closed = &closed[self.tail - start..];
+        if let Some(mut closed) = closed {
+            closed.text.drain(..self.tail - start);
             #[cfg(test)]
             {
-                self.parsed_len += closed.len();
+                self.parsed_len += closed.text.len();
             }
+            let written = mem::take(&mut self.tail_blocks);
             self.tail_blocks =
-                Parsed::new(closed, self.bounds, self.done_counts)
-                    .into_blocks(closed);
+                closed.parse(written, self.bounds, self.done_counts);
         }
     }
 
@@ -586,6 +587,79 @@ struct Cut {
     /// otherwise. So this is where the block past the bound in the whole
     /// text starts, or ends if it is a paragraph or heading.
     settles: usize,
+}
+
+/// A text with what its last leaf had open closed, as [`Leaf::close`] says.
+struct Closed {
+    text: String,
+    /// Whether `text` ends with [`LEFT_OUT`].
+    left_out: bool,
+}
+
+/// What ends a [`Closed`] text in place of the marks left out there, and isn't
+/// drawn. Without it, the rest of their line could mean something else: `- `
+/// under a paragraph underlines it, where ``- ` `` is a list item. So it is
+/// punctuation, as the marks are, but means nothing in markdown.
+const LEFT_OUT: char = ',';
+
+impl Closed {
+    /// The text's blocks, after text that drew `counts`, or `written`, the
+    /// blocks of the text as written, if closing it changed which they are. A
+    /// stream keeps the blocks before its tail as the text has them, and a
+    /// block that closing made would go again at the next piece.
+    fn parse(
+        &self,
+        written: Vec<MdBlock>,
+        bounds: Bounds,
+        counts: Counts,
+    ) -> Vec<MdBlock> {
+        let blocks =
+            Parsed::new_closed(&self.text, self.left_out, bounds, counts)
+                .into_blocks(&self.text);
+        match same_blocks(&blocks, &written) {
+            true => blocks,
+            false => written,
+        }
+    }
+}
+
+/// Whether `a` and `b` are the same kinds of block, nested alike, whatever
+/// their inlines. Paragraphs don't count, as one of only marks left out isn't
+/// drawn.
+fn same_blocks(a: &[MdBlock], b: &[MdBlock]) -> bool {
+    let counted =
+        |block: &&MdBlock| !matches!(block, MdBlock::Paragraph { .. });
+    let mut b = b.iter().filter(counted);
+    a.iter()
+        .filter(counted)
+        .all(|a| b.next().is_some_and(|b| same_block(a, b)))
+        && b.next().is_none()
+}
+
+fn same_block(a: &MdBlock, b: &MdBlock) -> bool {
+    use MdBlock::*;
+    match (a, b) {
+        (Heading { level: a, .. }, Heading { level: b, .. }) => a == b,
+        (Quote { blocks: a }, Quote { blocks: b }) => same_blocks(a, b),
+        (
+            List { start, items },
+            List {
+                start: b,
+                items: more,
+            },
+        ) =>
+            start == b
+                && items.len() == more.len()
+                && iter::zip(items, more).all(|(a, b)| {
+                    a.checked == b.checked && same_blocks(&a.blocks, &b.blocks)
+                }),
+        (Table { rows: a, .. }, Table { rows: b, .. }) => a.len() == b.len(),
+        (Footnotes { notes: a }, Footnotes { notes: b }) =>
+            a.len() == b.len()
+                && iter::zip(a, b).all(|(a, b)| same_blocks(a, b)),
+        (Code { .. }, Code { .. }) | (Rule, Rule) => a == b,
+        _ => false,
+    }
 }
 
 /// A container being built, on [`Builder`]'s stack.
@@ -666,6 +740,8 @@ struct Builder<'a> {
     text: &'a str,
     /// Whether the events have each amount's `$` [hidden](amounts::hide).
     hides_amounts: bool,
+    /// Whether the text ends with [`LEFT_OUT`].
+    left_out: bool,
     bounds: Bounds,
     /// What the text has drawn, from the text before it on.
     counts: Counts,
@@ -694,12 +770,24 @@ impl Parsed {
     /// [`Bounds::blocks`] is parsed again up to the cut, so that nothing
     /// after the cut, such as a definition, changes what comes before.
     fn new(text: &str, bounds: Bounds, counts: Counts) -> Self {
+        Self::new_closed(text, false, bounds, counts)
+    }
+
+    /// As [`new`](Self::new), of a text that ends with [`LEFT_OUT`] if
+    /// `left_out`.
+    fn new_closed(
+        text: &str,
+        left_out: bool,
+        bounds: Bounds,
+        counts: Counts,
+    ) -> Self {
         let mut end = text.len();
         // The cuts after the first depend only on the text up to it, so the
         // cut settles where the first does.
         let mut settles = None;
         loop {
-            let parsed = Self::build(&text[..end], bounds, counts);
+            let left_out = left_out && end == text.len();
+            let parsed = Self::build(&text[..end], left_out, bounds, counts);
             match parsed.cut {
                 Some(cut) if cut.at < end => {
                     settles.get_or_insert(cut.settles);
@@ -715,7 +803,12 @@ impl Parsed {
 
     /// Parses `text`, after text that drew `counts`, up to where it passes
     /// [`Bounds::blocks`], if it does.
-    fn build(text: &str, bounds: Bounds, counts: Counts) -> Self {
+    fn build(
+        text: &str,
+        left_out: bool,
+        bounds: Bounds,
+        counts: Counts,
+    ) -> Self {
         let options = Options::ENABLE_TABLES
             | Options::ENABLE_FOOTNOTES
             | Options::ENABLE_STRIKETHROUGH
@@ -731,6 +824,7 @@ impl Parsed {
         let mut builder = Builder {
             text,
             hides_amounts: matches!(hidden, Cow::Owned(_)),
+            left_out,
             bounds,
             counts,
             cut: None,
@@ -819,7 +913,7 @@ impl Parsed {
     /// `text`, which this parsed, with what its last leaf has open closed at
     /// its end, as [`Leaf::close`] says; `None` if it has nothing open, or
     /// is cut past [`Bounds::blocks`].
-    fn close(&self, text: &str) -> Option<String> {
+    fn close(&self, text: &str) -> Option<Closed> {
         let leaf = self.leaf.as_ref().filter(|_| self.cut.is_none())?;
         leaf.close(text)
     }
@@ -864,6 +958,8 @@ impl Builder<'_> {
             Event::End(_) => self.end(),
             Event::Text(text) => match self.stack.last_mut() {
                 Some(Frame::Code { text: code, .. }) => code.push_str(&text),
+                _ if self.left_out && range.end == self.text.len() =>
+                    self.push_last_text(&text),
                 _ => self.push_text(&text),
             },
             Event::Html(html) => match self.stack.last_mut() {
@@ -1202,6 +1298,10 @@ impl Builder<'_> {
 
     fn end_inlines(&mut self, kind: InlinesKind, inlines: Vec<Inline>) {
         let span = match kind {
+            // All it had was marks left out.
+            InlinesKind::Paragraph
+                if inlines.is_empty() && self.in_left_out_leaf() =>
+                return,
             InlinesKind::Paragraph | InlinesKind::ImplicitParagraph => {
                 let inlines = autolinks::linkify(inlines);
                 return self.push_block(MdBlock::Paragraph { inlines });
@@ -1293,6 +1393,26 @@ impl Builder<'_> {
         });
     }
 
+    /// Adds `text`, the last of a text that ends with [`LEFT_OUT`], without
+    /// it, nor a line break that only it follows.
+    fn push_last_text(&mut self, text: &str) {
+        let text = text.strip_suffix(LEFT_OUT).unwrap_or(text);
+        if !text.is_empty() {
+            return self.push_text(text);
+        }
+        if let Some(Frame::Inlines { inlines, .. }) = self.stack.last_mut() {
+            inlines.pop_if(|inline| {
+                matches!(inline, Inline::SoftBreak | Inline::HardBreak)
+            });
+        }
+    }
+
+    /// Whether the last leaf so far is the one that [`LEFT_OUT`] ends.
+    fn in_left_out_leaf(&self) -> bool {
+        let leaf = self.leaf.as_ref();
+        self.left_out && leaf.is_some_and(|leaf| leaf.end == self.text.len())
+    }
+
     /// Adds a formula of `tex`, written from `start`, or past the bound its
     /// text, as written but for any line's container marks, and for a table
     /// cell's escaped pipes, which a cell shows as `|`.
@@ -1371,7 +1491,8 @@ impl Builder<'_> {
 struct Leaf {
     /// Whether it is a paragraph, which may go on past a line break.
     paragraph: bool,
-    /// Where it starts.
+    /// Where its first inline event starts, past a heading's `#`s, or where
+    /// it starts itself until that has come.
     start: usize,
     /// Where its last inline event ends.
     end: usize,
@@ -1398,6 +1519,9 @@ impl Leaf {
 
     /// Follows `event`, an inline one, at `range`.
     fn inline(&mut self, event: &Event<'_>, range: &Range<usize>) {
+        if self.end == self.start {
+            self.start = range.start;
+        }
         match event {
             Event::Start(_) => self.depth += 1,
             Event::End(_) => self.depth -= 1,
@@ -1426,11 +1550,11 @@ impl Leaf {
     ///   only by its rule for `_`, so not inside a word, where a single `*` is
     ///   more often arithmetic, as in `2*3`.
     /// - A `*`, `_`, `~`, backtick or backslash at the very end, which opens
-    ///   nothing yet, is left out.
+    ///   nothing yet, is left out, with [`LEFT_OUT`] in its place.
     ///
     /// A `$` with no closer stays text, being too often money. Code, a closed
     /// code span and raw HTML are as written.
-    fn close(&self, text: &str) -> Option<String> {
+    fn close(&self, text: &str) -> Option<Closed> {
         let rest = &text[self.end..];
         let open = match self.paragraph {
             true =>
@@ -1535,6 +1659,8 @@ impl Leaf {
             .find_map(|&(paren, bracket)| Some((bracket?, paren)));
         let (cut, mut closers) = match (link, code) {
             (Some((bracket, paren)), _) => {
+                // What was left out went with the address.
+                left_out = false;
                 opened.retain(|&(start, ..)| start < bracket);
                 (paren + 1, String::from(")"))
             }
@@ -1550,7 +1676,12 @@ impl Leaf {
         if closers.is_empty() && !left_out {
             return None;
         }
-        Some(text[..cut].to_owned() + &closers)
+        // After the closers, so that each still follows what it closes.
+        closers.extend(left_out.then_some(LEFT_OUT));
+        Some(Closed {
+            text: text[..cut].to_owned() + &closers,
+            left_out,
+        })
     }
 }
 
@@ -1949,8 +2080,6 @@ mod amounts {
 /// which reads nothing in it as markdown and whose events `Formulas::feed`
 /// passes on with the formula's math in its place.
 mod bracket_math {
-    use std::{iter, mem};
-
     use super::*;
 
     /// What [`blank`] puts in place of each byte of a formula: no markdown,
@@ -2462,6 +2591,7 @@ mod autolinks {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test {
     use std::{
+        cell::RefCell,
         iter,
         time::{Duration, Instant},
     };
@@ -2546,15 +2676,51 @@ mod test {
         stream
     }
 
-    /// `text` with what its last leaf has open closed at its end, which a
-    /// stream of it draws.
-    fn close(text: &str) -> String {
+    /// `text` with what its last leaf has open closed at its end.
+    fn close(text: &str) -> Closed {
         close_within(text, Bounds::default())
     }
 
-    fn close_within(text: &str, bounds: Bounds) -> String {
+    fn close_within(text: &str, bounds: Bounds) -> Closed {
         let parsed = Parsed::new(text, bounds, Counts::default());
-        parsed.close(text).unwrap_or_else(|| text.to_owned())
+        parsed.close(text).unwrap_or_else(|| Closed {
+            text: text.to_owned(),
+            left_out: false,
+        })
+    }
+
+    /// What a stream of `text` draws: its blocks, closed at its end.
+    fn parse_closed(text: &str) -> Vec<MdBlock> {
+        parse_closed_within(text, Bounds::default())
+    }
+
+    fn parse_closed_within(text: &str, bounds: Bounds) -> Vec<MdBlock> {
+        let closed = close_within(text, bounds);
+        closed.parse(parse_within(text, bounds), bounds, Counts::default())
+    }
+
+    /// Every text, URL and path in `blocks`, one after another.
+    fn shown(blocks: &[MdBlock]) -> String {
+        let shown = RefCell::new(String::new());
+        let add = |text: &str| shown.borrow_mut().push_str(text);
+        let on_block = &mut |block: &mut MdBlock| {
+            if let MdBlock::Code { lang, text } = block {
+                lang.iter().chain([&*text]).for_each(|text| add(text));
+            }
+        };
+        let on_inline = &mut |inline: &mut Inline| match inline {
+            Inline::Text { text }
+            | Inline::Code { text }
+            | Inline::Math { text, .. }
+            | Inline::Link { url: text, .. }
+            | Inline::File { path: text, .. }
+            | Inline::FootnoteRef {
+                url: Some(text), ..
+            } => add(text),
+            _ => (),
+        };
+        visit(&mut blocks.to_vec(), on_block, on_inline);
+        shown.into_inner()
     }
 
     /// How many of the inlines in `blocks` are formulas.
@@ -3296,7 +3462,14 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
             ("`a``", "`a`"),
         ];
         for (text, closed) in closes {
-            assert_eq!(close(text), closed, "{text:?}");
+            let Closed {
+                text: mut shown,
+                left_out,
+            } = close(text);
+            if left_out {
+                assert_eq!(shown.pop(), Some(LEFT_OUT), "{text:?}");
+            }
+            assert_eq!(shown, closed, "{text:?}");
             assert_eq!(stream(text, 1).blocks(), parse(closed), "{text:?}");
         }
 
@@ -3337,8 +3510,101 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
             "| **x |\n|---|\n",
         ];
         for text in unchanged {
-            assert_eq!(close(text), text);
+            assert_eq!(close(text).text, text);
             assert_eq!(stream(text, 1).blocks(), parse(text), "{text:?}");
+        }
+    }
+
+    /// Closing a text changes no block: a line of only marks after its
+    /// bullet or number is still a list item, where without them it would
+    /// underline the paragraph above, making it a heading, or continue it.
+    #[test]
+    fn streaming_closes_within_the_blocks() {
+        let list = |start: Option<u64>| MdBlock::List {
+            start,
+            items: vec![ListItem {
+                checked: None,
+                blocks: Vec::new(),
+            }],
+        };
+        let steps = paragraph(vec![text("Steps:")]);
+        let replies = [
+            ("Steps:\n- **", vec![steps.clone(), list(None)]),
+            ("Steps:\n- `", vec![steps.clone(), list(None)]),
+            ("Steps:\n1. **", vec![steps.clone(), list(Some(1))]),
+            // The stream has kept the paragraph by then, as the item's two
+            // lines are whole.
+            ("Steps:\n- `\n_\n", vec![steps, list(None)]),
+            (
+                "Steps:\n=`",
+                vec![paragraph(vec![
+                    text("Steps:"),
+                    Inline::SoftBreak,
+                    text("="),
+                ])],
+            ),
+            (
+                "# `",
+                vec![MdBlock::Heading {
+                    level: 1,
+                    inlines: Vec::new(),
+                }],
+            ),
+            // The last backtick keeps its line from opening a code block.
+            ("c ```a\n```b `", parse("c ```a\n```b `")),
+            ("c ```a\n```[b](`d", parse("c ```a\n```[b](`d")),
+            ("|a|b|\n|-|-|\n```|`", parse("|a|b|\n|-|-|\n```|`")),
+            // After a bullet or number, such a line is closed as code.
+            ("- ```a`", parse("- ```a```")),
+            ("1. ```a`", parse("1. ```a```")),
+            ("> - ```a`", parse("> - ```a```")),
+            ("- - ```a`", parse("- - ```a```")),
+            ("- [ ] ```a`", parse("- [ ] ```a```")),
+            // What stands in for the marks is never drawn: after an amount,
+            // in a table's last cell, after a line break or a link.
+            ("$5 **", parse("$5")),
+            ("Steps:\n- $5 `", parse("Steps:\n- $5")),
+            ("|a|\n|-|\n|$5 `", parse("|a|\n|-|\n|$5")),
+            ("a  \n**", parse("a")),
+            ("a\\\n**", parse("a")),
+            (
+                "see https://example.com/_",
+                parse("see https://example.com/"),
+            ),
+            ("see <https://a.test>_", parse("see <https://a.test>")),
+            ("> a\n> `", parse("> a")),
+            ("a\n\n**", parse("a")),
+        ];
+        for (reply, blocks) in replies {
+            for len in 1..=reply.len() {
+                let mut stream = stream(reply, len);
+                assert_eq!(stream.blocks(), blocks, "{reply:?} {len}");
+                stream.finish();
+                assert_eq!(stream.blocks(), parse(reply), "{reply:?} {len}");
+            }
+        }
+
+        // So under low bounds, below a line of a table that has no head.
+        let reply = "# |a|b|\n|-|-|\n- `\n_\n";
+        let bounds = Bounds {
+            formulas: 2,
+            table_cells: 3,
+            blocks: 5,
+        };
+        let blocks = vec![
+            MdBlock::Heading {
+                level: 1,
+                inlines: vec![text("|a|b|")],
+            },
+            paragraph(vec![text("|-|-|")]),
+            list(None),
+        ];
+        for len in 1..=reply.len() {
+            let mut stream = stream_within(reply, len, bounds);
+            assert_eq!(stream.blocks(), blocks, "{len}");
+            assert_eq!(parse_closed_within(reply, bounds), blocks);
+            stream.finish();
+            assert_eq!(stream.blocks(), parse_within(reply, bounds), "{len}");
         }
     }
 
@@ -3368,7 +3634,7 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
             for (i, c) in reply.char_indices() {
                 streamed.push(&reply[i..i + c.len_utf8()]);
                 let mut blocks = streamed.blocks();
-                assert_eq!(blocks, parse(&close(streamed.text())));
+                assert_eq!(blocks, parse_closed(streamed.text()));
                 let mut now = 0;
                 let count = &mut |inline: &mut Inline| {
                     now += usize::from(matches!(inline, Inline::Math { .. }));
@@ -4300,7 +4566,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
     #[test]
     fn adversarial_input_parses() {
         for input in hostile_texts() {
-            let blocks = parse(&close(&input));
+            let blocks = parse_closed(&input);
             assert_eq!(stream(&input, 997).blocks(), blocks);
         }
     }
@@ -4755,6 +5021,35 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             prop_assert!(tidy_blocks(&blocks), "{blocks:?}");
         }
 
+        /// Closing a text at its end changes none of its blocks.
+        #[test]
+        fn closing_keeps_the_blocks(
+            pieces in prop::collection::vec(piece(), 0..60),
+        ) {
+            let text = pieces.concat();
+            prop_assert!(same_blocks(&parse_closed(&text), &parse(&text)));
+        }
+
+        /// What stands in for the marks left out is never drawn: no piece
+        /// has a comma, so nothing drawn does.
+        #[test]
+        fn closing_draws_no_stand_in(
+            pieces in prop::collection::vec(piece(), 0..60),
+        ) {
+            let text = pieces.concat();
+            prop_assert!(!text.contains(LEFT_OUT));
+            let low = Bounds {
+                formulas: 2,
+                table_cells: 3,
+                blocks: 5,
+            };
+            for bounds in [Bounds::default(), low] {
+                let blocks = parse_closed_within(&text, bounds);
+                let shown = shown(&blocks);
+                prop_assert!(!shown.contains(LEFT_OUT), "{blocks:?}");
+            }
+        }
+
         /// However it is cut, a streamed text parses as it does whole,
         /// closed at its end, and once finished, as written.
         #[test]
@@ -4764,7 +5059,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         ) {
             let text = pieces.concat();
             let mut stream = stream(&text, len);
-            prop_assert_eq!(stream.blocks(), parse(&close(&text)));
+            prop_assert_eq!(stream.blocks(), parse_closed(&text));
             stream.finish();
             prop_assert_eq!(stream.blocks(), parse(&text));
         }
@@ -4784,7 +5079,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             let mut stream = stream_within(&text, len, bounds);
             prop_assert_eq!(
                 stream.blocks(),
-                parse_within(&close_within(&text, bounds), bounds),
+                parse_closed_within(&text, bounds),
             );
             stream.finish();
             prop_assert_eq!(stream.blocks(), parse_within(&text, bounds));
@@ -4813,10 +5108,9 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
                     text.push_str(piece);
                     if *renders {
                         stream.settle();
-                        let closed = close_within(&text, bounds);
                         prop_assert_eq!(
                             stream.blocks(),
-                            parse_within(&closed, bounds),
+                            parse_closed_within(&text, bounds),
                         );
                     }
                 }
