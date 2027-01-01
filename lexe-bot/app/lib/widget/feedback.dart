@@ -11,7 +11,14 @@ import 'package:lexe_bot/store.dart' show SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show AppAlertDialog, ErrorLine, Spinner, WordedField, announce, isDesktop;
+    show
+        AppAlertDialog,
+        ErrorLine,
+        Spinner,
+        WholeWords,
+        WordedField,
+        announce,
+        isDesktop;
 import 'package:lexe_bot/widget/notices.dart' show noticeSender;
 import 'package:mime/mime.dart' show lookupMimeType;
 
@@ -389,7 +396,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
                   children: [
                     const Spinner(size: 16),
                     const SizedBox(width: Space.s200),
-                    Text(feedback.sending),
+                    Flexible(child: WholeWords(feedback.sending)),
                   ],
                 )
               : Text(feedback.send),

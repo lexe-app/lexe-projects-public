@@ -8,6 +8,7 @@ import 'package:lexe_bot/level.dart' show readers, whoCanRead;
 import 'package:lexe_bot/route/settings.dart' show openVerification;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/widget/components.dart' show AppAlertDialog;
 
 /// A closed lock for TEE, and an open one for the levels others can read.
 IconData levelIcon(PrivacyLevelView level) =>
@@ -98,7 +99,7 @@ class _WhoCanRead extends StatelessWidget {
       height: 1.4,
     );
     final navigator = Navigator.of(context);
-    return AlertDialog(
+    return AppAlertDialog(
       scrollable: true,
       // The question is quieter than its answer, which the dialog opened for.
       title: Text(

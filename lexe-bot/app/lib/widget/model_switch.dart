@@ -147,6 +147,10 @@ class _ModelSwitchWarningState extends State<ModelSwitchWarning> {
           onPressed: navigator.pop,
           style: TextButton.styleFrom(
             minimumSize: target,
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s300,
+              vertical: 17,
+            ),
             visualDensity: VisualDensity.standard,
           ),
           child: const Text("Cancel"),
@@ -162,7 +166,7 @@ class _ModelSwitchWarningState extends State<ModelSwitchWarning> {
             visualDensity: VisualDensity.standard,
             padding: const EdgeInsets.symmetric(
               horizontal: Space.s500,
-              vertical: Space.s200,
+              vertical: Space.s400,
             ),
           ),
           child: const Text("Switch model", textAlign: TextAlign.center),

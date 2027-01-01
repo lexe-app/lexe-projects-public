@@ -330,6 +330,9 @@ class AppAlertDialog extends StatelessWidget {
     // Two rows of actions can fill the space just above the keyboard.
     final scrollActions = shortViewport && !this.pinActions;
     final content = _HeightUnasked(child: this.content);
+    final actions = [
+      for (final action in this.actions) _RoomyButtons.action(context, action),
+    ];
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (notification) {
         if (!largeText || keyboard == 0 || notification.depth != 0) {
@@ -344,58 +347,111 @@ class AppAlertDialog extends StatelessWidget {
         }
         return false;
       },
-      child: AlertDialog(
-        title: this.title,
-        titleTextStyle: largeText
-            ? DialogTheme.of(
-                context,
-              ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
-            : null,
-        titlePadding: largeText
-            ? const EdgeInsets.fromLTRB(24, 16, 24, 0)
-            : null,
-        contentPadding: largeText
-            ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
-            : null,
-        insetPadding:
-            this.insetPadding ??
-            (largeText
-                ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
-                : null),
-        actionsPadding: largeText
-            ? EdgeInsets.fromLTRB(
-                12,
-                shortViewport ? 0 : 4,
-                12,
-                shortViewport ? 0 : 8,
-              )
-            : null,
-        scrollable: this.scrollable || largeText,
-        content: largeText
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  content,
-                  if (scrollActions) ...[
-                    const SizedBox(height: Space.s300),
-                    OverflowBar(
-                      alignment: MainAxisAlignment.end,
-                      spacing: 8,
-                      overflowAlignment: OverflowBarAlignment.end,
-                      overflowDirection:
-                          this.actionsOverflowDirection ??
-                          VerticalDirection.down,
-                      overflowSpacing: this.actionsOverflowButtonSpacing ?? 0,
-                      children: this.actions,
-                    ),
+      child: _RoomyButtons(
+        child: AlertDialog(
+          title: this.title,
+          titleTextStyle: largeText
+              ? DialogTheme.of(
+                  context,
+                ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
+              : null,
+          titlePadding: largeText
+              ? const EdgeInsets.fromLTRB(24, 16, 24, 0)
+              : null,
+          contentPadding: largeText
+              ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
+              : null,
+          insetPadding:
+              this.insetPadding ??
+              (largeText
+                  ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
+                  : null),
+          actionsPadding: largeText
+              ? EdgeInsets.fromLTRB(
+                  12,
+                  shortViewport ? 0 : 4,
+                  12,
+                  shortViewport ? 0 : 8,
+                )
+              : null,
+          scrollable: this.scrollable || largeText,
+          content: largeText
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    content,
+                    if (scrollActions) ...[
+                      const SizedBox(height: Space.s300),
+                      OverflowBar(
+                        alignment: MainAxisAlignment.end,
+                        spacing: 8,
+                        overflowAlignment: OverflowBarAlignment.end,
+                        overflowDirection:
+                            this.actionsOverflowDirection ??
+                            VerticalDirection.down,
+                        overflowSpacing: this.actionsOverflowButtonSpacing ?? 0,
+                        children: actions,
+                      ),
+                    ],
                   ],
-                ],
-              )
-            : content,
-        actions: scrollActions ? null : this.actions,
-        actionsOverflowButtonSpacing: this.actionsOverflowButtonSpacing,
-        actionsOverflowDirection: this.actionsOverflowDirection,
+                )
+              : content,
+          actions: scrollActions ? null : actions,
+          actionsOverflowButtonSpacing: this.actionsOverflowButtonSpacing,
+          actionsOverflowDirection: this.actionsOverflowDirection,
+        ),
+      ),
+    );
+  }
+}
+
+/// Gives the buttons in `child` labels that keep their words whole, and their
+/// room above and below at any text size.
+class _RoomyButtons extends StatelessWidget {
+  const _RoomyButtons({required this.child});
+
+  final Widget child;
+
+  /// `style` with `padding`, and a label that keeps its words whole.
+  static ButtonStyle _roomy(ButtonStyle? style, EdgeInsets padding) =>
+      ButtonStyle(
+        foregroundBuilder: (context, _, label) => switch (label) {
+          Text(:final data?, :final style, :final textAlign) => WholeWords(
+            data,
+            style: style,
+            textAlign: textAlign,
+          ),
+          _ => label ?? const SizedBox.shrink(),
+        },
+        padding: WidgetStatePropertyAll(padding),
+      ).merge(style);
+
+  /// `action`, one of a dialog's buttons at its foot, with that room if it is
+  /// a text button.
+  static Widget action(BuildContext context, Widget action) => TextButtonTheme(
+    data: TextButtonThemeData(
+      style: _roomy(
+        TextButtonTheme.of(context).style,
+        const EdgeInsets.symmetric(horizontal: Space.s300, vertical: 13),
+      ),
+    ),
+    child: action,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    // What is left of a button 44 points tall beside its label.
+    const padding = EdgeInsets.symmetric(horizontal: Space.s500, vertical: 14);
+    return FilledButtonTheme(
+      data: FilledButtonThemeData(
+        style: _roomy(FilledButtonTheme.of(context).style, padding),
+      ),
+      child: OutlinedButtonTheme(
+        data: OutlinedButtonThemeData(
+          style: _roomy(OutlinedButtonTheme.of(context).style, padding),
+        ),
+        child: this.child,
       ),
     );
   }
@@ -1109,16 +1165,19 @@ class WholeWords extends StatelessWidget {
   final TextAlign? textAlign;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) => Text(
-      this.text,
-      style: this.style,
-      textAlign: this.textAlign,
-      textScaler: wordScaler(
-        context,
-        constraints.maxWidth,
+  Widget build(BuildContext context) => _Intrinsics(
+    painter: () => _painter(context, this.text, this.style, null),
+    child: LayoutBuilder(
+      builder: (context, constraints) => Text(
         this.text,
         style: this.style,
+        textAlign: this.textAlign,
+        textScaler: wordScaler(
+          context,
+          constraints.maxWidth,
+          this.text,
+          style: this.style,
+        ),
       ),
     ),
   );

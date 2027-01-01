@@ -1121,7 +1121,7 @@ class _RemoveHomeDialogState extends State<_RemoveHomeDialog> {
                         children: [
                           Spinner(size: 16),
                           SizedBox(width: Space.s200),
-                          Flexible(child: Text("Removing…")),
+                          Flexible(child: WholeWords("Removing…")),
                         ],
                       )
                     : const Text("Remove"),

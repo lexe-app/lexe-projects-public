@@ -4,10 +4,13 @@
 
 import 'dart:math' as math;
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show PrivacyLevelView;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/routines.dart' show Repeat;
+import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/model_switch.dart' show ModelSwitchWarning;
 
 import 'accessibility_dialogs_test.dart' show alerts;
 import 'address_text_test.dart' show largest;
@@ -230,6 +233,56 @@ void checkWords(WidgetTester tester, Finder part, String state) {
   expect(split, isEmpty, reason: "split, $state");
 }
 
+/// Checks that the labels of the buttons in `part` are whole, and keep their
+/// room above and below.
+void checkButtons(WidgetTester tester, Finder part) {
+  var checked = 0;
+  for (final (type, room) in [
+    (FilledButton, 14.0),
+    (OutlinedButton, 14.0),
+    (TextButton, 13.0),
+  ]) {
+    final buttons = find.descendant(
+      of: part,
+      matching: find.byElementPredicate(
+        (element) =>
+            element.widget.runtimeType == type &&
+            element.findAncestorWidgetOfExactType<SegmentedButton<bool>>() ==
+                null,
+      ),
+    );
+    for (var i = 0; i < buttons.evaluate().length; i++) {
+      final button = buttons.at(i);
+      final label = find.descendant(
+        of: button,
+        matching: find.byType(RichText),
+      );
+      // An icon beside the label, as Copy's, comes with its own padding.
+      if (label.evaluate().length != 1) continue;
+      final text = tester.renderObject<RenderParagraph>(label).text;
+      final reason = text.toPlainText();
+      expect(splitWords(tester, button), isEmpty, reason: reason);
+      // The button as it is drawn, without the margin of its tap target.
+      final drawn = tester.getRect(
+        find.descendant(of: button, matching: find.byType(Material)),
+      );
+      final words = tester.getRect(label);
+      expect(
+        words.top - drawn.top,
+        greaterThanOrEqualTo(room - 0.1),
+        reason: reason,
+      );
+      expect(
+        drawn.bottom - words.bottom,
+        greaterThanOrEqualTo(room - 0.1),
+        reason: reason,
+      );
+      checked++;
+    }
+  }
+  expect(checked, isPositive);
+}
+
 /// What a screen reader calls `field`.
 String nameOf(WidgetTester tester, Finder field) => tester
     .getSemantics(
@@ -406,6 +459,40 @@ void main() {
     await tester.tap(title);
     await tester.pumpAndSettle();
     expect(tester.widget<Switch>(toggle).value, isTrue);
+  });
+
+  for (final (name, _, _) in alerts) {
+    everywhere("$name keeps its buttons' words whole, with room", (
+      tester,
+      screen,
+      scale,
+    ) async {
+      await show(tester, name, screen, scale);
+      tester.takeException();
+      checkButtons(tester, dialog);
+    });
+  }
+
+  everywhere("switch model keeps its buttons' words whole, with room", (
+    tester,
+    screen,
+    scale,
+  ) async {
+    await phone(tester, size: screen.size);
+    raise(tester, screen, 0);
+    tester.platformDispatcher.textScaleFactorTestValue = scale;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: const ModelSwitchWarning(
+          name: "A model with a long name",
+          level: PrivacyLevelView.unchecked,
+          sharedMemory: true,
+        ),
+      ),
+    );
+    checkButtons(tester, find.byType(ModelSwitchWarning));
   });
 
   for (final MapEntry(key: (name, width), value: places) in standard.entries) {

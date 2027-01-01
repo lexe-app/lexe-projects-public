@@ -821,7 +821,7 @@ class _ExportDialogState extends State<_ExportDialog> {
   bool details = false;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => AppAlertDialog(
     title: const Text("Export chat"),
     // The rows can be taller than a phone on its side.
     scrollable: true,

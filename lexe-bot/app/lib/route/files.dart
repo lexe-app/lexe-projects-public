@@ -961,7 +961,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
   Future<void> share(String home, String path) async {
     final confirmed = await showDialog<bool>(
       context: this.context,
-      builder: (context) => AlertDialog(
+      builder: (context) => AppAlertDialog(
         scrollable: true,
         title: Text("Share ${baseName(path)}?"),
         content: DialogWords(
