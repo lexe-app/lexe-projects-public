@@ -76,6 +76,8 @@ class CreditButton extends StatelessWidget {
     final size = Size(this.wide ? double.infinity : 0, this.small ? 32 : 44);
     final padding = EdgeInsets.symmetric(
       horizontal: this.small ? Space.s300 : Space.s400,
+      // Shows once large text outgrows the height.
+      vertical: this.small ? Space.s200 : Space.s300,
     );
     final text = this.small
         ? Fonts.fontButton.copyWith(fontSize: Fonts.size200)

@@ -1,11 +1,15 @@
-// The Credits page on a phone: its amount form over the keyboard. These tests
-// live apart from `credit_page_test.dart` because the app's font stays loaded.
+// The Credits page on a phone: its amount form over the keyboard, and its
+// buttons as text grows. These tests live apart from `credit_page_test.dart`
+// because the app's font stays loaded.
+
+import 'dart:math' as math;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         BuyCreditsIntent,
         CreditsAction,
         CreditsView,
+        NoPlanCreditsPlan,
         PaymentDueCreditsPlan,
         RenewsCreditsPlan,
         WalletPayWith,
@@ -13,6 +17,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         topUpCreditWords;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/style.dart' show LxTheme, Space;
+import 'package:lexe_bot/widget/payment.dart' show CreditButton, Look;
 
 import 'credit_page_test.dart' show day, openPage, subscribed, tap, until;
 import 'credit_views.dart';
@@ -190,6 +196,109 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(EditableText).hitTestable(), findsOne);
       expect(t.dispatched.whereType<BuyCreditsIntent>(), isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  for (final (small, height) in const [(false, 44.0), (true, 32.0)]) {
+    testWidgets(
+      "a ${small ? "small" : "full"} button keeps its height, and room around "
+      "its label as text grows",
+      (tester) async {
+        await phone(tester, size: const Size(320, 640));
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        for (final look in Look.values) {
+          for (final (scale, icon) in const [
+            (1.0, null),
+            (1.0, Icons.add),
+            (1.5, null),
+            (2.0, null),
+            (3.12, null),
+          ]) {
+            // No small button has an icon.
+            if (small && icon != null) continue;
+            tester.platformDispatcher.textScaleFactorTestValue = scale;
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: LxTheme.light(),
+                home: Scaffold(
+                  body: Center(
+                    child: CreditButton(
+                      label: "Buy extra credits",
+                      onPressed: () {},
+                      look: look,
+                      small: small,
+                      icon: icon,
+                    ),
+                  ),
+                ),
+              ),
+            );
+            final face = tester.getRect(
+              find.descendant(
+                of: find.byType(CreditButton),
+                matching: find.byType(Material),
+              ),
+            );
+            final label = tester.getRect(find.text("Buy extra credits"));
+            if (scale == 1) expect(face.height, height);
+            final least = small ? Space.s200 : Space.s300;
+            expect(label.top - face.top, greaterThanOrEqualTo(least));
+            expect(face.bottom - label.bottom, greaterThanOrEqualTo(least));
+          }
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  testWidgets(
+    "the overview's buttons keep clear of the text over them at the largest "
+    "size",
+    (tester) async {
+      await phone(tester, size: const Size(390, 6000));
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final (plan, action, label) in [
+        (const NoPlanCreditsPlan(), CreditsAction.seePlan, "Start plan"),
+        (
+          PaymentDueCreditsPlan(
+            since: until,
+            graceUntil: until,
+            paused: false,
+            failedPrice: r"$25",
+          ),
+          CreditsAction.reviewPayment,
+          "Review payment",
+        ),
+        (
+          RenewsCreditsPlan(at: until),
+          CreditsAction.buyCredits,
+          "Buy extra credits",
+        ),
+      ]) {
+        await openPage(
+          tester,
+          creditsView(
+            null,
+            plan: activePlan(until),
+            summary: creditSummary(plan: plan, action: action, saved: 12345),
+          ),
+          size: const Size(390, 6000),
+        );
+        final button = find.widgetWithText(CreditButton, label);
+        final face = tester.getRect(
+          find.descendant(of: button, matching: find.byType(Material)),
+        );
+        final over = [
+          for (final text in find.byType(RichText).evaluate())
+            tester.getRect(find.byWidget(text.widget)).bottom,
+        ].where((bottom) => bottom <= face.top);
+        expect(
+          face.top - over.reduce(math.max),
+          greaterThanOrEqualTo(Space.s200),
+        );
+      }
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
