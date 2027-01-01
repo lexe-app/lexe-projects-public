@@ -26,6 +26,11 @@ import 'package:lexe_bot/date_format.dart' show formatWhen;
 import 'package:lexe_bot/widget/homes.dart'
     show removing, unreachableWords, wakeRefused;
 
+/// What Files shows of `home`: its Trash if `trash`, else the file at `file`,
+/// else the folder at `folder`. Under a file or the Trash, `folder` is the
+/// one that shows once they close.
+typedef FilesPlace = ({String home, String folder, String? file, bool trash});
+
 /// A part of a folder's path, which goes to that folder.
 typedef Crumb = ({String label, String path});
 

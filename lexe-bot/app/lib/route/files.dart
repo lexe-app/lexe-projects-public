@@ -55,6 +55,7 @@ import 'package:lexe_bot/files.dart'
     show
         Crumb,
         FilesNotice,
+        FilesPlace,
         NoticeAction,
         badName,
         baseName,
@@ -149,6 +150,10 @@ Future<void> openFilesPage(
 /// leaves. A text that its home lets change is edited where it shows, or in
 /// the place of what it renders as, and nothing leaves an edit without asking
 /// about its changes.
+///
+/// Inside another page, it stays on one home and has no way out of its own:
+/// the page around it answers the system's back, and asks [editsOf] before it
+/// takes this away.
 class FilesPage extends StatefulWidget {
   const FilesPage({
     super.key,
@@ -158,7 +163,21 @@ class FilesPage extends StatefulWidget {
     this.home,
     this.file,
     this.folder,
-  });
+  }) : trash = false,
+       onPlace = null;
+
+  /// Files at `place`, inside another page, which hears of each move.
+  FilesPage.inside({
+    super.key,
+    required this.store,
+    this.pickFiles = file_selector.openFiles,
+    required FilesPlace place,
+    required ValueChanged<FilesPlace> this.onPlace,
+  }) : inDialog = false,
+       home = place.home,
+       file = place.file,
+       folder = place.folder,
+       trash = place.trash;
 
   final ClientStore store;
 
@@ -175,6 +194,15 @@ class FilesPage extends StatefulWidget {
   /// The path of the folder shown first, unless [file] is: its own then, or
   /// with neither, the agent's working directory.
   final String? folder;
+
+  /// Shows the Trash first.
+  final bool trash;
+
+  /// Told where the page is after each move, inside another page.
+  final ValueChanged<FilesPlace>? onPlace;
+
+  /// Shown inside another page, rather than as a page or in a dialog.
+  bool get inside => this.onPlace != null;
 
   @override
   State<FilesPage> createState() => _FilesPageState();
@@ -223,7 +251,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
   /// Why the last change failed.
   String? problem;
 
-  /// Where a dialog's bars show.
+  /// Where the bars of a dialog, or of a page inside another, show.
   final messenger = GlobalKey<ScaffoldMessengerState>();
 
   /// The home and folder last asked of the client.
@@ -311,11 +339,23 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     });
     this.list();
     this.readFile();
+    if (this.widget.trash) {
+      this.trash = (kept: null);
+      this.listTrash();
+    }
+  }
+
+  /// Closes the file as the page is taken away, not once it is disposed of:
+  /// another Files in its place has opened its own by then, and the home
+  /// holds one.
+  @override
+  void deactivate() {
+    if (!this.store.isClosed) this.closeFile();
+    super.deactivate();
   }
 
   @override
   void dispose() {
-    if (!this.store.isClosed) this.closeFile();
     this.store.homes
       ..removeListener(this.list)
       ..removeListener(this.keepRead);
@@ -330,6 +370,18 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     this.headFocus.dispose();
     this.editButton.dispose();
     super.dispose();
+  }
+
+  /// Tells the page around this one where it is.
+  void tellPlace() {
+    final home = this.picked ?? this.home?.id;
+    if (home == null) return;
+    this.widget.onPlace?.call((
+      home: home,
+      folder: this.path,
+      file: this.open?.path,
+      trash: this.trash != null,
+    ));
   }
 
   /// Asks for the folder shown, unless it was asked for already.
@@ -365,6 +417,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
       this.problem = null;
     });
     this.list();
+    this.tellPlace();
   }
 
   /// Shows the files of home `id`, from its agent's working directory.
@@ -381,7 +434,10 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
   /// was left at: from a computer's shared folder, to the list of them.
   Future<void> up() async {
     if (this.edit.editing && !await this.mayLeave()) return;
-    if (this.open != null) return this.setState(this.closeFile);
+    if (this.open != null) {
+      this.setState(this.closeFile);
+      return this.tellPlace();
+    }
     if (this.trash != null) return this.closeTrash();
     final share = this.home?.files.folder?.share;
     final shown = this.shownPath;
@@ -410,6 +466,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
       this.scroller = GlobalKey();
     });
     this.readFile();
+    this.tellPlace();
   }
 
   /// Asks the home for the file open, anew.
@@ -446,6 +503,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
       this.problem = null;
     });
     this.listTrash();
+    this.tellPlace();
   }
 
   /// Lists the Trash again, showing it as it was meanwhile: as the home last
@@ -468,6 +526,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
       this.problem = null;
     });
     this.relist();
+    this.tellPlace();
   }
 
   /// Asks anew for what shows: the file open, the Trash, or the folder.
@@ -605,12 +664,14 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
 
   /// Whether the focus is the edit's to move: in the open file, or nowhere in
   /// the page, as after a button that had it was disabled, or while a dialog
-  /// over the page goes. Elsewhere, the user has put it there.
+  /// over the page goes. Elsewhere, the user has put it there: in what is
+  /// around the page too, where it is inside another.
   bool get focusStrays {
     if (!this.onTop) return false;
     final at = FocusManager.instance.primaryFocus;
-    return !this.scope.hasFocus ||
+    return at == null ||
         at is FocusScopeNode ||
+        (!this.widget.inside && !this.scope.hasFocus) ||
         this.edit.focus.hasFocus ||
         this.headFocus.hasFocus;
   }
@@ -923,7 +984,8 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final background = this.widget.inDialog ? p.surface : p.background;
-    final page = ListenableBuilder(
+    final inside = this.widget.inside;
+    Widget page({required bool narrow}) => ListenableBuilder(
       listenable: Listenable.merge([
         this.store.homes,
         this.store.credits,
@@ -966,16 +1028,20 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
         // edit, which they cancel first.
         final inDialog = this.widget.inDialog;
         return PopScope(
-          canPop: inDialog ? !this.edit.editing : atTop,
+          canPop: inside || (inDialog ? !this.edit.editing : atTop),
           onPopInvokedWithResult: (didPop, _) {
-            if (didPop) return;
+            if (didPop || inside) return;
             unawaited(inDialog ? this.cancelEdit() : this.up());
           },
           child: Scaffold(
             backgroundColor: background,
+            primary: !inside,
             appBar: AppBar(
+              primary: !inside,
               backgroundColor: background,
-              title: home != null && this.store.homes.value.length > 1
+              titleSpacing: inside ? Space.s400 : null,
+              title:
+                  !inside && home != null && this.store.homes.value.length > 1
                   ? _Title(
                       picker: _HomePicker(
                         homes: this.store.homes.value,
@@ -985,13 +1051,15 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
                     )
                   : const Text("Files"),
               automaticallyImplyLeading: false,
-              leading: IconButton(
-                tooltip: "Close",
-                onPressed: () => unawaited(this.close()),
-                // As a page too: it leaves from any folder, where a page's
-                // usual arrow would read as the way up.
-                icon: const Icon(LxIcons.close),
-              ),
+              leading: inside
+                  ? null
+                  : IconButton(
+                      tooltip: "Close",
+                      onPressed: () => unawaited(this.close()),
+                      // As a page too: it leaves from any folder, where a
+                      // page's usual arrow would read as the way up.
+                      icon: const Icon(LxIcons.close),
+                    ),
               actions: [
                 if (changeable) ...[
                   IconButton(
@@ -1006,7 +1074,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
                   ),
                 ],
                 ...this.extras(
-                  context,
+                  narrow: narrow,
                   refresh: home != null && notice == null,
                   hidden: hiddenCount,
                   // As the changes, only while the home can be asked.
@@ -1061,17 +1129,28 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
         );
       },
     );
-    // A dialog's bars show in it, not also on the window beneath it.
-    if (!this.widget.inDialog) return this.keyed(page);
-    return ScaffoldMessenger(key: this.messenger, child: this.keyed(page));
+    // Inside another page, the window's width says nothing of this one's.
+    final sized = inside
+        ? LayoutBuilder(
+            builder: (context, room) => page(
+              narrow:
+                  room.maxWidth <
+                  MediaQuery.textScalerOf(context).scale(16) * 35,
+            ),
+          )
+        : page(narrow: MediaQuery.sizeOf(context).width < LxBreakpoints.wide);
+    // The bars of a dialog, or of a page inside another, show in it, not also
+    // on the window around it.
+    if (!this.widget.inDialog && !inside) return this.keyed(sized);
+    return ScaffoldMessenger(key: this.messenger, child: this.keyed(sized));
   }
 
   /// The header's controls after the changes: Refresh, with `refresh`;
   /// what shows or hides the folder's `hidden` entries, if any; and the
-  /// Trash, with `trash`. A phone's header keeps its width for the title, so
+  /// Trash, with `trash`. A `narrow` header keeps its width for the title, so
   /// there two or more share a menu, and one alone is a button.
-  List<Widget> extras(
-    BuildContext context, {
+  List<Widget> extras({
+    required bool narrow,
     required bool refresh,
     required int hidden,
     required bool trash,
@@ -1081,7 +1160,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     final icon = this.showHidden ? LxIcons.visibilityOff : LxIcons.visibility;
     void toggle() => this.setState(() => this.showHidden = !this.showHidden);
 
-    if (MediaQuery.sizeOf(context).width < LxBreakpoints.wide) {
+    if (narrow) {
       final items = [
         if (refresh) MoreMenuItem(LxIcons.regenerate, "Refresh", this.refresh),
         if (hidden > 0)
