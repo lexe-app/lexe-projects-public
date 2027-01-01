@@ -238,3 +238,76 @@ describe("a person's quotes", () => {
     expect(shown.drawn()).toBe(cut(50));
   });
 });
+
+describe("a person's lists", () => {
+  const item = (marker: string | null, ...blocks: MdBlock[]) => ({
+    checked: null,
+    marker,
+    blocks,
+  });
+  const typed = "To do\n- **Pack**\n  - Socks\n- \n\n2) Fly\n2) Land";
+  const blocks: MdBlock[] = [
+    line(plain("To do")),
+    {
+      kind: "list",
+      start: null,
+      items: [
+        item(null, line(strong(plain("Pack"))), {
+          kind: "list",
+          start: null,
+          items: [item(null, line(plain("Socks")))],
+        }),
+        item(null, line(plain("\n"))),
+      ],
+    },
+    {
+      kind: "list",
+      start: 2,
+      items: [item("2)", line(plain("Fly"))), item("2)", line(plain("Land")))],
+    },
+  ];
+
+  it("show as lists, once sent and as they send, and copy as typed", () => {
+    const shown = show(user(typed, blocks));
+    const bubble = shown.target.querySelector(".bubble")!;
+    const items = (list: Element) =>
+      [...list.children].map((li) => li.textContent);
+    const [bullets, numbers] = bubble.querySelectorAll(":scope > :is(ul, ol)");
+    expect(items(bullets!)).toEqual(["PackSocks", "\n"]);
+    expect(items(bullets!.querySelector("ul")!)).toEqual(["Socks"]);
+    expect(items(numbers!)).toEqual(["Fly", "Land"]);
+    const markers = [...numbers!.querySelectorAll("li")].map(
+      (li) => li.style.listStyleType,
+    );
+    expect(markers).toEqual(['"2) "', '"2) "']);
+    // An item with nothing in it is still a line tall.
+    expect(bullets!.lastElementChild!.innerHTML).toBe("<p>\n<br></p>");
+
+    shown.labeled("Copy message").click();
+    expect(copied).toEqual([typed]);
+    shown.labeled("Edit message").click();
+    flushSync();
+    expect(shown.target.querySelector("textarea")?.value).toBe(typed);
+
+    const pending = show({
+      kind: "pending_send",
+      text: typed,
+      shown: blocks,
+      attachments: [],
+      continues: false,
+    });
+    expect(pending.drawn()).toBe(bubble.innerHTML);
+  });
+
+  it("are cut where the text is, all of them once open", () => {
+    const text = lines(50).replace(/^/gm, "- ");
+    const items = lines(50)
+      .split("\n")
+      .map((each) => item(null, line(plain(each))));
+    const shown = show(user(text, [{ kind: "list", start: null, items }]));
+    const count = () => shown.target.querySelectorAll(".bubble li").length;
+    expect(count()).toBe(40);
+    shown.click("Show all (50 lines)");
+    expect(count()).toBe(50);
+  });
+});

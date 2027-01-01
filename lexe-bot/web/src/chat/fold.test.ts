@@ -101,6 +101,58 @@ describe("foldBlocks", () => {
     expect(cut(text)).toEqual(blocks);
   });
 
+  it("cuts lists where the text is cut, their markers counted", () => {
+    const item = (marker: string | null, ...blocks: MdBlock[]) => ({
+      checked: null,
+      marker,
+      blocks,
+    });
+    const list = (start: number | null, ...items: ReturnType<typeof item>[]) =>
+      ({ kind: "list", start, items }) as const;
+    const text = "1. one\n   - two\n     more\n\n2. *six*\nlazy\n\nout";
+    const two = item(null, line(plain("two\nmore")));
+    const first = item("1.", line(plain("one")), list(null, two), line());
+    const six: Inline = { kind: "emphasis", inlines: [plain("six")] };
+    const blocks = [
+      list(1, first, item("2.", line(six, plain("\nlazy")))),
+      line(plain("\nout")),
+    ];
+    const cut = (typed: string) => foldBlocks(blocks, text, typed.length);
+
+    expect(cut("1. on")).toEqual([list(1, item("1.", line(plain("on"))))]);
+    expect(cut("1. one\n   - tw")).toEqual([
+      list(
+        1,
+        item(
+          "1.",
+          line(plain("one")),
+          list(null, item(null, line(plain("tw")))),
+        ),
+      ),
+    ]);
+    expect(cut("1. one\n   - two\n     mo")).toEqual([
+      list(
+        1,
+        item(
+          "1.",
+          line(plain("one")),
+          list(null, item(null, line(plain("two\nmo")))),
+        ),
+      ),
+    ]);
+    expect(cut("1. one\n   - two\n     more\n\n2. *s")).toEqual([
+      list(
+        1,
+        first,
+        item("2.", line({ kind: "emphasis", inlines: [plain("s")] })),
+      ),
+    ]);
+    expect(cut("1. one\n   - two\n     more\n\n2. *six*\nla")).toEqual([
+      list(1, first, item("2.", line(six, plain("\nla")))),
+    ]);
+    expect(cut(text)).toEqual(blocks);
+  });
+
   it("finds a message's lines by any line break", () => {
     const text = "a\r\n> bcd\r\n> e";
     const blocks = [line(plain("a")), quote(line(plain("bcd\r\ne")))];

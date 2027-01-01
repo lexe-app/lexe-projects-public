@@ -1,4 +1,4 @@
-import type { Inline, MdBlock } from "../../wasm/lexe_bot_wasm.js";
+import type { Inline, ListItem, MdBlock } from "../../wasm/lexe_bot_wasm.js";
 
 /** Past this many characters, a person's message shows cut. */
 export const FOLD_CHARS = 4_000;
@@ -37,8 +37,8 @@ const BREAK = /\r\n|\r|\n/;
 
 /**
  * `blocks`, message `text` as the core shows it, cut where `text`'s first
- * `end` characters end. A quote's markers and the marks of emphasis count,
- * as typed, though they don't show.
+ * `end` characters end. The markers of quotes and lists and the marks of
+ * emphasis count, as typed, though they don't show.
  */
 export function foldBlocks(
   blocks: readonly MdBlock[],
@@ -107,19 +107,33 @@ function cutBlocks(blocks: readonly MdBlock[], last: number, room: number) {
     }
     return kept;
   };
-  const cut = (blocks: readonly MdBlock[]): MdBlock[] => {
-    const kept: MdBlock[] = [];
-    for (const [i, block] of blocks.entries()) {
-      // The line break between two blocks.
+  /** `parts`, blocks or a list's items, each cut by `cutPart`. */
+  const cutEach = <T>(parts: readonly T[], cutPart: (part: T) => T): T[] => {
+    const kept: T[] = [];
+    for (const [i, part] of parts.entries()) {
+      // The line break between two parts.
       if (i > 0 && !done) nextLine();
       if (done) break;
-      if (block.kind === "paragraph") {
-        kept.push({ kind: "paragraph", inlines: cutInlines(block.inlines) });
-      } else if (block.kind === "quote") {
-        kept.push({ kind: "quote", blocks: cut(block.blocks) });
-      }
+      kept.push(cutPart(part));
     }
     return kept;
   };
-  return { kept: cut(blocks), used };
+  const cutBlock = (block: MdBlock): MdBlock => {
+    switch (block.kind) {
+      case "paragraph":
+        return { ...block, inlines: cutInlines(block.inlines) };
+      case "quote":
+        return { ...block, blocks: cutEach(block.blocks, cutBlock) };
+      case "list":
+        return { ...block, items: cutEach(block.items, cutItem) };
+      default:
+        // A person's message has no other.
+        return block;
+    }
+  };
+  const cutItem = (item: ListItem): ListItem => ({
+    ...item,
+    blocks: cutEach(item.blocks, cutBlock),
+  });
+  return { kept: cutEach(blocks, cutBlock), used };
 }

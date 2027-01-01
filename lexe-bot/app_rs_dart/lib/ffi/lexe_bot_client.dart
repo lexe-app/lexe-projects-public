@@ -1008,16 +1008,18 @@ class FfiConverterLiveViewState {
 
 class ListItem {
   final bool? checked;
+  final String? marker;
   final List<MdBlock> blocks;
-  const ListItem({this.checked, required this.blocks});
+  const ListItem({this.checked, this.marker, required this.blocks});
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is ListItem &&
           checked == other.checked &&
+          marker == other.marker &&
           _uniffiDeepEquals(blocks, other.blocks);
   @override
-  get hashCode => (checked, _uniffiDeepHash(blocks)).hashCode;
+  get hashCode => (checked, marker, _uniffiDeepHash(blocks)).hashCode;
 }
 
 class FfiConverterListItem {
@@ -1032,13 +1034,18 @@ class FfiConverterListItem {
     );
     final checked = checked_lifted.value;
     new_offset += checked_lifted.bytesRead;
+    final marker_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final marker = marker_lifted.value;
+    new_offset += marker_lifted.bytesRead;
     final blocks_lifted = FfiConverterSequenceMdBlock.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final blocks = blocks_lifted.value;
     new_offset += blocks_lifted.bytesRead;
     return LiftRetVal(
-      ListItem(checked: checked, blocks: blocks),
+      ListItem(checked: checked, marker: marker, blocks: blocks),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -1046,6 +1053,7 @@ class FfiConverterListItem {
   static RustBuffer lower(ListItem value) {
     final total_length =
         FfiConverterOptionalBool.allocationSize(value.checked) +
+        FfiConverterOptionalString.allocationSize(value.marker) +
         FfiConverterSequenceMdBlock.allocationSize(value.blocks) +
         0;
     final buf = Uint8List(total_length);
@@ -1059,6 +1067,10 @@ class FfiConverterListItem {
       value.checked,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalString.write(
+      value.marker,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterSequenceMdBlock.write(
       value.blocks,
       Uint8List.view(buf.buffer, new_offset),
@@ -1068,6 +1080,7 @@ class FfiConverterListItem {
 
   static int allocationSize(ListItem value) {
     return FfiConverterOptionalBool.allocationSize(value.checked) +
+        FfiConverterOptionalString.allocationSize(value.marker) +
         FfiConverterSequenceMdBlock.allocationSize(value.blocks) +
         0;
   }

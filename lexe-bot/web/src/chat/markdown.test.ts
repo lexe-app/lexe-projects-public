@@ -123,12 +123,14 @@ describe("renderMarkdown", () => {
       {
         kind: "list",
         start: null,
-        items: [{ checked: null, blocks: [para(text("Bullet"))] }],
+        items: [
+          { checked: null, marker: null, blocks: [para(text("Bullet"))] },
+        ],
       },
       {
         kind: "list",
         start: 3,
-        items: [{ checked: true, blocks: [para(text("Third"))] }],
+        items: [{ checked: true, marker: null, blocks: [para(text("Third"))] }],
       },
       { kind: "code", lang: "rust", text: "fn main() {}\n" },
       {
@@ -166,7 +168,11 @@ describe("renderMarkdown", () => {
 
   it("counts the digits of an ordered list's largest number", () => {
     const items = (n: number) =>
-      Array.from({ length: n }, () => ({ checked: null, blocks: [] }));
+      Array.from({ length: n }, () => ({
+        checked: null,
+        marker: null,
+        blocks: [],
+      }));
     const root = render([
       { kind: "list", start: 1, items: items(9) },
       { kind: "list", start: 1, items: items(10) },
@@ -179,6 +185,35 @@ describe("renderMarkdown", () => {
     );
     expect(digits).toEqual(["1", "2", "4", "", "2"]);
     expectInert(root);
+  });
+
+  it("shows a typed item's number as typed, and nothing that isn't one", () => {
+    const item = (marker: unknown) => ({
+      checked: null,
+      marker: marker as string,
+      blocks: [para(text("a"))],
+    });
+    const root = render([
+      { kind: "list", start: 5, items: ["5)", "5)", "0012."].map(item) },
+      {
+        kind: "list",
+        start: 1,
+        items: ['1" url(https://a.example) "', "a.", "1", 1, ""].map(item),
+      },
+      // Set in by the numbers that show, not by a count that doesn't.
+      { kind: "list", start: 1, items: Array(10).fill("1.").map(item) },
+    ]);
+    const styles = [...root.querySelectorAll("li")].map(
+      (li) => li.style.listStyleType,
+    );
+    const typed = ["5)", "5)", "0012."].map((marker) => `"${marker} "`);
+    const counted = Array(5).fill("");
+    const ones = Array(10).fill('"1. "');
+    expect(styles).toEqual([...typed, ...counted, ...ones]);
+    const digits = [...root.children].map((list) =>
+      (list as HTMLElement).style.getPropertyValue("--digits"),
+    );
+    expect(digits).toEqual(["4", "1", "1"]);
   });
 
   it("renders each kind of inline", () => {
@@ -229,7 +264,7 @@ describe("renderMarkdown", () => {
       {
         kind: "list",
         start: '1" onload="alert(1)',
-        items: [{ checked: "yes", blocks: [para(text(html))] }],
+        items: [{ checked: "yes", marker: null, blocks: [para(text(html))] }],
       },
       { kind: "code", lang: '"><script>alert(1)</script>', text: html },
       {
@@ -729,8 +764,8 @@ describe("markdownText", () => {
         kind: "list",
         start: 1,
         items: [
-          { checked: null, blocks: [para(text("one"))] },
-          { checked: true, blocks: [para(text("two"))] },
+          { checked: null, marker: null, blocks: [para(text("one"))] },
+          { checked: true, marker: null, blocks: [para(text("two"))] },
         ],
       },
       { kind: "code", lang: "sh", text: "ls\n" },

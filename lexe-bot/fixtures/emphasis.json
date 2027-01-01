@@ -51,6 +51,10 @@
     { "typed": "> **quoted**", "spans": "> <strong>**quoted**</strong>" },
     { "typed": "***\n* * *", "spans": "***\n* * *" },
     { "typed": "~~struck~~ &amp; *b*", "spans": "~~struck~~ &amp; <em>*b*</em>" },
-    { "typed": "**día** 😀 *ñ*", "spans": "<strong>**día**</strong> 😀 <em>*ñ*</em>" }
+    { "typed": "**día** 😀 *ñ*", "spans": "<strong>**día**</strong> 😀 <em>*ñ*</em>" },
+    { "typed": "- *a\nb*", "spans": "- *a\nb*" },
+    { "typed": "- a *b*\n*c*\n- d", "spans": "- a <em>*b*</em>\n<em>*c*</em>\n- d" },
+    { "typed": "- a\n*b\nc*", "spans": "- a\n<em>*b\nc*</em>" },
+    { "typed": "- *a\n  b*", "spans": "- <em>*a\n  b*</em>" }
   ]
 }

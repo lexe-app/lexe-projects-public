@@ -105,25 +105,6 @@ onDestroy(() => {
     font-size: var(--fs-base);
   }
 
-  /* Its own markers, not those of the virtual list's `ul` around it. */
-  .md :global(:is(ul, ol)) {
-    padding-left: var(--space-6);
-    list-style-type: disc;
-  }
-
-  /* A marker hangs in its list's padding, and `.md` clips what passes its
-   * edge. So the padding grows by a digit for each of the largest number's
-   * `--digits`, set by `markdown.ts`, past the first. A marker's digits are
-   * tabular, a little over 1ch each. */
-  .md :global(ol) {
-    padding-left: calc(var(--space-6) + (var(--digits, 1) - 1) * 1.05ch);
-    list-style-type: decimal;
-  }
-
-  .md :global(:is(ul, ol) ul) {
-    list-style-type: circle;
-  }
-
   .md :global(li + li),
   .md :global(li > * + *) {
     margin-top: var(--space-1);

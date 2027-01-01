@@ -3,9 +3,10 @@
  * becomes text nodes, never HTML; links keep only `http`, `https` and
  * `mailto` URLs, or for a path on the chat's computer, the address in Files
  * that the caller makes of it; nothing from a message names an element, an
- * attribute or a style. The core already makes the tree safe, and this holds
- * even for a tree that isn't. Code is coloured by `./highlight`, loaded once
- * a code block shows, by the same rules. Math is drawn by `./math`, loaded
+ * attribute or a style, but for the number of an item that a person typed,
+ * which is checked to be one. The core already makes the tree safe, and this
+ * holds even for a tree that isn't. Code is coloured by `./highlight`, loaded
+ * once a code block shows, by the same rules. Math is drawn by `./math`, loaded
  * once a formula shows, in KaTeX's own elements, classes and styles, which a
  * formula's TeX picks among within the bounds that `./math` sets.
  */
@@ -132,9 +133,10 @@ const drawnMessages = new WeakMap<Element, string>();
 
 /**
  * Renders `blocks`, a person's message as the core shows it, into
- * `container`, in place of what it held: its quotes and emphasis styled, and
- * the rest as typed, in text nodes that keep its line breaks. The same
- * `blocks` as last time keep their DOM, so that a selection in it survives.
+ * `container`, in place of what it held: its quotes, lists and emphasis
+ * styled, and the rest as typed, in text nodes that keep its line breaks. The
+ * same `blocks` as last time keep their DOM, so that a selection in it
+ * survives.
  */
 export function renderMessage(
   container: Element,
@@ -206,7 +208,7 @@ function footnotes(
   element.className = "footnotes";
   element.setAttribute("aria-label", "Footnotes");
   if (!Array.isArray(notes) || depth >= MAX_DEPTH) return element;
-  fitMarkers(element, notes.length);
+  fitMarkers(element, String(notes.length).length);
   for (const note of notes) {
     // Focusable, as its reference's target.
     const li = doc.createElement("li");
@@ -313,9 +315,19 @@ function list(
   const element = doc.createElement(ordered ? "ol" : "ul");
   if (ordered && start !== 1) (element as HTMLOListElement).start = start;
   if (!Array.isArray(items) || depth >= MAX_DEPTH) return element;
-  if (ordered) fitMarkers(element, Math.max(start, start + items.length - 1));
-  for (const item of items) {
+  const markers = items.map(({ marker }) => typedMarker(marker));
+  if (ordered) {
+    // Each less its `.` or `)`.
+    const typed = markers.flatMap((marker) => marker?.length ?? []);
+    const largest = Math.max(start, start + items.length - 1);
+    const digits = typed.length
+      ? Math.max(...typed) - 1
+      : String(largest).length;
+    fitMarkers(element, digits);
+  }
+  for (const [i, item] of items.entries()) {
     const li = doc.createElement("li");
+    if (markers[i]) li.style.listStyleType = `"${markers[i]} "`;
     if (typeof item.checked === "boolean") {
       li.className = "task";
       const box = doc.createElement("input");
@@ -329,12 +341,19 @@ function list(
   return element;
 }
 
+/** An item's `marker`, as a person typed it, if it is one, such as `3)`. */
+function typedMarker(marker: unknown): string | null {
+  return typeof marker === "string" && /^\d{1,9}[.)]$/.test(marker)
+    ? marker
+    : null;
+}
+
 /**
- * Sets `--digits` on ordered list `element` to the number of digits in its
- * largest number, which the stylesheet makes room for in its padding.
+ * Sets `--digits` on ordered list `element` to the number of `digits` in its
+ * longest number, which the stylesheet makes room for in its padding.
  */
-function fitMarkers(element: HTMLElement, largest: number) {
-  element.style.setProperty("--digits", String(String(largest).length));
+function fitMarkers(element: HTMLElement, digits: number) {
+  element.style.setProperty("--digits", String(digits));
 }
 
 /** The most of a code block's text that is coloured; more stays plain. */

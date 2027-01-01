@@ -275,13 +275,32 @@ h3 {
   font-weight: var(--fw-strong);
 }
 
-/* A quote, in a reply and in a message of the user's. The message box draws
- * its own to match: see `Composer.svelte`. */
+/* Quotes and lists, in a reply and in a message of the user's. The message
+ * box draws its own to match: see `Composer.svelte`. */
 blockquote {
   margin: 0;
   padding-left: var(--space-4);
   border-left: 3px solid var(--border-strong);
   color: var(--text-2);
+}
+
+/* With its own markers, not those of the virtual list's `ul` around it. */
+:is(.md, .bubble) :is(ul, ol) {
+  padding-left: var(--space-6);
+  list-style-type: disc;
+}
+
+/* A marker hangs in its list's padding, and a reply clips what passes its
+ * edge. So the padding grows by a digit for each of the longest number's
+ * `--digits`, set by `markdown.ts`, past the first. A marker's digits are
+ * tabular, a little over 1ch each. */
+:is(.md, .bubble) ol {
+  padding-left: calc(var(--space-6) + (var(--digits, 1) - 1) * 1.05ch);
+  list-style-type: decimal;
+}
+
+:is(.md, .bubble) :is(ul, ol) ul {
+  list-style-type: circle;
 }
 
 p {
@@ -421,6 +440,11 @@ pre,
   line-height: var(--lh-body);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+/* Its lines are a line tall each, as typed. */
+.bubble :is(ul, ol) {
+  margin: 0;
 }
 
 /* Light moving across text, while what it names is under way. */

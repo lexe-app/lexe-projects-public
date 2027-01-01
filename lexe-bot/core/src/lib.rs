@@ -18,6 +18,7 @@
 //!   home's key.
 //! - [`log`]: the signed records of an account's log, and the model they build.
 //! - [`mark`]: how far a cloud home read the log, signed for its computer.
+//! - [`message`]: the quotes and lists of a message that a person typed.
 //! - [`offer`]: why the agent offers to connect, as its card shows it.
 //! - [`question`]: a question the agent asks the user with answers to choose
 //!   from.
@@ -50,6 +51,7 @@ pub mod ids;
 pub mod keys;
 pub mod log;
 pub mod mark;
+pub mod message;
 pub mod offer;
 pub mod order;
 pub mod pictures;

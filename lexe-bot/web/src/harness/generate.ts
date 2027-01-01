@@ -60,6 +60,7 @@ function markdown(next: () => number): MdBlock[] {
       start: null,
       items: Array.from({ length: 2 + Math.floor(next() * 5) }, () => ({
         checked: null,
+        marker: null,
         blocks: [paragraph(next)],
       })),
     });

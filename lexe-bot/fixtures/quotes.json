@@ -1,5 +1,5 @@
 {
-  "about": "Quotes as a person might type them, for both parses of them: the core's (core/src/text.rs, quote_lines), which a sent message shows, and the web's message box's (web/src/chat/containers.ts), which shows them while typed. Each `typed` text is `quotes` without its tags: each quote in <q>, from its first line's start to its last line's end, and each line's markers in <m>. Both parses must find just these quotes and markers.",
+  "about": "Quotes as a person might type them, for both parses of them: the core's (core/src/message.rs, message_lines), which a sent message shows, and the web's message box's (web/src/chat/containers.ts), which shows them while typed. Each `typed` text is `quotes` without its tags: each quote in <q>, from its first line's start to its last line's end, and each line's markers in <m>. Both parses must find just these quotes and markers.",
   "cases": [
     { "typed": "> a", "quotes": "<q><m>> </m>a</q>" },
     { "typed": "> ", "quotes": "<q><m>> </m></q>" },

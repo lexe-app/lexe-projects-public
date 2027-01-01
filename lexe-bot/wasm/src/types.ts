@@ -2331,7 +2331,13 @@ export type ListItem = {
 /**
  * For a task list's item: whether it is ticked.
  */
-checked: boolean | null, blocks: Array<MdBlock>, };
+checked: boolean | null, 
+/**
+ * For an ordered item of a person's message: its number and its `.` or
+ * `)`, as typed, such as `3)`. None in a reply, which is numbered from
+ * its list's `start`.
+ */
+marker: string | null, blocks: Array<MdBlock>, };
 
 /**
  * A service a home offers a connector to.

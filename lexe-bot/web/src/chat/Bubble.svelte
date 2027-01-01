@@ -6,9 +6,9 @@ import { fold, foldBlocks } from "./fold";
 import { renderMessage } from "./markdown";
 
 /**
- * A person's message, its quotes and emphasis styled and the rest as typed,
- * cut if it is long, with "Show all" under it. A selection stops at the cut; Copy
- * gives all of it.
+ * A person's message, its quotes, lists and emphasis styled and the rest as
+ * typed, cut if it is long, with "Show all" under it. A selection stops at the
+ * cut; Copy gives all of it.
  */
 let {
   key,

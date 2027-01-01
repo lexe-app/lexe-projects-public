@@ -6,9 +6,9 @@
  * a space: any other is text, as in `>:(`. A line is in an item only by the
  * item's marker or its indentation: see `./messageLanguage`. And at most `MAX_DEPTH` quotes and
  * list items are nested in one another: the rest is text, as is all in a
- * quote that is text. The core finds a sent message's quotes by the same rules
- * (`quote_lines` in `core/src/text.rs`), and `fixtures/quotes.json` holds the
- * two to one another.
+ * quote that is text. The core finds those of a sent message by the same
+ * rules (`core/src/message.rs`), and `fixtures/quotes.json` and
+ * `fixtures/lists.json` hold the two to one another.
  */
 
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";

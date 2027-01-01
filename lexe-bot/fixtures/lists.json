@@ -1,5 +1,5 @@
 {
-  "about": "Lists as a person might type them, as the web's message box (web/src/chat/containers.ts) finds them. `lists` is `typed` with each list in <ul> or <ol>, each of its items in <li>, each quote in <q>, and each line's markers in <m>.",
+  "about": "Lists as a person might type them, for both parses of them: the core's (core/src/message.rs, message_lines), which a sent message shows, and the web's message box's (web/src/chat/containers.ts), which shows them while typed. `lists` is `typed` with each list in <ul> or <ol>, each of its items in <li>, each quote in <q>, and each line's markers in <m>.",
   "cases": [
     { "typed": "- a", "lists": "<ul><li><m>- </m>a</li></ul>" },
     { "typed": "* a", "lists": "<ul><li><m>* </m>a</li></ul>" },

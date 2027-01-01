@@ -43,7 +43,10 @@ use std::{
     slice,
 };
 
-use lexe_bot_core::text::{self, EmphasisSpan, QuoteLine};
+use lexe_bot_core::{
+    message::{Container, ContainerKind, MessageLine, message_lines},
+    text::{self, EmphasisSpan},
+};
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
@@ -153,6 +156,10 @@ pub enum MdBlock {
 pub struct ListItem {
     /// For a task list's item: whether it is ticked.
     pub checked: Option<bool>,
+    /// For an ordered item of a person's message: its number and its `.` or
+    /// `)`, as typed, such as `3)`. None in a reply, which is numbered from
+    /// its list's `start`.
+    pub marker: Option<String>,
     pub blocks: Vec<MdBlock>,
 }
 
@@ -230,18 +237,20 @@ pub fn parse(text: &str) -> Vec<MdBlock> {
     parse_within(text, Bounds::default())
 }
 
-/// `text`, a person's message, as blocks: the quotes that
-/// [`text::quote_lines`] finds as [`MdBlock::Quote`]s, and each run of lines
-/// between them as an [`MdBlock::Paragraph`], blank lines and all. Its
-/// [`text::emphasis_spans`] are [`Inline::Emphasis`] and [`Inline::Strong`].
-/// Both are without their marks, and the rest is as typed, in
+/// `text`, a person's message, as blocks: the quotes and lists that
+/// [`message_lines`] finds as [`MdBlock::Quote`]s and [`MdBlock::List`]s, and
+/// each run of lines between them as an [`MdBlock::Paragraph`], blank lines
+/// and all. Its [`text::emphasis_spans`] are [`Inline::Emphasis`] and
+/// [`Inline::Strong`]. All are without their marks, but for an ordered item's
+/// number, its [`ListItem::marker`], and the rest is as typed, in
 /// [`Inline::Text`]. Past [`MAX_INLINE_DEPTH`] spans nested in one another, a
 /// span is its text as typed.
 ///
-/// Each block is whole lines. The line breaks inside a paragraph are in its
-/// text, and the one between two blocks is in neither.
+/// Each block, and each item of a list, is whole lines. The line breaks
+/// inside a paragraph are in its text, and the one between two blocks or two
+/// items is in neither.
 pub fn parse_message(text: &str) -> Vec<MdBlock> {
-    let lines = text::quote_lines(text);
+    let lines = message_lines(text);
     let spans = text::emphasis_spans(text);
     message_blocks(text, &lines, &mut spans.iter().peekable(), 0)
 }
@@ -249,34 +258,63 @@ pub fn parse_message(text: &str) -> Vec<MdBlock> {
 /// The spans of a message left to draw, in order.
 type Spans<'a> = iter::Peekable<slice::Iter<'a, EmphasisSpan>>;
 
-/// The blocks of `lines`, some of `text`'s, `depth` quotes deep, with the
-/// `spans` in them, which are taken.
+/// The blocks of `lines`, some of `text`'s, which are in the same `depth`
+/// quotes and items, with the `spans` in them, which are taken.
 fn message_blocks(
     text: &str,
-    lines: &[QuoteLine],
+    lines: &[MessageLine],
     spans: &mut Spans<'_>,
     depth: usize,
 ) -> Vec<MdBlock> {
-    let quoted = |line: &QuoteLine| line.depth > depth;
+    let start = |line: &MessageLine| {
+        line.containers.get(depth).map(|container| container.start)
+    };
+    // Where the quote or the list that a line is in starts.
+    let block = |line: &MessageLine| match line.containers.get(depth)?.kind {
+        ContainerKind::Item { list, .. } => Some(list),
+        ContainerKind::Quote => start(line),
+    };
+    let item = |lines: &[MessageLine], spans: &mut Spans<'_>| ListItem {
+        checked: None,
+        marker: lines[0].containers[depth].number(text).map(str::to_owned),
+        blocks: message_blocks(text, lines, spans, depth + 1),
+    };
     lines
-        .chunk_by(|a, b| quoted(a) == quoted(b))
-        .map(|run| {
-            if quoted(&run[0]) {
-                let blocks = message_blocks(text, run, spans, depth + 1);
-                return MdBlock::Quote { blocks };
+        .chunk_by(|a, b| block(a) == block(b))
+        .map(|run| match run[0].containers.get(depth) {
+            None => {
+                let range = run[0].range.start..run[run.len() - 1].range.end;
+                let inlines = emphasis_within(text, run, range, spans, 0);
+                MdBlock::Paragraph { inlines }
             }
-            let range = run[0].range.start..run[run.len() - 1].range.end;
-            let inlines = emphasis_within(text, run, range, spans, 0);
-            MdBlock::Paragraph { inlines }
+            Some(Container {
+                kind: ContainerKind::Quote,
+                ..
+            }) => {
+                let blocks = message_blocks(text, run, spans, depth + 1);
+                MdBlock::Quote { blocks }
+            }
+            Some(first) => {
+                let number = first.number(text).map(|n| &n[..n.len() - 1]);
+                let items = run.chunk_by(|a, b| start(a) == start(b));
+                MdBlock::List {
+                    start: number.and_then(|n| n.parse::<u64>().ok()),
+                    items: items.map(|lines| item(lines, spans)).collect(),
+                }
+            }
         })
         .collect()
 }
 
-/// `text`'s `range`, which is in `lines`, without their quotes' markers.
-fn unquoted(text: &str, lines: &[QuoteLine], range: Range<usize>) -> String {
-    let markers = |line: &QuoteLine| {
+/// `text`'s `range`, which is in `lines`, without their markers.
+fn without_markers(
+    text: &str,
+    lines: &[MessageLine],
+    range: Range<usize>,
+) -> String {
+    let markers = |line: &MessageLine| {
         let start = line.range.start;
-        start..start + line.marks
+        start..start + line.markers()
     };
     let mut kept = String::new();
     let mut at = range.start;
@@ -296,14 +334,14 @@ fn unquoted(text: &str, lines: &[QuoteLine], range: Range<usize>) -> String {
 /// with the `spans` that start within it, which are taken.
 fn emphasis_within(
     text: &str,
-    lines: &[QuoteLine],
+    lines: &[MessageLine],
     range: Range<usize>,
     spans: &mut Spans<'_>,
     depth: usize,
 ) -> Vec<Inline> {
     let mut inlines = Vec::new();
     let typed = |inlines: &mut Vec<Inline>, part: Range<usize>| {
-        let text = unquoted(text, lines, part);
+        let text = without_markers(text, lines, part);
         if !text.is_empty() {
             inlines.push(Inline::Text { text });
         }
@@ -1261,7 +1299,11 @@ impl Builder<'_> {
                     if let Some(Frame::List { items, .. }) =
                         self.stack.last_mut()
                     {
-                        items.push(ListItem { checked, blocks });
+                        items.push(ListItem {
+                            checked,
+                            marker: None,
+                            blocks,
+                        });
                     }
                 }
                 BlocksKind::Note(key) => {
@@ -2852,10 +2894,12 @@ fn main() {}
                 items: vec![
                     ListItem {
                         checked: Some(true),
+                        marker: None,
                         blocks: vec![paragraph(vec![text("done")])],
                     },
                     ListItem {
                         checked: Some(false),
+                        marker: None,
                         blocks: vec![paragraph(vec![text("todo")])],
                     },
                 ],
@@ -2865,10 +2909,12 @@ fn main() {}
                 items: vec![
                     ListItem {
                         checked: None,
+                        marker: None,
                         blocks: vec![paragraph(vec![text("two")])],
                     },
                     ListItem {
                         checked: None,
+                        marker: None,
                         blocks: vec![paragraph(vec![text("three")])],
                     },
                 ],
@@ -3328,6 +3374,7 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
                 start: None,
                 items: vec![ListItem {
                     checked: None,
+                    marker: None,
                     blocks: vec![paragraph(vec![
                         math("x_1", false),
                         text(" and"),
@@ -3524,6 +3571,7 @@ Text \\[e = mc^2\\] **\\(f\\)** [\\(g\\)](https://g.example)
             start,
             items: vec![ListItem {
                 checked: None,
+                marker: None,
                 blocks: Vec::new(),
             }],
         };
@@ -4491,7 +4539,12 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
 
         let lists = "- ".repeat(MAX_BLOCK_DEPTH + 2) + "[x] x";
         let list = |checked, blocks| {
-            let items = vec![ListItem { checked, blocks }];
+            let marker = None;
+            let items = vec![ListItem {
+                checked,
+                marker,
+                blocks,
+            }];
             vec![MdBlock::List { start: None, items }]
         };
         let expected =
@@ -4768,7 +4821,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         Inline::Emphasis { inlines }
     }
 
-    /// The inlines of `typed`, a person's message with no quote.
+    /// The inlines of `typed`, a person's message with no quote or list.
     fn inlines_of(typed: &str) -> Vec<Inline> {
         match parse_message(typed).as_slice() {
             [MdBlock::Paragraph { inlines }] => inlines.clone(),
@@ -4777,11 +4830,15 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
     }
 
     /// The text of a person's message's `blocks`, without the marks of their
-    /// quotes and spans.
+    /// quotes, lists and spans.
     fn unmarked_blocks(blocks: &[MdBlock]) -> String {
         let text = |block: &MdBlock| match block {
             MdBlock::Paragraph { inlines } => unmarked(inlines),
             MdBlock::Quote { blocks } => unmarked_blocks(blocks),
+            MdBlock::List { items, .. } => {
+                let text = |item: &ListItem| unmarked_blocks(&item.blocks);
+                items.iter().map(text).collect::<Vec<_>>().join("\n")
+            }
             other => panic!("{other:?} in a person's message"),
         };
         blocks.iter().map(text).collect::<Vec<_>>().join("\n")
@@ -4825,11 +4882,11 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             ]
         );
         assert_eq!(
-            inlines_of("# [*a*](https://a.example)\n- b"),
+            inlines_of("# [*a*](https://a.example)\n-b"),
             [
                 text("# ["),
                 em(vec![text("a")]),
-                text("](https://a.example)\n- b"),
+                text("](https://a.example)\n-b"),
             ]
         );
     }
@@ -4906,6 +4963,79 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
         assert_eq!(parse_message(""), [paragraph(vec![])]);
     }
 
+    /// A person's lists are blocks without their bullets, each numbered item
+    /// with its number as typed, and each line break is in one paragraph's
+    /// text, or between two blocks or two items.
+    #[test]
+    fn lists_of_a_message() {
+        let paragraph = |inlines: Vec<Inline>| MdBlock::Paragraph { inlines };
+        let line = |line: &str| paragraph(vec![text(line)]);
+        let item = |marker: Option<&str>, blocks: Vec<MdBlock>| ListItem {
+            checked: None,
+            marker: marker.map(str::to_owned),
+            blocks,
+        };
+        let list = |start: Option<u64>, items: Vec<ListItem>| MdBlock::List {
+            start,
+            items,
+        };
+
+        assert_eq!(
+            parse_message("a\n- **b**\n  c\n- d\n\ne"),
+            [
+                line("a"),
+                list(
+                    None,
+                    vec![
+                        item(
+                            None,
+                            vec![paragraph(vec![
+                                strong(vec![text("b")]),
+                                text("\nc"),
+                            ])]
+                        ),
+                        item(None, vec![line("d")]),
+                    ]
+                ),
+                line("\ne"),
+            ]
+        );
+        // Numbers stay as typed, and blank lines are the item's above them.
+        assert_eq!(
+            parse_message("5) a\n\n5) b\n03) c"),
+            [list(
+                Some(5),
+                vec![
+                    item(Some("5)"), vec![line("a\n")]),
+                    item(Some("5)"), vec![line("b")]),
+                    item(Some("03)"), vec![line("c")]),
+                ]
+            )]
+        );
+        // Quotes and lists in one another, and an item with nothing in it.
+        let quote = MdBlock::Quote {
+            blocks: vec![list(None, vec![item(None, vec![line("b")])])],
+        };
+        assert_eq!(
+            parse_message("1. a\n   > - b\n2."),
+            [list(
+                Some(1),
+                vec![
+                    item(Some("1."), vec![line("a"), quote]),
+                    item(Some("2."), vec![paragraph(vec![])]),
+                ]
+            )]
+        );
+        // One list right after another.
+        assert_eq!(
+            parse_message("- a\n* [ ] b"),
+            [
+                list(None, vec![item(None, vec![line("a")])]),
+                list(None, vec![item(None, vec![line("[ ] b")])]),
+            ]
+        );
+    }
+
     /// Pieces of markdown that interact across lines and blocks.
     fn piece() -> impl Strategy<Value = &'static str> {
         prop::sample::select(vec![
@@ -4914,10 +5044,13 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             " ",
             "\n",
             "\n\n",
+            "\r\n",
             "- ",
             "* ",
             "1. ",
+            "01. ",
             "2) ",
+            "10. ",
             "> ",
             "# ",
             "## ",
@@ -4982,21 +5115,23 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             let blocks = parse_message(&typed);
 
             // Its lines, without the markers and emphasis the core finds.
-            let lines = text::quote_lines(&typed);
+            let lines = message_lines(&typed);
             let mut unmarked = typed.clone();
             let marks = text::emphasis_spans(&typed).into_iter().flat_map(|s| {
                 let Range { start, end } = s.range;
                 [start..start + s.marks(), end - s.marks()..end]
             });
             let markers = lines.iter().map(|line| {
-                line.range.start..line.range.start + line.marks
+                line.range.start..line.range.start + line.markers()
             });
             let mut dropped = marks.chain(markers).collect::<Vec<_>>();
             dropped.sort_by_key(|range| range.start);
             for range in dropped.into_iter().rev() {
                 unmarked.replace_range(range, "");
             }
-            prop_assert_eq!(unmarked_blocks(&blocks), unmarked);
+            // The line break between two blocks is in neither.
+            let unix = |text: String| text.replace("\r\n", "\n");
+            prop_assert_eq!(unix(unmarked_blocks(&blocks)), unix(unmarked));
 
             fn tidy(inlines: &[Inline]) -> bool {
                 let empty = |inline: &Inline| match inline {
@@ -5015,6 +5150,12 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
                     MdBlock::Paragraph { inlines } => tidy(inlines),
                     MdBlock::Quote { blocks } =>
                         !blocks.is_empty() && tidy_blocks(blocks),
+                    MdBlock::List { items, .. } =>
+                        !items.is_empty()
+                            && items.iter().all(|item| {
+                                !item.blocks.is_empty()
+                                    && tidy_blocks(&item.blocks)
+                            }),
                     _ => false,
                 })
             }

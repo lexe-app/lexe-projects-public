@@ -856,8 +856,8 @@ $effect(() => {
   }
 
   /* A line in quotes and lists, as a reply's are drawn: each moves its text
-   * in, by a step that matches `blockquote` in `app.css` and the lists in
-   * `Markdown.svelte`, and a quote has a bar. With nothing but hidden markers
+   * in, by a step that matches `blockquote` and the lists in `app.css`, and a
+   * quote has a bar. With nothing but hidden markers
    * in it, it is still a line tall. */
   .box :global(.cm-md-contained) {
     --bar: 3px;
