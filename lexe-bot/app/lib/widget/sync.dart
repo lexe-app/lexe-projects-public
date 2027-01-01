@@ -155,6 +155,22 @@ class SyncRefusedBanner extends StatelessWidget {
   /// Asks to sign out, which starts over from the server's copy.
   final VoidCallback onSignOut;
 
+  static const _padding = EdgeInsets.symmetric(
+    horizontal: Space.s400,
+    vertical: Space.s300,
+  );
+  static const _border = 1.0;
+  static final _text = Fonts.fontUI.copyWith(
+    fontSize: Fonts.size200,
+    height: 1.4,
+  );
+
+  /// The height that shows the heading's first line whole. The rest scrolls.
+  static double leastHeight(BuildContext context) =>
+      _padding.top +
+      MediaQuery.textScalerOf(context).scale(_text.fontSize!) * _text.height! +
+      _border;
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -163,23 +179,18 @@ class SyncRefusedBanner extends StatelessWidget {
       builder: (context, session, _) {
         final state = syncOf(session)?.state;
         if (state is! RefusedSyncState) return const SizedBox.shrink();
-        final text = Fonts.fontUI.copyWith(
-          color: p.foreground,
-          fontSize: Fonts.size200,
-          height: 1.4,
-        );
+        final text = _text.copyWith(color: p.foreground);
         return Container(
           width: double.infinity,
           decoration: BoxDecoration(
             color: p.error.withValues(alpha: 0.08),
-            border: Border(bottom: BorderSide(color: p.error)),
+            border: Border(
+              bottom: BorderSide(color: p.error, width: _border),
+            ),
           ),
           child: SingleChildScrollView(
             primary: false,
-            padding: const EdgeInsets.symmetric(
-              horizontal: Space.s400,
-              vertical: Space.s300,
-            ),
+            padding: _padding,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [

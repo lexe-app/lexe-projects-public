@@ -2,6 +2,9 @@
 // while it is offline, the web's words for that and why, on lines of their
 // own. A chat that waits while the device can't sync says so in its header.
 
+import 'dart:math' show max;
+import 'dart:ui' show BoxHeightStyle;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatUpdate,
@@ -25,6 +28,8 @@ import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
 import 'package:lexe_bot/style.dart' show LxTheme, Space;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/credit_status.dart' show CreditStatus;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncOfflineLine, SyncRefusedBanner;
 
@@ -127,6 +132,131 @@ void main() {
       });
     }
   }
+
+  for (final newChat in [false, true]) {
+    for (final (size, safe, keyboard) in const [
+      (Size(390, 844), FakeViewPadding(top: 47, bottom: 34), 0.0),
+      (Size(320, 568), FakeViewPadding.zero, 0.0),
+      (Size(320, 568), FakeViewPadding(top: 47, bottom: 34), 0.0),
+      (Size(320, 568), FakeViewPadding.zero, 216.0),
+    ]) {
+      final pane = newChat ? "new chat" : "open chat";
+      testWidgets(
+        "refused sync cuts neither its heading nor the message box in $pane "
+        "at ${size.width} x ${size.height}, safe area ${safe.top}, "
+        "keyboard $keyboard",
+        (tester) async {
+          await phone(tester, size: size);
+          tester.view.padding = safe;
+          tester.view.viewPadding = safe;
+          tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+          tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final t = TestStore()..signIn();
+          if (!newChat) t.openChat([userBlock("first", "Hello")]);
+          t.apply(syncing(refusal));
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: LxTheme.light(),
+              home: Scaffold(
+                body: SafeArea(bottom: false, child: ChatPane(store: t.store)),
+              ),
+            ),
+          );
+          // With the keyboard up, only a line of the draft has room.
+          if (keyboard == 0) {
+            await tester.enterText(find.byType(TextField), "A fresh draft");
+          }
+          await tester.pumpAndSettle();
+
+          final banner = tester.getRect(find.byType(SyncRefusedBanner));
+          final controls = tester.getRect(find.byType(CreditStatus));
+          final composer = tester.getRect(find.byType(Composer));
+          final balance = find.textContaining(
+            "credits left",
+            findRichText: true,
+          );
+          debugPrint(
+            "$pane ${size.width} safe ${safe.top} keyboard $keyboard: "
+            "banner ${banner.height}, composer ${composer.height}, "
+            "balance ${balance.hitTestable().evaluate().isNotEmpty}",
+          );
+
+          // The message box is whole.
+          expect(composer.top, greaterThanOrEqualTo(controls.top - 0.1));
+          expect(controls.top, greaterThanOrEqualTo(banner.bottom));
+          expect(
+            composer.bottom,
+            lessThanOrEqualTo(size.height - max(safe.bottom, keyboard)),
+          );
+
+          // So is the first line of the warning's heading.
+          final heading = tester.renderObject<RenderParagraph>(
+            find.text("This device stopped syncing"),
+          );
+          final line = heading
+              .getBoxesForSelection(
+                const TextSelection(baseOffset: 0, extentOffset: 4),
+                boxHeightStyle: BoxHeightStyle.max,
+              )
+              .single
+              .toRect()
+              .shift(heading.localToGlobal(Offset.zero));
+          expect(line.top, greaterThanOrEqualTo(banner.top));
+          expect(line.bottom, lessThanOrEqualTo(banner.bottom));
+
+          // The balance shows whole above the box, or not at all.
+          if (keyboard > 0) {
+            expect(balance.hitTestable(), findsNothing);
+            expect(find.bySemanticsLabel(RegExp("credits left")), findsNothing);
+          } else {
+            expect(balance.hitTestable(), findsOne);
+            expect(
+              tester.getRect(balance).bottom,
+              lessThanOrEqualTo(composer.top),
+            );
+          }
+
+          final signOut = find.widgetWithText(OutlinedButton, "Sign out");
+          await tester.ensureVisible(signOut);
+          await tester.pumpAndSettle();
+          final button = tester.getRect(signOut);
+          expect(button.top, greaterThanOrEqualTo(banner.top));
+          expect(button.bottom, lessThanOrEqualTo(banner.bottom));
+          expect(signOut.hitTestable(), findsOne);
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+  }
+
+  testWidgets(
+    "refused sync shows its heading's first line over Chats with safe areas",
+    (tester) async {
+      await phone(tester, size: const Size(320, 568));
+      const safe = FakeViewPadding(top: 47, bottom: 34);
+      tester.view.padding = safe;
+      tester.view.viewPadding = safe;
+      tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpApp(tester, refusal, size: const Size(320, 568));
+      final banner = tester.getRect(find.byType(SyncRefusedBanner));
+      final heading = tester.renderObject<RenderParagraph>(
+        find.text("This device stopped syncing"),
+      );
+      final line = heading.getBoxesForSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 4),
+        boxHeightStyle: BoxHeightStyle.max,
+      );
+      expect(
+        heading.localToGlobal(Offset(0, line.single.bottom)).dy,
+        lessThanOrEqualTo(banner.bottom),
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets("refused sync leaves Chats usable at the largest text size", (
     tester,

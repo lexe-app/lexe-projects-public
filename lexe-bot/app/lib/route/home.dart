@@ -2,6 +2,7 @@
 // chats with the open chat pushed over them on a phone.
 
 import 'dart:async' show unawaited;
+import 'dart:math' show max, min;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
@@ -437,7 +438,15 @@ class _NarrowHome extends StatelessWidget {
           builder: (context, room) => Column(
             children: [
               ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: room.maxHeight / 2),
+                constraints: BoxConstraints(
+                  maxHeight: min(
+                    room.maxHeight,
+                    max(
+                      room.maxHeight / 2,
+                      SyncRefusedBanner.leastHeight(context),
+                    ),
+                  ),
+                ),
                 child: SyncRefusedBanner(
                   session: store.session,
                   onSignOut: () => confirmSignOut(context, store),

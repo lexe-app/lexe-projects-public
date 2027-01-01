@@ -31,6 +31,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UnreachableHomeState,
         WaitingNewChatView,
         WakingHomeState;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show
@@ -240,6 +241,8 @@ class ChatPaneState extends State<ChatPane> {
         ),
         child: CustomMultiChildLayout(
           delegate: _ChatPaneLayout(
+            session: store.session,
+            leastWarning: SyncRefusedBanner.leastHeight(context),
             onControls: NoticeFloorScaffold.floorOf(context),
           ),
           children: [
@@ -547,6 +550,7 @@ class ChatPaneState extends State<ChatPane> {
                                           summary: summary,
                                           store: store,
                                           composer: composer,
+                                          yields: sync is RefusedSyncState,
                                           maxLinesWithRefill: isDesktop
                                               ? null
                                               : 2,
@@ -584,7 +588,16 @@ enum _ChatPart { header, banner, body, controls }
 
 /// Caps the controls during keyboard motion without rebuilding the chat.
 class _ChatPaneLayout extends MultiChildLayoutDelegate {
-  _ChatPaneLayout({required this.onControls});
+  _ChatPaneLayout({
+    required this.session,
+    required this.leastWarning,
+    required this.onControls,
+  }) : super(relayout: session);
+
+  final ValueListenable<rs.SessionView?> session;
+
+  /// The room that the sync warning keeps while it shows.
+  final double leastWarning;
 
   /// Takes the controls' height, which notices keep clear of.
   final ValueChanged<double>? onControls;
@@ -597,15 +610,17 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
       width.copyWith(maxHeight: size.height),
     );
     final belowHeader = size.height - header.height;
+    final warns = syncOf(this.session.value)?.state is RefusedSyncState;
+    final warning = warns ? min(this.leastWarning, belowHeader) : 0.0;
     final controls = this.layoutChild(
       _ChatPart.controls,
-      width.copyWith(maxHeight: min(size.height * 0.75, belowHeader)),
+      width.copyWith(maxHeight: min(size.height * 0.75, belowHeader - warning)),
     );
     // The warning can scroll, leaving room for the chat and its composer.
     final aboveControls = belowHeader - controls.height;
     final banner = this.layoutChild(
       _ChatPart.banner,
-      width.copyWith(maxHeight: aboveControls / 2),
+      width.copyWith(maxHeight: max(aboveControls / 2, warning)),
     );
     this.onControls?.call(controls.height);
     this.layoutChild(
@@ -626,7 +641,9 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
 
   @override
   bool shouldRelayout(_ChatPaneLayout oldDelegate) =>
-      this.onControls != oldDelegate.onControls;
+      oldDelegate.session != this.session ||
+      oldDelegate.leastWarning != this.leastWarning ||
+      oldDelegate.onControls != this.onControls;
 }
 
 /// The line that says Cloud's server failed a check, at the head of a chat on

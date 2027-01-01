@@ -8,7 +8,8 @@ import 'package:flutter/rendering.dart'
         ContainerBoxParentData,
         ContainerRenderObjectMixin,
         PaintingContext,
-        RenderBoxContainerDefaultsMixin;
+        RenderBoxContainerDefaultsMixin,
+        RenderObjectVisitor;
 import 'package:lexe_bot/credits_simple.dart'
     show balanceLine, cloudComputerNotice, composerLimit, refillLine;
 import 'package:lexe_bot/route/credits.dart' show openCreditEmail, openCredits;
@@ -44,6 +45,7 @@ class CreditStatus extends StatelessWidget {
     required this.store,
     required this.composer,
     this.maxLinesWithRefill,
+    this.yields = false,
   });
 
   final rs.CreditsSummary summary;
@@ -54,6 +56,9 @@ class CreditStatus extends StatelessWidget {
 
   /// Shows the balance alone if the refill would exceed this line count.
   final int? maxLinesWithRefill;
+
+  /// Hides the balance where it would cut the composer.
+  final bool yields;
 
   static const _padding = EdgeInsets.symmetric(horizontal: Space.s200);
   static const _target = 44.0;
@@ -99,6 +104,7 @@ class CreditStatus extends StatelessWidget {
       painter.dispose();
       return _CreditComposer(
         amountHeight: amountHeight,
+        yields: this.yields,
         children: [
           LayoutBuilder(
             builder: (context, room) => Align(
@@ -187,19 +193,26 @@ class _ComposerScrollPhysics extends ScrollPhysics {
 
 /// Lays out the credit amount, optional refill, and composer in that order.
 class _CreditComposer extends MultiChildRenderObjectWidget {
-  const _CreditComposer({required this.amountHeight, required super.children});
+  const _CreditComposer({
+    required this.amountHeight,
+    required this.yields,
+    required super.children,
+  });
 
   final double amountHeight;
+  final bool yields;
 
   @override
   _RenderCreditComposer createRenderObject(BuildContext context) =>
-      _RenderCreditComposer(this.amountHeight);
+      _RenderCreditComposer(this.amountHeight, this.yields);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _RenderCreditComposer renderObject,
-  ) => renderObject.amountHeight = this.amountHeight;
+  ) => renderObject
+    ..amountHeight = this.amountHeight
+    ..yields = this.yields;
 }
 
 /// Stores each credit composer child's offset and links to its siblings.
@@ -211,13 +224,23 @@ class _RenderCreditComposer extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, _CreditComposerData>,
         RenderBoxContainerDefaultsMixin<RenderBox, _CreditComposerData> {
-  _RenderCreditComposer(this._amountHeight);
+  _RenderCreditComposer(this._amountHeight, this._yields);
 
   double _amountHeight;
+  bool _yields;
+
+  /// Whether the amount gave its room to the composer.
+  bool _hidden = false;
 
   set amountHeight(double value) {
     if (this._amountHeight == value) return;
     this._amountHeight = value;
+    this.markNeedsLayout();
+  }
+
+  set yields(bool value) {
+    if (this._yields == value) return;
+    this._yields = value;
     this.markNeedsLayout();
   }
 
@@ -234,32 +257,48 @@ class _RenderCreditComposer extends RenderBox
     final width = BoxConstraints.tightFor(width: constraints.maxWidth);
     final status = this.firstChild!;
     final composer = this.lastChild!;
+    final beside = max(0.0, constraints.maxHeight - this._amountHeight);
     composer.layout(
-      width.copyWith(
-        maxHeight: max(0.0, constraints.maxHeight - this._amountHeight),
-      ),
+      width.copyWith(maxHeight: this._yields ? constraints.maxHeight : beside),
       parentUsesSize: true,
     );
+    final hidden = this._hidden = composer.size.height > beside;
     status.layout(
-      width.copyWith(maxHeight: constraints.maxHeight - composer.size.height),
+      hidden
+          ? width
+          : width.copyWith(
+              maxHeight: constraints.maxHeight - composer.size.height,
+            ),
       parentUsesSize: true,
     );
+    final statusHeight = hidden ? 0.0 : status.size.height;
     (composer.parentData! as _CreditComposerData).offset = Offset(
       0,
-      status.size.height,
+      statusHeight,
     );
     this.size = constraints.constrain(
-      Size(constraints.maxWidth, status.size.height + composer.size.height),
+      Size(constraints.maxWidth, statusHeight + composer.size.height),
     );
   }
 
   @override
-  void paint(PaintingContext context, Offset offset) =>
-      this.defaultPaint(context, offset);
+  void paint(PaintingContext context, Offset offset) {
+    if (!this._hidden) return this.defaultPaint(context, offset);
+    context.paintChild(this.lastChild!, offset);
+  }
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
-      this.defaultHitTestChildren(result, position: position);
+      this._hidden
+      // The composer then starts where this box does.
+      ? this.lastChild!.hitTest(result, position: position)
+      : this.defaultHitTestChildren(result, position: position);
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    if (!this._hidden) visitor(this.firstChild!);
+    visitor(this.lastChild!);
+  }
 }
 
 /// Announces why the composer is blocked and offers the next credit action.
