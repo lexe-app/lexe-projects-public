@@ -915,12 +915,12 @@ class _ExtraCreditsState extends State<ExtraCredits>
     }
   }
 
-  /// Brings the button that pays into view after a submit, once the keyboard
-  /// has gone, so that the amount above it stays in view if both fit.
+  /// Brings the button that pays and "Cancel" into view after a submit, once
+  /// the keyboard has gone, so that the amount above it stays in view if both fit.
   void showPay() {
     if (!this.submitted || View.of(this.context).viewInsets.bottom > 0) return;
     this.submitted = false;
-    this.chooser.currentState?.showMainButton();
+    this.chooser.currentState?.showButtons();
   }
 
   /// Enter on a computer pays. The done key of a keyboard on the screen hides

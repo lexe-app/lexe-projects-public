@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         BuyCreditsIntent,
+        CardPayWith,
         CreditEntryView,
         CreditHistoryUpdate,
         CreditHistoryView,
@@ -23,8 +24,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/style.dart' show LxTheme, Space;
+import 'package:lexe_bot/widget/chooser.dart' show Chooser;
 import 'package:lexe_bot/widget/payment.dart' show CreditButton, Look, rowEnd;
 
+import 'address_text_test.dart' show largest;
 import 'credit_page_test.dart'
     show day, entry, openPage, pricedModel, show, subscribed, tap, until;
 import 'credit_views.dart';
@@ -48,8 +51,11 @@ void main() {
     required double scale,
     required double keyboard,
     required CreditsView credits,
+    double safe = 0,
   }) async {
     await phone(tester, size: size);
+    tester.view.viewPadding = FakeViewPadding(bottom: safe);
+    tester.view.padding = FakeViewPadding(bottom: safe);
     tester.platformDispatcher.textScaleFactorTestValue = scale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final t = await openPage(tester, credits, size: size);
@@ -70,6 +76,26 @@ void main() {
     }
     await tester.pumpAndSettle();
     return t;
+  }
+
+  /// Presses the done key, and the keyboard, `keyboard` high, goes.
+  Future<void> done(WidgetTester tester, double keyboard) async {
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(amount(tester).focusNode!.hasFocus, isFalse);
+    for (final part in [0.5, 0.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard * part);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pumpAndSettle();
+  }
+
+  /// That `finder` lies whole between the app bar and `bottom`.
+  void shows(WidgetTester tester, Finder finder, double bottom) {
+    final rect = tester.getRect(finder);
+    final bar = tester.getRect(find.byType(AppBar));
+    expect(rect.top, greaterThanOrEqualTo(bar.bottom));
+    expect(rect.bottom, lessThanOrEqualTo(bottom));
   }
 
   final paid = RenewsCreditsPlan(at: until);
@@ -132,29 +158,15 @@ void main() {
               of: field,
               matching: find.byType(EditableText),
             );
-            final top = tester.getBottomLeft(find.byType(AppBar)).dy;
-            void shows(Finder finder, double bottom) {
-              final rect = tester.getRect(finder);
-              expect(rect.top, greaterThanOrEqualTo(top));
-              expect(rect.bottom, lessThanOrEqualTo(bottom));
-            }
-
             final over = size.height - keyboard;
             expect(amount(tester).focusNode!.hasFocus, isTrue);
-            shows(typed, over);
+            shows(tester, typed, over);
             if (scale == 1) {
-              shows(find.text(topUpCreditWords(cents: 2500)), over);
+              shows(tester, find.text(topUpCreditWords(cents: 2500)), over);
             }
 
             await tester.enterText(field, "40");
-            await tester.testTextInput.receiveAction(TextInputAction.done);
-            await tester.pump();
-            expect(amount(tester).focusNode!.hasFocus, isFalse);
-            for (final part in [0.5, 0.0]) {
-              tester.view.viewInsets = FakeViewPadding(bottom: keyboard * part);
-              await tester.pump(const Duration(milliseconds: 16));
-            }
-            await tester.pumpAndSettle();
+            await done(tester, keyboard);
 
             // The done key starts no payment.
             expect(t.dispatched.whereType<BuyCreditsIntent>(), isEmpty);
@@ -164,10 +176,14 @@ void main() {
               "Pay $price with Alby Hub",
             );
             expect(pay.hitTestable(), findsOne);
-            shows(pay, size.height);
+            shows(tester, pay, size.height);
             if (scale == 1 && size.height > 600) {
-              shows(typed, size.height);
-              shows(find.text(topUpCreditWords(cents: 4000)), size.height);
+              shows(tester, typed, size.height);
+              shows(
+                tester,
+                find.text(topUpCreditWords(cents: 4000)),
+                size.height,
+              );
             }
 
             await tester.tap(pay);
@@ -180,6 +196,98 @@ void main() {
       }
     }
   }
+
+  /// The overview's or, with a payment overdue, Manage plan's form, which
+  /// starts on the Visa, or on a wallet.
+  CreditsView formCredits({required bool overdue, required bool wallet}) =>
+      creditsView(
+        null,
+        plan: overdue ? duePlan(day(-3)) : activePlan(until),
+        card: visa,
+        wallets: [
+          walletView(1),
+          walletView(2, name: "Coinos"),
+        ],
+        connectWallet: true,
+        invoice: true,
+        planWith: wallet ? const WalletPayWith(id: 2) : const CardPayWith(),
+        summary: creditSummary(
+          plan: overdue ? grace : paid,
+          action: overdue
+              ? CreditsAction.reviewPayment
+              : CreditsAction.buyCredits,
+        ),
+      );
+
+  const phones = [
+    (Size(411, 914), 1.0),
+    (Size(411, 914), 2.0),
+    (Size(320, 640), 1.0),
+    (Size(320, 640), 2.0),
+    (Size(390, 844), largest),
+    (Size(320, 568), largest),
+  ];
+  final pay = find.descendant(
+    of: find.byType(Chooser),
+    matching: find.byType(FilledButton),
+  );
+  final cancel = find.widgetWithText(TextButton, "Cancel");
+
+  for (final (size, scale) in phones) {
+    for (final overdue in [false, true]) {
+      for (final wallet in [false, true]) {
+        testWidgets("the done key leads to the button that pays and Cancel, in "
+            "${overdue ? "Manage plan" : "the overview"} by "
+            "${wallet ? "Coinos" : "card"} at $size and $scale text", (
+          tester,
+        ) async {
+          const safe = 24.0;
+          await openForm(
+            tester,
+            size: size,
+            scale: scale,
+            keyboard: 300,
+            credits: formCredits(overdue: overdue, wallet: wallet),
+            safe: safe,
+          );
+          await done(tester, 300);
+          expect(
+            find.descendant(
+              of: pay,
+              matching: find.textContaining(wallet ? "Coinos" : "Stripe"),
+            ),
+            findsOne,
+          );
+          shows(tester, pay, size.height - safe);
+          shows(tester, cancel, size.height - safe);
+        }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+      }
+    }
+  }
+
+  testWidgets(
+    "the button that pays wins over Cancel on a page too short for both",
+    (tester) async {
+      const size = Size(320, 300);
+      const safe = 24.0;
+      await openForm(
+        tester,
+        size: size,
+        scale: largest,
+        keyboard: 150,
+        credits: formCredits(overdue: false, wallet: true),
+        safe: safe,
+      );
+      await done(tester, 150);
+      shows(tester, pay, size.height - safe);
+      expect(tester.getRect(cancel).bottom, greaterThan(size.height - safe));
+
+      await tester.drag(find.byType(ListView), const Offset(0, -100));
+      await tester.pumpAndSettle();
+      shows(tester, cancel, size.height - safe);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets(
     "the done key keeps to an amount out of range",

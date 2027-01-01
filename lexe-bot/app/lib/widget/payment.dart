@@ -578,12 +578,15 @@ void reveal(BuildContext context) {
 }
 
 /// Scrolls no further than `context` needs to show, with room under it that
-/// keeps it clear of the screen's edge.
+/// keeps it clear of the screen's edge. What is taller than the page shows
+/// from its top.
 void bringIntoView(BuildContext context) {
   final box = context.findRenderObject()! as RenderBox;
   final under = MediaQuery.viewPaddingOf(context).bottom + Space.s400;
+  final page = Scrollable.maybeOf(context)?.position.viewportDimension;
+  final height = math.min(box.size.height + under, page ?? double.infinity);
   box.showOnScreen(
-    rect: Rect.fromLTWH(0, 0, box.size.width, box.size.height + under),
+    rect: Rect.fromLTWH(0, 0, box.size.width, height),
     duration: MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 200),

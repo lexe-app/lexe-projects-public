@@ -119,6 +119,9 @@ class ChooserState extends State<Chooser> {
 
   final GlobalKey mainButton = GlobalKey();
 
+  /// The main button with "Cancel", beside it or wrapped under it.
+  final GlobalKey buttons = GlobalKey();
+
   @override
   void initState() {
     super.initState();
@@ -173,11 +176,12 @@ class ChooserState extends State<Chooser> {
     this.widget.act(choice);
   }
 
-  /// Scrolls to the main button, or without one, as for a wallet yet to
-  /// connect, to the row picked.
-  void showMainButton() {
-    final context =
-        this.mainButton.currentContext ?? this.radios[this.selected]?.context;
+  /// Scrolls to the main button and "Cancel", or without a main button, as
+  /// for a wallet yet to connect, to the row picked.
+  void showButtons() {
+    final context = this.mainButton.currentContext == null
+        ? this.radios[this.selected]?.context
+        : this.buttons.currentContext;
     if (context != null) bringIntoView(context);
   }
 
@@ -413,6 +417,7 @@ class ChooserState extends State<Chooser> {
                 (_, _, null) => Padding(
                   padding: const EdgeInsets.only(top: Space.s100),
                   child: Buttons(
+                    key: this.buttons,
                     children: [
                       if (choice != null)
                         CreditButton(
