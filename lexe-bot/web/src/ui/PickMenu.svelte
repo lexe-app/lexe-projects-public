@@ -179,6 +179,8 @@ const unnamed = $derived(waits === "unnamed");
     max-width: min(22rem, calc(100vw - 2rem));
     max-height: min(50dvh, 24rem);
     overflow-y: auto;
+    /* Past either end of it, the page behind stays still. */
+    overscroll-behavior: contain;
   }
 
   /* Grows for a name on two lines. */

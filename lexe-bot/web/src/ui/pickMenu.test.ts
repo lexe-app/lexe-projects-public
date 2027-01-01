@@ -65,6 +65,8 @@ describe("PickMenu", () => {
       const style = getComputedStyle(opened({ look }).menu);
       expect(style.overflowY).toBe("auto");
       expect(style.maxHeight).toBe("min(50dvh, 384px)");
+      // The page behind stays where it is at either end of the list.
+      expect(style.getPropertyValue("overscroll-behavior")).toBe("contain");
     }
   });
 

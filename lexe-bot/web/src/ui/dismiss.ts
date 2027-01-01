@@ -1,17 +1,18 @@
 /**
- * Calls `close` on a pointerdown outside `root`, to dismiss a popup. Returns
- * the cleanup, so an `$effect` can return it:
+ * Calls `close` on a pointerdown outside each of `roots`, to dismiss a popup.
+ * Returns the cleanup, so an `$effect` can return it:
  *
  *     $effect(() => {
- *       if (open) return dismissOnOutsidePointer(root, () => (open = false));
+ *       if (open) return dismissOnOutsidePointer([root], () => (open = false));
  *     });
  */
 export function dismissOnOutsidePointer(
-  root: HTMLElement,
+  roots: HTMLElement[],
   close: () => void,
 ): () => void {
   const onpointerdown = (e: PointerEvent) => {
-    if (!root.contains(e.target as Node)) close();
+    const inside = roots.some((root) => root.contains(e.target as Node));
+    if (!inside) close();
   };
   document.addEventListener("pointerdown", onpointerdown);
   return () => document.removeEventListener("pointerdown", onpointerdown);

@@ -72,6 +72,12 @@ function items(): HTMLElement[] {
   return [...(menu?.querySelectorAll<HTMLElement>(selector) ?? [])];
 }
 
+/** Focuses `item`, whole in view: a browser may leave a part of it cut. */
+function goTo(item?: HTMLElement) {
+  item?.focus();
+  item?.scrollIntoView({ block: "nearest" });
+}
+
 async function show() {
   shift = 0;
   typed.text = "";
@@ -82,7 +88,7 @@ async function show() {
   const checked = menu?.querySelector<HTMLElement>(
     '[aria-checked="true"]:not(:disabled)',
   );
-  (checked ?? items()[0] ?? menu)?.focus();
+  goTo(checked ?? items()[0] ?? menu);
 }
 
 /**
@@ -168,7 +174,7 @@ function typeAhead(e: KeyboardEvent): boolean {
   const from = repeated ? at + 1 : Math.max(at, 0);
   const starts = (item: HTMLElement) =>
     item.textContent?.trim().toLowerCase().startsWith(sought);
-  [...all.slice(from), ...all.slice(0, from)].find(starts)?.focus();
+  goTo([...all.slice(from), ...all.slice(0, from)].find(starts));
   return true;
 }
 
@@ -189,7 +195,7 @@ function navigate(e: KeyboardEvent) {
   };
   if (e.key in next) {
     e.preventDefault();
-    all[next[e.key]]?.focus();
+    goTo(all[next[e.key]]);
   } else if (e.key === "Escape") {
     e.preventDefault();
     hide();
@@ -198,10 +204,12 @@ function navigate(e: KeyboardEvent) {
   }
 }
 
-// Close on a click elsewhere.
+// Close on a click elsewhere. A click on the trigger's label is one on the
+// trigger, which closes it: closed here first, it would open again.
 $effect(() => {
   if (!open) return;
-  return dismissOnOutsidePointer(root, () => hide({ refocus: false }));
+  const own = [root, ...(button?.labels ?? [])];
+  return dismissOnOutsidePointer(own, () => hide({ refocus: false }));
 });
 
 // It is never open while it waits: a press then opens nothing, and an open

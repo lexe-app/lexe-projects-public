@@ -46,7 +46,7 @@ function menu(names: string[], checked?: number) {
     );
     return focused();
   };
-  return { trigger, shown, focused, press, type, open };
+  return { ...page, trigger, shown, focused, press, type, open };
 }
 
 const PLACES = [
@@ -116,6 +116,51 @@ describe("Menu", () => {
     vi.advanceTimersByTime(500);
     expect(press(" ")).toBe(false);
     expect(focused()).toBe("New Zealand");
+  });
+
+  it("closes at a press on its trigger's label, as it opened", () => {
+    const { target, trigger, shown } = menu(PLACES, 0);
+    const label = document.createElement("label");
+    label.htmlFor = "places";
+    target.prepend(label);
+    const press = (on: HTMLElement) => {
+      on.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      on.click();
+      flushSync();
+    };
+    press(label);
+    expect(shown()).toBe(true);
+    press(label);
+    expect(shown()).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+
+    // A press elsewhere closes it too, and doesn't take the focus back.
+    press(label);
+    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    flushSync();
+    expect(shown()).toBe(false);
+  });
+
+  it("scrolls to each item it goes to, which focus alone may leave cut", async () => {
+    const { press, type, open } = menu(PLACES, 1);
+    const seen: (string | undefined)[] = [];
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    scroll.mockImplementation(function (this: Element, how) {
+      expect(how).toEqual({ block: "nearest" });
+      seen.push(this.textContent?.trim());
+    });
+    await open();
+    press("ArrowDown");
+    press("End");
+    type("ca");
+    expect(seen).toEqual([
+      "Chile",
+      "Cook Islands",
+      "New Zealand",
+      "Canada",
+      "Canada",
+    ]);
+    scroll.mockRestore();
   });
 
   it("leaves a shortcut to the browser", async () => {
