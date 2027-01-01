@@ -32,7 +32,8 @@ import 'package:lexe_bot/widget/payment.dart'
         CreditButton,
         KeepFocus,
         Look,
-        PaymentPanel;
+        PaymentPanel,
+        bringIntoView;
 import 'package:lexe_bot/widget/wallet_connect.dart' show WalletConnect;
 
 /// How a chooser's legend shows: as a question over it, as a form field's
@@ -116,6 +117,8 @@ class ChooserState extends State<Chooser> {
   /// what held it goes.
   final FocusNode flowNode = FocusNode(skipTraversal: true);
 
+  final GlobalKey mainButton = GlobalKey();
+
   @override
   void initState() {
     super.initState();
@@ -168,6 +171,14 @@ class ChooserState extends State<Chooser> {
     if (this.locked || this.widget.disabled) return;
     this.places.pick(this.widget.place, selected);
     this.widget.act(choice);
+  }
+
+  /// Scrolls to the main button, or without one, as for a wallet yet to
+  /// connect, to the row picked.
+  void showMainButton() {
+    final context =
+        this.mainButton.currentContext ?? this.radios[this.selected]?.context;
+    if (context != null) bringIntoView(context);
   }
 
   /// The pick holds while anything runs.
@@ -405,6 +416,7 @@ class ChooserState extends State<Chooser> {
                     children: [
                       if (choice != null)
                         CreditButton(
+                          key: this.mainButton,
                           label: this.widget.label(choice),
                           onPressed: this.widget.disabled ? null : this.go,
                           look: Look.primary,

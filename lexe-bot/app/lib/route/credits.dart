@@ -114,6 +114,10 @@ class _CreditsPageState extends State<CreditsPage> {
   /// The row to scroll to after opening the plan.
   final GlobalKey planRow = GlobalKey();
 
+  /// The extra-credit controls, which keep their state and focus as a form
+  /// opened from "Manage plan" moves to the overview.
+  final GlobalKey extra = GlobalKey();
+
   /// Prefers live payment and balance updates to the history's snapshot.
   CreditsView? get credits =>
       this.store.credits.value ?? this.store.creditHistory.value?.credits;
@@ -351,6 +355,7 @@ class _CreditsPageState extends State<CreditsPage> {
             if (extraAbout(credits) case final line?) Text(line),
             if (canBuy || buying)
               ExtraCredits(
+                key: this.extra,
                 store: store,
                 credits: credits,
                 placement: ExtraCreditsPlacement.overview,
@@ -371,6 +376,7 @@ class _CreditsPageState extends State<CreditsPage> {
             extraPurchase:
                 active && !canBuy && !buying && (!takesPayment || inGrace)
                 ? ExtraCredits(
+                    key: this.extra,
                     store: store,
                     credits: credits,
                     placement: ExtraCreditsPlacement.management,

@@ -92,7 +92,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         topUpCreditWords;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart' hide Intent;
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show LogicalKeyboardKey, TextInputAction;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/credits.dart'
@@ -1226,6 +1226,20 @@ void main() {
       expect(focused(tester, open), isTrue);
       expect(open.hitTestable(), findsOneWidget);
     });
+
+    testWidgets(
+      "Enter in the amount pays on a computer",
+      (tester) async {
+        final t = await openPage(tester, credits());
+        await tap(tester, "Buy credits");
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pump();
+        expect(t.dispatched, const [
+          BuyCreditsIntent(cents: 2500, by: WalletPayWith(id: 1)),
+        ]);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+    );
 
     testWidgets("Cloud spends trial and lapsed balances on Free", (
       tester,

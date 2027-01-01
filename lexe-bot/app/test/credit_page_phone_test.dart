@@ -1,0 +1,196 @@
+// The Credits page on a phone: its amount form over the keyboard. These tests
+// live apart from `credit_page_test.dart` because the app's font stays loaded.
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        BuyCreditsIntent,
+        CreditsAction,
+        CreditsView,
+        PaymentDueCreditsPlan,
+        RenewsCreditsPlan,
+        WalletPayWith,
+        dollarWords,
+        topUpCreditWords;
+import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter_test/flutter_test.dart';
+
+import 'credit_page_test.dart' show day, openPage, subscribed, tap, until;
+import 'credit_views.dart';
+import 'credits_simple_test.dart' show creditSummary;
+import 'fixtures.dart' show TestStore;
+import 'phone_width_test.dart' show phone;
+
+void main() {
+  /// An active plan, paid by Alby Hub, with a Visa, and invoices taken.
+  CreditsView credits() =>
+      subscribed(activePlan(until), wallets: [walletView(1)], invoice: true);
+
+  TextField amount(WidgetTester tester) =>
+      tester.widget<TextField>(find.byType(TextField));
+
+  /// The page on a phone of `size` with text at `scale`, its form opened
+  /// by tapping `label` and its keyboard up, `keyboard` high.
+  Future<TestStore> openForm(
+    WidgetTester tester, {
+    required Size size,
+    required double scale,
+    required double keyboard,
+    required CreditsView credits,
+    required String label,
+  }) async {
+    await phone(tester, size: size);
+    tester.platformDispatcher.textScaleFactorTestValue = scale;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final t = await openPage(tester, credits, size: size);
+    if (credits.summary != null && find.text(label).evaluate().isEmpty) {
+      final manage = find.text("Manage plan");
+      await tester.ensureVisible(manage);
+      await tester.pump();
+      await tap(tester, "Manage plan");
+    }
+    await tester.ensureVisible(find.text(label));
+    await tester.pump();
+    await tap(tester, label);
+    // The keyboard rises over a few frames.
+    for (final part in [0.3, 0.7, 1.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard * part);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pumpAndSettle();
+    return t;
+  }
+
+  final paid = RenewsCreditsPlan(at: until);
+  final grace = PaymentDueCreditsPlan(
+    since: until,
+    graceUntil: until,
+    paused: false,
+    failedPrice: r"$25",
+  );
+  for (final (name, credits, label) in [
+    (
+      "the overview",
+      creditsView(
+        null,
+        plan: activePlan(until),
+        card: visa,
+        wallets: [walletView(1)],
+        connectWallet: true,
+        invoice: true,
+        planWith: const WalletPayWith(id: 1),
+        summary: creditSummary(plan: paid, action: CreditsAction.buyCredits),
+      ),
+      "Buy extra credits",
+    ),
+    (
+      "Manage plan",
+      creditsView(
+        null,
+        plan: duePlan(day(-3)),
+        card: visa,
+        wallets: [walletView(1)],
+        connectWallet: true,
+        invoice: true,
+        planWith: const WalletPayWith(id: 1),
+        summary: creditSummary(
+          plan: grace,
+          action: CreditsAction.reviewPayment,
+        ),
+      ),
+      "Buy credits",
+    ),
+    ("the plan's panel", credits(), "Buy credits"),
+  ]) {
+    for (final (size, keyboard) in const [
+      (Size(411, 914), 292.0),
+      (Size(320, 568), 346.0),
+    ]) {
+      for (final scale in [1.0, 3.12]) {
+        testWidgets(
+          "the form in $name leads from the amount to the button that "
+          "pays at $size and $scale text",
+          (tester) async {
+            final t = await openForm(
+              tester,
+              size: size,
+              scale: scale,
+              keyboard: keyboard,
+              credits: credits,
+              label: label,
+            );
+            final field = find.widgetWithText(TextField, "Amount");
+            final typed = find.descendant(
+              of: field,
+              matching: find.byType(EditableText),
+            );
+            final top = tester.getBottomLeft(find.byType(AppBar)).dy;
+            void shows(Finder finder, double bottom) {
+              final rect = tester.getRect(finder);
+              expect(rect.top, greaterThanOrEqualTo(top));
+              expect(rect.bottom, lessThanOrEqualTo(bottom));
+            }
+
+            final over = size.height - keyboard;
+            expect(amount(tester).focusNode!.hasFocus, isTrue);
+            shows(typed, over);
+            if (scale == 1) {
+              shows(find.text(topUpCreditWords(cents: 2500)), over);
+            }
+
+            await tester.enterText(field, "40");
+            await tester.testTextInput.receiveAction(TextInputAction.done);
+            await tester.pump();
+            expect(amount(tester).focusNode!.hasFocus, isFalse);
+            for (final part in [0.5, 0.0]) {
+              tester.view.viewInsets = FakeViewPadding(bottom: keyboard * part);
+              await tester.pump(const Duration(milliseconds: 16));
+            }
+            await tester.pumpAndSettle();
+
+            // The done key starts no payment.
+            expect(t.dispatched.whereType<BuyCreditsIntent>(), isEmpty);
+            final price = dollarWords(cents: 4000);
+            final pay = find.widgetWithText(
+              FilledButton,
+              "Pay $price with Alby Hub",
+            );
+            expect(pay.hitTestable(), findsOne);
+            shows(pay, size.height);
+            if (scale == 1 && size.height > 600) {
+              shows(typed, size.height);
+              shows(find.text(topUpCreditWords(cents: 4000)), size.height);
+            }
+
+            await tester.tap(pay);
+            expect(t.dispatched.whereType<BuyCreditsIntent>(), const [
+              BuyCreditsIntent(cents: 4000, by: WalletPayWith(id: 1)),
+            ]);
+          },
+          variant: TargetPlatformVariant.only(TargetPlatform.android),
+        );
+      }
+    }
+  }
+
+  testWidgets(
+    "the done key keeps to an amount out of range",
+    (tester) async {
+      const size = Size(320, 568);
+      final t = await openForm(
+        tester,
+        size: size,
+        scale: 1,
+        keyboard: 346,
+        credits: credits(),
+        label: "Buy credits",
+      );
+      await tester.enterText(find.byType(TextField), "5");
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText).hitTestable(), findsOne);
+      expect(t.dispatched.whereType<BuyCreditsIntent>(), isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+}

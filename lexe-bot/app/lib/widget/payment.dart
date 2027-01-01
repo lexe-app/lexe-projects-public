@@ -545,6 +545,20 @@ void reveal(BuildContext context) {
   }
 }
 
+/// Scrolls no further than `context` needs to show, with room under it that
+/// keeps it clear of the screen's edge.
+void bringIntoView(BuildContext context) {
+  final box = context.findRenderObject()! as RenderBox;
+  final under = MediaQuery.viewPaddingOf(context).bottom + Space.s400;
+  box.showOnScreen(
+    rect: Rect.fromLTWH(0, 0, box.size.width, box.size.height + under),
+    duration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 200),
+    curve: Curves.easeOut,
+  );
+}
+
 /// Brings what takes focus in `child` into view, as a browser does.
 class ShowFocus extends StatefulWidget {
   const ShowFocus({super.key, required this.child});

@@ -104,7 +104,8 @@ import 'package:lexe_bot/widget/payment.dart'
         Look,
         PaymentPanel,
         ShowFocus,
-        onPage;
+        onPage,
+        reveal;
 
 /// Plan terms and controls for starting, paying, or renewing. The
 /// standalone panel also shows weekly and extra credits.
@@ -827,11 +828,20 @@ class ExtraCredits extends StatefulWidget {
 }
 
 /// Keeps the amount and purchase controls while the user pays.
-class _ExtraCreditsState extends State<ExtraCredits> {
+class _ExtraCreditsState extends State<ExtraCredits>
+    with WidgetsBindingObserver {
   final TextEditingController dollars = TextEditingController();
   final FocusNode amount = FocusNode();
   final FocusNode buyButton = FocusNode();
   final GlobalKey<ChooserState> chooser = GlobalKey();
+
+  /// The amount's field, and the line under it that says what it buys.
+  final GlobalKey field = GlobalKey();
+  final GlobalKey buys = GlobalKey();
+
+  /// The amount was submitted from a keyboard on the screen, so the button
+  /// that pays comes into view once the keyboard has gone.
+  bool submitted = false;
 
   /// Whether to show App Store purchases in place of the overview button.
   late bool appleOpen = this.widget.openOnMount;
@@ -841,6 +851,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     this.dollars.text = this.places.dollars ?? "";
     this.dollars.addListener(this.typed);
     if (this.widget.openOnMount && this.widget.offered && takesPayment) {
@@ -856,10 +867,59 @@ class _ExtraCreditsState extends State<ExtraCredits> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     this.dollars.dispose();
     this.amount.dispose();
     this.buyButton.dispose();
     super.dispose();
+  }
+
+  /// The keyboard came, went or moved.
+  @override
+  void didChangeMetrics() {
+    if (!this.amount.hasFocus && !this.submitted) return;
+    // Once the page has its new height.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!this.mounted) return;
+      if (this.amount.hasFocus) {
+        this.showAmount();
+      } else {
+        this.showPay();
+      }
+    });
+  }
+
+  /// Brings the amount and what it buys into view, or where there is no room
+  /// for both, the amount.
+  void showAmount() {
+    this.submitted = false;
+    for (final part in [this.buys, this.field]) {
+      if (part.currentContext case final context?) reveal(context);
+    }
+  }
+
+  /// Brings the button that pays into view after a submit, once the keyboard
+  /// has gone, so that the amount above it stays in view if both fit.
+  void showPay() {
+    if (!this.submitted || View.of(this.context).viewInsets.bottom > 0) return;
+    this.submitted = false;
+    this.chooser.currentState?.showMainButton();
+  }
+
+  /// Enter on a computer pays. The done key of a keyboard on the screen hides
+  /// the methods it would pay with until it closes, so it only leads to the
+  /// button that pays.
+  void submit() {
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android || TargetPlatform.iOS:
+        if (!allowed(centsOf(this.dollars.text), this.widget.credits.offer)) {
+          return;
+        }
+        this.submitted = true;
+        this.showPay();
+      default:
+        this.chooser.currentState?.go();
+    }
   }
 
   /// Keeps what is typed, which leaving the page keeps.
@@ -883,6 +943,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
         baseOffset: 0,
         extentOffset: this.dollars.text.length,
       );
+      this.showAmount();
     });
   }
 
@@ -1023,6 +1084,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
                       child: SizedBox(
                         width: 240,
                         child: TextField(
+                          key: this.field,
                           controller: this.dollars,
                           focusNode: this.amount,
                           readOnly: paying,
@@ -1030,7 +1092,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
                             decimal: true,
                           ),
                           textInputAction: TextInputAction.done,
-                          onSubmitted: (_) => this.chooser.currentState?.go(),
+                          onSubmitted: (_) => this.submit(),
                           decoration: InputDecoration(
                             labelText: "Amount",
                             prefixText: r"$ ",
@@ -1045,6 +1107,7 @@ class _ExtraCreditsState extends State<ExtraCredits> {
                       liveRegion: true,
                       child: Text(
                         ok ? topUpCreditWords(cents: cents!) : "",
+                        key: this.buys,
                         style: Fonts.fontUI.copyWith(
                           color: p.foreground,
                           fontVariations: [Fonts.weightMedium],
