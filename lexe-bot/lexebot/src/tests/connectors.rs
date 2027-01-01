@@ -50,7 +50,7 @@ use crate::{
 
 /// A service's MCP server and its authorization server, at one origin,
 /// whose issuer that origin is.
-struct FakeService {
+pub(super) struct FakeService {
     state: Arc<Mutex<Service>>,
     base: String,
 }
@@ -94,7 +94,7 @@ struct Service {
 
 impl FakeService {
     /// One that takes client documents and gives refresh tokens.
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         Self::start_as(true, true).await
     }
 
@@ -126,7 +126,7 @@ impl FakeService {
     }
 
     /// Its MCP server's address.
-    fn server(&self) -> String {
+    pub(super) fn server(&self) -> String {
         format!("{}/mcp", self.base)
     }
 
@@ -142,7 +142,7 @@ impl FakeService {
         self.state.lock().unwrap().revocations.clone()
     }
 
-    fn calls(&self) -> Vec<(String, Value)> {
+    pub(super) fn calls(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().calls.clone()
     }
 
@@ -185,7 +185,9 @@ impl FakeService {
 
     /// Holds each list of its tools from now on, until the test sends on
     /// the sender that the list sends here.
-    fn hold_lists(&self) -> mpsc::UnboundedReceiver<oneshot::Sender<()>> {
+    pub(super) fn hold_lists(
+        &self,
+    ) -> mpsc::UnboundedReceiver<oneshot::Sender<()>> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.state.lock().unwrap().holds = Some(tx);
         rx
@@ -261,7 +263,7 @@ fn tools() -> Value {
 }
 
 /// The `n`th refresh token a service gives.
-fn refresh_token(n: usize) -> String {
+pub(super) fn refresh_token(n: usize) -> String {
     format!("refresh-token-of-the-service-{n}")
 }
 
@@ -610,7 +612,11 @@ impl World {
     }
 
     /// A connector of this home at `server`, in `state`, as its record.
-    fn connector_at(&self, server: &str, state: ConnectorState) -> Connector {
+    pub(super) fn connector_at(
+        &self,
+        server: &str,
+        state: ConnectorState,
+    ) -> Connector {
         Connector {
             id: ConnectorId::from_rng(&mut SysRng::new()),
             home: self.home,
@@ -674,7 +680,11 @@ async fn start_fills_in_whether_recorded_tools_send() {
 }
 
 /// A sign-in at `service` of connector `id`, with refresh token `token`.
-fn entry(service: &FakeService, id: ConnectorId, token: &str) -> VaultEntry {
+pub(super) fn entry(
+    service: &FakeService,
+    id: ConnectorId,
+    token: &str,
+) -> VaultEntry {
     VaultEntry::Connector(ConnectorEntry {
         connector: id,
         issuer: service.base.clone(),
@@ -687,7 +697,7 @@ fn entry(service: &FakeService, id: ConnectorId, token: &str) -> VaultEntry {
     })
 }
 
-fn record(connector: Connector) -> Body {
+pub(super) fn record(connector: Connector) -> Body {
     Body::Connector {
         connector,
         re: None,

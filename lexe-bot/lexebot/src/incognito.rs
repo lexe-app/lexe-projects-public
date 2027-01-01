@@ -18,12 +18,13 @@ use lexe_bot_agent::{
     },
     incognito,
     tools::{
-        Tool, ask::AskTool, list::ListTool, read::ReadTool, search::SearchTool,
+        Tool, ask::AskTool, edit::EditTool, list::ListTool, read::ReadTool,
+        search::SearchTool, write::WriteTool,
     },
 };
 use lexe_bot_core::{
     enclave::PrivacyLevel,
-    ids::{ChatId, NodeId},
+    ids::{BlobHash, ChatId, NodeId},
     log::{BlobRef, Node, Part, Payload, Prompt},
     session::{
         DeltaField, IncognitoCache, IncognitoPath, IncognitoPrivacy,
@@ -34,9 +35,12 @@ use lexe_crypto::rng::SysRng;
 
 use crate::{
     agent::{self, Site},
-    agent_memory,
+    agent_memory, cards,
+    connections::{self, ConnectionSource},
+    connectors::{self, Connectors},
     home::Home,
     log::HomeLog,
+    pictures::{self, Album, Keeper},
     plan, privacy,
     secrets::{Secrets, Streamed},
     skills,
@@ -47,19 +51,20 @@ use crate::{
     web::{Fetcher, ReadPage, host::HostFetcher, search::WebSearch},
 };
 
-/// What the model is told such a chat can and can't do, over what the
-/// prompt says of every chat.
+/// What the model is told of such a chat, over what the prompt says of
+/// every chat.
 const PROMPT_SECTION: (&str, &str) = (
     "incognito",
-    "This chat is incognito: lexe.bot keeps no record of it. Whatever the \
-     rest of this prompt says, your tools here only read: files on the \
-     computer if you have one, the web, and your skills. You can also ask \
-     the user a question. You can't change or save files, run programs, use \
-     the browser, show cards or pictures, use mail, calendars, cloud files \
-     or other connected services, make routines, or change memory or \
-     settings. A skill's step that needs one of these is left out. When the \
-     user asks for one, say plainly that an incognito chat can't do it and \
-     that an ordinary chat can, and do the rest.",
+    "This chat is incognito: this home saves none of it. What you do in it \
+     stays done: a file you write, a mail you send and an event you make are \
+     kept where they are. So write, send or change only what the user asks \
+     for, and make no notes or files for yourself. Whatever the rest of this \
+     prompt says, here you can't run programs, use the browser, make \
+     routines, share documents, change memory or settings, ask for a folder, \
+     or connect, repair or disconnect an account. A skill's step that needs \
+     one of these is left out. When the user asks for one, say plainly that \
+     an incognito chat can't do it and that an ordinary chat can, and do the \
+     rest.",
 );
 
 pub(crate) struct Incognito {
@@ -75,6 +80,11 @@ pub(crate) struct Incognito {
 /// What the tools of a home's incognito chats work on and through.
 pub(crate) struct Tools {
     pub computer: Arc<dyn Computer>,
+    pub connections: Arc<dyn ConnectionSource>,
+    /// `None` on a home that keeps none.
+    pub connectors: Option<Arc<Connectors>>,
+    /// The home's, whose turn to clean a picture these chats share.
+    pub keeper: Arc<Keeper>,
     pub search: Option<Arc<WebSearch>>,
     pub site: Site,
     /// Where a home without a computer reaches the sites it reads.
@@ -90,6 +100,12 @@ pub(crate) struct Permit {
 pub(crate) trait Output: Send {
     fn delta(&mut self, item: NodeId, field: DeltaField, text: String);
     async fn node(&mut self, node: Node) -> Result<(), SinkError>;
+    /// A picture of the next node's, which names it by `hash`.
+    async fn picture(
+        &mut self,
+        hash: BlobHash,
+        data: Vec<u8>,
+    ) -> Result<(), SinkError>;
 }
 
 impl Incognito {
@@ -197,6 +213,7 @@ impl Incognito {
             model,
             privacy: confirmed,
             cache,
+            turn,
             ..
         } = request;
         let IncognitoPath {
@@ -213,7 +230,8 @@ impl Incognito {
         let provider = self.tap.incognito(self.log.clone(), cache, confirmed);
         let models =
             agent::models(self.tap.models(), self.tap.sees_images(), false);
-        let tools = self.tools.of_run();
+        let album = Album::new(&turn, &path);
+        let tools = self.tools.of_run(&album);
         #[cfg(test)]
         let tools = tools
             .into_iter()
@@ -252,6 +270,7 @@ impl Incognito {
         let mut sink = Sink {
             chat,
             parent: path.last().map(|node| node.id),
+            album,
             secrets: &self.secrets,
             streams: HashMap::new(),
             emit,
@@ -265,7 +284,7 @@ impl Incognito {
             effort,
             mode,
             unattended: false,
-            sections: Vec::new(),
+            sections: self.tools.sections(),
         };
         harness
             .run_incognito(turn, images, &*self.tools.computer, &mut sink, ctl)
@@ -280,37 +299,67 @@ impl Incognito {
 }
 
 impl Tools {
-    /// The tools of one run, none of which writes or keeps what it is given
-    /// or finds. `read_page` is made anew, as it remembers the sites that
-    /// refused it.
-    fn of_run(&self) -> Vec<Arc<dyn Tool>> {
+    /// The tools of one run, which shows its pictures through `album`. None
+    /// keeps a record of what it is given or finds, and one that writes or
+    /// sends does so only where the call says. Those that remember a chat,
+    /// such as which sites refused `read_page`, are made anew.
+    fn of_run(&self, album: &Arc<Album>) -> Vec<Arc<dyn Tool>> {
         let fetcher = match self.site.has_computer() {
             true => Fetcher::Computer,
             false => Fetcher::Host(HostFetcher::incognito(self.sites.clone())),
         };
         let search = self.search.clone().map(|search| search as Arc<dyn Tool>);
-        let tools: [Arc<dyn Tool>; 5] = [
+        let keeper = self.keeper.incognito(fetcher.clone(), album.clone());
+        let tools: [Arc<dyn Tool>; 7] = [
             Arc::new(ReadPage::new(false, fetcher)),
             Arc::new(ReadTool),
+            Arc::new(WriteTool),
+            Arc::new(EditTool),
             Arc::new(SearchTool),
             Arc::new(ListTool),
             Arc::new(AskTool),
         ];
-        // No kits, which a skill writes to the computer.
-        let skills = skills::tools(None);
-        let tools = search.into_iter().chain(skills).chain(tools);
+        let connectors = self.connectors.iter();
+        let connectors = connectors
+            .filter(|connectors| connectors.section().is_some())
+            .flat_map(|c| connectors::tools::calling(c.clone()));
+        let tools = connections::tools::connected(self.connections.clone())
+            .chain(connectors)
+            .chain(search)
+            .chain([pictures::tool(keeper.clone())])
+            .chain(cards::tools(keeper))
+            // No kits, which a skill writes to the computer.
+            .chain(skills::tools(None))
+            .chain(tools);
         self.site.guarded(tools)
     }
 
-    /// What such a chat starts from, its own section last.
+    /// What such a chat starts from.
     fn prompt(&self, harness: &AgentHarness) -> Prompt {
         let skills = skills::section(false);
         let mut sections = vec![("skills", skills.as_str())];
         if let Site::Cloud(Some(_)) = self.site {
             sections.push(("computer", Site::NOT_THEIRS));
         }
-        sections.push(PROMPT_SECTION);
         harness.prompt(&sections)
+    }
+
+    /// The sections that end the prompt of each request, such a chat's own
+    /// last.
+    fn sections(&self) -> Vec<(String, String)> {
+        let connectors = self.connectors.as_ref().and_then(|c| c.section());
+        let folders = match &self.site {
+            Site::Machine(walls) => walls.folders.as_ref(),
+            Site::Cloud(_) => None,
+        };
+        let folders =
+            folders.map(|folders| ("folders".to_owned(), folders.section()));
+        let (name, text) = PROMPT_SECTION;
+        connectors
+            .into_iter()
+            .chain(folders)
+            .chain([(name.to_owned(), text.to_owned())])
+            .collect()
     }
 }
 
@@ -324,6 +373,7 @@ impl Drop for Permit {
 struct Sink<'a> {
     chat: ChatId,
     parent: Option<NodeId>,
+    album: Arc<Album>,
     secrets: &'a Secrets,
     streams: HashMap<(NodeId, DeltaField), Streamed>,
     emit: &'a mut dyn Output,
@@ -371,6 +421,12 @@ impl TurnSink for Sink<'_> {
         self.secrets.scrub_payload(&mut payload);
         let harness =
             harness.map(|entry| self.secrets.scrub(&entry).into_owned());
+        match &mut payload {
+            // The signature was checked, and nothing needs it again.
+            Payload::Approval { sig, .. } => *sig = None,
+            Payload::ToolResult { output, .. } => self.show(output).await?,
+            _ => (),
+        }
         let at = time::now_ms();
         self.emit
             .node(Node {
@@ -399,11 +455,22 @@ impl TurnSink for Sink<'_> {
     }
 }
 
-fn has_attachment(payload: &Payload) -> bool {
-    match payload {
-        Payload::User { attachments, .. } => !attachments.is_empty(),
-        Payload::ToolResult { output, .. } =>
-            output.iter().any(|part| matches!(part, Part::Blob { .. })),
-        _ => false,
+impl Sink<'_> {
+    /// Sends the device each picture in a tool's `output`.
+    async fn show(&mut self, output: &[Part]) -> Result<(), SinkError> {
+        for part in output {
+            if let Part::Blob { blob } = part {
+                let data = self.album.take(&blob.hash).ok_or_else(|| {
+                    SinkError("A picture isn't in the album".to_owned())
+                })?;
+                self.emit.picture(blob.hash, data).await?;
+            }
+        }
+        Ok(())
     }
+}
+
+fn has_attachment(payload: &Payload) -> bool {
+    matches!(payload, Payload::User { attachments, .. }
+        if !attachments.is_empty())
 }

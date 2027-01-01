@@ -5,7 +5,9 @@
 //! device loads nothing from the site, and nothing of a file as fetched
 //! reaches one: a picture is decoded and made anew, upright, at most
 //! [`Cleaned::MAX_EDGE`] pixels on its longest edge and
-//! [`Cleaned::MAX_BYTES`], a JPEG, or a PNG if it has transparency.
+//! [`Cleaned::MAX_BYTES`], a JPEG, or a PNG if it has transparency. An
+//! incognito chat's pictures go in an [`Album`] instead, in memory alone,
+//! from which its run sends them to the device that runs it.
 //!
 //! What a site or the computer sends may be anything, so each step is
 //! bounded: the fetch by [`MAX_FETCH`], the decode by the check that the
@@ -14,7 +16,7 @@
 //! and what each freed goes back to the system after it.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -31,14 +33,18 @@ use image::{
 use lexe_bot_agent::{
     agent::images::{self, Decoded, Undecoded},
     computer::{Computer, ComputerError},
+    incognito,
     tools::{Tool, ToolContext, ToolError, args},
 };
 use lexe_bot_core::{
     api::BotErrorKind,
-    ids::BlobHash,
-    log::{BlobRef, Gate, Mode},
+    ids::{BlobHash, NodeId},
+    log::{BlobRef, Gate, Mode, Node, Part, Payload},
     pictures::{NotShown, Pictures, Shown},
+    session::MAX_INCOGNITO_MESSAGE_LEN,
 };
+use lexe_byte_array::ByteArray;
+use lexe_crypto::rng::{RngExt, SysRng};
 use lexe_sha256::sha256;
 use reqwest::Url;
 use serde_json::{Map, Value, json};
@@ -57,6 +63,12 @@ pub(crate) mod test;
 /// The most of a picture fetched, in bytes.
 pub const MAX_FETCH: usize = 8 << 20;
 
+// An incognito chat's picture crosses its session in one message, in base64
+// beside the event's other fields.
+const _: () = assert!(
+    Cleaned::MAX_BYTES.div_ceil(3) * 4 + 1024 <= MAX_INCOGNITO_MESSAGE_LEN
+);
+
 /// `show_pictures`, which keeps its pictures with `keeper`.
 pub fn tool(keeper: Arc<Keeper>) -> Arc<dyn Tool> {
     Arc::new(ShowPictures { keeper })
@@ -67,15 +79,26 @@ pub(crate) struct ShowPictures {
     keeper: Arc<Keeper>,
 }
 
-/// Keeps pictures from the web as blobs of a log, for the tools that show
-/// them, which share one, so that one picture is cleaned at a time.
+/// Keeps pictures from the web, for the tools that show them, which share
+/// one, so that one picture is cleaned at a time.
 pub struct Keeper {
-    log: Arc<HomeLog>,
-    backend: Arc<Backend>,
     fetcher: Fetcher,
     /// Held while a picture is cleaned, so that one is at a time: a decode
     /// may take over 100 MB.
     cleaning: Arc<Semaphore>,
+    place: Place,
+}
+
+/// Where a [`Keeper`] keeps its pictures.
+enum Place {
+    Blobs(Blobs),
+    Album(Arc<Album>),
+}
+
+/// A log's blobs, uploaded to the backend.
+struct Blobs {
+    log: Arc<HomeLog>,
+    backend: Arc<Backend>,
     /// The pictures kept or being kept, newest last, by the SHA-256 of
     /// their files as fetched: sealing is randomized, so the same file
     /// kept again would be another blob. Locked only to look one up or to
@@ -83,10 +106,20 @@ pub struct Keeper {
     memo: Mutex<VecDeque<(sha256::Hash, Keeping)>>,
 }
 
+/// The pictures of an incognito chat's run that its device doesn't have yet.
+pub(crate) struct Album(Mutex<Pages>);
+
+struct Pages {
+    pictures: HashMap<BlobHash, Vec<u8>>,
+    /// How many pictures the turn has shown, and their bytes together.
+    shown: (usize, u64),
+}
+
 /// The keeping of a picture, which each call showing its file awaits.
 type Keeping = Shared<BoxFuture<'static, Result<Kept, Unshown>>>;
 
-/// A picture kept as a blob.
+/// A picture kept, by the hash that names its blob or its place in an
+/// [`Album`].
 #[derive(Copy, Clone, Debug)]
 struct Kept {
     hash: BlobHash,
@@ -146,6 +179,8 @@ pub(crate) enum Unshown {
     UploadTimedOut,
     #[error("it couldn't be kept: {0}")]
     Unkept(String),
+    #[error("this turn already shows as many pictures as it can")]
+    AlbumFull,
 }
 
 impl Keeper {
@@ -169,11 +204,27 @@ impl Keeper {
         fetcher: Fetcher,
     ) -> Arc<Self> {
         Arc::new(Self {
-            log,
-            backend,
             fetcher,
             cleaning: Arc::new(Semaphore::new(1)),
-            memo: Mutex::default(),
+            place: Place::Blobs(Blobs {
+                log,
+                backend,
+                memo: Mutex::default(),
+            }),
+        })
+    }
+
+    /// A keeper in `album` of pictures that `fetcher` fetches, which cleans
+    /// them in turn with this one.
+    pub(crate) fn incognito(
+        &self,
+        fetcher: Fetcher,
+        album: Arc<Album>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            fetcher,
+            cleaning: self.cleaning.clone(),
+            place: Place::Album(album),
         })
     }
 
@@ -238,23 +289,34 @@ impl Keeper {
         let data = tokio::time::timeout_at(deadline, fetch)
             .await
             .unwrap_or(Err(Unshown::FetchTimedOut))?;
-        let kept = self.keep(data).await?;
+        let cleaning = self.cleaning.clone();
+        let kept = match &self.place {
+            Place::Blobs(blobs) => blobs.keep(cleaning, data).await?,
+            Place::Album(album) =>
+                album.add(helpers::clean(cleaning, data).await?)?,
+        };
         Ok(kept.blob(n))
     }
+}
 
+impl Blobs {
     /// Cleans and keeps `data`, a picture as fetched, unless it is kept or
     /// being kept already.
-    async fn keep(&self, data: Vec<u8>) -> Result<Kept, Unshown> {
+    async fn keep(
+        &self,
+        cleaning: Arc<Semaphore>,
+        data: Vec<u8>,
+    ) -> Result<Kept, Unshown> {
         let fetched = sha256::digest(&data);
         let keeping = {
             let mut memo = self.memo.lock().unwrap();
             let at = memo.iter().position(|(seen, _)| *seen == fetched);
             let keeping = match at.and_then(|at| memo.remove(at)) {
                 Some((_, keeping)) => keeping,
-                None => self.keeping(data),
+                None => self.keeping(cleaning, data),
             };
             memo.push_back((fetched, keeping.clone()));
-            if memo.len() > Self::MAX_KEPT {
+            if memo.len() > Keeper::MAX_KEPT {
                 memo.pop_front();
             }
             keeping
@@ -271,21 +333,16 @@ impl Keeper {
 
     /// `data`, a picture as fetched, cleaned in its turn, sealed and
     /// uploaded, each step within its bound.
-    fn keeping(&self, data: Vec<u8>) -> Keeping {
+    fn keeping(&self, cleaning: Arc<Semaphore>, data: Vec<u8>) -> Keeping {
         let log = self.log.clone();
         let backend = self.backend.clone();
-        let cleaning = self.cleaning.clone();
         async move {
-            let clean = helpers::clean(cleaning, data);
-            let clean_bound = Duration::from_secs(Self::CLEAN_SECS);
-            let cleaned = tokio::time::timeout(clean_bound, clean)
-                .await
-                .unwrap_or(Err(Unshown::CleanTimedOut))?;
+            let cleaned = helpers::clean(cleaning, data).await?;
             let sealed = log
                 .seal_blob(&cleaned.data)
                 .map_err(|e| Unshown::Unkept(e.to_string()))?;
             let upload = backend.put_blob(&sealed);
-            let upload_bound = Duration::from_secs(Self::UPLOAD_SECS);
+            let upload_bound = Duration::from_secs(Keeper::UPLOAD_SECS);
             tokio::time::timeout(upload_bound, upload)
                 .await
                 .map_err(|_| Unshown::UploadTimedOut)?
@@ -298,6 +355,52 @@ impl Keeper {
         }
         .boxed()
         .shared()
+    }
+}
+
+impl Album {
+    /// The most pictures of one turn.
+    pub(crate) const MAX_PICTURES: usize = 24;
+    /// The most bytes of one turn's pictures, together.
+    pub(crate) const MAX_BYTES: u64 = 8 << 20;
+
+    /// An empty album for turn `turn`'s next run, which goes on from
+    /// `path`. The pictures that earlier runs of the turn showed count.
+    pub(crate) fn new(turn: &NodeId, path: &[Node]) -> Arc<Self> {
+        let turn = path.iter().skip_while(|node| node.id != *turn);
+        let parts = turn.flat_map(|node| match &node.payload {
+            Payload::ToolResult { output, .. } => output.as_slice(),
+            _ => &[],
+        });
+        let shown = parts.fold((0, 0_u64), |(count, bytes), part| match part {
+            Part::Blob { blob } => (count + 1, bytes.saturating_add(blob.size)),
+            _ => (count, bytes),
+        });
+        Arc::new(Self(Mutex::new(Pages {
+            pictures: HashMap::new(),
+            shown,
+        })))
+    }
+
+    /// Adds `cleaned`, unless the turn shows as many as it can.
+    fn add(&self, cleaned: Cleaned) -> Result<Kept, Unshown> {
+        let Cleaned { data, format } = cleaned;
+        let size = data.len() as u64;
+        let mut pages = self.0.lock().unwrap();
+        let count = pages.shown.0 + 1;
+        let bytes = pages.shown.1.saturating_add(size);
+        if count > Self::MAX_PICTURES || bytes > Self::MAX_BYTES {
+            return Err(Unshown::AlbumFull);
+        }
+        pages.shown = (count, bytes);
+        let hash = BlobHash::from_array(SysRng::new().gen_bytes());
+        pages.pictures.insert(hash, data);
+        Ok(Kept { hash, format, size })
+    }
+
+    /// Takes out the picture that `hash` names.
+    pub(crate) fn take(&self, hash: &BlobHash) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().pictures.remove(hash)
     }
 }
 
@@ -550,21 +653,29 @@ mod helpers {
 
     /// `data`, a picture as fetched, cleaned on a blocking thread once
     /// `cleaning`'s one permit is free, then dropped, and what the clean
-    /// freed given back to the system. The clean holds the permit until it
-    /// ends, even if nothing awaits it any more.
+    /// freed given back to the system, all within [`Keeper::CLEAN_SECS`].
+    /// The clean holds the permit until it ends, even if nothing awaits it
+    /// any more.
     pub(super) async fn clean(
         cleaning: Arc<Semaphore>,
         data: Vec<u8>,
     ) -> Result<Cleaned, Unshown> {
-        let turn = cleaning.acquire_owned().await.expect("Never closed");
-        let clean = tokio::task::spawn_blocking(move || {
-            let _turn = turn;
-            let cleaned = Cleaned::clean(&data);
-            drop(data);
-            memory::trim();
-            cleaned
-        });
-        clean.await.unwrap_or(Err(Unshown::Damaged))
+        let clean = async {
+            let turn = cleaning.acquire_owned().await.expect("Never closed");
+            let clean = incognito::carry(move || {
+                let _turn = turn;
+                let cleaned = Cleaned::clean(&data);
+                drop(data);
+                memory::trim();
+                cleaned
+            });
+            tokio::task::spawn_blocking(clean)
+                .await
+                .unwrap_or(Err(Unshown::Damaged))
+        };
+        tokio::time::timeout(Duration::from_secs(Keeper::CLEAN_SECS), clean)
+            .await
+            .unwrap_or(Err(Unshown::CleanTimedOut))
     }
 
     /// Whether any pixel of `image` is less than opaque.

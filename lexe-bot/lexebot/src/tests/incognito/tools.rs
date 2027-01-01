@@ -26,39 +26,23 @@ use crate::{
     },
 };
 
-/// The tools of an incognito chat. A home without a computer has the last
-/// four.
-const OFFERED: [&str; 7] = [
-    "read",
-    "list",
-    "search",
+/// The tools of an incognito chat on a computer.
+const ON_COMPUTER: [&str; 5] = ["read", "list", "search", "write", "edit"];
+/// Those of every incognito chat.
+const ANYWHERE: [&str; 9] = [
     "read_page",
     "web_search",
     "read_skill",
     "ask_user",
-];
-/// The tools of an ordinary chat that an incognito one goes without, some
-/// of which a home lacks: each would write, keep or send something, or
-/// isn't yet audited.
-const NOT_OFFERED: [&str; 54] = [
-    // Memory, settings, routines and grants.
-    "remember",
-    "change_memory",
-    "bump_memory",
-    "forget_memory",
-    "edit_memory",
-    "set_about_user",
-    "create_routine",
-    "list_routines",
-    "delete_routine",
-    "end_bot",
-    "share_document",
-    "request_folder",
-    "secret_request",
-    // Connected accounts, and their setup.
-    "offer_connection",
     "list_connections",
-    "disconnect_account",
+    "show_pictures",
+    "show_products",
+    "show_places",
+    "show_order",
+];
+/// Those of a home with an account or a connector connected that grants
+/// them.
+pub(super) const CONNECTED: [&str; 17] = [
     "search_mail",
     "read_mail",
     "save_attachment",
@@ -74,18 +58,32 @@ const NOT_OFFERED: [&str; 54] = [
     "read_cloud_file",
     "save_cloud_file",
     "upload_cloud_file",
-    "offer_connector",
     "list_connector_tools",
     "call_connector_tool",
-    // Cards.
-    "show_pictures",
-    "show_products",
-    "show_places",
-    "show_order",
-    // Files, programs and the browser.
-    "write",
-    "edit",
-    "save_file",
+];
+/// The tools of an ordinary chat that an incognito one goes without, some
+/// of which a home lacks: each would keep or publish something, or isn't yet
+/// audited.
+const NOT_OFFERED: [&str; 30] = [
+    // Memory, settings, routines and grants.
+    "remember",
+    "change_memory",
+    "bump_memory",
+    "forget_memory",
+    "edit_memory",
+    "set_about_user",
+    "create_routine",
+    "list_routines",
+    "delete_routine",
+    "end_bot",
+    "share_document",
+    "request_folder",
+    "secret_request",
+    // The setup of connected accounts.
+    "offer_connection",
+    "disconnect_account",
+    "offer_connector",
+    // Programs and the browser.
     "shell",
     "browser_open",
     "browser_read",
@@ -99,12 +97,13 @@ const NOT_OFFERED: [&str; 54] = [
     "browser_hand_over",
     // Names that no home has.
     "delete_routines",
+    "save_file",
     "no_such_tool",
 ];
 
 /// A home whose incognito chats search the web at `search` and run on
 /// `computer`.
-async fn start(
+pub(super) async fn start(
     world: &mut World,
     search: &FakeSearch,
     computer: Arc<dyn Computer>,
@@ -119,9 +118,9 @@ async fn start(
     (provider, running)
 }
 
-/// The result of the provider's `call` on `path`, and whether it is an
-/// error.
-fn result<'a>(path: &'a [Node], call: &str) -> (&'a str, bool) {
+/// The text of the provider's `call`'s result on `path`, before its
+/// pictures, and whether it is an error.
+pub(super) fn result<'a>(path: &'a [Node], call: &str) -> (&'a str, bool) {
     path.iter()
         .find_map(|node| match &node.payload {
             Payload::ToolResult {
@@ -129,16 +128,16 @@ fn result<'a>(path: &'a [Node], call: &str) -> (&'a str, bool) {
                 output,
                 is_error,
             } if of == call => match &output[..] {
-                [Part::Text { text }] => Some((text.as_str(), *is_error)),
-                _ => panic!("Expected one text"),
+                [Part::Text { text }, ..] => Some((text.as_str(), *is_error)),
+                _ => panic!("Expected a text"),
             },
             _ => None,
         })
         .unwrap_or_else(|| panic!("No result of {call}"))
 }
 
-/// The names of the tools `request` declares.
-fn declared(request: &Value) -> BTreeSet<&str> {
+/// The names of the tools that `request` declares.
+pub(super) fn declared(request: &Value) -> BTreeSet<&str> {
     let tools = request["tools"].as_array().unwrap().iter();
     tools
         .map(|tool| tool["function"]["name"].as_str().unwrap())
@@ -234,7 +233,8 @@ async fn each_tool_reads_and_keeps_nothing() {
     // The question ended the turn, so the model wasn't asked again.
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
-    let offered = OFFERED.into_iter().chain(["probe"]).collect();
+    let offered = ON_COMPUTER.into_iter().chain(ANYWHERE).chain(["probe"]);
+    let offered = offered.collect();
     assert_eq!(declared(&requests[0]), offered);
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("This chat is incognito"));
@@ -397,9 +397,7 @@ async fn a_home_without_a_computer_reads_the_web() {
     assert!(!is_error && text.contains("Result 1 for quokka"), "{text}");
     assert_eq!(result(&path, "c-read"), ("Tool read not found", true));
 
-    let offered =
-        BTreeSet::from(["read_page", "web_search", "read_skill", "ask_user"]);
-    let with_probe = offered.into_iter().chain(["probe"]).collect();
+    let with_probe = ANYWHERE.into_iter().chain(["probe"]).collect();
     assert_eq!(declared(&provider.requests()[0]), with_probe);
     assert_eq!(Saved::read(&world, home), before);
     no_private(&diagnostics);
@@ -415,7 +413,10 @@ async fn tools_not_offered_are_refused_by_name() {
         let mut world = World::new(kind).await;
         let computer = world.computer.clone();
         let search = FakeSearch::start().await;
-        let calls = NOT_OFFERED.map(|name| (name, name, "{}"));
+        // Nothing is connected here.
+        let refused = || NOT_OFFERED.into_iter().chain(CONNECTED);
+        let calls = refused().map(|name| (name, name, "{}"));
+        let calls = calls.collect::<Vec<_>>();
         let (provider, running) = start(
             &mut world,
             &search,
@@ -439,16 +440,16 @@ async fn tools_not_offered_are_refused_by_name() {
         until_text(&mut device, "partial", &mut path).await;
         stop(&mut device, &run).await;
         outcome(&mut device, &mut path).await;
-        for name in NOT_OFFERED {
+        for name in refused() {
             let not_found = format!("Tool {name} not found");
             assert_eq!(result(&path, name), (not_found.as_str(), true));
         }
         let requests = provider.requests();
         let offered = declared(&requests[0]);
-        assert!(NOT_OFFERED.iter().all(|name| !offered.contains(name)));
+        assert!(refused().all(|name| !offered.contains(name)));
         for name in declared(&ordinary) {
             assert!(
-                offered.contains(name) || NOT_OFFERED.contains(&name),
+                offered.contains(name) || refused().any(|n| n == name),
                 "{name} is neither offered nor listed as not"
             );
         }

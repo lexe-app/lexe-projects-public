@@ -34,8 +34,16 @@ use crate::{CONNECTED_OFFER_NOTE, home::Home};
 
 /// The connector tools of a home whose connectors are `connectors`.
 pub(crate) fn tools(connectors: Arc<Connectors>) -> Vec<Arc<dyn Tool>> {
-    vec![
-        Arc::new(OfferConnector(connectors.clone())),
+    let offer = Arc::new(OfferConnector(connectors.clone()));
+    [offer as Arc<dyn Tool>]
+        .into_iter()
+        .chain(calling(connectors))
+        .collect()
+}
+
+/// Those of [`tools`] that use the connectors there are.
+pub(crate) fn calling(connectors: Arc<Connectors>) -> [Arc<dyn Tool>; 2] {
+    [
         Arc::new(ListConnectorTools(connectors.clone())),
         Arc::new(CallConnectorTool(connectors)),
     ]

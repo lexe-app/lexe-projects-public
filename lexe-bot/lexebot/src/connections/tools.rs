@@ -4,7 +4,7 @@
 //! and type, a calendar's name, an event's title, description, location
 //! and people) reaches the model only framed (`crate::untrusted`).
 
-use std::{num::NonZeroU32, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, num::NonZeroU32, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use jiff::{
@@ -101,6 +101,36 @@ pub(crate) fn registered(
                 .into_iter()
                 .map(move |tool| RegisteredTool { grant, tool })
         })
+        .collect()
+}
+
+/// The tools that work in the accounts connected now: `list_connections`,
+/// and those whose grant one of them gives. None connects, mends or
+/// disconnects an account.
+pub(crate) fn connected(
+    source: Arc<dyn ConnectionSource>,
+) -> impl Iterator<Item = Arc<dyn Tool>> {
+    let grants = grants(&*source);
+    registered(source)
+        .into_iter()
+        .filter(move |RegisteredTool { grant, tool }| match grant {
+            Some(grant) => grants.contains(grant),
+            None => tool.name() == ListConnections::NAME,
+        })
+        .map(|registered| registered.tool)
+}
+
+/// What the accounts connected now grant.
+fn grants(source: &dyn ConnectionSource) -> HashSet<Grant> {
+    let providers = source.providers();
+    source
+        .connections()
+        .into_iter()
+        .filter(|connection| {
+            connection.state == ConnectionState::Connected
+                && providers.contains(&connection.provider)
+        })
+        .flat_map(|connection| connection.grants)
         .collect()
 }
 
@@ -699,6 +729,8 @@ impl Reach {
 // --- Connections --- //
 
 impl ListConnections {
+    const NAME: &str = "list_connections";
+
     fn list(&self) -> String {
         let connections = self.0.source.connections();
         let shown = connections.iter().map(|connection| {
@@ -740,7 +772,7 @@ impl ListConnections {
 #[async_trait]
 impl Tool for ListConnections {
     fn name(&self) -> &str {
-        "list_connections"
+        Self::NAME
     }
 
     fn description(&self) -> &str {

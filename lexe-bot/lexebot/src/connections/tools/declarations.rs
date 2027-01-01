@@ -6,7 +6,7 @@ use lexe_bot_agent::{
     provider::{Message, Request},
     tools,
 };
-use lexe_bot_core::log::{ConnectionState, Grant};
+use lexe_bot_core::log::Grant;
 use serde_json::{Value, json};
 
 use super::{
@@ -96,7 +96,7 @@ impl Declarations {
         let Some((index, after)) = rest.split_once("\n</tools>") else {
             return;
         };
-        let grants = self.grants();
+        let grants = super::grants(&*self.source);
 
         let listed = self.select(
             index.lines().map(str::to_owned),
@@ -125,19 +125,6 @@ impl Declarations {
         {
             offer["function"]["description"] = json!(self.offer_description);
         }
-    }
-
-    fn grants(&self) -> HashSet<Grant> {
-        let providers = self.source.providers();
-        self.source
-            .connections()
-            .into_iter()
-            .filter(|connection| {
-                connection.state == ConnectionState::Connected
-                    && providers.contains(&connection.provider)
-            })
-            .flat_map(|connection| connection.grants)
-            .collect()
     }
 
     /// Keep a pin's entries where present. Restore missing entries from the

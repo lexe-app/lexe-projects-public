@@ -2431,7 +2431,7 @@ fn gate_of(
 
 /// A cloud home's world, whose backend gives Google's client, and whose
 /// config puts Google's fake in Google's place.
-async fn world() -> (World, FakeGoogle) {
+pub(super) async fn world() -> (World, FakeGoogle) {
     let google = FakeGoogle::start().await;
     let world = world_of(clients(&google), &google.url).await;
     (world, google)
@@ -2480,7 +2480,7 @@ fn clients(google: &FakeGoogle) -> ConnectClients {
     }
 }
 
-fn ada() -> GoogleAccount {
+pub(super) fn ada() -> GoogleAccount {
     GoogleAccount::new("1001", "ada@example.com")
 }
 
@@ -2760,7 +2760,7 @@ impl World {
     }
 
     /// The same, the token granting `scopes`.
-    fn grant_scopes(
+    pub(super) fn grant_scopes(
         &self,
         google: &FakeGoogle,
         account: &GoogleAccount,

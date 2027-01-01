@@ -806,9 +806,7 @@ fn turn(
         match approve {
             Some((approve, allow, sig)) => {
                 let account_pk = rules.account_pk;
-                if let Err(why) =
-                    helpers::check_approval(call, allow, sig, account_pk)
-                {
+                if let Err(why) = check_approval(call, allow, sig, account_pk) {
                     return Step::Now(helpers::refuse(approve, why));
                 }
                 let answer = Approval {
@@ -961,6 +959,37 @@ fn prepare(
     Ok((prepare, message))
 }
 
+/// Why answering gated call `call` with `allow` and `sig` doesn't open
+/// it, if it doesn't. A signed approval needs the account key's
+/// signature.
+pub(crate) fn check_approval(
+    call: &Node,
+    allow: bool,
+    sig: Option<ed25519::Signature>,
+    account_pk: &ed25519::PublicKey,
+) -> Result<(), &'static str> {
+    let Payload::ToolCall {
+        name,
+        input,
+        gate: Some(gate),
+        ..
+    } = &call.payload
+    else {
+        return Err("This tool call doesn't wait for an approval");
+    };
+    match gate {
+        Gate::Approval => Ok(()),
+        Gate::SignedApproval => {
+            let sig = sig.ok_or("This call needs a signed approval")?;
+            let message =
+                Request::approval_message(&call.id, allow, name, input);
+            ed25519::verify::signed_bytes_by_signer(account_pk, &message, &sig)
+                .map_err(|_| "The approval isn't signed by this account")
+        }
+        Gate::Unknown => Err("This kind of approval needs a newer lexebot"),
+    }
+}
+
 mod helpers {
     use super::*;
 
@@ -996,39 +1025,6 @@ mod helpers {
             RoutineChat::Same(SameChat::New(name)) =>
                 text::label(&name?, Routine::MAX_NAME_CHARS),
             _ => None,
-        }
-    }
-
-    /// Why answering gated call `call` with `allow` and `sig` doesn't open
-    /// it, if it doesn't. A signed approval needs the account key's
-    /// signature.
-    pub(super) fn check_approval(
-        call: &Node,
-        allow: bool,
-        sig: Option<ed25519::Signature>,
-        account_pk: &ed25519::PublicKey,
-    ) -> Result<(), &'static str> {
-        let Payload::ToolCall {
-            name,
-            input,
-            gate: Some(gate),
-            ..
-        } = &call.payload
-        else {
-            return Err("This tool call doesn't wait for an approval");
-        };
-        match gate {
-            Gate::Approval => Ok(()),
-            Gate::SignedApproval => {
-                let sig = sig.ok_or("This call needs a signed approval")?;
-                let message =
-                    Request::approval_message(&call.id, allow, name, input);
-                ed25519::verify::signed_bytes_by_signer(
-                    account_pk, &message, &sig,
-                )
-                .map_err(|_| "The approval isn't signed by this account")
-            }
-            Gate::Unknown => Err("This kind of approval needs a newer lexebot"),
         }
     }
 
@@ -1363,7 +1359,7 @@ mod test {
             Some(key.sign_raw(&message))
         };
 
-        let check = helpers::check_approval;
+        let check = check_approval;
         assert_eq!(check(&signed, true, sign(&account, true), pk), Ok(()));
         assert_eq!(check(&signed, false, sign(&account, false), pk), Ok(()));
         check(&signed, true, sign(&account, false), pk).unwrap_err();

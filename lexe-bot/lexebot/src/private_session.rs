@@ -12,15 +12,15 @@ use lexe_bot_agent::harness::{
     Approval, SinkError, TurnControl, TurnEnd, TurnHandle,
 };
 use lexe_bot_core::{
-    ids::{ChatId, NodeId},
-    log::{Gate, MAX_ATTACHMENTS, Node, Part, Payload},
+    ids::{BlobHash, ChatId, NodeId},
+    log::{MAX_ATTACHMENTS, Node, Payload},
     session::{
         DeltaField, IncognitoEvent, IncognitoOutcome, IncognitoPath,
         IncognitoRefusal, IncognitoRequest, IncognitoRun,
         MAX_INCOGNITO_MESSAGE_LEN, MAX_INCOGNITO_PATH_LEN,
     },
 };
-use lexe_crypto::rng::SysRng;
+use lexe_crypto::{ed25519, rng::SysRng};
 use lexe_sha256::sha256;
 use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
 
@@ -85,6 +85,7 @@ struct Decision {
     allow: bool,
     call: NodeId,
     receipt: NodeId,
+    sig: Option<ed25519::Signature>,
 }
 
 impl PrivateSession {
@@ -147,7 +148,7 @@ impl PrivateSession {
                 call,
                 receipt,
                 allow,
-                sig: _,
+                sig,
             } => self.request_run(
                 home,
                 transfer,
@@ -156,6 +157,7 @@ impl PrivateSession {
                     allow,
                     call,
                     receipt,
+                    sig,
                 }),
                 failure,
             ),
@@ -334,12 +336,22 @@ impl PrivateSession {
             {
                 return Err(IncognitoRefusal::Approval);
             }
+            // A refusal keeps the receipt, for another answer.
+            let head = path.nodes.last().expect("A checked path");
+            let account_pk = &home.config.account_pk;
+            plan::check_approval(
+                head,
+                decision.allow,
+                decision.sig,
+                account_pk,
+            )
+            .map_err(|_| IncognitoRefusal::Approval)?;
             self.receipts.remove(&chat);
             assert!(handle.approve(Approval {
                 node: NodeId::from_rng(&mut SysRng::new()),
                 call: decision.call,
                 allow: decision.allow,
-                sig: None,
+                sig: decision.sig,
             }));
         } else {
             // A fresh user node abandons the old turn and its pending call.
@@ -450,16 +462,9 @@ impl PrivateSession {
                 Payload::Approval {
                     call, sig: None, ..
                 } if Some(*call) == parent => (),
-                Payload::ToolResult { output, .. } => {
-                    if output.iter().any(|part| match part {
-                        Part::Blob { .. } => true,
-                        Part::Text { .. } | Part::Unknown => false,
-                    }) {
-                        return Err(IncognitoRefusal::Attachment);
-                    }
-                }
                 Payload::Assistant { .. }
                 | Payload::ToolCall { .. }
+                | Payload::ToolResult { .. }
                 | Payload::Summary { .. }
                 | Payload::Effect { .. } => (),
                 Payload::User { .. }
@@ -479,10 +484,7 @@ impl PrivateSession {
                 if head.id == call
                     && matches!(
                         head.payload,
-                        Payload::ToolCall {
-                            gate: Some(Gate::Approval),
-                            ..
-                        }
+                        Payload::ToolCall { gate: Some(_), .. }
                     ) =>
                 Ok(path),
             Some(_) => Err(IncognitoRefusal::Approval),
@@ -583,6 +585,26 @@ impl Output for Delivery {
             turn: self.turn,
             node,
         };
+        self.send(event).await
+    }
+
+    async fn picture(
+        &mut self,
+        hash: BlobHash,
+        data: Vec<u8>,
+    ) -> Result<(), SinkError> {
+        let event = IncognitoEvent::Picture {
+            chat: self.chat,
+            turn: self.turn,
+            hash,
+            data,
+        };
+        self.send(event).await
+    }
+}
+
+impl Delivery {
+    async fn send(&self, event: IncognitoEvent) -> Result<(), SinkError> {
         self.tx
             .send(Queued::Output(event))
             .await

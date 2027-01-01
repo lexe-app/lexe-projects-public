@@ -992,7 +992,7 @@ impl Running {
                 shell,
             ))
             .chain([pictures::tool(keeper.clone())])
-            .chain(cards::tools(keeper))
+            .chain(cards::tools(keeper.clone()))
             .chain(browsing.unwrap_or_default())
             .chain(user_secrets)
             .chain(connecting)
@@ -1063,6 +1063,9 @@ impl Running {
                 tap.clone(),
                 incognito::Tools {
                     computer: computer.clone(),
+                    connections: connections.clone(),
+                    connectors: cloud.then(|| connectors.clone()),
+                    keeper,
                     search,
                     site,
                     sites: wiring.sites(),

@@ -1,3 +1,5 @@
+mod actions;
+mod cards;
 mod title;
 mod tools;
 
@@ -279,6 +281,14 @@ impl Output for TestOutput {
     async fn node(&mut self, node: Node) -> Result<(), SinkError> {
         self.nodes.push(node);
         Ok(())
+    }
+
+    async fn picture(
+        &mut self,
+        _: BlobHash,
+        _: Vec<u8>,
+    ) -> Result<(), SinkError> {
+        panic!("No tool here shows a picture");
     }
 }
 
@@ -871,7 +881,7 @@ async fn private_requests_refuse_saved_references_and_stale_privacy() {
     running.stop().await;
 }
 
-/// In every private text of the tools' and titles' tests.
+/// In every private text of the tests of actions, cards, titles and tools.
 const PRIVATE: &str = "quokka";
 
 const PROBE_CALL: (&str, &str, &str) =
@@ -1142,6 +1152,19 @@ async fn approve_path(
     call: NodeId,
     receipt: NodeId,
 ) {
+    answer(device, run, path, call, receipt, true, None).await;
+}
+
+/// Answers the call that waits at the end of `path` with `allow` and `sig`.
+async fn answer(
+    device: &mut RelayClient,
+    run: &IncognitoRun,
+    path: &IncognitoPath,
+    call: NodeId,
+    receipt: NodeId,
+    allow: bool,
+    sig: Option<ed25519::Signature>,
+) {
     let transfer = path_to(device, path).await;
     send(
         device,
@@ -1150,8 +1173,8 @@ async fn approve_path(
             run: run.clone(),
             call,
             receipt,
-            allow: true,
-            sig: None,
+            allow,
+            sig,
         },
     )
     .await;

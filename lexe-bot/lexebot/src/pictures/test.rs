@@ -13,7 +13,7 @@ use lexe_bot_agent::{
     test_utils::{self, ExecOutput, MemoryComputer, RecordingSink},
 };
 use lexe_bot_core::{
-    ids::{NodeId, WriterId},
+    ids::{ChatId, NodeId, WriterId},
     keys::HomeKey,
     log::Part,
     seal::LogKey,
@@ -699,4 +699,79 @@ async fn the_tool_is_declared() {
     assert!(guidelines.contains("read_page's `picture`"));
     assert!(guidelines.contains("never from memory"));
     assert!(tool.description().contains("you don't see them"));
+}
+
+/// An incognito turn shows pictures up to its bounds, those of its earlier
+/// runs included, and its calls leave out the rest. None is a blob.
+#[tokio::test]
+async fn an_album_holds_a_turns_pictures_to_its_bounds() {
+    let world = World::new().await;
+    let png = file(&picture(10, 10, false, [1, 2, 3, 255]), ImageFormat::Png);
+    let computer =
+        Answer::computer(move |_| Answer::ok("image/png", png.clone()));
+    let turn = NodeId::from_array([2; 16]);
+    let node = |id, payload| Node {
+        chat: ChatId::from_array([3; 16]),
+        id,
+        parent: None,
+        re: None,
+        at: 0,
+        payload,
+        harness: None,
+    };
+    let result = |blobs: Vec<BlobRef>| Payload::ToolResult {
+        call: "c1".to_owned(),
+        output: blobs.into_iter().map(|blob| Part::Blob { blob }).collect(),
+        is_error: false,
+    };
+    let blob = |size| BlobRef {
+        hash: BlobHash::from_array([4; 32]),
+        name: None,
+        media_type: "image/png".to_owned(),
+        size,
+        rest: Default::default(),
+    };
+    let other = NodeId::from_array([5; 16]);
+    let show = async |album: &Arc<Album>, count: usize| {
+        let keeper = world.keeper.incognito(Fetcher::Computer, album.clone());
+        let urls = vec!["https://a.example/1.png"; count];
+        let tool = ShowPictures { keeper };
+        let (said, given) =
+            World::run(&tool, &computer, input(&urls), false).await;
+        // A call that shows none fails, with the same words.
+        let said = said.unwrap_or_else(|error| match error {
+            ToolError::Failed(said) => said,
+            error => panic!("{error}"),
+        });
+        let shown = serde_json::from_str::<Shown>(&said).unwrap();
+        assert_eq!(shown.shown.len(), given.len());
+        for left_out in shown.not_shown {
+            assert_eq!(left_out.why, Unshown::AlbumFull.to_string());
+        }
+        given
+    };
+
+    // An earlier turn's pictures don't count.
+    let earlier = node(other, result(vec![blob(Album::MAX_BYTES); 30]));
+    let asked = node(turn, result(Vec::new()));
+    let album = Album::new(&turn, &[earlier, asked.clone()]);
+    let mut given = Vec::new();
+    for _ in 0..5 {
+        given.extend(show(&album, 6).await);
+    }
+    assert_eq!(given.len(), Album::MAX_PICTURES);
+    for shown in &given {
+        let data = album.take(&shown.hash).unwrap();
+        assert_eq!(data.len() as u64, shown.size);
+        assert_eq!(album.take(&shown.hash), None);
+    }
+
+    // The turn's next run goes on from what it showed.
+    let most = vec![blob(1); Album::MAX_PICTURES - 1];
+    let album = Album::new(&turn, &[asked.clone(), node(other, result(most))]);
+    assert_eq!(show(&album, 2).await.len(), 1);
+    let most = vec![blob(Album::MAX_BYTES)];
+    let album = Album::new(&turn, &[asked, node(other, result(most))]);
+    assert_eq!(show(&album, 1).await.len(), 0);
+    assert_eq!(world.fake.blob_puts(), 0);
 }
