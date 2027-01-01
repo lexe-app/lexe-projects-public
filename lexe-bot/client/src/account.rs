@@ -6301,11 +6301,10 @@ mod helpers {
     }
 
     /// A pending chat's title: its first message's first line without the
-    /// marks of its emphasis ([`text::without_emphasis`]), shortened, or,
-    /// for a message of files alone, its first file's name.
+    /// marks of its quotes and emphasis ([`text::title_line`]), shortened,
+    /// or, for a message of files alone, its first file's name.
     pub(super) fn pending_title(text: &str, attachments: &[BlobRef]) -> String {
-        let line = text.lines().next().unwrap_or_default().trim();
-        let line = text::without_emphasis(line);
+        let line = text::title_line(text);
         let file = attachments.first().and_then(|blob| blob.name.as_deref());
         let line = match line.is_empty() {
             true => file.unwrap_or_default().trim(),
@@ -7069,11 +7068,11 @@ mod test {
     }
 
     /// A pending chat's title is its first line without the marks of its
-    /// emphasis.
+    /// quotes and emphasis.
     #[test]
-    fn a_pending_chat_is_titled_without_emphasis() {
+    fn a_pending_chat_is_titled_without_its_marks() {
         let mut log = Log::new();
-        let text = "Can you plan **three days** in Lisbon?\nWe like food.";
+        let text = "> Can you plan **three days** in Lisbon?\nWe like food.";
         let new_chat = Request::NewChat {
             chat: chat(),
             text: text.to_owned(),

@@ -36,11 +36,10 @@ const MAX_TOKENS: u32 = 2_048;
 pub(super) const BOUND: Duration = Duration::from_secs(20);
 
 /// A new chat's title as the home creates it: its first message's first
-/// line without the marks of its emphasis ([`text::without_emphasis`]), or
-/// for a message of files alone its first file's name, shortened.
+/// line without the marks of its quotes and emphasis ([`text::title_line`]),
+/// or for a message of files alone its first file's name, shortened.
 pub fn first(text: &str, attachments: &[BlobRef]) -> String {
-    let line = text.lines().next().unwrap_or_default().trim();
-    let line = text::without_emphasis(line);
+    let line = text::title_line(text);
     let file = attachments.first().and_then(|blob| blob.name.as_deref());
     let line = match line.is_empty() {
         true => file.unwrap_or_default().trim(),
@@ -337,6 +336,17 @@ mod test {
         assert_eq!(first(plan, &[]), "Can you plan three days in Lisbon?");
         let long = format!("**{}**", "a".repeat(60));
         assert_eq!(first(&long, &[]), "a".repeat(60));
+    }
+
+    /// A first title drops a quote's markers, and a line of nothing else
+    /// counts as an empty one.
+    #[test]
+    fn first_titles_drop_quote_markers() {
+        let plan = "> **Plan** three days\n\nDoes this work?";
+        assert_eq!(first(plan, &[]), "Plan three days");
+        assert_eq!(first("> > deep", &[]), "deep");
+        assert_eq!(first(">:(", &[]), ">:(");
+        assert_eq!(first("> \n> a", &[]), "New chat");
     }
 
     /// The model's answer is cleaned to a title, or to none.

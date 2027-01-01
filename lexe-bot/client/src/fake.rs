@@ -12126,10 +12126,11 @@ mod helpers {
         bare(code) == bare(MAILED_CODE)
     }
 
-    /// A new chat's title, from its first message: its first few words,
-    /// without the marks of their emphasis ([`text::without_emphasis`]).
+    /// A new chat's title, from its first message: the first few words of
+    /// its first line, without the marks of its quotes and emphasis
+    /// ([`text::title_line`]).
     pub(super) fn title(text: &str) -> String {
-        let plain = text::without_emphasis(text.trim());
+        let plain = text::title_line(text.trim());
         let words = plain.split_whitespace().take(5).collect::<Vec<_>>();
         match words.is_empty() {
             true => "New chat".to_owned(),
@@ -16442,10 +16443,10 @@ mod test {
         .await;
     }
 
-    /// A chat started with emphasis is titled without its marks once the
-    /// home has made it.
+    /// A chat started with a quote and emphasis is titled without their marks
+    /// once the home has made it.
     #[tokio::test(start_paused = true)]
-    async fn titles_a_chat_without_its_emphasis() {
+    async fn titles_a_chat_without_its_marks() {
         let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
@@ -16453,7 +16454,7 @@ mod test {
         client.dispatch(Intent::Focus { chat: None });
         client.dispatch(Intent::Send {
             chat: None,
-            text: "Plan **three days** in Lisbon".to_owned(),
+            text: "> Plan **three days** in Lisbon".to_owned(),
             model: None,
             effort: None,
             names_effort: false,

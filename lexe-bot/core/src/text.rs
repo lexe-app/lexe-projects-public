@@ -217,6 +217,18 @@ fn quote_marks(line: &[u8], depth: usize) -> usize {
     marks
 }
 
+/// The first line of `text`, a message, as the title of a chat it starts:
+/// trimmed, without the markers of the quotes it is in ([`quote_lines`]) or
+/// the marks of its emphasis ([`without_emphasis`]). `> **Plan** three days`
+/// gives `Plan three days`, and `>:(` itself. Empty if nothing else is on
+/// the line.
+pub fn title_line(text: &str) -> String {
+    // Its end is trimmed last: a quote's `>` counts by the space after it.
+    let line = text.lines().next().unwrap_or_default().trim_start();
+    let marks = quote_lines(line).first().map_or(0, |line| line.marks);
+    without_emphasis(line[marks..].trim())
+}
+
 /// `text`, what a tool says a call will do, as the call's preview: its
 /// lines, each a [`label`], without the empty ones, cut if over
 /// [`PREVIEW_LINES`] lines or [`PREVIEW_CHARS`] characters to end in "…"
@@ -420,6 +432,29 @@ mod test {
             let typed = case["typed"].as_str().unwrap();
             let spans = case["spans"].as_str().unwrap();
             assert_eq!(tagged(typed), spans, "{typed:?}");
+        }
+    }
+
+    /// A title's line drops the markers of its quotes and emphasis, and
+    /// nothing else.
+    #[test]
+    fn title_lines() {
+        let cases = [
+            ("> **Plan** three days", "Plan three days"),
+            ("> > deep", "deep"),
+            ("  > a  \n> b", "a"),
+            (">:(", ">:("),
+            (">a\n> b", ">a"),
+            ("a > b", "a > b"),
+            ("- > a", "- > a"),
+            ("Plan *three*\n> days", "Plan three"),
+            ("> \n> a", ""),
+            ("> > \r\na", ""),
+            ("\na", ""),
+            ("", ""),
+        ];
+        for (text, line) in cases {
+            assert_eq!(title_line(text), line, "{text:?}");
         }
     }
 
