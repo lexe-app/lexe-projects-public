@@ -106,6 +106,9 @@ class BlockListViewState extends State<BlockListView>
   /// Whether a jump waits for the frame to end.
   bool jumpWaits = false;
 
+  /// Whether an anchor pick waits for the scrolled-to rows to be laid out.
+  bool _anchorPickWaits = false;
+
   /// The jump under way, if any.
   _Jump? _jump;
 
@@ -363,7 +366,17 @@ class BlockListViewState extends State<BlockListView>
     if (notification.depth != 0) return false;
     final pixels = notification.metrics.pixels;
     this.showScrolledUp(pixels);
-    this.anchor.pick(pixels);
+    // A long drag can reach beyond the rows the list has laid out.
+    if (!this.anchor.pick(pixels) && !this._anchorPickWaits) {
+      this._anchorPickWaits = true;
+      _afterFrame(() {
+        this._anchorPickWaits = false;
+        if (!this.mounted || !this.controller.hasClients || this.anchor.holds) {
+          return;
+        }
+        this.anchor.pick(this.controller.position.pixels);
+      });
+    }
     return false;
   }
 
@@ -723,8 +736,9 @@ class ScrollAnchor {
     }
   }
 
-  /// Picks the block to hold still, for the list at `pixels`.
-  void pick(double pixels) {
+  /// Picks the block to hold still, for the list at `pixels`. Returns whether
+  /// it found a laid-out block there.
+  bool pick(double pixels) {
     this._box = null;
     this._held = null;
     var best = double.infinity;
@@ -736,6 +750,7 @@ class ScrollAnchor {
       this._box = item;
       this._offset = offset;
     }
+    return this._box != null;
   }
 
   /// How far the anchor moved in the list since the last call, which records

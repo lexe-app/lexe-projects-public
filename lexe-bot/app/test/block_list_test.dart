@@ -9,6 +9,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatUpdate,
         ChatView,
         CodeMdBlock,
+        CreditsUpdate,
         PendingSendBlockContent,
         RunView,
         ShowBranchIntent,
@@ -30,6 +31,8 @@ import 'package:lexe_bot/widget/components.dart' show SidewaysScroll;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/markdown.dart' show CodeBlock;
 
+import 'credit_views.dart' show creditsView;
+import 'credits_simple_test.dart' show creditSummary;
 import 'fixtures.dart';
 
 /// A reply of `lines` lines.
@@ -404,8 +407,12 @@ void main() {
   testWidgets("holds still in its page as the user types and a reply "
       "streams in", (tester) async {
     final t = await pumpChat(tester, RunView.thinking);
+    t.apply(
+      CreditsUpdate(credits: creditsView(null, summary: creditSummary())),
+    );
+    await settle(tester);
     await scrollUp(tester, 600);
-    final message = find.text("Message 50");
+    final message = find.text("Message 50", skipOffstage: false);
     final before = tester.getTopLeft(message).dy;
 
     await tester.enterText(find.byType(TextField), "Over");
