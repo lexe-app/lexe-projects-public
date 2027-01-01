@@ -1859,7 +1859,7 @@ void hideTextSelectionOverlay(FocusNode? focus) {
   ContextMenuController.removeAny();
 }
 
-/// A text field whose label shows whole at any text size.
+/// A text field whose label and example show whole at any text size.
 ///
 /// The label rests in the field or floats on its border, as Material draws
 /// it, where it fits there on one line. Elsewhere it stands above the field
@@ -1868,21 +1868,29 @@ class WordedField extends StatelessWidget {
   const WordedField({
     super.key,
     this.decoration = const InputDecoration(),
+    this.example,
+    this.exampleLines = 1,
     required this.field,
     this.label,
     this.style,
     this.suffixWidth = 0,
+    this.textAlign,
   });
 
   /// The rest of the field's decoration.
   final InputDecoration decoration;
+  final String? example;
+
+  /// The lines the field has for its example.
+  final int exampleLines;
 
   /// Builds the field with its whole decoration.
   final Widget Function(InputDecoration decoration) field;
   final String? label;
 
-  /// The field's own style.
+  /// The field's own style and alignment, which its example shares.
   final TextStyle? style;
+  final TextAlign? textAlign;
 
   /// The width of an icon at the field's end, which a resting label stops at.
   final double suffixWidth;
@@ -1915,10 +1923,25 @@ class WordedField extends StatelessWidget {
             ).line.ceilToDouble();
       final above = labelWidth * _floating > width;
 
+      final example = this.example;
+      final exampleStyle = base.merge(inputs.hintStyle);
       final decoration = this.decoration.copyWith(
         floatingLabelBehavior: labelWidth > width - this.suffixWidth
             ? FloatingLabelBehavior.always
             : null,
+        hint: example == null
+            ? null
+            : Text(
+                example,
+                style: exampleStyle,
+                textAlign: this.textAlign,
+                textScaler: this._exampleScaler(
+                  context,
+                  width,
+                  example,
+                  exampleStyle,
+                ),
+              ),
         // Above the field, the label leaves its name here, where a screen
         // reader looks for it and the example waits for the focus.
         label: above
@@ -1951,6 +1974,50 @@ class WordedField extends StatelessWidget {
       );
     },
   );
+
+  /// The scaler at which `example` fits the field's lines `width` points wide,
+  /// no smaller than a floating label or standard text: past that it takes
+  /// more lines. Only a word that is too long for a line shrinks further. Null
+  /// where it fits as it is.
+  TextScaler? _exampleScaler(
+    BuildContext context,
+    double width,
+    String example,
+    TextStyle style,
+  ) {
+    final size = style.fontSize ?? Fonts.size300;
+    final scaler = MediaQuery.textScalerOf(context);
+    final full = scaler.scale(size);
+    final smallest = min(full, max(size, scaler.scale(Fonts.size100)));
+
+    bool fits(double drawn) {
+      final painter = _painter(
+        context,
+        example,
+        style,
+        TextScaler.linear(drawn / size),
+      )..layout(maxWidth: width);
+      final fits =
+          painter.minIntrinsicWidth.ceil() <= width &&
+          painter.computeLineMetrics().length <= this.exampleLines;
+      painter.dispose();
+      return fits;
+    }
+
+    var drawn = full;
+    while (drawn > smallest && !fits(drawn)) {
+      drawn = max(smallest, drawn * 0.95);
+    }
+    final drawnScaler = drawn == full ? null : TextScaler.linear(drawn / size);
+    final word = textWidths(
+      context,
+      example,
+      style: style,
+      textScaler: drawnScaler,
+    ).word;
+    if (word.ceil() <= width) return drawnScaler;
+    return wordScaler(context, width, example, style: style);
+  }
 }
 
 /// A password field, whose text the user can reveal.

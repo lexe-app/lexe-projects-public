@@ -914,6 +914,11 @@ class _PairDialogState extends State<_PairDialog> {
             error.message,
           _ => null,
         };
+        final digits = Fonts.fontUI.copyWith(
+          fontSize: Fonts.size600,
+          letterSpacing: 2,
+          fontFeatures: [Fonts.featTabularNumbers],
+        );
         return AppAlertDialog(
           title: Text("Pair with ${home?.name ?? "this computer"}"),
           content: SizedBox(
@@ -932,23 +937,22 @@ class _PairDialogState extends State<_PairDialog> {
                   ),
                 ),
                 const SizedBox(height: Space.s400),
-                TextField(
-                  controller: this.code,
-                  autofocus: true,
-                  enabled: !checking,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [_PairingCodeFormatter()],
+                WordedField(
+                  example: "0000 0000",
+                  style: digits,
                   textAlign: TextAlign.center,
-                  style: Fonts.fontUI.copyWith(
-                    fontSize: Fonts.size600,
-                    letterSpacing: 2,
-                    fontFeatures: [Fonts.featTabularNumbers],
+                  decoration: InputDecoration(errorText: error),
+                  field: (decoration) => TextField(
+                    controller: this.code,
+                    autofocus: true,
+                    enabled: !checking,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [_PairingCodeFormatter()],
+                    textAlign: TextAlign.center,
+                    style: digits,
+                    decoration: decoration,
+                    onSubmitted: (_) => this.pair(store),
                   ),
-                  decoration: InputDecoration(
-                    hintText: "0000 0000",
-                    errorText: error,
-                  ),
-                  onSubmitted: (_) => this.pair(store),
                 ),
               ],
             ),

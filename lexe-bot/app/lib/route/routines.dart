@@ -1079,6 +1079,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
     );
     final largeText = AppAlertDialog.usesLargeText(context);
     final compact = AppAlertDialog.shortAboveKeyboard(context);
+    final lines = compact ? 1 : 2;
     final itemHeight = largeText ? null : kMinInteractiveDimension;
     final repeating = [
       DropdownButton<Repeat>(
@@ -1125,14 +1126,15 @@ class _RoutineEditorState extends State<_RoutineEditor> {
             children: [
               WordedField(
                 label: "Message to the agent",
-                decoration: const InputDecoration(
-                  hintText: "Summarize what changed in my notes",
-                ),
+                example: "Summarize what changed in my notes",
+                exampleLines: lines,
+                // Above a keyboard the example leaves its room to the text.
+                decoration: InputDecoration(maintainHintSize: !compact),
                 field: (decoration) => TextField(
                   controller: this.prompt,
                   autofocus: !editing,
                   onChanged: this.edited,
-                  minLines: compact ? 1 : 2,
+                  minLines: lines,
                   maxLines: compact ? 2 : 6,
                   decoration: decoration,
                 ),
@@ -1140,7 +1142,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               const SizedBox(height: Space.s300),
               WordedField(
                 label: "Name (optional)",
-                decoration: const InputDecoration(hintText: "Notes summary"),
+                example: "Notes summary",
                 field: (decoration) => TextField(
                   controller: this.name,
                   maxLength: _maxName,
@@ -1223,7 +1225,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                   const SizedBox(height: Space.s300),
                   WordedField(
                     label: "Cron expression",
-                    decoration: const InputDecoration(hintText: "30 7 * * 1"),
+                    example: "30 7 * * 1",
                     style: Fonts.fontMono,
                     field: (decoration) => TextField(
                       controller: this.cron,

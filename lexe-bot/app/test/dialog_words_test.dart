@@ -2,12 +2,15 @@
 // the app's font. These tests live apart from the others because the font
 // stays loaded.
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'accessibility_dialogs_test.dart' show alerts;
 import 'address_text_test.dart' show largest;
+import 'connection_words_test.dart' show splitWords;
 import 'fixtures.dart' show TestStore;
 import 'phone_width_test.dart' show phone;
 
@@ -41,6 +44,15 @@ const names = {
   "report reply": ["What was wrong (optional)"],
   "share feedback": ["Your feedback"],
   "rename file": [""],
+};
+
+/// Each example, by the alert and the field it is in.
+const examples = {
+  ("pair a computer", 0): "0000 0000",
+  ("new routine", 0): "Summarize what changed in my notes",
+  ("new routine", 1): "Notes summary",
+  ("share feedback", 0):
+      "Even if it worked, tell us what felt off or took too many steps.",
 };
 
 /// Where each field and button is at standard text, by the dialog and the
@@ -255,6 +267,39 @@ void main() {
               ?.findAncestorWidgetOfExactType<EditableText>(),
           isNotNull,
           reason: "the field keeps its focus",
+        );
+      }
+    });
+  }
+
+  for (final MapEntry(key: (name, i), value: example) in examples.entries) {
+    everywhere("$name shows ${example.split(" ").first}… whole", (
+      tester,
+      screen,
+      scale,
+    ) async {
+      await show(tester, name, screen, scale);
+      tester.takeException();
+      for (final keyboard in [false, true]) {
+        if (keyboard) await type(tester, i, screen);
+        tester.takeException();
+        final state = keyboard ? "keyboard up" : "opened";
+        expect(
+          cutTexts(tester, fields.at(i)).where((text) => text == example),
+          isEmpty,
+          reason: state,
+        );
+        expect(splitWords(tester, fields.at(i)), isEmpty, reason: state);
+        final drawn = tester.renderObject<RenderParagraph>(
+          find.descendant(
+            of: find.descendant(of: fields.at(i), matching: find.text(example)),
+            matching: find.byType(RichText),
+          ),
+        );
+        expect(
+          drawn.textScaler.scale(16),
+          greaterThanOrEqualTo(math.max(16, 16 * scale * 0.5)),
+          reason: "no smaller than it needs to be",
         );
       }
     });

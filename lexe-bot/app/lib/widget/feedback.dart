@@ -276,6 +276,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
     final chat = this.chat;
     final full = this.pictures.length >= maxPictures;
     final compact = AppAlertDialog.shortAboveKeyboard(context);
+    final lines = compact ? 1 : 4;
     final dialog = AppAlertDialog(
       title: Text(feedback.title),
       // Twenty screenshots and a keyboard may outgrow a phone's screen.
@@ -288,15 +289,18 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
           children: [
             WordedField(
               label: feedback.label,
+              example: feedback.placeholder,
+              exampleLines: lines,
               decoration: InputDecoration(
                 floatingLabelBehavior: FloatingLabelBehavior.always,
-                hintText: feedback.placeholder,
+                // Above a keyboard the example leaves its room to the text.
+                maintainHintSize: !compact,
               ),
               field: (decoration) => TextField(
                 controller: this.text,
                 enabled: !this.sending,
                 autofocus: isDesktop,
-                minLines: compact ? 1 : 4,
+                minLines: lines,
                 maxLines: compact ? 2 : 8,
                 textCapitalization: TextCapitalization.sentences,
                 decoration: decoration,
