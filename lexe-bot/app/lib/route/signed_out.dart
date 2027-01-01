@@ -45,6 +45,7 @@ import 'package:lexe_bot/updater.dart'
 import 'package:lexe_bot/widget/components.dart'
     show
         AccountNumber,
+        AppAlertDialog,
         DoneNote,
         ErrorMessage,
         ErrorMessageSection,
@@ -1810,7 +1811,7 @@ Future<void> confirmSignOut(BuildContext context, ClientStore store) async {
   };
   final confirmed = await showDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => AppAlertDialog(
       title: const Text("Sign out of this device?"),
       content: SizedBox(
         width: 380,

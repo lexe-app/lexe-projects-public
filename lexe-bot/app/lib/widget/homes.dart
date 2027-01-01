@@ -43,6 +43,7 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
+        AppAlertDialog,
         ErrorLine,
         InCard,
         Spinner,
@@ -912,7 +913,7 @@ class _PairDialogState extends State<_PairDialog> {
             error.message,
           _ => null,
         };
-        return AlertDialog(
+        return AppAlertDialog(
           title: Text("Pair with ${home?.name ?? "this computer"}"),
           content: SizedBox(
             width: 380,
@@ -1060,7 +1061,7 @@ class _RemoveHomeDialogState extends State<_RemoveHomeDialog> {
         };
         return PopScope(
           canPop: !working,
-          child: AlertDialog(
+          child: AppAlertDialog(
             title: Text("Remove ${home.name}?"),
             content: SizedBox(
               width: 380,
@@ -1114,7 +1115,7 @@ class _RemoveHomeDialogState extends State<_RemoveHomeDialog> {
                         children: [
                           Spinner(size: 16),
                           SizedBox(width: Space.s200),
-                          Text("Removing…"),
+                          Flexible(child: Text("Removing…")),
                         ],
                       )
                     : const Text("Remove"),

@@ -36,7 +36,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show FieldDialog, Spinner, confirmForGood, openPage;
+    show AppAlertDialog, FieldDialog, Spinner, confirmForGood, openPage;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 
 /// Opens the routines: a page on a phone, a dialog on a wide screen. Their
@@ -1071,18 +1071,49 @@ class _RoutineEditorState extends State<_RoutineEditor> {
       style: OutlinedButton.styleFrom(minimumSize: const Size(96, 44)),
       child: Text(this.time.format(context)),
     );
+    final largeText = AppAlertDialog.usesLargeText(context);
+    final compact = AppAlertDialog.shortAboveKeyboard(context);
+    final itemHeight = largeText ? null : kMinInteractiveDimension;
+    final repeating = [
+      DropdownButton<Repeat>(
+        value: this.repeat,
+        isExpanded: largeText,
+        itemHeight: itemHeight,
+        onChanged: (repeat) =>
+            this.setState(() => this.repeat = repeat ?? this.repeat),
+        items: [
+          for (final repeat in Repeat.values)
+            DropdownMenuItem(value: repeat, child: Text(repeat.label)),
+        ],
+      ),
+      if (this.repeat case Repeat.daily || Repeat.weekdays || Repeat.weekly)
+        timeButton,
+    ];
+    final approvals = Text(
+      "A run always starts at its time. With this on, its actions "
+      "don't wait for your approval, but payments over your "
+      "wallet budget still do.",
+      style: TextStyle(color: p.fgSecondary),
+    );
+
+    Widget scrollForm(Widget form) {
+      // The first field's floating label extends above its border.
+      final padding = EdgeInsets.only(
+        top: MediaQuery.textScalerOf(context).scale(Space.s200),
+      );
+      return largeText
+          ? Padding(padding: padding, child: form)
+          : SingleChildScrollView(padding: padding, child: form);
+    }
+
     return FieldDialog(
       title: editing ? "Edit routine" : "New routine",
       submitLabel: editing ? "Save" : "Add routine",
       onSubmit: this.save,
       content: SizedBox(
         width: 440,
-        child: SingleChildScrollView(
-          // The first field's floating label extends above its border.
-          padding: EdgeInsets.only(
-            top: MediaQuery.textScalerOf(context).scale(Space.s200),
-          ),
-          child: Column(
+        child: scrollForm(
+          Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1090,8 +1121,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 controller: this.prompt,
                 autofocus: !editing,
                 onChanged: this.edited,
-                minLines: 2,
-                maxLines: 6,
+                minLines: compact ? 1 : 2,
+                maxLines: compact ? 2 : 6,
                 decoration: const InputDecoration(
                   label: FittedBox(
                     fit: BoxFit.scaleDown,
@@ -1145,29 +1176,19 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                   ],
                 )
               else ...[
-                Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: Space.s300,
-                  runSpacing: Space.s200,
-                  children: [
-                    DropdownButton<Repeat>(
-                      value: this.repeat,
-                      onChanged: (repeat) => this.setState(
-                        () => this.repeat = repeat ?? this.repeat,
-                      ),
-                      items: [
-                        for (final repeat in Repeat.values)
-                          DropdownMenuItem(
-                            value: repeat,
-                            child: Text(repeat.label),
-                          ),
-                      ],
-                    ),
-                    if (this.repeat
-                        case Repeat.daily || Repeat.weekdays || Repeat.weekly)
-                      timeButton,
-                  ],
-                ),
+                if (largeText)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: Space.s200,
+                    children: repeating,
+                  )
+                else
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: Space.s300,
+                    runSpacing: Space.s200,
+                    children: repeating,
+                  ),
                 if (this.repeat == Repeat.weekly) ...[
                   const SizedBox(height: Space.s200),
                   Wrap(
@@ -1219,6 +1240,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               DropdownButton<String>(
                 value: this.home,
                 isExpanded: true,
+                itemHeight: itemHeight,
                 onChanged: editing
                     ? null
                     : (home) => this.setState(() {
@@ -1235,6 +1257,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               DropdownButton<RoutineChatView>(
                 value: posts,
                 isExpanded: true,
+                itemHeight: itemHeight,
                 onChanged: (posts) => this.setState(() => this.picked = posts),
                 items: [
                   const DropdownMenuItem(
@@ -1276,15 +1299,11 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
                 title: const Text("Skip approvals for this routine"),
-                subtitle: Text(
-                  "A run always starts at its time. With this on, its actions "
-                  "don't wait for your approval, but payments over your "
-                  "wallet budget still do.",
-                  style: TextStyle(color: p.fgSecondary),
-                ),
+                subtitle: largeText ? null : approvals,
                 value: this.auto,
                 onChanged: (auto) => this.setState(() => this.auto = auto),
               ),
+              if (largeText) approvals,
               if (lacking != null)
                 Text(
                   lacking,

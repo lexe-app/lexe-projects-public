@@ -21,7 +21,12 @@ import 'package:lexe_bot/file_edit.dart'
     show ChangedAnswer, FileEdit, plainEnds;
 import 'package:lexe_bot/style.dart' show Fonts, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show DialogWords, SelfAnswering, confirmForGood, forGoodFilled;
+    show
+        AppAlertDialog,
+        DialogWords,
+        SelfAnswering,
+        confirmForGood,
+        forGoodFilled;
 
 /// The style of a file's text, shown as it is, in monospace.
 TextStyle fileTextStyle(BuildContext context) =>
@@ -296,7 +301,7 @@ Future<ChangedAnswer?> askAboutNewer(
       void answer(ChangedAnswer answer) => Navigator.of(context).pop(answer);
       return SelfAnswering<ChangedAnswer>(
         settles: (on: edit, answer: () => edit.editing ? null : (value: null)),
-        child: AlertDialog(
+        child: AppAlertDialog(
           title: Text(title),
           content: DialogWords(body, color: p.fgSecondary),
           // Where they don't fit side by side, the last is on top.

@@ -65,6 +65,7 @@ import 'package:lexe_bot/widget/about.dart' show AboutFields, AboutYou;
 import 'package:lexe_bot/widget/components.dart'
     show
         AddressText,
+        AppAlertDialog,
         Description,
         DoneNote,
         ErrorLine,
@@ -911,7 +912,7 @@ class _RemoveEmailDialogState extends State<_RemoveEmailDialog> {
               store.dispatch(const rs.CancelEmailChangeIntent());
             }
           },
-          child: AlertDialog(
+          child: AppAlertDialog(
             title: const Text("Remove your email?"),
             content: SizedBox(
               width: 380,

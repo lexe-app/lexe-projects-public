@@ -95,7 +95,14 @@ import 'package:lexe_bot/store.dart' show ClientStore, NewChatPicks;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show AddressText, ErrorLine, InCard, PartTitle, Spinner, smallButtonOf;
+    show
+        AddressText,
+        AppAlertDialog,
+        ErrorLine,
+        InCard,
+        PartTitle,
+        Spinner,
+        smallButtonOf;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// A home's flow: busy while it starts, the way back to its sign-in while
@@ -1732,7 +1739,7 @@ Future<bool> _confirm(
   final p = LxPalette.of(context);
   final confirmed = await showDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => AppAlertDialog(
       title: Text(title),
       content: SizedBox(
         width: 380,

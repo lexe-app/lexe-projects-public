@@ -11,7 +11,7 @@ import 'package:lexe_bot/store.dart' show SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, Spinner, announce, isDesktop;
+    show AppAlertDialog, ErrorLine, Spinner, announce, isDesktop;
 import 'package:lexe_bot/widget/notices.dart' show noticeSender;
 import 'package:mime/mime.dart' show lookupMimeType;
 
@@ -275,7 +275,8 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
     );
     final chat = this.chat;
     final full = this.pictures.length >= maxPictures;
-    final dialog = AlertDialog(
+    final compact = AppAlertDialog.shortAboveKeyboard(context);
+    final dialog = AppAlertDialog(
       title: Text(feedback.title),
       // Twenty screenshots and a keyboard may outgrow a phone's screen.
       scrollable: true,
@@ -289,8 +290,8 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
               controller: this.text,
               enabled: !this.sending,
               autofocus: isDesktop,
-              minLines: 4,
-              maxLines: 8,
+              minLines: compact ? 1 : 4,
+              maxLines: compact ? 2 : 8,
               textCapitalization: TextCapitalization.sentences,
               decoration: InputDecoration(
                 labelText: feedback.label,

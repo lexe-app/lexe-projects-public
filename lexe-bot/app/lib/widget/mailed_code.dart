@@ -8,7 +8,7 @@ import 'package:lexe_bot/code_link.dart' show CodeLinks;
 import 'package:lexe_bot/store.dart' show FakeServer, RemoteServer, Server;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
-import 'package:lexe_bot/widget/components.dart' show copyText;
+import 'package:lexe_bot/widget/components.dart' show AppAlertDialog, copyText;
 
 /// That a new code was asked for, under the code's field.
 const String resentNote = "A new code is on its way.";
@@ -84,7 +84,7 @@ Future<void> showMailedCode(
   ValueListenable<String> code,
 ) => showDialog<void>(
   context: context,
-  builder: (context) => AlertDialog(
+  builder: (context) => AppAlertDialog(
     title: const Text("Your code"),
     content: SizedBox(
       width: 380,

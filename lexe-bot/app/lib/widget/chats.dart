@@ -21,6 +21,7 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
+        AppAlertDialog,
         FieldDialog,
         SectionLabel,
         Spinner,
@@ -740,18 +741,25 @@ class _RenameDialogState extends State<_RenameDialog> {
       final keyboard = MediaQuery.viewInsetsOf(context).bottom;
       final availableHeight = constraints.maxHeight - keyboard;
       final compact =
-          FieldDialog.usesLargeText(context) &&
+          AppAlertDialog.usesLargeText(context) &&
           keyboard > 0 &&
           availableHeight < 640;
+      // Leave room for both actions on short screens above the keyboard.
+      final maxLines = switch (availableHeight) {
+        < 300 when compact => 1,
+        < 540 when compact => 2,
+        _ => 3,
+      };
       return FieldDialog(
         title: "Rename chat",
         submitLabel: "Rename",
         onSubmit: () => Navigator.of(context).pop(this.controller.text),
+        pinActions: true,
         // Extra width gives the heading room to fit on one line.
         insetPadding: compact
             ? EdgeInsets.symmetric(
                 horizontal: ((constraints.maxWidth - 338) / 2).clamp(8.0, 40.0),
-                vertical: 4,
+                vertical: maxLines == 1 ? 0 : 4,
               )
             : null,
         scrollable: true,
@@ -761,8 +769,16 @@ class _RenameDialogState extends State<_RenameDialog> {
             controller: this.controller,
             autofocus: true,
             minLines: 1,
-            // Scroll longer titles within the field in the shorter dialogs.
-            maxLines: compact && availableHeight < 540 ? 2 : 3,
+            maxLines: maxLines,
+            style: maxLines == 1 ? const TextStyle(height: 1.1) : null,
+            decoration: maxLines == 1
+                ? const InputDecoration(
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: Space.s400,
+                      vertical: 4,
+                    ),
+                  )
+                : const InputDecoration(),
             keyboardType: TextInputType.text,
             inputFormatters: [FilteringTextInputFormatter.singleLineFormatter],
             textInputAction: TextInputAction.done,

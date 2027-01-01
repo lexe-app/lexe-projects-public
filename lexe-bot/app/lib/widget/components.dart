@@ -254,7 +254,7 @@ Future<bool> confirmForGood(
     context: context,
     builder: (context) => SelfAnswering(
       settles: settles,
-      child: AlertDialog(
+      child: AppAlertDialog(
         scrollable: scrollable,
         title: title == null ? null : Text(title),
         // Untitled, it is the question.
@@ -287,6 +287,119 @@ ButtonStyle forGoodFilled(LxPalette p) => FilledButton.styleFrom(
   minimumSize: const Size(96, 44),
 );
 
+/// An alert with room for its text and controls at accessibility text sizes.
+class AppAlertDialog extends StatelessWidget {
+  const AppAlertDialog({
+    super.key,
+    required this.actions,
+    this.actionsOverflowButtonSpacing,
+    this.actionsOverflowDirection,
+    required this.content,
+    this.insetPadding,
+    this.pinActions = false,
+    this.scrollable = false,
+    this.title,
+  });
+
+  final List<Widget> actions;
+  final double? actionsOverflowButtonSpacing;
+  final VerticalDirection? actionsOverflowDirection;
+  final Widget content;
+  final EdgeInsets? insetPadding;
+  final bool pinActions;
+  final bool scrollable;
+  final Widget? title;
+
+  static bool usesLargeText(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(Fonts.size500) > 40;
+
+  static bool shortAboveKeyboard(BuildContext context) {
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final height = MediaQuery.sizeOf(context).height;
+    return usesLargeText(context) && keyboard > 0 && height - keyboard < 540;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final largeText = usesLargeText(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final shortViewport =
+        largeText &&
+        keyboard > 0 &&
+        MediaQuery.sizeOf(context).height - keyboard < 300;
+    // Two rows of actions can fill the space just above the keyboard.
+    final scrollActions = shortViewport && !this.pinActions;
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (notification) {
+        if (!largeText || keyboard == 0 || notification.depth != 0) {
+          return false;
+        }
+        // The dialog keeps shrinking after Flutter first reveals the caret.
+        final field = FocusManager.instance.primaryFocus?.context;
+        if (field != null &&
+            field.findAncestorWidgetOfExactType<EditableText>() != null &&
+            field.findAncestorWidgetOfExactType<AppAlertDialog>() == this) {
+          unawaited(Scrollable.ensureVisible(field, alignment: 0.5));
+        }
+        return false;
+      },
+      child: AlertDialog(
+        title: this.title,
+        titleTextStyle: largeText
+            ? DialogTheme.of(
+                context,
+              ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
+            : null,
+        titlePadding: largeText
+            ? const EdgeInsets.fromLTRB(24, 16, 24, 0)
+            : null,
+        contentPadding: largeText
+            ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
+            : null,
+        insetPadding:
+            this.insetPadding ??
+            (largeText
+                ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
+                : null),
+        actionsPadding: largeText
+            ? EdgeInsets.fromLTRB(
+                12,
+                shortViewport ? 0 : 4,
+                12,
+                shortViewport ? 0 : 8,
+              )
+            : null,
+        scrollable: this.scrollable || largeText,
+        content: largeText
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  this.content,
+                  if (scrollActions) ...[
+                    const SizedBox(height: Space.s300),
+                    OverflowBar(
+                      alignment: MainAxisAlignment.end,
+                      spacing: 8,
+                      overflowAlignment: OverflowBarAlignment.end,
+                      overflowDirection:
+                          this.actionsOverflowDirection ??
+                          VerticalDirection.down,
+                      overflowSpacing: this.actionsOverflowButtonSpacing ?? 0,
+                      children: this.actions,
+                    ),
+                  ],
+                ],
+              )
+            : this.content,
+        actions: scrollActions ? null : this.actions,
+        actionsOverflowButtonSpacing: this.actionsOverflowButtonSpacing,
+        actionsOverflowDirection: this.actionsOverflowDirection,
+      ),
+    );
+  }
+}
+
 /// A form dialog with padded actions and a smaller heading at large text.
 class FieldDialog extends StatelessWidget {
   const FieldDialog({
@@ -294,6 +407,7 @@ class FieldDialog extends StatelessWidget {
     required this.content,
     this.insetPadding,
     required this.onSubmit,
+    this.pinActions = false,
     this.scrollable = false,
     required this.submitLabel,
     required this.title,
@@ -302,28 +416,17 @@ class FieldDialog extends StatelessWidget {
   final Widget content;
   final EdgeInsets? insetPadding;
   final VoidCallback onSubmit;
+  final bool pinActions;
   final bool scrollable;
   final String submitLabel;
   final String title;
 
-  static bool usesLargeText(BuildContext context) =>
-      MediaQuery.textScalerOf(context).scale(Fonts.size500) > 40;
-
   @override
   Widget build(BuildContext context) {
-    final largeText = FieldDialog.usesLargeText(context);
-    return AlertDialog(
+    return AppAlertDialog(
       title: Text(this.title),
-      titleTextStyle: largeText
-          ? DialogTheme.of(
-              context,
-            ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
-          : null,
-      titlePadding: largeText ? const EdgeInsets.fromLTRB(24, 16, 24, 0) : null,
-      contentPadding: largeText
-          ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
-          : null,
       insetPadding: this.insetPadding,
+      pinActions: this.pinActions,
       scrollable: this.scrollable,
       content: this.content,
       actions: [
@@ -542,11 +645,13 @@ Future<void> openPage(
           maxWidth: width(MediaQuery.sizeOf(context).width),
           maxHeight: MediaQuery.sizeOf(context).height * 0.85,
         ),
-        // A dialog sits clear of the window's insets.
-        child: MediaQuery.removePadding(
-          context: context,
-          removeTop: true,
-          child: ScaffoldMessenger(key: notices.messenger, child: page(true)),
+        child: Builder(
+          // Read the insets already adjusted by Dialog.
+          builder: (context) => MediaQuery.removePadding(
+            context: context,
+            removeTop: true,
+            child: ScaffoldMessenger(key: notices.messenger, child: page(true)),
+          ),
         ),
       ),
     ),

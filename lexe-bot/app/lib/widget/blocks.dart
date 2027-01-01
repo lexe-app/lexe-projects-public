@@ -104,6 +104,7 @@ import 'package:lexe_bot/widget/cards.dart'
     show OrderCard, PlaceCards, ProductsCard;
 import 'package:lexe_bot/widget/components.dart'
     show
+        AppAlertDialog,
         Description,
         ErrorLine,
         FadedEdges,
@@ -279,7 +280,7 @@ class BlockActions {
     final p = LxPalette.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => AppAlertDialog(
         title: Text("$verb anyway?"),
         content: SizedBox(
           width: 400,
@@ -1323,19 +1324,21 @@ Future<void> showMessageActions(
 ) => showModalBottomSheet<void>(
   context: context,
   builder: (context) => SafeArea(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final action in actions)
-          ListTile(
-            leading: Icon(action.icon),
-            title: Text(action.label),
-            onTap: () {
-              Navigator.of(context).pop();
-              action.onPressed();
-            },
-          ),
-      ],
+    child: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final action in actions)
+            ListTile(
+              leading: Icon(action.icon),
+              title: Text(action.label),
+              onTap: () {
+                Navigator.of(context).pop();
+                action.onPressed();
+              },
+            ),
+        ],
+      ),
     ),
   ),
 );
@@ -1968,52 +1971,55 @@ class _ReportDialogState extends State<_ReportDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !this.sending,
-    child: AlertDialog(
-      title: Text(report.title),
-      content: SizedBox(
-        width: 380,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              report.body,
-              style: Fonts.fontUI.copyWith(
-                color: LxPalette.of(context).fgSecondary,
-                height: 1.4,
+  Widget build(BuildContext context) {
+    final compact = AppAlertDialog.shortAboveKeyboard(context);
+    return PopScope(
+      canPop: !this.sending,
+      child: AppAlertDialog(
+        title: Text(report.title),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                report.body,
+                style: Fonts.fontUI.copyWith(
+                  color: LxPalette.of(context).fgSecondary,
+                  height: 1.4,
+                ),
               ),
-            ),
-            const SizedBox(height: Space.s400),
-            TextField(
-              controller: this.note,
-              enabled: !this.sending,
-              minLines: 3,
-              maxLines: 6,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: InputDecoration(labelText: report.note),
-            ),
-            if (this.failed case final failed?) ...[
-              const SizedBox(height: Space.s300),
-              ErrorLine(failed),
+              const SizedBox(height: Space.s400),
+              TextField(
+                controller: this.note,
+                enabled: !this.sending,
+                minLines: compact ? 1 : 3,
+                maxLines: compact ? 2 : 6,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: InputDecoration(labelText: report.note),
+              ),
+              if (this.failed case final failed?) ...[
+                const SizedBox(height: Space.s300),
+                ErrorLine(failed),
+              ],
             ],
-          ],
+          ),
         ),
+        actions: [
+          TextButton(
+            onPressed: this.sending ? null : () => Navigator.of(context).pop(),
+            child: Text(report.cancel),
+          ),
+          FilledButton(
+            onPressed: this.sending ? null : this.send,
+            style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+            child: this.sending ? const Spinner(size: 16) : Text(report.send),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: this.sending ? null : () => Navigator.of(context).pop(),
-          child: Text(report.cancel),
-        ),
-        FilledButton(
-          onPressed: this.sending ? null : this.send,
-          style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
-          child: this.sending ? const Spinner(size: 16) : Text(report.send),
-        ),
-      ],
-    ),
-  );
+    );
+  }
 }
 
 /// A pulsing dot after a reply that is still being written.

@@ -82,6 +82,7 @@ import 'package:lexe_bot/transfers.dart' show FileCalls, openPdf;
 import 'package:lexe_bot/widget/blocks.dart' show MessageSelection, formatBytes;
 import 'package:lexe_bot/widget/components.dart'
     show
+        AppAlertDialog,
         DialogWords,
         ErrorLine,
         Spinner,
@@ -2950,7 +2951,7 @@ class _NameDialogState extends State<_NameDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => AppAlertDialog(
     title: Text(this.widget.title),
     content: SizedBox(
       width: 380,
