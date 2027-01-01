@@ -41063,36 +41063,42 @@ class FfiConverterSettingsItem {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 25:
-        final lifted = NotificationsSettingsItem.read(subview);
+        final lifted = SendWithSettingsItem.read(subview);
         return LiftRetVal<SettingsItem>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 26:
-        final lifted = CopiesOfFilesSettingsItem.read(subview);
+        final lifted = NotificationsSettingsItem.read(subview);
         return LiftRetVal<SettingsItem>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 27:
-        final lifted = KeepBrowserUnlockedSettingsItem.read(subview);
+        final lifted = CopiesOfFilesSettingsItem.read(subview);
         return LiftRetVal<SettingsItem>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 28:
-        final lifted = MacDownloadSettingsItem.read(subview);
+        final lifted = KeepBrowserUnlockedSettingsItem.read(subview);
         return LiftRetVal<SettingsItem>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 29:
-        final lifted = ShareFeedbackSettingsItem.read(subview);
+        final lifted = MacDownloadSettingsItem.read(subview);
         return LiftRetVal<SettingsItem>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 30:
+        final lifted = ShareFeedbackSettingsItem.read(subview);
+        return LiftRetVal<SettingsItem>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 31:
         final lifted = VerificationSettingsItem.read(subview);
         return LiftRetVal<SettingsItem>(
           lifted.value,
@@ -42077,6 +42083,39 @@ class AppearanceSettingsItem extends SettingsItem {
   get hashCode => 0;
 }
 
+class SendWithSettingsItem extends SettingsItem {
+  const SendWithSettingsItem();
+  SendWithSettingsItem._();
+  static LiftRetVal<SendWithSettingsItem> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(SendWithSettingsItem._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 25);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is SendWithSettingsItem;
+  @override
+  get hashCode => 0;
+}
+
 class NotificationsSettingsItem extends SettingsItem {
   const NotificationsSettingsItem();
   NotificationsSettingsItem._();
@@ -42099,7 +42138,7 @@ class NotificationsSettingsItem extends SettingsItem {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 25);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 26);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -42133,7 +42172,7 @@ class CopiesOfFilesSettingsItem extends SettingsItem {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 26);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 27);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -42173,7 +42212,7 @@ class KeepBrowserUnlockedSettingsItem extends SettingsItem {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 27);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 28);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterBool.write(
       on_,
@@ -42212,7 +42251,7 @@ class MacDownloadSettingsItem extends SettingsItem {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 28);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 29);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -42246,7 +42285,7 @@ class ShareFeedbackSettingsItem extends SettingsItem {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 29);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 30);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -42280,7 +42319,7 @@ class VerificationSettingsItem extends SettingsItem {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 30);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 31);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }

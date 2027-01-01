@@ -127,7 +127,8 @@ class _SettingsRoutes {
         await this.push(context, this.creditsPage);
       case rs.KeepBrowserUnlockedSettingsItem() ||
           rs.MacDownloadSettingsItem() ||
-          rs.NotificationsSettingsItem():
+          rs.NotificationsSettingsItem() ||
+          rs.SendWithSettingsItem():
         break;
       case rs.ApprovalSettingsItem() ||
           rs.AppearanceSettingsItem() ||
@@ -374,6 +375,7 @@ class _SettingsRoutes {
         rs.LockSettingsItem() ||
         rs.MacDownloadSettingsItem() ||
         rs.NotificationsSettingsItem() ||
+        rs.SendWithSettingsItem() ||
         rs.ShareFeedbackSettingsItem() ||
         rs.SignOutSettingsItem() => const [],
       };

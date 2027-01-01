@@ -3643,7 +3643,7 @@ balance: SettingsCreditBalance | null, } | { "kind": "shared_links",
 /**
  * Number of links the device can list.
  */
-count: number, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "delete_account" } | { "kind": "appearance" } | { "kind": "notifications" } | { "kind": "copies_of_files" } | { "kind": "keep_browser_unlocked", 
+count: number, } | { "kind": "lock" } | { "kind": "sign_out" } | { "kind": "delete_account" } | { "kind": "appearance" } | { "kind": "send_with" } | { "kind": "notifications" } | { "kind": "copies_of_files" } | { "kind": "keep_browser_unlocked", 
 /**
  * Whether the account is kept unlocked.
  */

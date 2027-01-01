@@ -85,7 +85,7 @@ async function pictured() {
 }
 
 describe("the Settings overview", () => {
-  it("draws the pictured 31 rows in card and keyboard order, and returns to their openers", {
+  it("draws the pictured 31 rows in client and keyboard order, and returns to their openers", {
     timeout: 30_000,
   }, async () => {
     const { target, flushSync } = await pictured();

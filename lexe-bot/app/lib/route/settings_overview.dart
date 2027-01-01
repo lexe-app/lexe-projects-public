@@ -181,7 +181,9 @@ class _OverviewCard extends StatelessWidget {
   bool shows(BuildContext context, rs.SettingsItem item) => switch (item) {
     rs.KeepBrowserUnlockedSettingsItem() ||
     rs.MacDownloadSettingsItem() ||
-    rs.NotificationsSettingsItem() => false,
+    rs.NotificationsSettingsItem() ||
+    // TODO(ai): Remove once the app has the setting.
+    rs.SendWithSettingsItem() => false,
     rs.ShareFeedbackSettingsItem() =>
       this.routes.store.sendFeedback != null &&
           !isDesktop &&

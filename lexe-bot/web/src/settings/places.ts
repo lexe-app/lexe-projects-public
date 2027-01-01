@@ -1,7 +1,10 @@
-import type { SettingsAttentionTarget } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  SettingsAttentionTarget,
+  SettingsItem,
+} from "../../wasm/lexe_bot_wasm.js";
 import { navigate, plainClick, router } from "../lib/router.svelte";
 import { ABOUT_TITLE } from "./about";
-import { attentionId, type RowItem, rowId } from "./overview";
+import { attentionId, rowId } from "./overview";
 import { ADD_EMAIL, type Section, SHARED_LINKS_TITLE } from "./sections";
 
 /** The URL of a detail, optionally opening an editor or focusing a control. */
@@ -12,7 +15,7 @@ export function detailPath(id: string, action?: string) {
 }
 
 /** Where a navigable row leads, including pages outside the overview. */
-export function rowPath(item: RowItem, bots: boolean) {
+export function rowPath(item: SettingsItem, bots: boolean) {
   switch (item.kind) {
     case "credits":
       return "/credits";

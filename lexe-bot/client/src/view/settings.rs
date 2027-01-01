@@ -164,6 +164,9 @@ pub enum SettingsItem {
     DeleteAccount,
     /// Appearance, whose current choice comes from the UI.
     Appearance,
+    /// The key that sends a message, whose current choice comes from the UI.
+    /// Absent on a touch screen, where Enter breaks the line.
+    SendWith,
     /// Web only, where the browser supports notifications.
     Notifications,
     /// The file copy limit on this device.
@@ -696,6 +699,7 @@ fn device_rows(account: &AccountView) -> Vec<SettingsRow> {
     };
     let mut rows = vec![
         SettingsRow::action(Appearance, "Appearance"),
+        SettingsRow::action(SendWith, "Send with"),
         SettingsRow::action(Notifications, "Notifications"),
         SettingsRow::with_value(CopiesOfFiles, "Copies of files", size),
     ];

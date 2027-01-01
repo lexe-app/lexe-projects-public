@@ -1,7 +1,6 @@
 import type {
   SettingsAttention,
   SettingsAttentionTarget,
-  SettingsCard,
   SettingsItem,
   SettingsOverview,
   SettingsRow,
@@ -30,29 +29,6 @@ export function sendKeys(): [SendWith, string][] {
   ];
 }
 
-// TODO(ai): Remove `RowItem`, `Row`, `Card` and `settingsCards` once the
-// client lists the row, which it can when the app has the setting too.
-/** What a row opens: a setting of the client's, or one of the web's alone. */
-export type RowItem = SettingsItem | { kind: "send_with" };
-export type Row = Omit<SettingsRow, "item"> & { item: RowItem };
-export type Card = Omit<SettingsCard, "rows"> & { rows: Row[] };
-
-const SEND_WITH: Row = {
-  item: { kind: "send_with" },
-  label: "Send with",
-  value: null,
-};
-
-/** The client's cards, with the web's own row under Appearance. */
-export function settingsCards(overview: SettingsOverview): Card[] {
-  return overview.cards.map((card) => ({
-    ...card,
-    rows: card.rows.flatMap((row) =>
-      row.item.kind === "appearance" ? [row, SEND_WITH] : [row],
-    ),
-  }));
-}
-
 /** The client's warnings, with a browser warning if notifications are blocked. */
 export function settingsAttention(
   overview: SettingsOverview | undefined,
@@ -76,7 +52,7 @@ export function settingsGates(permission: NotificationPermission | null) {
 
 /** Whether the overview and its details may show this row on this device. */
 export function shownRow(
-  { item }: Row,
+  { item }: SettingsRow,
   { notifications, mac, sendWith }: ReturnType<typeof settingsGates>,
 ): boolean {
   switch (item.kind) {
@@ -95,7 +71,7 @@ export function shownRow(
 
 /** The row's summary, taking the browser's settings into account. */
 export function settingsValue(
-  { item, value }: Row,
+  { item, value }: SettingsRow,
   theme: Theme,
   sendWith: SendWith,
   notify: boolean,
@@ -155,7 +131,7 @@ export function settingsValue(
 }
 
 /** A stable row identifier, qualified by home and service where needed. */
-export function rowId(item: RowItem) {
+export function rowId(item: SettingsItem) {
   switch (item.kind) {
     case "home":
       return `home/${item.home}`;

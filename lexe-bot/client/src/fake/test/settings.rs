@@ -151,6 +151,7 @@ async fn pictured_cards_and_rows_in_order() {
             ThisDevice,
             &[
                 "Appearance",
+                "Send with",
                 "Notifications",
                 "Copies of files",
                 "Keep this browser unlocked",
@@ -178,8 +179,8 @@ async fn pictured_cards_and_rows_in_order() {
     );
     let web = rows(&page)
         .filter(|row| !matches!(row.item, SettingsItem::ShareFeedback));
-    assert_eq!(web.count(), 30);
-    let phone = rows(&page).filter(|row| {
+    assert_eq!(web.count(), 31);
+    let app = rows(&page).filter(|row| {
         !matches!(
             row.item,
             SettingsItem::Notifications
@@ -187,10 +188,13 @@ async fn pictured_cards_and_rows_in_order() {
                 | SettingsItem::MacDownload
         )
     });
-    assert_eq!(phone.clone().count(), 28);
+    let phone = app
+        .clone()
+        .filter(|row| !matches!(row.item, SettingsItem::SendWith));
+    assert_eq!(phone.count(), 28);
     let desktop =
-        phone.filter(|row| !matches!(row.item, SettingsItem::ShareFeedback));
-    assert_eq!(desktop.count(), 27);
+        app.filter(|row| !matches!(row.item, SettingsItem::ShareFeedback));
+    assert_eq!(desktop.count(), 28);
 
     for (label, value) in [
         ("Before it changes things", "Go ahead"),

@@ -137,6 +137,7 @@ const pictured = [
     title: "This device",
     rows: [
       rs.SettingsRow(item: rs.AppearanceSettingsItem(), label: "Appearance"),
+      rs.SettingsRow(item: rs.SendWithSettingsItem(), label: "Send with"),
       rs.SettingsRow(
         item: rs.NotificationsSettingsItem(),
         label: "Notifications",

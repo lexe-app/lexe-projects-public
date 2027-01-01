@@ -3,6 +3,8 @@ import { untrack } from "svelte";
 import type {
   AccountView,
   SettingsOverview as Overview,
+  SettingsCard,
+  SettingsRow,
 } from "../../wasm/lexe_bot_wasm.js";
 import { signOut } from "../lib/actions";
 import { device } from "../lib/device.svelte";
@@ -16,11 +18,8 @@ import { notificationPermission } from "./notificationPermission.svelte";
 import {
   attentionId,
   attentionRow,
-  type Card,
-  type Row,
   rowId,
   settingsAttention,
-  settingsCards,
   settingsGates,
   settingsValue,
   shownRow,
@@ -55,11 +54,10 @@ const gates = $derived(settingsGates(permission));
 const attention = $derived(
   settingsAttention(overview, device.notify && permission === "denied"),
 );
-const cards = $derived(settingsCards(overview));
-const right = $derived(cards.findIndex((card) => card.kind === "account"));
+const right = $derived(overview.cards.findIndex((card) => card.kind === "account"));
 const columns = $derived(right < 0
-  ? [cards]
-  : [cards.slice(0, right), cards.slice(right)]);
+  ? [overview.cards]
+  : [overview.cards.slice(0, right), overview.cards.slice(right)]);
 const chatBack = $derived(
   router.back && /^\/(?:chat\/[a-f0-9]+)?(?:#|$)/.test(router.back)
     ? router.back
@@ -70,7 +68,7 @@ let heading = $state<HTMLHeadingElement>();
 
 const versionClicked = fiveClicks(() => openPlace("/debug", "version"));
 
-function connectionHome(row: Row) {
+function connectionHome(row: SettingsRow) {
   const { item } = row;
   return item.kind === "connection" || item.kind === "connector" ? item.home : null;
 }
@@ -112,7 +110,7 @@ function sectionAnchorIfNeeded(id: string) {
   return overview.cards.some((card) => card.kind === old) ? `${old}-title` : old;
 }
 
-function action(row: Row) {
+function action(row: SettingsRow) {
   switch (row.item.kind) {
     case "account_number":
       void copyWithToast(account.number.replaceAll(/\s/g, ""), "Account number copied");
@@ -129,13 +127,13 @@ function action(row: Row) {
   }
 }
 
-function isAction({ item }: Row) {
+function isAction({ item }: SettingsRow) {
   return item.kind === "account_number" || item.kind === "lock" ||
     item.kind === "sign_out" || item.kind === "delete_account";
 }
 </script>
 
-{#snippet rowText(row: Row)}
+{#snippet rowText(row: SettingsRow)}
   {@const value = settingsValue(row, device.theme, device.sendWith, device.notify, permission)}
   {@const item = row.item}
   {#if item.kind === "add_computer" || item.kind === "connect_service"}
@@ -163,7 +161,7 @@ function isAction({ item }: Row) {
   {/if}
 {/snippet}
 
-{#snippet cardRows(card: Card)}
+{#snippet cardRows(card: SettingsCard)}
   {@const rows = card.rows.filter((row) => shownRow(row, gates))}
   {@const grouped = new Set(rows.map(connectionHome).filter(Boolean)).size > 1}
   {#each rows as row, at (rowId(row.item))}
