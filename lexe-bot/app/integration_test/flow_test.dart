@@ -21,7 +21,7 @@ import 'package:lexe_bot/widget/blocks.dart'
     show EditMessage, HoverActions, StreamingDot;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
-    show asksModelConsent, isDesktop;
+    show WordedField, asksModelConsent, isDesktop;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu;
@@ -75,8 +75,19 @@ class Tour {
 
   Finder text(String text) => find.textContaining(text, findRichText: true);
 
-  /// The text field labelled `label`.
-  Finder field(String label) => find.widgetWithText(TextField, label);
+  /// The text field labelled `label`, in the field or above it: a
+  /// [WordedField] stands a label too wide for its field above it.
+  Finder field(String label) {
+    final holding = find.widgetWithText(TextField, label);
+    return find.byElementPredicate(
+      (element) =>
+          element.widget is TextField &&
+          (element.findAncestorWidgetOfExactType<WordedField>()?.label ==
+                  label ||
+              holding.evaluate().contains(element)),
+      description: 'the text field labelled "$label"',
+    );
+  }
 
   /// `finder`, among the chat's blocks only.
   Finder inChat(Finder finder) =>
@@ -618,7 +629,7 @@ class Tour {
     await h.tap(find.text("New routine").last);
     await h.until(find.text("Message to the agent"));
     await this.type(
-      find.widgetWithText(TextField, "Message to the agent"),
+      this.field("Message to the agent"),
       "Summarize what changed in my notes",
     );
     await this.hideKeyboard();

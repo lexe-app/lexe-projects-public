@@ -1906,10 +1906,7 @@ Future<void> openRemoval(Tour t) async {
 
 /// Types the machine home's name to confirm, and removes it unless not to.
 Future<void> confirmRemoval(Tour t, {bool remove = true}) async {
-  await t.type(
-    find.widgetWithText(TextField, "Type the home's name to confirm"),
-    "Work laptop",
-  );
+  await t.type(t.field("Type the home's name to confirm"), "Work laptop");
   await t.hideKeyboard();
   if (remove) await t.h.tap(find.widgetWithText(FilledButton, "Remove"));
 }
@@ -1971,7 +1968,7 @@ Finder within<T>(Finder finder) =>
 Future<void> addRoutine(Tour t) async {
   await t.h.tap(find.text("New routine").last);
   await t.type(
-    find.widgetWithText(TextField, "Message to the agent"),
+    t.field("Message to the agent"),
     "Water "
     "the "
     "plants",
