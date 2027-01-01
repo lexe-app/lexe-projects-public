@@ -87,15 +87,16 @@ impl FakeSearch {
         "search provider unavailable; retry after a short delay";
 
     pub async fn start() -> Self {
-        Self::start_on(SocketAddr::from(([127, 0, 0, 1], 0))).await
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        Self::serve(TcpListener::bind(addr).await.expect("Binds"))
     }
 
-    pub async fn start_on(addr: SocketAddr) -> Self {
+    /// The fake on `listener`.
+    pub fn serve(listener: TcpListener) -> Self {
         let state = Arc::new(Mutex::new(Inner::default()));
         let router = Router::new()
             .route("/mcp", post(mcp))
             .with_state(state.clone());
-        let listener = TcpListener::bind(addr).await.expect("Binds");
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             axum::serve(listener, router).await.expect("Serves");

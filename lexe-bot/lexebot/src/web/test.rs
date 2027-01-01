@@ -2,7 +2,7 @@
 //! over a fake curl on a [`MemoryComputer`], and once over the real curl and
 //! a local site.
 
-use std::{io, sync::Mutex};
+use std::{io, net::SocketAddr, sync::Mutex};
 
 use axum::{
     Router,
@@ -20,7 +20,11 @@ use lexe_bot_agent::{
 use lexe_bot_core::{ids::NodeId, session::ComputerState};
 use lexe_byte_array::ByteArray;
 use search::{Key, Server, WebSearch};
-use tokio::{io::AsyncReadExt, net::TcpListener};
+use tokio::{
+    io::AsyncReadExt,
+    net::{TcpListener, TcpSocket},
+    sync::mpsc,
+};
 
 use super::*;
 use crate::{
@@ -397,21 +401,31 @@ async fn a_search_without_its_proxy_says_so() {
 /// it, waits for it and is answered.
 #[tokio::test]
 async fn a_search_waits_for_its_proxy_to_listen() {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = free.local_addr().unwrap();
-    drop(free);
-    let starting = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        FakeSearch::start_on(addr).await
+    // Bound, its port is no one else's, and refuses connections until it
+    // listens.
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+    let url = format!("http://{}/mcp", socket.local_addr().unwrap());
+    // A search reads the key once for each try.
+    let (tries, mut tried) = mpsc::unbounded_channel();
+    let key = Arc::new(move || {
+        let _ = tries.send(());
+        KEY.to_owned()
     });
-    let url = format!("http://{addr}/mcp");
-    let tool = search_at(Server::Url(Some(url)), Arc::new(|| KEY.to_owned()));
+    let tool = search_at(Server::Url(Some(url)), key);
     let computer = MemoryComputer::new(ComputerState::Ready);
     let input = json!({ "query": "quokkas", "count": 1 });
-    let found = run(&tool, &computer, input).await.unwrap();
+    let searching = run(&tool, &computer, input);
+    let listening = async {
+        // The second try comes only after the first was refused.
+        for _ in 0..2 {
+            tried.recv().await.unwrap();
+        }
+        FakeSearch::serve(socket.listen(16).unwrap())
+    };
+    let (found, fake) = tokio::join!(searching, listening);
 
-    assert_eq!(found["results"].as_array().unwrap().len(), 1);
-    let fake = starting.await.unwrap();
+    assert_eq!(found.unwrap()["results"].as_array().unwrap().len(), 1);
     assert_eq!(fake.searches().len(), 1);
 }
 
