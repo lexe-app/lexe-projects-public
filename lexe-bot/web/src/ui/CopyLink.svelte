@@ -2,7 +2,7 @@
 import type { ShareView } from "../../wasm/lexe_bot_wasm.js";
 import { copyWithToast } from "./clipboard";
 
-let { share }: { share: ShareView } = $props();
+let { share, focus = false }: { share: ShareView; focus?: boolean } = $props();
 </script>
 
 {#if share.stopping}
@@ -15,6 +15,9 @@ let { share }: { share: ShareView } = $props();
     type="button"
     class="secondary sm"
     onclick={() => copyWithToast(share.link, "Link copied")}
+    {@attach (element) => {
+      if (focus) element.focus();
+    }}
   >
     Copy link
   </button>

@@ -103,6 +103,10 @@ let {
 const content = $derived(block.content);
 
 const home = $derived(views.chat?.home);
+const sharesSnapshots = $derived(
+  views.chat?.id === chat &&
+    views.homes.some((h) => h.id === home && h.shares_snapshots),
+);
 const here = $derived(chatPath(chat, block.key));
 /**
  * How the block's links to files open: on the chat's home, with the way back
@@ -135,7 +139,14 @@ function goOn() {
 <div class="block {content.kind}">
   {#if content.kind === "user"}
     {#if !content.continues}
-      <UserMessage key={block.key} {chat} {content} {effectsAfter} {sends} />
+      <UserMessage
+        key={block.key}
+        {chat}
+        {content}
+        {effectsAfter}
+        {sends}
+        {sharesSnapshots}
+      />
     {:else if content.branches}
       <div class="versions">
         <Branches {chat} branches={content.branches} />
@@ -175,6 +186,7 @@ function goOn() {
       {effectsAfter}
       {effectsAfterMessage}
       {sends}
+      {sharesSnapshots}
     />
   {:else if content.kind === "reasoning"}
     <Disclosure key={block.key}>

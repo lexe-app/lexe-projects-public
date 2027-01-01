@@ -5,17 +5,25 @@ import { dispatch, views } from "../lib/views.svelte";
 import CopyLink from "../ui/CopyLink.svelte";
 import { confirmDialog } from "../ui/confirm";
 
-/** Lists the account's shared files and lets the user copy or stop their links. */
+/** The account's links, or the snapshots of an open chat. */
 let {
   account,
+  chat,
 }: {
   account: AccountView;
+  chat?: string;
 } = $props();
 
+const copies = $derived(
+  (account.shares ?? []).filter((copy) => !chat || copy.snapshot_chat === chat),
+);
+
 async function stopSharing(share: ShareView) {
-  const { file_name, id, revision, stop_notice } = share;
+  const { file_name, id, revision, stop_notice, snapshot_chat } = share;
   const ok = await confirmDialog({
-    title: `Stop sharing ${file_name}?`,
+    title: snapshot_chat
+      ? "Stop sharing this snapshot?"
+      : `Stop sharing ${file_name}?`,
     body: `${stop_notice ?? "The link will stop working."} Anyone who already saved a copy keeps it.`,
     confirmLabel: "Stop sharing",
   });
@@ -23,13 +31,17 @@ async function stopSharing(share: ShareView) {
 }
 </script>
 
-{#each account.shares ?? [] as share (share.id)}
-  {@const home = views.homes.find((h) => h.id === share.home)}
+{#each copies as share (share.id)}
+  {@const snapshot = share.snapshot_chat}
+  {@const source = snapshot
+    ? (views.chats.find((row) => row.id === snapshot)?.title ?? "Chat unavailable")
+    : (views.homes.find((home) => home.id === share.home)?.name ?? "Home unavailable")}
+  {@const published = when(share.published_at)}
   <div class="line-head">
     <div class="value">
-      <p>{share.file_name}</p>
+      <p>{snapshot ? "Chat snapshot" : share.file_name}</p>
       <p class="muted small">
-        {home?.name ?? "Home unavailable"} · {when(share.published_at)}
+        {chat ? published : `${source} · ${published}`}
       </p>
     </div>
     <div class="line-actions">
@@ -47,7 +59,11 @@ async function stopSharing(share: ShareView) {
   </div>
 {:else}
   <p class="muted small">
-    In Files, open a file’s menu and choose Share.
+    {#if chat || views.homes.some((home) => home.shares_snapshots)}
+      Open a message’s menu and choose Share snapshot.
+    {:else}
+      In Files, open a file’s menu and choose Share.
+    {/if}
   </p>
 {/each}
 
@@ -69,6 +85,7 @@ async function stopSharing(share: ShareView) {
 
   .line-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
   }
 

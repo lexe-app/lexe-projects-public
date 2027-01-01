@@ -65,6 +65,7 @@ import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import BlockView from "./BlockView.svelte";
+import ChatLinksDialog from "./ChatLinksDialog.svelte";
 import Composer from "./Composer.svelte";
 import { finePrint } from "./composer";
 import { expanded } from "./expanded.svelte";
@@ -79,6 +80,7 @@ import {
   SENDING,
   sendWait,
 } from "./run";
+import SnapshotDialog from "./SnapshotDialog.svelte";
 import StackView from "./StackView.svelte";
 import StepsView from "./StepsView.svelte";
 import StopButton from "./StopButton.svelte";
@@ -173,6 +175,8 @@ const deleted = $derived(home ? computerDeleted(home) : null);
 const account = $derived(
   views.session?.kind === "ready" ? views.session.account : null,
 );
+let linksFor = $state<string | null>(null);
+let chatMenu = $state<HTMLButtonElement>();
 const sync = $derived(account?.sync.state ?? null);
 const credits = $derived(views.credits);
 const summary = $derived(credits?.summary);
@@ -640,7 +644,7 @@ $effect.pre(() => {
         </button>
       {/if}
       {#if chat}
-        <Menu label="Chat actions">
+        <Menu label="Chat actions" bind:button={chatMenu}>
           {#if home}
             <p class="menu-where">
               <Icon name={homeIcon(home)} size={16} /> Runs on {home.name}
@@ -679,6 +683,17 @@ $effect.pre(() => {
               onclick={() => exportChat(chat.id)}
             >
               <Icon name="download" size={16} /> Export
+            </button>
+          {/if}
+          {#if home?.shares_snapshots ||
+            account?.shares?.some((copy) => copy.snapshot_chat === chat?.id)}
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => (linksFor = chat.id)}
+            >
+              <Icon name="link" size={16} />
+              Shared links
             </button>
           {/if}
           {#if account?.sends_feedback}
@@ -945,6 +960,18 @@ $effect.pre(() => {
       {home}
       opener={lock}
       onclose={() => (reading = false)}
+    />
+  {/if}
+  {#if chat?.snapshot}
+    {#key chat.snapshot.id}
+      <SnapshotDialog review={chat.snapshot} fallback={chatMenu} />
+    {/key}
+  {/if}
+  {#if chat && chat.id === linksFor && account}
+    <ChatLinksDialog
+      {account}
+      chat={chat.id}
+      onclose={() => (linksFor = null)}
     />
   {/if}
 </div>

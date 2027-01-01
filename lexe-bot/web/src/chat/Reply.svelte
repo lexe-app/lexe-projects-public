@@ -12,6 +12,7 @@ import { confirmPastEffects } from "./past";
 import ReportReply from "./ReportReply.svelte";
 import { REPORT } from "./report";
 import { tapsActions } from "./reveal";
+import SnapshotAction from "./SnapshotAction.svelte";
 import TurnCost, { splitShown } from "./TurnCost.svelte";
 
 /**
@@ -34,6 +35,7 @@ let {
   effectsAfter,
   effectsAfterMessage,
   sends = true,
+  sharesSnapshots = false,
 }: {
   /** The chat block's key: see `Markdown`'s. */
   key: string;
@@ -52,6 +54,7 @@ let {
   effectsAfterMessage: () => string[];
   /** A message may be sent, which Regenerate does. */
   sends?: boolean;
+  sharesSnapshots?: boolean;
 } = $props();
 
 /**
@@ -64,6 +67,7 @@ const model = $derived(
     : (views.models.find((m) => m.id === content.model)?.name ??
         content.model),
 );
+const shareable = $derived(sharesSnapshots && content.markdown.length > 0);
 
 /** The dialog on reporting the reply is open. */
 let reporting = $state(false);
@@ -109,20 +113,22 @@ async function fork() {
         <Branches {chat} branches={content.branches} />
       </div>
     {/if}
-  {:else if endsTurn}
+  {:else if endsTurn || shareable}
     <div class={["actions", (last || tapped || content.branches) && "shown"]}>
       {#if content.branches}<Branches {chat} branches={content.branches} />{/if}
-      <button
-        type="button"
-        class="ghost icon sm"
-        aria-label="Copy reply"
-        title="Copy"
-        onclick={() =>
-          copyWithToast(markdownText(content.markdown), "Reply copied")}
-      >
-        <Icon name="copy" size={15} />
-      </button>
-      {#if sends}
+      {#if endsTurn}
+        <button
+          type="button"
+          class="ghost icon sm"
+          aria-label="Copy reply"
+          title="Copy"
+          onclick={() =>
+            copyWithToast(markdownText(content.markdown), "Reply copied")}
+        >
+          <Icon name="copy" size={15} />
+        </button>
+      {/if}
+      {#if endsTurn && sends}
         <button
           type="button"
           class="ghost icon sm"
@@ -133,20 +139,34 @@ async function fork() {
           <Icon name="refresh" size={15} />
         </button>
       {/if}
-      <Menu label="More for this reply" triggerClass="ghost icon sm" align="start">
+      <Menu
+        label="More for this reply"
+        triggerClass="ghost icon sm"
+        align="start"
+      >
         {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
-        <button type="button" role="menuitem" onclick={fork}>
-          <Icon name="branch" size={16} /> New chat from here
-        </button>
-        <button type="button" role="menuitem" onclick={() => (reporting = true)}>
-          <Icon name="flag" size={16} />
-          {REPORT.action}
-        </button>
+        {#if endsTurn}
+          <button type="button" role="menuitem" onclick={fork}>
+            <Icon name="branch" size={16} />
+            New chat from here
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => (reporting = true)}
+          >
+            <Icon name="flag" size={16} />
+            {REPORT.action}
+          </button>
+        {/if}
+        {#if shareable}
+          <SnapshotAction {chat} node={content.node} />
+        {/if}
       </Menu>
-      {#if model}
+      {#if endsTurn && model}
         <span class="model">{model}</span>
       {/if}
-      {#if cost}
+      {#if endsTurn && cost}
         <TurnCost {key} />
       {/if}
     </div>

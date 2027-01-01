@@ -13,6 +13,7 @@ import MessageFiles from "./MessageFiles.svelte";
 import MessagePictures from "./MessagePictures.svelte";
 import { confirmPastEffects } from "./past";
 import { tapsActions } from "./reveal";
+import SnapshotAction from "./SnapshotAction.svelte";
 
 /**
  * A message of the user's and its files, with its versions, Copy, and while
@@ -27,6 +28,7 @@ let {
   content,
   effectsAfter,
   sends = true,
+  sharesSnapshots = false,
 }: {
   /** The block's. */
   key: string;
@@ -36,10 +38,12 @@ let {
   effectsAfter: () => string[];
   /** A message may be sent, which an edit does, and the composer shows. */
   sends?: boolean;
+  sharesSnapshots?: boolean;
 } = $props();
 
 /** Its pictures show above its text, and its other files below. */
 const files = $derived(byKind(content.attachments));
+const shareable = $derived(sharesSnapshots && !!content.text.trim());
 let editing = $state(false);
 /** A tap showed the actions. */
 let tapped = $state(false);
@@ -194,11 +198,19 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
         >
           <Icon name="pencil" size={15} />
         </button>
+      {/if}
+      {#if sends || shareable}
         <Menu label="More for this message" triggerClass="ghost icon sm">
           {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
-          <button type="button" role="menuitem" onclick={rewind}>
-            <Icon name="rewind" size={16} /> Go back to before this message
-          </button>
+          {#if sends}
+            <button type="button" role="menuitem" onclick={rewind}>
+              <Icon name="rewind" size={16} />
+              Go back to before this message
+            </button>
+          {/if}
+          {#if shareable}
+            <SnapshotAction {chat} node={content.node} />
+          {/if}
         </Menu>
       {/if}
     </div>

@@ -234,6 +234,8 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   privacy_race: "Another device restores the privacy lock during an edit",
   privacy_stacked: "The privacy lock and confirmations wait to upload",
   shared_links: "Shared files, a pending approval and an offline computer",
+  chat_snapshots: "Share a snapshot of a chat",
+  chat_snapshot_fails: "Snapshot publication fails",
   privacy_model_choice:
     "Switch an existing TEE chat to a model outside a TEE on a laptop",
 };
