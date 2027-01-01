@@ -265,6 +265,39 @@ void main() {
     }
   }
 
+  for (final (size, scale) in phones) {
+    for (final overdue in [false, true]) {
+      testWidgets(
+        "the amount and its label show whole over the keyboard, in "
+        "${overdue ? "Manage plan" : "the overview"} at $size and $scale text",
+        (tester) async {
+          await openForm(
+            tester,
+            size: size,
+            scale: scale,
+            keyboard: 300,
+            credits: formCredits(overdue: overdue, wallet: true),
+            safe: 24,
+          );
+          final over = size.height - 300;
+          final label = find.text("Amount");
+          final typed = find.byType(EditableText);
+          final buys = find.text(topUpCreditWords(cents: 2500));
+          shows(tester, label, over);
+          shows(tester, typed, over);
+
+          // What it buys gives way only where there is no room for it.
+          final form = tester
+              .getRect(label)
+              .expandToInclude(tester.getRect(buys));
+          final bar = tester.getRect(find.byType(AppBar));
+          if (form.height <= over - bar.bottom) shows(tester, buys, over);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.android),
+      );
+    }
+  }
+
   testWidgets(
     "the button that pays wins over Cancel on a page too short for both",
     (tester) async {

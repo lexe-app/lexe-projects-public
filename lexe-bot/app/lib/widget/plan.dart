@@ -852,8 +852,10 @@ class _ExtraCreditsState extends State<ExtraCredits>
   final FocusNode buyButton = FocusNode();
   final GlobalKey<ChooserState> chooser = GlobalKey();
 
-  /// The amount's field, and the line under it that says what it buys.
+  /// The amount's field, its label, which floats over the field's top edge,
+  /// and the line under it that says what it buys.
   final GlobalKey field = GlobalKey();
+  final GlobalKey label = GlobalKey();
   final GlobalKey buys = GlobalKey();
 
   /// The amount was submitted from a keyboard on the screen, so the button
@@ -906,11 +908,12 @@ class _ExtraCreditsState extends State<ExtraCredits>
     });
   }
 
-  /// Brings the amount and what it buys into view, or where there is no room
-  /// for both, the amount.
+  /// Brings the amount, its label and what it buys into view, or where there
+  /// is no room for all, the label and the amount.
   void showAmount() {
     this.submitted = false;
-    for (final part in [this.buys, this.field]) {
+    // The last wins.
+    for (final part in [this.buys, this.field, this.label]) {
       if (part.currentContext case final context?) reveal(context);
     }
   }
@@ -1111,7 +1114,7 @@ class _ExtraCreditsState extends State<ExtraCredits>
                           textInputAction: TextInputAction.done,
                           onSubmitted: (_) => this.submit(),
                           decoration: InputDecoration(
-                            labelText: "Amount",
+                            label: Text("Amount", key: this.label),
                             prefixText: r"$ ",
                             helperText:
                                 "From ${offer.topUpMin} to ${offer.topUpMax}",
