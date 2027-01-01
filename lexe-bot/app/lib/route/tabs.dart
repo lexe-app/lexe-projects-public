@@ -735,6 +735,7 @@ class _TabsPanel extends StatelessWidget {
                         store: this.store,
                         place: current.place,
                         onPlace: (place) => this.tabs.move(current.id, place),
+                        changes: this.store.blocks.filesChanged,
                       ),
               ),
             ],

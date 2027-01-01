@@ -6,6 +6,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AssistantBlockContent,
         Block,
+        BlocksUpdate,
         ChatUpdate,
         ChatView,
         ChatsUpdate,
@@ -24,6 +25,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ReadFileIntent,
         RunView,
         TextInline,
+        ToolCallBlockContent,
+        ToolStatus,
+        ToolTitle,
         ViewingIntent;
 import 'package:flutter/gestures.dart' show kTertiaryButton;
 import 'package:flutter/material.dart';
@@ -905,6 +909,100 @@ void main() {
       await _tap(tester, find.text("Cancel"));
       await _tap(tester, find.text("Discard"));
       expect(_browser, findsNothing);
+    });
+  });
+
+  group("The folder shown is listed again", () {
+    const again = ListFilesIntent(home: "cloud", path: "notes");
+
+    void call(
+      TestStore t,
+      String name,
+      ToolStatus status, {
+      String key = "c",
+      List<String>? keys,
+    }) => t.apply(
+      BlocksUpdate(
+        chat: "a",
+        keys: keys ?? ["u", "r", "c", if (key != "c") key],
+        blocks: [
+          Block(
+            key: key,
+            at: 3,
+            content: ToolCallBlockContent(
+              node: "n-$key",
+              name: name,
+              title: const ToolTitle(action: "Worked"),
+              input: "{}",
+              status: status,
+              output: const [],
+              effects: const [],
+              watch: false,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    for (final name in [
+      "write",
+      "edit",
+      "shell",
+      "save_attachment",
+      "save_cloud_file",
+    ]) {
+      testWidgets("once as a call of $name ends", (tester) async {
+        final t = await _open(tester, _wide);
+        await _link(tester, "the notes");
+        t.dispatched.clear();
+        call(t, name, ToolStatus.running);
+        await tester.pump();
+        expect(t.dispatched, isEmpty);
+        call(t, name, ToolStatus.done);
+        call(t, name, ToolStatus.done);
+        await tester.pump();
+        expect(t.dispatched, [again]);
+      });
+    }
+
+    testWidgets("once as two calls end together", (tester) async {
+      final t = await _open(tester, _wide);
+      await _link(tester, "the notes");
+      call(t, "write", ToolStatus.running);
+      call(t, "edit", ToolStatus.running, key: "d");
+      await tester.pump();
+      t.dispatched.clear();
+      call(t, "write", ToolStatus.done);
+      call(t, "edit", ToolStatus.done, key: "d");
+      await tester.pump();
+      expect(t.dispatched, [again]);
+    });
+
+    testWidgets("as one fails, and under a file, which isn't read again", (
+      tester,
+    ) async {
+      final t = await _open(tester, _wide);
+      await _link(tester, "one file");
+      t.dispatched.clear();
+      call(t, "write", ToolStatus.running);
+      call(t, "write", ToolStatus.failed);
+      await tester.pump();
+      expect(t.dispatched, [again]);
+    });
+
+    testWidgets("but not for a call that changes no files, nor as the chat's "
+        "blocks first come", (tester) async {
+      final t = await _open(tester, _wide);
+      await _link(tester, "the notes");
+      t.dispatched.clear();
+      call(t, "read", ToolStatus.done);
+      await tester.pump();
+      expect(t.dispatched, isEmpty);
+
+      t.store.blocks.clear();
+      call(t, "write", ToolStatus.done, keys: const ["c"]);
+      await tester.pump();
+      expect(t.dispatched, isEmpty);
     });
   });
 

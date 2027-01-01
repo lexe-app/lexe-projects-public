@@ -1,7 +1,7 @@
 // The app's copy of the client's views. It applies each batch of updates the
 // client sends, and widgets listen to the parts they show.
 
-import 'dart:async' show StreamController, unawaited;
+import 'dart:async' show StreamController, scheduleMicrotask, unawaited;
 import 'dart:io' show FileSystemException;
 
 import 'package:app_rs_dart/ffi/app_rs.dart'
@@ -83,6 +83,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingConnectState,
         SummaryBlockContent,
         ToolCallBlockContent,
+        ToolStatus,
         TurnEndBlockContent,
         UnsentUpdate,
         Update,
@@ -91,6 +92,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/foundation.dart';
 import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/desktop_view.dart' show OpenDesktopView;
+import 'package:lexe_bot/files.dart' show changesFiles;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/models.dart' show ModelOptions;
 import 'package:lexe_bot/privacy.dart' as privacy;
@@ -1481,6 +1483,29 @@ final class RemoteServer extends Server {
       "${this.origin}/fake/mail?to=${Uri.encodeQueryComponent(to)}";
 }
 
+/// Whether `block` is a call that can change files and has ended.
+bool _changedFiles(Block? block) => switch (block?.content) {
+  ToolCallBlockContent(:final name, :final status) =>
+    (status == ToolStatus.done || status == ToolStatus.failed) &&
+        changesFiles(name),
+  _ => false,
+};
+
+/// Tells its listeners that something happened: once, soon after, however
+/// many times it did meanwhile.
+class _Signal extends ChangeNotifier {
+  bool _due = false;
+
+  void tell() {
+    if (this._due) return;
+    this._due = true;
+    scheduleMicrotask(() {
+      this._due = false;
+      this.notifyListeners();
+    });
+  }
+}
+
 /// The open chat's blocks, in order, each in a notifier of its own so that
 /// an update redraws only the blocks it names. It notifies its own listeners
 /// when the order changes.
@@ -1490,6 +1515,12 @@ class BlockList extends ChangeNotifier {
 
   /// Each approval block's key, by the tool call it asks about.
   final Map<String, String> _approvals = {};
+
+  final _Signal _filesChanged = _Signal();
+
+  /// Tells that a call that can change files ended, done or failed, since the
+  /// chat's blocks were first held.
+  Listenable get filesChanged => this._filesChanged;
 
   /// Each block's key, oldest first.
   List<String> get keys => this._keys;
@@ -1505,6 +1536,14 @@ class BlockList extends ChangeNotifier {
   /// Applies a `blocks` update, which replaces the blocks it holds, and the
   /// order if it holds one.
   void apply(BlocksUpdate update) {
+    final held = this._keys.isNotEmpty;
+    final changed =
+        held &&
+        update.blocks.any(
+          (block) =>
+              _changedFiles(block) &&
+              !_changedFiles(this._blocks[block.key]?.value),
+        );
     for (final block in update.blocks) {
       if (block.content case ApprovalBlockContent(:final call)) {
         this._approvals[call] = block.key;
@@ -1516,6 +1555,8 @@ class BlockList extends ChangeNotifier {
         notifier.value = block;
       }
     }
+
+    if (changed) this._filesChanged.tell();
 
     final keys = update.keys;
     if (keys == null) return;

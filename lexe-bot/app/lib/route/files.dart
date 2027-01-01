@@ -165,7 +165,8 @@ class FilesPage extends StatefulWidget {
     this.file,
     this.folder,
   }) : trash = false,
-       onPlace = null;
+       onPlace = null,
+       changes = null;
 
   /// Files at `place`, inside another page, which hears of each move.
   FilesPage.inside({
@@ -174,6 +175,7 @@ class FilesPage extends StatefulWidget {
     this.pickFiles = file_selector.openFiles,
     required FilesPlace place,
     required ValueChanged<FilesPlace> this.onPlace,
+    this.changes,
   }) : inDialog = false,
        home = place.home,
        file = place.file,
@@ -201,6 +203,10 @@ class FilesPage extends StatefulWidget {
 
   /// Told where the page is after each move, inside another page.
   final ValueChanged<FilesPlace>? onPlace;
+
+  /// Tells that files may have changed, for the folder to be listed again. A
+  /// file open and the Trash stay as they were read.
+  final Listenable? changes;
 
   /// Shown inside another page, rather than as a page or in a dialog.
   bool get inside => this.onPlace != null;
@@ -339,6 +345,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
       final shown = (uploaded.home, uploaded.folder);
       if (shown == (this.home?.id, this.shownPath)) this.relist();
     });
+    this.widget.changes?.addListener(this.relist);
     this.list();
     this.readFile();
     if (this.widget.trash) {
@@ -361,6 +368,7 @@ class _FilesPageState extends State<FilesPage> implements FileEditHost {
     this.store.homes
       ..removeListener(this.list)
       ..removeListener(this.keepRead);
+    this.widget.changes?.removeListener(this.relist);
     unawaited(this.uploads.cancel());
     this.switched?.cancel();
     this.landed?.cancel();

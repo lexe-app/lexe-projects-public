@@ -120,6 +120,17 @@ List<int?> pagerNumbers(int page, int count) {
 /// fake's.
 const Set<String> _writers = {"write", "edit", "write_file"};
 
+/// Every tool whose call can change files on its home.
+const Set<String> _changers = {
+  ..._writers,
+  "save_attachment",
+  "save_cloud_file",
+  "shell",
+};
+
+/// Whether a call of the tool `name` can change files on its home.
+bool changesFiles(String? name) => _changers.contains(name);
+
 /// The file that a finished call wrote, as its `path` says, if it wrote one.
 String? writtenFile(String? name, ToolStatus status, String input) {
   if (status != ToolStatus.done || !_writers.contains(name)) return null;
