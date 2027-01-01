@@ -647,6 +647,9 @@ pub enum IncognitoRequest {
         chat: ChatId,
         turn: NodeId,
     },
+    /// A private request from a newer device, which the session skips.
+    #[serde(other)]
+    Unknown,
 }
 
 /// An incognito path, serialized once and split across `Path` requests.
@@ -731,6 +734,9 @@ pub enum IncognitoEvent {
         turn: NodeId,
         why: IncognitoRefusal,
     },
+    /// A private event from a newer home.
+    #[serde(other)]
+    Unknown,
 }
 
 impl fmt::Debug for IncognitoRequest {
@@ -752,8 +758,15 @@ pub enum IncognitoOutcome {
     Done,
     Cut,
     Stopped,
-    Approval { call: NodeId, receipt: NodeId },
-    Failed { why: IncognitoRefusal },
+    Approval {
+        call: NodeId,
+        receipt: NodeId,
+    },
+    Failed {
+        why: IncognitoRefusal,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 /// A private request failure that carries no content from the turn.
@@ -794,6 +807,9 @@ pub enum IncognitoRefusal {
     NoCredit,
     #[error("The incognito turn couldn't finish.")]
     Turn,
+    #[error("The home refused the incognito request.")]
+    #[serde(other)]
+    Unknown,
 }
 
 /// The computer the agent's tools act on.
@@ -2393,7 +2409,13 @@ trait Message: DeserializeOwned {
 
 impl Message for ToHome {
     fn is_unknown(&self) -> bool {
-        matches!(self, Self::Unknown)
+        matches!(
+            self,
+            Self::Unknown
+                | Self::Incognito {
+                    request: IncognitoRequest::Unknown
+                }
+        )
     }
 }
 
@@ -3688,6 +3710,99 @@ mod test {
                 .unwrap(),
             OlderDevice::Paired,
         );
+    }
+
+    fn incognito_session() -> (ClientSession, HomeSession) {
+        let rng = &mut FastRng::from_u64(1);
+        let mut client = ClientSession::new(
+            rng,
+            &psk(0, &home_id()),
+            &home_id(),
+            account_key(0),
+            device_key(1),
+            app(),
+            Abilities {
+                reads_incognito: true,
+                ..Abilities::default()
+            },
+        );
+        let mut home = new_home(rng, None);
+        pump(&mut client, &mut home).unwrap();
+        (client, home)
+    }
+
+    #[test]
+    fn a_home_skips_a_newer_incognito_request() {
+        let (mut client, mut home) = incognito_session();
+        let ClientState::Open { channel, .. } = &mut client.state else {
+            panic!("Not open");
+        };
+        let future = json!({
+            "kind": "incognito",
+            "request": { "kind": "edit_turn", "text": "A later request" },
+        });
+        channel.send(&future, &mut client.outgoing).unwrap();
+        let message = ToHome::Watch { chat: None };
+        client.send(&message).unwrap();
+        let (client_events, home_events) =
+            pump(&mut client, &mut home).unwrap();
+        assert!(client_events.is_empty());
+        assert_eq!(home_events, [HomeEvent::Message(message)]);
+    }
+
+    #[test]
+    fn a_device_reads_past_newer_incognito_replies() {
+        let (mut client, mut home) = incognito_session();
+        let HomeState::Admitted { channel, .. } = &mut home.state else {
+            panic!("Not admitted");
+        };
+        let chat = ChatId::from_array([1; 16]);
+        let turn = NodeId::from_array([2; 16]);
+        let pairs = [
+            (
+                json!({ "kind": "metered", "tokens": 2 }),
+                IncognitoEvent::Unknown,
+            ),
+            (
+                json!({
+                    "kind": "finished", "chat": chat, "turn": turn,
+                    "outcome": { "kind": "paused", "until": 9 },
+                }),
+                IncognitoEvent::Finished {
+                    chat,
+                    turn,
+                    outcome: IncognitoOutcome::Unknown,
+                },
+            ),
+            (
+                json!({
+                    "kind": "refused", "chat": chat, "turn": turn,
+                    "why": "needs_consent",
+                }),
+                IncognitoEvent::Refused {
+                    chat,
+                    turn,
+                    why: IncognitoRefusal::Unknown,
+                },
+            ),
+        ];
+        let mut expected = Vec::new();
+        for (future, event) in pairs {
+            let wire = json!({ "kind": "incognito", "event": future });
+            channel.send(&wire, &mut home.outgoing).unwrap();
+            expected.push(ClientEvent::Message(ToClient::Incognito { event }));
+        }
+        let done = ToClient::Incognito {
+            event: IncognitoEvent::Finished {
+                chat,
+                turn,
+                outcome: IncognitoOutcome::Done,
+            },
+        };
+        home.send(&done).unwrap();
+        expected.push(ClientEvent::Message(done));
+        let (events, _) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(events, expected);
     }
 
     #[test]

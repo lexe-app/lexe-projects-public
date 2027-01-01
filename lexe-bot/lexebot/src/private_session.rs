@@ -158,6 +158,7 @@ impl PrivateSession {
                 }
                 self.stop(chat, turn)
             }
+            IncognitoRequest::Unknown => None,
         }
     }
 
