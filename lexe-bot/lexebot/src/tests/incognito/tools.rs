@@ -40,6 +40,9 @@ const BROWSER: [&str; 9] = [
 ];
 /// The tools of an incognito chat on a computer.
 const ON_COMPUTER: [&str; 5] = ["read", "list", "search", "write", "edit"];
+/// That of a computer that runs private commands: a cloud one, or a Linux
+/// machine whose sandbox is in force.
+const SHELL: &str = "shell";
 /// Those of every incognito chat.
 const ANYWHERE: [&str; 9] = [
     "read_page",
@@ -76,7 +79,7 @@ pub(super) const CONNECTED: [&str; 17] = [
 /// The tools of an ordinary chat that an incognito one goes without, some
 /// of which a home lacks: each would keep or publish something, or isn't yet
 /// audited.
-const NOT_OFFERED: [&str; 21] = [
+const NOT_OFFERED: [&str; 20] = [
     // Memory, settings, routines and grants.
     "remember",
     "change_memory",
@@ -95,8 +98,7 @@ const NOT_OFFERED: [&str; 21] = [
     "offer_connection",
     "disconnect_account",
     "offer_connector",
-    // Programs, and the browser's wait for the user.
-    "shell",
+    // The browser's wait for the user.
     "browser_hand_over",
     // Names that no home has.
     "delete_routines",
@@ -147,15 +149,19 @@ pub(super) fn declared(request: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-/// What a command of a tool prints: a search's match, or the page curl got.
+/// What a command of a tool prints: a search's match, what the shell's
+/// command found, or the page curl got.
 fn printed(exec: &Exec) -> ExecOutput {
     let script = exec.argv.join(" ");
-    let (stdout, stderr) = match script.contains("command -v rg") {
-        true => ("notes.txt\x003:quokka match\n", ""),
-        false => (
+    let (stdout, stderr) = if script.contains("command -v rg") {
+        ("notes.txt\x003:quokka match\n", "")
+    } else if exec.private {
+        ("quokka output", "")
+    } else {
+        (
             "quokka page text",
             "\n@read_page\n200\n0\ntext/plain\nhttps://quokka.example/in\n",
-        ),
+        )
     };
     ExecOutput {
         stdout: stdout.as_bytes().to_vec(),
@@ -191,6 +197,7 @@ async fn each_tool_reads_and_keeps_nothing() {
             r#"{"query":"quokka query","count":1}"#,
         ),
         ("c-skill", "read_skill", r#"{"name":"shopping"}"#),
+        ("c-shell", "shell", r#"{"command":"quokka-program"}"#),
     ];
     let question = r#"{"question":"Which quokka?","options":["Red","Blue"]}"#;
     let (provider, running) = start(
@@ -225,6 +232,7 @@ async fn each_tool_reads_and_keeps_nothing() {
         ("c-page", "quokka page text"),
         ("c-web", "Result 1 for quokka query"),
         ("c-skill", "# Shopping"),
+        ("c-shell", "quokka output"),
     ] {
         let (text, is_error) = result(&path, call);
         assert!(!is_error, "{call}: {text}");
@@ -237,14 +245,20 @@ async fn each_tool_reads_and_keeps_nothing() {
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
     let offered = ON_COMPUTER.into_iter().chain(BROWSER).chain(ANYWHERE);
-    let offered = offered.chain(["probe"]).collect();
+    let offered = offered.chain([SHELL, "probe"]).collect();
     assert_eq!(declared(&requests[0]), offered);
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("This chat is incognito"));
+    assert!(!system.contains("run programs, "));
 
-    // The search's command and curl, and nothing else.
+    // The search's command, curl and the shell's command, a private one,
+    // and nothing else.
+    let execs = computer.execs();
+    let private = execs.iter().filter(|exec| exec.private);
+    let private = private.map(|exec| exec.argv[2].as_str());
+    assert_eq!(private.collect::<Vec<_>>(), ["quokka-program"]);
     let mut after = before;
-    after.execs += 2;
+    after.execs += 3;
     assert_eq!(Saved::read(&world, home), after);
     no_private(&diagnostics);
     running.stop().await;
@@ -275,6 +289,7 @@ async fn a_failed_tool_leaves_nothing_in_diagnostics() {
         ("c-web", "web_search", r#"{"query":"quokka"}"#),
         ("c-skill", "read_skill", r#"{"name":"quokka"}"#),
         ("c-input", "read", r#"{"quokka":1}"#),
+        ("c-shell", "shell", r#"{"command":"quokka-program"}"#),
     ];
     let (_provider, running) = start(
         &mut world,
@@ -304,7 +319,7 @@ async fn a_failed_tool_leaves_nothing_in_diagnostics() {
     }
 
     let mut after = before;
-    after.execs += 2;
+    after.execs += 3;
     assert_eq!(Saved::read(&world, home), after);
     no_private(&diagnostics);
     running.stop().await;
@@ -416,8 +431,9 @@ async fn tools_not_offered_are_refused_by_name() {
         let mut world = World::new(kind).await;
         let computer = world.computer.clone();
         let search = FakeSearch::start().await;
-        // Nothing is connected here, and a machine has no browser.
-        let browser = BROWSER.into_iter();
+        // Nothing is connected here, and a machine has no browser, nor this
+        // one a sandbox.
+        let browser = BROWSER.into_iter().chain([SHELL]);
         let browser = browser.filter(|_| kind == HomeKind::Machine);
         let refused = || {
             let refused = NOT_OFFERED.into_iter().chain(CONNECTED);

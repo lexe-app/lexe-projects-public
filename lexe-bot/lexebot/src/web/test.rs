@@ -79,7 +79,8 @@ async fn run_text(
 /// The web tools of a home without search or the browser: `read_page`, and
 /// the agent crate's `shell`, guarded.
 fn web_tools() -> [Arc<dyn Tool>; 2] {
-    let tools = tools(None, false, Fetcher::Computer, Arc::new(ShellTool));
+    let tools =
+        tools(None, false, Fetcher::Computer, Some(Arc::new(ShellTool)));
     <[_; 2]>::try_from(tools).ok().unwrap()
 }
 

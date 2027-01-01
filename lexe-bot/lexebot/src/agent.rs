@@ -144,6 +144,17 @@ impl Site {
         )
     }
 
+    /// Whether its computer runs private commands
+    /// ([`Exec::private`](lexe_bot_agent::computer::Exec::private)): a cloud
+    /// one, or a Linux machine whose sandbox is in force.
+    pub(crate) fn runs_private_commands(&self) -> bool {
+        match self {
+            Self::Machine(walls) =>
+                cfg!(target_os = "linux") && walls.off().is_none(),
+            Self::Cloud(computer) => computer.is_some(),
+        }
+    }
+
     /// Whether the agent has a computer here.
     pub fn has_computer(&self) -> bool {
         !matches!(self, Self::Cloud(None))

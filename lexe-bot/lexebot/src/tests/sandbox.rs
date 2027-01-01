@@ -13,6 +13,8 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(target_os = "linux")]
+use lexe_bot_agent::computer::{remote::RemoteComputer, server};
 use lexe_bot_agent::{
     computer::{
         Computer, Exec,
@@ -21,6 +23,8 @@ use lexe_bot_agent::{
     test_utils::{RecordingSink, checks},
     tools::{self, Tool, ToolContext},
 };
+#[cfg(target_os = "linux")]
+use lexe_bot_core::session::ComputerState;
 use lexe_bot_core::{
     ids::NodeId,
     log::{Gate, Mode},
@@ -28,6 +32,8 @@ use lexe_bot_core::{
 use lexe_byte_array::ByteArray;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+#[cfg(target_os = "linux")]
+use tokio::net::TcpListener;
 
 use crate::{
     agent,
@@ -1273,6 +1279,174 @@ async fn outside_the_roots_commands_change_only_temp_and_shares() {
     }
     for dir in [&tmp, &change] {
         write(dir).await.unwrap();
+    }
+}
+
+/// A private command leaves nothing on a machine, though any other may
+/// change the folders it reads.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_private_command_leaves_nothing_on_a_machine() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    world.shell("echo x > ~/ordinary").await.unwrap();
+    private::leaves_nothing(&world.computer, &world.home).await;
+    // The walls hold for it too.
+    let secret = world.state_dir.join("secret");
+    let read = format!("cat {}", secret.display());
+    let refused = private::shell(&world.computer, &read).await.unwrap_err();
+    assert!(!refused.contains("the secret"), "{refused}");
+}
+
+/// Nor on a cloud computer, whose tool server runs commands as they are.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_private_command_leaves_nothing_on_a_cloud_computer() {
+    if let Err(why) = DeepHome::bubblewrap_runs() {
+        eprintln!("Skipped, as user namespaces are off here: {why}");
+        return;
+    }
+    // Beside this program, as a private command has a `/tmp` of its own.
+    let program = std::env::current_exe().unwrap();
+    let home = tempfile::tempdir_in(program.parent().unwrap()).unwrap();
+    let home = home.path();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let computer = Arc::new(LocalComputer::new(home.to_owned()));
+    let server = tokio::spawn(server::serve(listener, computer));
+    let computer = RemoteComputer::new(addr, ComputerState::Ready);
+    private::leaves_nothing(&computer, home).await;
+
+    let ids = private::shell(&computer, "id -u; id -g; pwd")
+        .await
+        .unwrap();
+    let own = home.metadata().unwrap();
+    let (uid, gid) = (own.uid(), own.gid());
+    assert_eq!(ids, format!("{uid}\n{gid}\n{}", home.display()));
+    server.abort();
+}
+
+/// What a private command leaves.
+#[cfg(target_os = "linux")]
+mod private {
+    use std::{
+        fs::{File, OpenOptions},
+        io::{self, Write},
+        os::unix::fs::{FileTypeExt, OpenOptionsExt},
+        time::Duration,
+    };
+
+    use lexe_bot_agent::tools::shell::PrivateShellTool;
+
+    use super::*;
+
+    /// Runs `command` through an incognito chat's `shell` on `computer`.
+    pub(super) async fn shell(
+        computer: &dyn Computer,
+        command: &str,
+    ) -> Result<String, String> {
+        let mut sink = RecordingSink::default();
+        let item = NodeId::from_array([1; 16]);
+        let mut cx = ToolContext::new(computer, &mut sink, item);
+        let input = json!({ "command": command });
+        let ran = PrivateShellTool.run(input, &mut cx).await;
+        ran.map_err(|e| e.to_string())
+    }
+
+    /// Checks that a private command on `computer` reads `home`, a folder
+    /// that other commands there can change, and changes only memory, which
+    /// goes with it, as do its processes; and that it finds no service's
+    /// socket.
+    pub(super) async fn leaves_nothing(computer: &dyn Computer, home: &Path) {
+        let notes = home.join("notes.txt");
+        fs::write(&notes, "notes").unwrap();
+        let socket = home.join("s");
+        let _service = UnixListener::bind(&socket).unwrap();
+        let new = home.join("new");
+        let [notes_at, socket_at, new_at] =
+            [&notes, &socket, &new].map(|path| path.display());
+
+        let read = shell(computer, &format!("cat {notes_at}")).await;
+        assert_eq!(read.unwrap(), "notes");
+        for change in [
+            format!("echo x > {new_at}"),
+            format!("echo x >> {notes_at}"),
+            format!("rm {notes_at}"),
+            "echo x > ~/lexe-bot-private".to_owned(),
+        ] {
+            let ran = shell(computer, &change).await;
+            assert!(ran.is_err(), "{change}: {ran:?}");
+        }
+        assert!(!home.join("new").exists());
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "notes");
+        assert!(socket.metadata().unwrap().file_type().is_socket());
+        let found = shell(computer, &format!("test -S {socket_at}")).await;
+        assert!(found.is_err(), "{found:?}");
+
+        // Memory, for one command alone.
+        let name = format!("lexe-bot-private-{}", process::id());
+        for dir in ["/tmp", "/var/tmp", "/dev/shm"] {
+            let file = format!("{dir}/{name}");
+            let write = format!("echo kept > {file} && cat {file}");
+            let wrote = shell(computer, &write).await;
+            assert_eq!(wrote.unwrap(), "kept", "{dir}");
+            assert!(!Path::new(&file).exists(), "{file}");
+            let gone = shell(computer, &format!("test ! -e {file}")).await;
+            assert!(gone.is_ok(), "{gone:?}");
+        }
+
+        // A process it starts in a session of its own, once it ends itself
+        // and once it is stopped.
+        let pipe = home.join("pipe");
+        let made = process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let start = format!(
+            "exec 3< {}; setsid sleep 1000 > /dev/null 2>&1 &",
+            pipe.display()
+        );
+        let (ran, written) = tokio::join!(shell(computer, &start), open(&pipe));
+        ran.unwrap();
+        closed(written).await;
+        let waits = format!("{start} wait");
+        let written = tokio::select! {
+            written = open(&pipe) => written,
+            ran = shell(computer, &waits) => panic!("It ended: {ran:?}"),
+        };
+        closed(written).await;
+    }
+
+    /// `pipe`, once a command has it open to read.
+    async fn open(pipe: &Path) -> File {
+        until(|| {
+            let mut options = OpenOptions::new();
+            let options = options.write(true).custom_flags(libc::O_NONBLOCK);
+            options.open(pipe).ok()
+        })
+        .await
+    }
+
+    /// Waits until no process has the other end of `pipe`.
+    async fn closed(pipe: File) {
+        until(|| {
+            let error = (&pipe).write(b"x").err()?;
+            (error.kind() == io::ErrorKind::BrokenPipe).then_some(())
+        })
+        .await
+    }
+
+    async fn until<T>(check: impl Fn() -> Option<T>) -> T {
+        let wait = async {
+            loop {
+                match check() {
+                    Some(found) => break found,
+                    None => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), wait)
+            .await
+            .expect("In time")
     }
 }
 

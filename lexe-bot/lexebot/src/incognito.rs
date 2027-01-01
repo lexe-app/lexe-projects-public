@@ -19,7 +19,7 @@ use lexe_bot_agent::{
     incognito,
     tools::{
         Tool, ask::AskTool, edit::EditTool, list::ListTool, read::ReadTool,
-        search::SearchTool, write::WriteTool,
+        search::SearchTool, shell::PrivateShellTool, write::WriteTool,
     },
 };
 use lexe_bot_core::{
@@ -51,23 +51,23 @@ use crate::{
     time,
     title::{self, Opening},
     user_secrets::Reach,
-    web::{Fetcher, ReadPage, host::HostFetcher, search::WebSearch},
+    web::{self, Fetcher, host::HostFetcher, search::WebSearch},
 };
 
 /// What the model is told of such a chat, over what the prompt says of
 /// every chat.
-const PROMPT_SECTION: (&str, &str) = (
-    "incognito",
-    "This chat is incognito: this home saves none of it. What you do in it \
-     stays done: a file you write, a mail you send and an event you make are \
-     kept where they are. So write, send or change only what the user asks \
-     for, and make no notes or files for yourself. Whatever the rest of this \
-     prompt says, here you can't run programs, make routines, share \
-     documents, change memory or settings, ask for a folder, or connect, \
-     repair or disconnect an account. A skill's step that needs one of these \
-     is left out. When the user asks for one, say plainly that an incognito \
-     chat can't do it and that an ordinary chat can, and do the rest.",
-);
+const PROMPT: &str = "This chat is incognito: this home saves none of it. \
+                      What you do in it stays done: a file you write, a mail \
+                      you send and an event you make are kept where they are. \
+                      So write, send or change only what the user asks for, \
+                      and make no notes or files for yourself. Whatever the \
+                      rest of this prompt says, here you can't ";
+const PROMPT_REST: &str = "make routines, share documents, change memory or \
+                           settings, ask for a folder, or connect, repair or \
+                           disconnect an account. A skill's step that needs \
+                           one of these is left out. When the user asks for \
+                           one, say plainly that an incognito chat can't do \
+                           it and that an ordinary chat can, and do the rest.";
 
 pub(crate) struct Incognito {
     log: Arc<HomeLog>,
@@ -365,10 +365,12 @@ impl Tools {
             true => Fetcher::Computer,
             false => Fetcher::Host(HostFetcher::incognito(self.sites.clone())),
         };
-        let search = self.search.clone().map(|search| search as Arc<dyn Tool>);
         let keeper = self.keeper.incognito(fetcher.clone(), album.clone());
-        let tools: [Arc<dyn Tool>; 7] = [
-            Arc::new(ReadPage::new(browser.is_some(), fetcher)),
+        let shell = self.site.runs_private_commands();
+        let shell = shell.then(|| Arc::new(PrivateShellTool) as Arc<dyn Tool>);
+        let search = self.search.clone();
+        let web = web::tools(search, browser.is_some(), fetcher, shell);
+        let tools: [Arc<dyn Tool>; 6] = [
             Arc::new(ReadTool),
             Arc::new(WriteTool),
             Arc::new(EditTool),
@@ -382,7 +384,7 @@ impl Tools {
             .flat_map(|c| connectors::tools::calling(c.clone()));
         let tools = connections::tools::connected(self.connections.clone())
             .chain(connectors)
-            .chain(search)
+            .chain(web)
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper))
             // No kits, which a skill writes to the computer.
@@ -412,11 +414,15 @@ impl Tools {
         };
         let folders =
             folders.map(|folders| ("folders".to_owned(), folders.section()));
-        let (name, text) = PROMPT_SECTION;
+        let programs = match self.site.runs_private_commands() {
+            true => "",
+            false => "run programs, ",
+        };
+        let text = format!("{PROMPT}{programs}{PROMPT_REST}");
         connectors
             .into_iter()
             .chain(folders)
-            .chain([(name.to_owned(), text.to_owned())])
+            .chain([("incognito".to_owned(), text)])
             .collect()
     }
 }

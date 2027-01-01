@@ -36,22 +36,25 @@ mod shell;
 #[cfg(test)]
 mod test;
 
-/// The web tools, `web_search` among them if given `search`, and `shell` as
-/// [`shell::GuardedShell`] guards it. `browser` says whether the home has
-/// the browser's tools, which `read_page` points to, and `fetcher` fetches
-/// its pages.
+/// The web tools, `web_search` among them if given `search`, and `shell`, if
+/// given, as [`shell::GuardedShell`] guards it. `browser` says whether the
+/// home has the browser's tools, which `read_page` points to, and `fetcher`
+/// fetches its pages.
 pub fn tools(
     search: Option<Arc<search::WebSearch>>,
     browser: bool,
     fetcher: Fetcher,
-    shell: Arc<dyn Tool>,
+    shell: Option<Arc<dyn Tool>>,
 ) -> Vec<Arc<dyn Tool>> {
     let read_page = ReadPage::new(browser, fetcher);
-    let shell = GuardedShell::new(shell, read_page.refusals.clone());
+    let shell = shell.map(|shell| {
+        let shell = GuardedShell::new(shell, read_page.refusals.clone());
+        Arc::new(shell) as Arc<dyn Tool>
+    });
     let search = search.map(|search| search as Arc<dyn Tool>);
     let read_page = Arc::new(read_page) as Arc<dyn Tool>;
-    let shell = Arc::new(shell) as Arc<dyn Tool>;
-    search.into_iter().chain([read_page, shell]).collect()
+    let tools = search.into_iter().chain([read_page]);
+    tools.chain(shell).collect()
 }
 
 /// How the model uses the tools, which both give, so that the prompt holds

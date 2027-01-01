@@ -989,7 +989,7 @@ impl Running {
                 search.clone(),
                 browser.is_some(),
                 fetcher,
-                shell,
+                Some(shell),
             ))
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper.clone()))

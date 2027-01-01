@@ -15,6 +15,7 @@
 //! every call that runs a program asks for approval.
 
 use std::{
+    collections::BTreeSet,
     env, fs, io,
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
@@ -567,6 +568,13 @@ impl Wrapper for LiveWrapper {
         Ok(built.1.clone())
     }
 
+    /// Built for each command, as few are private.
+    #[cfg(target_os = "linux")]
+    fn private_argv(&self) -> Result<Vec<String>, String> {
+        let (machine, protected) = (&self.machine, &self.protected);
+        helpers::private_wrapper(machine, protected, &self.whitelist)
+    }
+
     fn confine(&self) -> Option<fn() -> io::Result<()>> {
         self.confine
     }
@@ -848,6 +856,21 @@ mod bubblewrap {
         ["--bind", "/proc", "/proc"],
     ];
 
+    /// What a private command's sandbox starts from instead: all read-only,
+    /// without the devices that hold anything, such as `/dev/mqueue`, and
+    /// with the command's own processes alone, which end with it.
+    const PRIVATE_BASE: [&str; 9] = [
+        "--unshare-pid",
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+    ];
+
     /// `bwrap` at `program` and its arguments, which run a command in a
     /// mount namespace where each root of `whitelist` that is there is empty
     /// but for what its places give, the rest is read-only but what a place
@@ -882,7 +905,16 @@ mod bubblewrap {
             // memory, semaphores and message queues of the user's programs.
             "--unshare-ipc".to_owned(),
         ];
-        args.extend(BASE.as_flattened().iter().copied().map(str::to_owned));
+        match &session.scratch {
+            Some(scratch) => {
+                args.extend(PRIVATE_BASE.map(str::to_owned));
+                for dir in &scratch.folders {
+                    args.extend(["--tmpfs".to_owned(), helpers::utf8(dir)?]);
+                }
+            }
+            None => args
+                .extend(BASE.as_flattened().iter().copied().map(str::to_owned)),
+        }
         // Each root and place whose reach differs from its folder's, so
         // that a root is emptied unless shared whole, and each directory
         // pinned that commands reach, made a mount point, which can't be
@@ -890,10 +922,16 @@ mod bubblewrap {
         // mount. A later mount on a directory covers those under it, so they
         // go shallow to deep. The roots go among them, as a directory above
         // a root is pinned where the user can write its folder, as in `/tmp`.
+        // A place in a scratch folder, which hides it, is mounted again.
         let roots = whitelist.roots.iter();
         let places = helpers::ordered(whitelist).into_iter();
         let places = roots.chain(places.map(|place| &place.path));
-        let places = places.filter(|path| reach(path) != outer(path));
+        let hidden = |path: &Path| {
+            let scratch = session.scratch.as_ref();
+            scratch.is_some_and(|scratch| scratch.holds(path))
+        };
+        let places =
+            places.filter(|path| reach(path) != outer(path) || hidden(path));
         let pinned = pinned.iter().filter(|dir| reach(dir) > Reach::None);
         let mounts = places.chain(pinned);
         let mounts = mounts.filter(|path| !kept_link_above(path));
@@ -1002,6 +1040,14 @@ mod bubblewrap {
             };
             args.extend(mount.into_iter().map(str::to_owned));
         }
+        let scratch = session.scratch.iter();
+        for socket in scratch.flat_map(|scratch| &scratch.sockets) {
+            if outer(socket) > Reach::None && !hidden(socket) {
+                let socket = helpers::utf8(socket)?;
+                let hide = ["--ro-bind", "/dev/null", &socket];
+                args.extend(hide.map(str::to_owned));
+            }
+        }
         for dir in emptied {
             args.extend(["--remount-ro".to_owned(), dir]);
         }
@@ -1040,6 +1086,66 @@ mod bubblewrap {
         /// gpg-agent.
         pub gnupg: bool,
         pub ssh_agent: helpers::SshAgent,
+        /// A private command's; `None` for any other.
+        pub scratch: Option<Scratch>,
+    }
+
+    /// What a private command's sandbox replaces.
+    #[derive(Debug, Default)]
+    pub(super) struct Scratch {
+        /// The folders it gets in memory, and changes: the temporary ones,
+        /// and the user's runtime directories. None is in another.
+        pub folders: Vec<PathBuf>,
+        /// The sockets where services listen, which are hidden: one could
+        /// do a command's work outside the sandbox, as Docker and the Nix
+        /// daemon do, or log it.
+        pub sockets: Vec<PathBuf>,
+    }
+
+    impl Scratch {
+        #[cfg(target_os = "linux")]
+        fn of(machine: &Machine) -> Result<Self, String> {
+            let always = ["/tmp", "/var/tmp"].map(PathBuf::from);
+            let folders = always
+                .iter()
+                .chain(&machine.temp)
+                .chain(&machine.runtime)
+                .filter_map(|dir| dir.canonicalize().ok())
+                .filter(|dir| dir.is_dir())
+                .collect::<BTreeSet<_>>();
+            let outermost = |dir: &&PathBuf| {
+                !dir.ancestors().skip(1).any(|dir| folders.contains(dir))
+            };
+            let folders = folders.iter().filter(outermost).cloned().collect();
+
+            let listed = fs::read_to_string("/proc/net/unix")
+                .map_err(|_| "its sockets can't be listed".to_owned())?;
+            Ok(Self {
+                folders,
+                sockets: Self::sockets(&listed),
+            })
+        }
+
+        /// The sockets in `listed`, as `/proc/net/unix` lists them, that are
+        /// where a command could find them.
+        #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+        pub(super) fn sockets(listed: &str) -> Vec<PathBuf> {
+            let paths = listed.lines().filter_map(|line| {
+                let (_, path) = line.split_once(" /")?;
+                let path = Path::new("/").join(path).canonicalize().ok()?;
+                let kind = path.metadata().ok()?.file_type();
+                kind.is_socket().then_some(path)
+            });
+            let paths = paths.collect::<BTreeSet<_>>();
+            paths.into_iter().collect()
+        }
+
+        /// Whether `path` is in one of the folders.
+        fn holds(&self, path: &Path) -> bool {
+            self.folders
+                .iter()
+                .any(|dir| path != dir && path.starts_with(dir))
+        }
     }
 
     impl Session {
@@ -1119,6 +1225,21 @@ mod bubblewrap {
                 own_ice: start::resolved(&own_ice),
                 gnupg: helpers::reached(machine, whitelist, ".gnupg"),
                 ssh_agent,
+                scratch: None,
+            })
+        }
+
+        /// `machine`'s session for a private command, which reaches none of
+        /// it.
+        #[cfg(target_os = "linux")]
+        pub(super) fn private(
+            machine: &Machine,
+            ssh_agent: helpers::SshAgent,
+        ) -> Result<Self, String> {
+            Ok(Self {
+                ssh_agent,
+                scratch: Some(Scratch::of(machine)?),
+                ..Self::default()
             })
         }
 
@@ -1384,6 +1505,30 @@ mod helpers {
             there.extend(watched.iter().map(|path| path.exists()));
         }
         there
+    }
+
+    /// The same for a private command, which changes nothing that
+    /// `whitelist` gives. So no directory above a protected place needs to
+    /// be pinned.
+    #[cfg(target_os = "linux")]
+    pub(super) fn private_wrapper(
+        machine: &Machine,
+        protected: &[Protected],
+        whitelist: &Whitelist,
+    ) -> Result<Vec<String>, String> {
+        if let Some(why) = unhidden_bus(machine.bus.as_deref()) {
+            return Err(why);
+        }
+        let bwrap = machine.bwrap.as_ref().map_err(Clone::clone)?;
+        let ssh_agent = SshAgent {
+            shared: false,
+            ..SshAgent::of(machine, whitelist)
+        };
+        let protected = protected.iter().cloned().chain(ssh_agent.closed());
+        let protected = protected.collect::<Vec<_>>();
+        let whitelist = whitelist.read_only();
+        let session = bubblewrap::Session::private(machine, ssh_agent)?;
+        bubblewrap::args(bwrap, &protected, &[], &whitelist, &session)
     }
 
     /// The program, and its arguments, that run a command in the sandbox
@@ -1691,7 +1836,11 @@ mod helpers {
 mod test {
     use std::os::unix::{fs::symlink, net::UnixListener};
 
-    use super::{bubblewrap::Session, helpers::SshAgent, *};
+    use super::{
+        bubblewrap::{Scratch, Session},
+        helpers::SshAgent,
+        *,
+    };
 
     /// Bubblewrap masks a root only while it is there, as it can't mount on
     /// a missing one: the arguments built once it appears mask it.
@@ -1762,6 +1911,87 @@ mod test {
              --tmpfs {home} --tmpfs {state_dir} --remount-ro {home}"
         );
         assert_eq!(mounts(&args.unwrap()).join(" "), expected);
+    }
+
+    /// A private command changes only folders in memory. What the user
+    /// shares in one of those is still there to read, and nothing else the
+    /// user keeps there.
+    #[test]
+    fn a_private_command_changes_only_memory() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let tmp = temp.join("tmp");
+        let [home, docs, state] =
+            ["home", "home/docs", "home/docs/state"].map(|dir| temp.join(dir));
+        let (shared, kept) = (tmp.join("shared"), tmp.join("kept"));
+        for dir in [&docs, &state, &shared, &kept] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        // The last is in a folder that an empty one covers.
+        let sockets = [&docs, &state, &kept].map(|dir| dir.join("s"));
+        let listens = sockets.each_ref().map(|path| {
+            UnixListener::bind(path).unwrap();
+            format!("0: 2 0 10000 1 1 9 {}\n", path.display())
+        });
+        let listed = format!(
+            "Num RefCount Path\n0: 2 0 0 1 3 8\n\
+                              0: 2 0 0 1 3 8 @/abstract\n{}",
+            listens.concat()
+        );
+        let found = Scratch::sockets(&listed);
+        assert_eq!(found.len(), 3);
+        let place = |path: &PathBuf, kind| Place {
+            path: path.clone(),
+            kind,
+        };
+        let whitelist = Whitelist {
+            roots: vec![home.clone()],
+            places: vec![
+                place(&tmp, PlaceKind::Tool(Reach::Change)),
+                place(&shared, PlaceKind::Shared(Reach::Change)),
+                place(&docs, PlaceKind::Shared(Reach::Change)),
+            ],
+        };
+        let protected = [Protected {
+            path: state,
+            access: Access::None,
+        }];
+        let session = Session {
+            scratch: Some(Scratch {
+                folders: vec![tmp.clone()],
+                sockets: found,
+            }),
+            ..Session::default()
+        };
+
+        let program = Path::new("/usr/bin/bwrap");
+        let args = bubblewrap::args(
+            program,
+            &protected,
+            &[],
+            &whitelist.read_only(),
+            &session,
+        )
+        .unwrap();
+        for flag in ["--unshare-pid", "--die-with-parent"] {
+            assert!(args.iter().any(|arg| arg == flag), "{args:?}");
+        }
+        // Nothing is bound to change, `/dev` and `/proc` included.
+        let opens = |arg: &String| arg == "--bind" || arg == "--dev-bind";
+        assert!(!args.iter().any(opens), "{args:?}");
+        let [home, docs, state, tmp, shared] =
+            [&home, &docs, &protected[0].path, &tmp, &shared]
+                .map(|path| path.display());
+        let expected = format!(
+            "--tmpfs {home} --ro-bind {docs} {docs} \
+             --ro-bind {shared} {shared} --tmpfs {state} \
+             --ro-bind /dev/null {docs}/s --ro-bind /dev/null {state}/s \
+             --remount-ro {home}"
+        );
+        let args = args.join(" ");
+        assert!(args.contains(&format!("--tmpfs {tmp} ")), "{args}");
+        assert!(args.contains(&expected), "{args}");
+        assert!(!args.contains(&kept.display().to_string()), "{args}");
     }
 
     /// Bubblewrap leaves a root shared whole to change open, bound as it
