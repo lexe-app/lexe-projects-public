@@ -92,7 +92,7 @@ async fn shows_each_methods_scenario() {
                 (Some(id(0)), Some(id(0)))
             );
             assert_eq!(standing, None);
-            assert_eq!(credits.why_out, Some(WhyOut::NoPlan));
+            assert_eq!(credit_reason(&credits), Some(WhyOut::NoPlan));
             continue;
         }
         let picks = match scenario {
@@ -116,17 +116,17 @@ async fn shows_each_methods_scenario() {
                 };
                 let on = scenario != Scenario::PlanRenewalOff;
                 assert_eq!((*renews, *free), (on, false), "{scenario:?}");
-                assert_eq!(credits.why_out, None, "{scenario:?}");
-                let from = match scenario {
-                    Scenario::PlanExtraInUse =>
-                        "0 of this week's 5,000 weekly credits are left, and \
-                         8,765 are extra credits.",
-                    _ =>
-                        "3,000 of this week's 5,000 weekly credits are left, \
-                         and 12,345 are extra credits.",
+                assert_eq!(credit_reason(&credits), None, "{scenario:?}");
+                let expected = match scenario {
+                    Scenario::PlanExtraInUse => (0, 8_765),
+                    _ => (3_000, 12_345),
                 };
-                let shown = credits.spendable_from.as_deref();
-                assert_eq!(shown, Some(from), "{scenario:?}");
+                let summary = credits.summary.unwrap();
+                assert_eq!(
+                    (summary.weekly_left, summary.saved),
+                    expected,
+                    "{scenario:?}"
+                );
             }
             Scenario::PlanDue
             | Scenario::PlanDueCard
@@ -156,7 +156,7 @@ async fn shows_each_methods_scenario() {
                 assert_eq!(retrying, by_wallet, "{scenario:?}");
                 assert!(alby.pays);
                 let why_out = paused.then_some(WhyOut::Lapsed);
-                assert_eq!(credits.why_out, why_out, "{scenario:?}");
+                assert_eq!(credit_reason(&credits), why_out, "{scenario:?}");
             }
             Scenario::PlanEnded => {
                 assert_eq!(wallets, [("Alby Hub", false), ("Coinos", true)]);
@@ -167,7 +167,7 @@ async fn shows_each_methods_scenario() {
                 assert!(!free);
                 let restart = (comeback.months, comeback.price.as_str());
                 assert_eq!(restart, (1, "$25"));
-                assert_eq!(credits.why_out, Some(WhyOut::Ended));
+                assert_eq!(credit_reason(&credits), Some(WhyOut::Ended));
                 assert_eq!(credits.balance, "12,345 credits");
             }
             _ => unreachable!("Not a case"),

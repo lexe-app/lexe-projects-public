@@ -2488,7 +2488,7 @@ void main() {
         "plan_used_up": (r"^This week's credits are used up", "Out of credits"),
         "no_credit": (
           r"^Your balance is 420 credits below zero\. "
-              r"Buy extra credits to go on\.$",
+              r"Buy credits to go on\.$",
           "Credit below zero",
         ),
       };

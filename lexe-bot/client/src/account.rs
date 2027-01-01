@@ -78,20 +78,19 @@ use crate::{
         AboutView, AllowanceView, AppleOfferView, ApplePackView, AppleRenewal,
         ApprovalMode, AskedEffortView, AttachState, AttachmentView, BotView,
         BotsView, CanView, CardView, ChangeAuthor, ChangeView, ChatSummary,
-        ChatView, ComebackView, ComputerSpentView, ComputerView, ConnectBy,
-        ConnectState, ConnectView, CreditEntryView, CreditHistoryView,
-        CreditKind, CreditsChange, CreditsView, DeletionState, DeletionView,
-        DepositView, DiskView, DrawnFrom, DueView, EarlierDepositView,
-        ErrorKind, ErrorView, FreeView, GhostColor, GhostShape, GhostView,
-        HaltView, HomeKind, HomeState, HomeUpdate, HomeView, MemoryEntryView,
-        MemoryView, MethodsView, MissedView, ModelView, NextComputer,
-        NotKeptReason, OfferView, PayMethod, PayWith, PaymentPurpose,
-        PaymentState, PaymentView, PeriodView, PlanFailureView, PlanStanding,
-        PlanView, PortalView, PrivacyEditView, PrivacyLevelView, RoutineRef,
-        RoutineView, RunView, SandboxView, ScheduleView, SearchView, SendMode,
-        SendView, SettingsView, SyncState, SyncView, TimedWords, ToolTitle,
-        TurnOutcome, WaitingView, WalletKind, WalletStanding, WalletView,
-        WhyOut,
+        ChatView, ComebackView, ComputerView, ConnectBy, ConnectState,
+        ConnectView, CreditEntryView, CreditHistoryView, CreditKind,
+        CreditsChange, CreditsView, DeletionState, DeletionView, DepositView,
+        DiskView, DrawnFrom, DueView, EarlierDepositView, ErrorKind, ErrorView,
+        FreeView, GhostColor, GhostShape, GhostView, HaltView, HomeKind,
+        HomeState, HomeUpdate, HomeView, MemoryEntryView, MemoryView,
+        MethodsView, MissedView, ModelView, NextComputer, NotKeptReason,
+        OfferView, PayMethod, PayWith, PaymentPurpose, PaymentState,
+        PaymentView, PeriodView, PlanFailureView, PlanStanding, PlanView,
+        PortalView, PrivacyEditView, PrivacyLevelView, RoutineRef, RoutineView,
+        RunView, SandboxView, ScheduleView, SearchView, SendMode, SendView,
+        SettingsView, SyncState, SyncView, ToolTitle, TurnOutcome, WaitingView,
+        WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 #[cfg(feature = "tape")]
@@ -5506,7 +5505,7 @@ impl Credits {
     /// the offer's bounds.
     fn top_up_refusal(&self, cents: i64) -> Option<String> {
         if !self.plan_active() {
-            return Some("Extra credits need an active plan.".to_owned());
+            return Some("Buying credits needs an active plan.".to_owned());
         }
         let offer = &self.offer;
         let (min, max) = (offer.topup_min_cents, offer.topup_max_cents);
@@ -5524,8 +5523,7 @@ impl Credits {
         let (methods, way) = match extra {
             true => (
                 &self.offer.topup_methods,
-                "Extra credits can't be paid for with this payment method \
-                 now.",
+                "Credits can't be bought with this payment method now.",
             ),
             false if by == PayWith::Invoice =>
                 return Some("The plan can't be paid by invoice.".to_owned()),
@@ -5568,7 +5566,12 @@ impl Credits {
     /// the user `pays` for it ([`Self::pays`]).
     fn view(&self, pays: Pays, without_computer: bool) -> CreditsView {
         let why_out = self.why_out(without_computer);
-        let summary = self.summary(pays, why_out);
+        let plan = self
+            .plan
+            .as_ref()
+            .map(|plan| helpers::plan_view(plan, self.balance_micro));
+        let plan_standing = plan.as_ref().map(|plan| &plan.standing);
+        let summary = self.summary(pays, why_out, plan_standing);
         let pays = self.pays(pays);
         let free = self.free.as_ref();
         let why_out_message =
@@ -5577,17 +5580,10 @@ impl Credits {
             summary: Some(summary),
             balance_micro: self.balance_micro,
             balance: credit::words(self.balance_micro),
-            spendable: credit::words(self.spendable_micro),
-            spendable_from: self.spendable_from(),
             worth: credit::worth(self.runs_computer()),
-            out_of_credit: why_out.is_some(),
-            why_out,
             why_out_message,
-            free: self.free_view(why_out, pays, without_computer),
-            plan: self
-                .plan
-                .as_ref()
-                .map(|plan| helpers::plan_view(plan, self.balance_micro)),
+            free: self.free_view(),
+            plan,
             methods: self.methods_view(),
             can: CanView {
                 connect_wallet: self.connect_wallet(),
@@ -5624,122 +5620,14 @@ impl Credits {
         }
     }
 
-    /// The free tier's day in words, while the server says it, to an
-    /// account that can spend nothing for `why_out`, if it can't, where the
-    /// user `pays` ([`Self::pays`]), on a client that may start Cloud
-    /// `without_computer`: see [`FreeView`].
-    fn free_view(
-        &self,
-        why_out: Option<WhyOut>,
-        pays: Pays,
-        without_computer: bool,
-    ) -> Option<FreeView> {
-        let free = self.free.as_ref()?;
-        // What the day's credits let the account spend, today and each day.
-        let spendable =
-            |micro| credit::day_spendable(micro, self.balance_micro);
-        let day_left = self.day_left_micro().map(spendable);
-        let daily_micro = spendable(free.daily_micro);
-        let daily = credit::count(daily_micro);
-        let at = Some(free.resets_at.saturating_mul(1000));
+    /// The free tier's balance and routine notices, while the server offers it.
+    fn free_view(&self) -> Option<FreeView> {
+        self.free.as_ref()?;
         let balance = self
             .runs_computer()
             .then(|| "Your cloud computer runs on them.".to_owned());
-
-        // TODO(ai): Remove once the web and the app show the credits summary.
-        let line = match (&balance, day_left) {
-            (Some(_), _) => credit::words(self.spendable_micro),
-            (None, Some(left)) =>
-                format!("{} left today", credit::free_words(left)),
-            (None, None) => "Free".to_owned(),
-        };
-        // A lead of why the day's credits don't pay, or Cloud doesn't run on
-        // them, which offers the plan as the limit does for the debt, the
-        // wait for an email address and the spent computer.
-        let why_lead = |why: WhyOut| {
-            let words = why.message(self.balance_micro, Some(free), pays);
-            let lead = TimedWords {
-                before: words,
-                at: None,
-                after: String::new(),
-            };
-            let offers = matches!(
-                why,
-                WhyOut::BelowZero | WhyOut::Door | WhyOut::ComputerSpent
-            );
-            (Some(lead), offers && why.asks(pays))
-        };
-        // The lead, and whether it offers the plan.
-        let (lead, offers_plan) = match (free.paused, why_out) {
-            (Some(api::FreePause::Unknown), _) => (None, false),
-            (None, Some(WhyOut::DaySpent)) => {
-                let asks = WhyOut::DaySpent.asks(pays);
-                let after = match asks {
-                    true => ", or start the plan to go on.",
-                    false => ".",
-                };
-                let lead = TimedWords {
-                    before: format!(
-                        "You have used your free credits for now. {daily} \
-                         more arrive at "
-                    ),
-                    at,
-                    after: after.to_owned(),
-                };
-                (Some(lead), asks)
-            }
-            // A balance below zero by all the day's credits, paused or not.
-            (_, Some(WhyOut::BelowZero)) => why_lead(WhyOut::BelowZero),
-            (Some(pause), _) => why_lead(helpers::why_paused(pause)),
-            (None, Some(WhyOut::ComputerSpent)) =>
-                why_lead(WhyOut::ComputerSpent),
-            (None, _) => {
-                let left = credit::count(day_left.unwrap_or(0));
-                let lead = TimedWords {
-                    before: format!(
-                        "{left} of {daily} free credits left today. They go \
-                         back to {daily} at "
-                    ),
-                    at,
-                    after: ".".to_owned(),
-                };
-                (Some(lead), false)
-            }
-        };
-        // Cloud goes on without its computer on this client.
-        let computer_spent =
-            (without_computer && self.computer_spent()).then(|| {
-                let asks = WhyOut::ComputerSpent.asks(pays);
-                let after = match asks {
-                    true => ", or start the plan to give it one again.",
-                    false => ".",
-                };
-                ComputerSpentView {
-                    words: format!(
-                        "You have used the credits your cloud computer runs \
-                         on. Your agent goes on without it{after}"
-                    ),
-                    offers_plan: asks,
-                }
-            });
-        let waits = free.trial.state == Some(api::TrialState::Waiting);
-        let trial = waits.then(|| {
-            let trial = credit::words(free.trial.micro);
-            format!(
-                "Today's trials are all taken. Yours, {trial}, arrives on a \
-                 later day. There is nothing more to do."
-            )
-        });
-        let low = why_out.is_none()
-            && day_left.is_some_and(|left| credit::is_low(left, daily_micro));
         Some(FreeView {
-            line,
-            low: if low { lead.clone() } else { None },
-            lead,
-            offers_plan,
             balance,
-            computer_spent,
-            trial,
             routines: "With a plan, routines on Cloud run at their set times. \
                        Without one, a routine on Cloud runs when Cloud is \
                        next awake."
@@ -5770,41 +5658,6 @@ impl Credits {
         let mut methods = offer.plan_methods.iter().chain(&offer.topup_methods);
         let takes = methods.any(|method| *method == api::PayMethod::Card);
         takes && self.methods.card.is_none()
-    }
-
-    /// Where what the account may spend comes from: see
-    /// [`CreditsView::spendable_from`].
-    // TODO(ai): Remove once the web and the app show the credits summary.
-    fn spendable_from(&self) -> Option<String> {
-        if self.spendable_micro < credit::CREDIT_MICRO {
-            return None;
-        }
-        let allowance = self.plan.as_ref()?.allowance.as_ref()?;
-        let whole = |micro: i64| micro.div_euclid(credit::CREDIT_MICRO);
-        let count =
-            |credits: i64| credit::helpers::grouped(credits.unsigned_abs());
-        let left = helpers::allowance_left_micro(allowance, self.balance_micro);
-        let (left, balance) = (whole(left), whole(self.balance_micro));
-        let week = count(whole(allowance.micro));
-
-        let mut from = match left >= 0 {
-            true => format!(
-                "{} of this week's {week} weekly credits are left",
-                count(left)
-            ),
-            false =>
-                format!("None of this week's {week} weekly credits are left"),
-        };
-        if balance >= 0 {
-            from += &format!(", and {} are extra credits", count(balance));
-        }
-        // Each of the two below zero is owed, and the sum still adds up.
-        let owed = left.min(0) + balance.min(0);
-        if owed < 0 {
-            from += &format!(", less the {} you owe", count(owed));
-        }
-        from.push('.');
-        Some(from)
     }
 
     /// Whether the offer takes a wallet, for the plan or a top-up.
@@ -6520,7 +6373,8 @@ mod test {
         verification::router_report,
         view::{
             BlockContent, ConnectableProvider, ConnectableView,
-            ConnectionProvider, Grant, PairingState, WakeStep,
+            ConnectionProvider, CreditsAction, CreditsRefill, CreditsStanding,
+            Grant, PairingState, WakeStep, credit_reason,
         },
     };
 
@@ -6832,7 +6686,11 @@ mod test {
         ];
         for (state, left, balance, why_out) in cases {
             let view = account(state, left, balance).view(Pays::Here, true);
-            assert_eq!(view.why_out, why_out, "{state:?} {left} {balance}");
+            assert_eq!(
+                credit_reason(&view),
+                why_out,
+                "{state:?} {left} {balance}"
+            );
         }
 
         // Lapsed while due, it is paused until paid.
@@ -6840,7 +6698,7 @@ mod test {
         let plan = paused.plan.as_mut().unwrap();
         plan.due = Some(due(plan.paid_until, None));
         let view = paused.view(Pays::Here, true);
-        assert_eq!(view.why_out, Some(WhyOut::Lapsed));
+        assert_eq!(credit_reason(&view), Some(WhyOut::Lapsed));
         let message =
             "Your plan has lapsed. Pay for a month from today to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
@@ -6848,7 +6706,7 @@ mod test {
         let message = "Your plan has lapsed. Restart the plan to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
         let view = account(active, 0, 0).view(Pays::Here, true);
-        let message = "This week's credits are used up. Buy extra credits to \
+        let message = "This week's credits are used up. Buy credits to \
                        go on now, or wait for the weekly credits to reset.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
 
@@ -6856,7 +6714,7 @@ mod test {
         for (balance, below) in [(-15_000, "15,000"), (-5_000, "5,000")] {
             let view = account(active, 3_000, balance).view(Pays::Here, true);
             let said = format!("Your balance is {below} credits below zero.");
-            let message = format!("{said} Buy extra credits to go on.");
+            let message = format!("{said} Buy credits to go on.");
             assert_eq!(view.why_out_message, Some(message));
             assert_eq!(view.balance, format!("−{below} credits"));
         }
@@ -8228,7 +8086,7 @@ mod test {
                 active,
                 5_000,
                 0,
-                "This week's credits are used up. Buy extra credits to go on \
+                "This week's credits are used up. Buy credits to go on \
                  now, or wait for the weekly credits to reset.",
                 "This week's credits are used up until they reset.",
             ),
@@ -8236,7 +8094,7 @@ mod test {
                 active,
                 5_000,
                 -420,
-                "Your balance is 420 credits below zero. Buy extra credits to \
+                "Your balance is 420 credits below zero. Buy credits to \
                  go on.",
                 "Your balance is 420 credits below zero.",
             ),
@@ -8440,110 +8298,72 @@ mod test {
         }
     }
 
-    /// The credit page's first number is what may be spent, and its line
-    /// says where that comes from: what is left of the week's allowance,
-    /// the balance, and what either owes, each in whole credits. What is
-    /// left counts the balance's fraction of a credit, so that the line
-    /// adds up, and the allowance says as much left, and as much owed.
     #[test]
-    fn says_where_what_may_be_spent_comes_from() {
+    fn gives_the_balance_and_its_parts() {
         let active = Some(api::PlanState::Active);
         let lapsed = Some(api::PlanState::Lapsed);
         let cases = [
-            // (plan, used of the 5,000 credits, balance, in micro-dollars;
-            // what may be spent, where it comes from, what is left of the
-            // allowance, and what is owed past it)
-            (
-                active,
-                0,
-                0,
-                "5,000 credits",
-                Some(
-                    "5,000 of this week's 5,000 weekly credits are left, and 0 \
-                    are extra credits.",
-                ),
-                Some(("5,000", None)),
-            ),
+            // Inputs in micro-dollars, summary in whole credits.
+            (active, 0, 0, (5_000, 5_000, 0, 0), Some(("5,000", None))),
             (
                 active,
                 1_485_000,
                 0,
-                "3,515 credits",
-                Some(
-                    "3,515 of this week's 5,000 weekly credits are left, and 0 \
-                    are extra credits.",
-                ),
+                (3_515, 3_515, 0, 0),
                 Some(("3,515", None)),
             ),
-            (
-                active,
-                5_000_000,
-                1,
-                "under 1 credit",
-                None,
-                Some(("0", None)),
-            ),
+            (active, 5_000_000, 1, (0, 0, 0, 0), Some(("0", None))),
             (
                 active,
                 1_484_600,
                 12_345_678,
-                "15,861 credits",
-                Some(
-                    "3,516 of this week's 5,000 weekly credits are left, and \
-                    12,345 are extra credits.",
-                ),
+                (15_861, 3_515, 12_345, 0),
                 Some(("3,516", None)),
             ),
             (
                 active,
                 5_000_000,
                 2_000_500,
-                "2,000 credits",
-                Some(
-                    "0 of this week's 5,000 weekly credits are left, and 2,000 \
-                    are extra credits.",
-                ),
+                (2_000, 0, 2_000, 0),
                 Some(("0", None)),
             ),
-            (active, 5_000_000, 0, "0 credits", None, Some(("0", None))),
+            (active, 5_000_000, 0, (0, 0, 0, 0), Some(("0", None))),
             (
                 active,
                 7_000_300,
                 10_000_000,
-                "7,999 credits",
-                Some(
-                    "None of this week's 5,000 weekly credits are left, and \
-                    10,000 are extra credits, less the 2,001 you owe.",
-                ),
+                (7_999, 0, 10_000, 2_001),
                 Some(("0", Some("2,001 credits"))),
             ),
             (
                 active,
                 2_000_000,
                 -1_000_000,
-                "2,000 credits",
-                Some(
-                    "3,000 of this week's 5,000 weekly credits are left, less \
-                    the 1,000 you owe.",
-                ),
+                (2_000, 3_000, 0, 1_000),
                 Some(("3,000", None)),
             ),
             (
                 active,
                 2_000_000,
                 -15_000_000,
-                "−12,000 credits",
-                None,
+                (0, 3_000, 0, 15_000),
                 Some(("3,000", None)),
             ),
-            (None, 0, 0, "0 credits", None, None),
-            (lapsed, 0, 0, "0 credits", None, None),
+            (None, 0, 0, (0, 0, 0, 0), None),
+            (lapsed, 0, 0, (0, 0, 0, 0), None),
         ];
-        for (state, used, balance, spendable, from, allowance) in cases {
+        for (state, used, balance, amounts, allowance) in cases {
             let view = planned(state, used, balance).view(Pays::Here, true);
             let case = format!("{state:?} {used} {balance}");
-            assert_eq!(view.spendable, spendable, "{case}");
-            assert_eq!(view.spendable_from.as_deref(), from, "{case}");
+            let summary = view.summary.unwrap();
+            let shown = (
+                summary.left,
+                summary.weekly_left,
+                summary.saved,
+                summary.owed,
+            );
+            assert_eq!(shown, amounts, "{case}");
+            assert_eq!(summary.plan_weekly_credits, 5_000, "{case}");
             let shown = view.plan.and_then(|plan| plan.allowance);
             if let Some(shown) = &shown {
                 assert_eq!(shown.size, "5,000", "{case}");
@@ -8554,38 +8374,33 @@ mod test {
         }
     }
 
-    /// Whatever fractions of a credit the allowance and the balance hold,
-    /// the numbers of the line add up to what may be spent, in the whole
-    /// credits that its words say.
+    /// The summary rounds each part separately and rounds the total after
+    /// combining the underlying amounts, so fractions can add up to a credit.
     #[test]
-    fn adds_up_to_what_may_be_spent() {
+    fn combines_credits_before_rounding_the_total() {
         let active = Some(api::PlanState::Active);
         let used = [0, 1, 999, 1_484_600, 4_999_999, 5_000_000, 7_000_300];
         let balances = [0, 1, 678, 999, 1_000, 12_345_678, -1, -1_000_001];
-        // A part's number, as its first word says it: none for `None`.
-        let number = |part: &str| -> i64 {
-            let first = part.split(' ').next().unwrap_or_default();
-            first.replace(',', "").parse().unwrap_or(0)
-        };
-        let cases = used.iter().flat_map(|&u| balances.map(|b| (u, b)));
-        for (used, balance) in cases {
-            let credits = planned(active, used, balance);
-            let Some(from) = credits.view(Pays::Here, true).spendable_from
-            else {
-                let under_one = credits.spendable_micro < credit::CREDIT_MICRO;
-                assert!(under_one, "{used} {balance}");
-                continue;
-            };
-            let parts = from.trim_end_matches('.').split(", ");
-            let sum = parts.fold(0, |sum, part| match part.split_once(' ') {
-                Some(("and", added)) => sum + number(added),
-                Some(("less", owed)) =>
-                    sum - number(owed.trim_start_matches("the ")),
-                _ => sum + number(part),
-            });
-            let spendable =
-                credits.spendable_micro.div_euclid(credit::CREDIT_MICRO);
-            assert_eq!(sum, spendable, "{used} {balance}: {from}");
+        let whole = |micro: i64| (micro.max(0) / credit::CREDIT_MICRO) as u64;
+        for (used, balance) in
+            used.iter().flat_map(|&u| balances.map(|b| (u, b)))
+        {
+            let view = planned(active, used, balance).view(Pays::Here, true);
+            let summary = view.summary.unwrap();
+            let weekly = 5_000_000 - used;
+            let debt = -weekly.min(0) - balance.min(0);
+            let owed = ((debt + credit::CREDIT_MICRO - 1)
+                / credit::CREDIT_MICRO) as u64;
+            assert_eq!(
+                (
+                    summary.left,
+                    summary.weekly_left,
+                    summary.saved,
+                    summary.owed
+                ),
+                (whole(weekly + balance), whole(weekly), whole(balance), owed),
+                "{used} {balance}",
+            );
         }
     }
 
@@ -8654,177 +8469,181 @@ mod test {
         ];
         for (used, balance, warns) in cases {
             let view = free(used, None, balance).view(Pays::Here, true);
-            let day = view.free.unwrap();
-            assert_eq!(day.low.is_some(), warns, "{used} {balance}");
+            let summary = view.summary.unwrap();
+            assert_eq!(
+                summary.standing == CreditsStanding::Low,
+                warns,
+                "{used} {balance}"
+            );
             if warns {
-                assert_eq!(day.low, day.lead);
-                assert_eq!(day.low.unwrap().at, Some(1_794_614_400_000));
+                assert_eq!(
+                    summary.refill,
+                    Some(CreditsRefill::Daily {
+                        credits: if balance < 0 { 80 } else { 100 },
+                        at: 1_794_614_400,
+                    })
+                );
             }
         }
         let paused = free(95_000, Some(api::FreePause::Door), 0);
-        assert!(paused.view(Pays::Here, true).free.unwrap().low.is_none());
+        let summary = paused.view(Pays::Here, true).summary.unwrap();
+        assert_eq!(
+            summary.standing,
+            CreditsStanding::Out { why: WhyOut::Door }
+        );
+        assert_eq!(summary.refill, None);
     }
 
-    /// The free tier's day in words: the line in the place of the credit's,
-    /// what the Credits page leads with, the balance's line, a waiting
-    /// trial's, and what credits pay for.
     #[test]
-    fn says_the_free_tiers_day() {
+    fn summarizes_the_free_tiers_day() {
+        use CreditsAction::{AddEmail, SeePlan};
+        use CreditsStanding::{Low, Normal, Out};
         use api::FreePause::{Door, SignIn, Unknown};
-        const CREDIT: i64 = credit::CREDIT_MICRO;
-        let timed = |before: &str, after: &str| {
-            Some(TimedWords {
-                before: before.to_owned(),
-                at: Some(1_794_614_400_000),
-                after: after.to_owned(),
-            })
-        };
-        let plain = |words: &str| {
-            Some(TimedWords {
-                before: words.to_owned(),
-                at: None,
-                after: String::new(),
-            })
-        };
 
-        // The day's credits left, rounded up, so that 0 means none.
-        let view = free(38 * CREDIT, None, 0).view(Pays::Here, true);
-        assert!(!view.out_of_credit);
-        let day = view.free.unwrap();
-        assert_eq!(day.line, "62 free credits left today");
-        let lead = "62 of 100 free credits left today. They go back to 100 at ";
-        assert_eq!(day.lead, timed(lead, "."));
-        assert!(!day.offers_plan);
-        assert_eq!((day.balance, day.trial), (None, None));
-        for used in [99 * CREDIT, 99 * CREDIT + 600] {
-            let view = free(used, None, 0).view(Pays::Here, true);
-            assert!(!view.out_of_credit, "{used}");
-            let day = view.free.unwrap();
-            assert_eq!(day.line, "1 free credit left today", "{used}");
-            let lead = "1 of 100 free credits left today. They go back to 100 \
-                        at ";
-            assert_eq!(day.lead, timed(lead, "."), "{used}");
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        let refill = |credits| {
+            Some(CreditsRefill::Daily {
+                credits,
+                at: 1_794_614_400,
+            })
+        };
+        let cases = [
+            (38 * CREDIT, 0, Normal, 62, 100),
+            (99 * CREDIT, 0, Low, 1, 100),
+            (99 * CREDIT + 600, 0, Low, 1, 100),
+            (38 * CREDIT, -20 * CREDIT, Normal, 42, 80),
+            (
+                90 * CREDIT,
+                -20 * CREDIT,
+                Out {
+                    why: WhyOut::DaySpent,
+                },
+                0,
+                80,
+            ),
+            (
+                100 * CREDIT,
+                -20 * CREDIT,
+                Out {
+                    why: WhyOut::DaySpent,
+                },
+                0,
+                80,
+            ),
+        ];
+        for (used, balance, standing, left, daily) in cases {
+            let view = free(used, None, balance).view(Pays::Here, true);
+            let summary = view.summary.unwrap();
+            assert_eq!(summary.standing, standing, "{used} {balance}");
+            assert_eq!(summary.left, left, "{used} {balance}");
+            assert_eq!(summary.daily_credits, Some(daily), "{used} {balance}");
+            assert_eq!(summary.refill, refill(daily), "{used} {balance}");
+            assert_eq!(
+                summary.owed,
+                (-balance / CREDIT) as u64,
+                "{used} {balance}"
+            );
+            assert_eq!(summary.saved, 0);
+            assert_eq!(summary.action, SeePlan);
+            assert_eq!(summary.trial_waiting, None);
+            assert_eq!(view.free.unwrap().balance, None);
         }
 
-        // Spent: the limit, offering the plan where the client takes
-        // payment, and the offer a way to pay for it.
-        let limit = "You have used your free credits for now. 100 more arrive \
-                     at ";
-        let asks = ", or start the plan to go on.";
         let mut sells_none = free(100 * CREDIT, None, 0);
         sells_none.offer.plan_methods.clear();
         let cases = [
-            (free(100 * CREDIT, None, 0), Pays::Here, asks, true),
-            (free(100 * CREDIT, None, 0), Pays::Elsewhere, ".", false),
-            (sells_none, Pays::Here, ".", false),
+            (free(100 * CREDIT, None, 0), Pays::Here, SeePlan),
+            (
+                free(100 * CREDIT, None, 0),
+                Pays::Elsewhere,
+                CreditsAction::None,
+            ),
+            (sells_none, Pays::Here, CreditsAction::None),
         ];
-        for (credits, pays, after, offers) in cases {
+        for (credits, pays, action) in cases {
             let view = credits.view(pays, true);
-            assert_eq!(view.why_out, Some(WhyOut::DaySpent));
             let message = "You have used your free credits for now.";
             assert_eq!(view.why_out_message.as_deref(), Some(message));
-            let day = view.free.unwrap();
-            assert_eq!(day.line, "0 free credits left today", "{pays:?}");
-            assert_eq!(day.lead, timed(limit, after), "{pays:?}");
-            assert_eq!(day.offers_plan, offers, "{pays:?} {after}");
+            let summary = view.summary.unwrap();
+            assert_eq!(
+                summary.standing,
+                Out {
+                    why: WhyOut::DaySpent
+                }
+            );
+            assert_eq!(summary.left, 0);
+            assert_eq!(summary.refill, refill(100));
+            assert_eq!(summary.action, action, "{pays:?}");
         }
 
-        // A balance below zero takes from what the day's credits may
-        // spend, today and each day, though they pay none of it.
-        let view = free(38 * CREDIT, None, -20 * CREDIT).view(Pays::Here, true);
-        let day = view.free.unwrap();
-        assert_eq!(day.line, "42 free credits left today");
-        let lead = "42 of 80 free credits left today. They go back to 80 at ";
-        assert_eq!(day.lead, timed(lead, "."));
-        for used in [90 * CREDIT, 100 * CREDIT] {
-            let view = free(used, None, -20 * CREDIT).view(Pays::Here, true);
-            assert_eq!(view.why_out, Some(WhyOut::DaySpent), "{used}");
-            let day = view.free.unwrap();
-            assert_eq!(day.line, "0 free credits left today", "{used}");
-            let limit = "You have used your free credits for now. 80 more \
-                         arrive at ";
-            assert_eq!(day.lead, timed(limit, asks), "{used}");
-            assert!(day.offers_plan, "{used}");
-        }
-
-        // Below zero by all of them: no day's credits come, and only the
-        // plan helps, as extra credits need it.
-        let below = "Your balance is 100 credits below zero. Start the plan to \
-                     go on.";
+        let below =
+            "Your balance is 100 credits below zero. Start the plan to go on.";
         let alone = "Your balance is 100 credits below zero.";
         let cases = [
-            (0, Pays::Here, below, true),
-            (100 * CREDIT, Pays::Here, below, true),
-            (0, Pays::Elsewhere, alone, false),
+            (0, Pays::Here, below, SeePlan),
+            (100 * CREDIT, Pays::Here, below, SeePlan),
+            (0, Pays::Elsewhere, alone, CreditsAction::None),
         ];
-        for (used, pays, words, offers) in cases {
+        for (used, pays, words, action) in cases {
             let view = free(used, None, -100 * CREDIT).view(pays, true);
-            assert_eq!(view.why_out, Some(WhyOut::BelowZero), "{used}");
             assert_eq!(view.why_out_message.as_deref(), Some(words), "{used}");
-            let day = view.free.unwrap();
-            assert_eq!(day.line, "0 free credits left today", "{used}");
-            assert_eq!(day.lead, plain(words), "{used} {pays:?}");
-            assert_eq!(day.offers_plan, offers, "{used} {pays:?}");
+            let summary = view.summary.unwrap();
+            assert_eq!(
+                summary.standing,
+                Out {
+                    why: WhyOut::BelowZero
+                }
+            );
+            assert_eq!((summary.left, summary.owed), (0, 100));
+            assert_eq!(summary.refill, None);
+            assert_eq!(summary.action, action, "{pays:?}");
         }
 
-        // Under a credit, the balance runs no computer, so the worth line
-        // leaves the computer out.
         let models = "1,000 credits are worth $1. Credits pay for your agent's \
                       models and web searches";
         let computer = ", and for the time Cloud's computer is awake and the \
                         data that it sends.";
         let view = free(100 * CREDIT, None, 600).view(Pays::Here, true);
         assert_eq!(view.worth, format!("{models}."));
-        let day = view.free.unwrap();
-        assert_eq!(
-            (day.line.as_str(), day.balance),
-            ("0 free credits left today", None)
-        );
+        assert_eq!(view.free.unwrap().balance, None);
+        assert_eq!(view.summary.unwrap().saved, 0);
 
-        // A trial's balance, the day spent: the computer runs on it.
         let view =
             free(100 * CREDIT, None, 2_400 * CREDIT).view(Pays::Here, true);
-        assert!(!view.out_of_credit);
         assert_eq!(view.worth, format!("{models}{computer}"));
-        let day = view.free.unwrap();
-        assert_eq!(day.line, "2,400 credits");
-        let lead = "0 of 100 free credits left today. They go back to 100 at ";
-        assert_eq!(day.lead, timed(lead, "."));
         let balance = "Your cloud computer runs on them.";
-        assert_eq!(day.balance.as_deref(), Some(balance));
+        assert_eq!(view.free.unwrap().balance.as_deref(), Some(balance));
+        let summary = view.summary.unwrap();
+        assert_eq!(summary.standing, Normal);
+        assert_eq!((summary.left, summary.saved), (2_400, 2_400));
+        assert_eq!(summary.refill, refill(100));
 
-        // A trial that waits for a later day.
         let mut waiting = free(38 * CREDIT, None, 0);
         waiting.free.as_mut().unwrap().trial = api::TrialStatus {
             state: Some(api::TrialState::Waiting),
             doors: Vec::new(),
             micro: 2_500 * CREDIT,
         };
-        let trial = "Today's trials are all taken. Yours, 2,500 credits, \
-                     arrives on a later day. There is nothing more to do.";
-        let day = waiting.view(Pays::Here, true).free.unwrap();
-        assert_eq!(day.trial.as_deref(), Some(trial));
+        let summary = waiting.view(Pays::Here, true).summary.unwrap();
+        assert_eq!(summary.trial_waiting, Some(2_500));
 
-        // Paused: why, as a refusal says it, the wait for an email address
-        // offering the plan as the limit does.
         let door = "Add an email address in Settings to get 100 free credits \
                     each day, or start the plan to go on.";
         let sign_in = "Your free credits were paused while you were away.";
         let cases = [
-            (Door, WhyOut::Door, door, true),
-            (SignIn, WhyOut::SignIn, sign_in, false),
+            (Door, WhyOut::Door, door, AddEmail),
+            (SignIn, WhyOut::SignIn, sign_in, CreditsAction::None),
         ];
-        for (pause, why, words, offers) in cases {
+        for (pause, why, words, action) in cases {
             let view = free(0, Some(pause), 0).view(Pays::Here, true);
-            assert_eq!(view.why_out, Some(why));
             assert_eq!(view.why_out_message.as_deref(), Some(words));
-            let day = view.free.unwrap();
-            assert_eq!(day.line, "Free");
-            assert_eq!(day.lead, plain(words));
-            assert_eq!(day.offers_plan, offers, "{pause:?}");
+            let summary = view.summary.unwrap();
+            assert_eq!(summary.standing, Out { why });
+            assert_eq!(summary.action, action, "{pause:?}");
+            assert_eq!(summary.left, 0);
+            assert_eq!(summary.refill, None);
         }
-        let door = "Add an email address in Settings to get 100 free credits \
-                    each day.";
+        let door = "Add an email address in Settings to get 100 free credits each day.";
         let mut sells_none = free(0, Some(Door), 0);
         sells_none.offer.plan_methods.clear();
         let cases = [
@@ -8833,27 +8652,41 @@ mod test {
         ];
         for view in cases {
             assert_eq!(view.why_out_message.as_deref(), Some(door));
-            let day = view.free.unwrap();
-            assert_eq!((day.lead, day.offers_plan), (plain(door), false));
+            let summary = view.summary.unwrap();
+            assert_eq!(summary.standing, Out { why: WhyOut::Door });
+            assert_eq!(summary.action, AddEmail);
         }
-        // Below zero, the wait for an email address counts what the day's
-        // credits would leave to spend. Below zero by all of them, the words
-        // are the debt's.
+
         let door = "Add an email address in Settings to get 80 free credits \
                     each day, or start the plan to go on.";
-        let cases =
-            [(-20, WhyOut::Door, door), (-100, WhyOut::BelowZero, below)];
-        for (balance, why, words) in cases {
+        let cases = [
+            (-20, WhyOut::Door, door, AddEmail, 80),
+            (-100, WhyOut::BelowZero, below, SeePlan, 0),
+        ];
+        for (balance, why, words, action, daily) in cases {
             let view =
                 free(0, Some(Door), balance * CREDIT).view(Pays::Here, true);
-            assert_eq!(view.why_out, Some(why), "{balance}");
-            let message = view.why_out_message.as_deref();
-            assert_eq!(message, Some(words), "{balance}");
-            let day = view.free.unwrap();
-            assert_eq!((day.lead, day.offers_plan), (plain(words), true));
+            assert_eq!(
+                view.why_out_message.as_deref(),
+                Some(words),
+                "{balance}"
+            );
+            let summary = view.summary.unwrap();
+            assert_eq!(summary.standing, Out { why }, "{balance}");
+            assert_eq!(summary.action, action, "{balance}");
+            assert_eq!(summary.daily_credits, Some(daily), "{balance}");
+            assert_eq!(summary.refill, None);
         }
         let view = free(0, Some(Unknown), 0).view(Pays::Here, true);
-        assert_eq!(view.free.unwrap().lead, None);
+        let summary = view.summary.unwrap();
+        assert_eq!(
+            summary.standing,
+            Out {
+                why: WhyOut::Unknown
+            }
+        );
+        assert_eq!(summary.refill, None);
+        assert_eq!(summary.action, CreditsAction::None);
     }
 
     /// On the free tier, the balance that the cloud computer ran on, a
@@ -8877,40 +8710,42 @@ mod test {
             ..free(38 * CREDIT, None, 0)
         };
         let used = "You have used the credits your cloud computer runs on.";
-        let goes_on = format!("{used} Your agent goes on without it");
         let cases = [
-            (given(38 * CREDIT, 0), "62 free credits left today"),
-            (
-                given(38 * CREDIT, -20 * CREDIT),
-                "42 free credits left today",
-            ),
-            (lapsed, "62 free credits left today"),
+            (given(38 * CREDIT, 0), 62),
+            (given(38 * CREDIT, -20 * CREDIT), 42),
+            (lapsed, 62),
         ];
-        for (credits, line) in cases {
+        for (credits, left) in cases {
             for (pays, offers) in [(Pays::Here, true), (Pays::Elsewhere, false)]
             {
-                let case = format!("{line} {pays:?}");
+                let case = format!("{left} {pays:?}");
+                let action = if offers {
+                    CreditsAction::SeePlan
+                } else {
+                    CreditsAction::None
+                };
                 // Cloud goes on without its computer, and the box stays.
-                let view = credits.view(pays, true);
-                assert_eq!(view.why_out, None, "{case}");
-                let day = view.free.unwrap();
-                assert_eq!(day.line, line, "{case}");
-                assert!(!day.offers_plan, "{case}");
-                let words = match offers {
-                    true => format!(
-                        "{goes_on}, or start the plan to give it one again."
-                    ),
-                    false => format!("{goes_on}."),
-                };
-                let spent = ComputerSpentView {
-                    words,
-                    offers_plan: offers,
-                };
-                assert_eq!(day.computer_spent, Some(spent), "{case}");
+                let summary = credits.view(pays, true).summary.unwrap();
+                assert_eq!(summary.standing, CreditsStanding::Normal, "{case}");
+                assert!(summary.computer_spent, "{case}");
+                assert_eq!(
+                    (summary.left, summary.action),
+                    (left, action),
+                    "{case}"
+                );
 
                 // Cloud can't run.
                 let view = credits.view(pays, false);
-                assert_eq!(view.why_out, Some(WhyOut::ComputerSpent), "{case}");
+                let summary = view.summary.unwrap();
+                assert_eq!(
+                    summary.standing,
+                    CreditsStanding::Out {
+                        why: WhyOut::ComputerSpent
+                    },
+                    "{case}"
+                );
+                assert!(summary.computer_spent, "{case}");
+                assert_eq!(summary.action, action, "{case}");
                 let words = match offers {
                     true => format!("{used} Start the plan to go on."),
                     false => used.to_owned(),
@@ -8928,16 +8763,6 @@ mod test {
                     let ended = state.turn_no_credit(Some(cloud)).unwrap();
                     assert_eq!(ended, words, "{case}");
                 }
-                let day = view.free.unwrap();
-                assert_eq!(day.line, line, "{case}");
-                let lead = TimedWords {
-                    before: words,
-                    at: None,
-                    after: String::new(),
-                };
-                assert_eq!(day.lead, Some(lead), "{case}");
-                assert_eq!(day.offers_plan, offers, "{case}");
-                assert_eq!(day.computer_spent, None, "{case}");
             }
         }
 
@@ -8951,10 +8776,12 @@ mod test {
         for credits in cases {
             for without_computer in [false, true] {
                 let view = credits.view(Pays::Here, without_computer);
-                let why = view.why_out;
-                assert_ne!(why, Some(WhyOut::ComputerSpent), "{credits:?}");
-                let day = view.free.unwrap();
-                assert_eq!(day.computer_spent, None, "{credits:?}");
+                assert_ne!(
+                    credit_reason(&view),
+                    Some(WhyOut::ComputerSpent),
+                    "{credits:?}"
+                );
+                assert!(!view.summary.unwrap().computer_spent, "{credits:?}");
             }
         }
     }
@@ -9121,7 +8948,7 @@ mod test {
         assert_eq!(interruption(state), state.no_credit().message);
 
         state.read_credit(planned(active, 5_000_000, -42_000));
-        let ask = "Buy extra credits to go on.";
+        let ask = "Buy credits to go on.";
         assert_eq!(
             interruption(state),
             format!("Your balance is 42 credits below zero. {ask}")
@@ -9555,10 +9382,7 @@ mod test {
             (state.buy_credits_refusal(2_500, card), None),
             (
                 state.buy_credits_refusal(2_500, lexe),
-                Some(
-                    "Extra credits can't be paid for with this payment \
-                     method now.",
-                ),
+                Some("Credits can't be bought with this payment method now."),
             ),
             (
                 state.buy_credits_refusal(900, card),
@@ -9599,7 +9423,7 @@ mod test {
             ..self::credits(0)
         });
         let refusal = state.buy_credits_refusal(2_500, card);
-        let said = Some("Extra credits need an active plan.");
+        let said = Some("Buying credits needs an active plan.");
         assert_eq!(words(refusal).as_deref(), said);
     }
 

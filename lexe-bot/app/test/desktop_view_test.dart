@@ -477,10 +477,7 @@ void main() {
         credits: CreditsView(
           balanceMicro: 0,
           balance: "0 credits",
-          spendable: "0 credits",
           worth: r"1,000 credits are worth $1.",
-          outOfCredit: true,
-          whyOut: WhyOut.usedUp,
           summary: standingSummary(WhyOut.usedUp),
           plan: credits.plan,
           can: credits.can,

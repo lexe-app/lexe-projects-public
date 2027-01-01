@@ -15,7 +15,7 @@ describe("out of credit on the fake", () => {
     ["plan_used_up", /^This week's credits are used up/],
     [
       "no_credit",
-      /^Your balance is 420 credits below zero\. Buy extra credits to go on\.$/,
+      /^Your balance is 420 credits below zero\. Buy credits to go on\.$/,
     ],
   ];
 

@@ -25,7 +25,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PlanView,
         PortalView,
         ReadyWalletStanding,
-        TimedWords,
         WalletKind,
         WalletStanding,
         WalletView,
@@ -72,8 +71,6 @@ const worthWords =
 CreditsView creditsView(
   WhyOut? whyOut, {
   int balanceMicro = 12345678,
-  String? spendable,
-  String? spendableFrom,
   FreeView? free,
   PlanView? plan,
   CardView? card,
@@ -92,11 +89,7 @@ CreditsView creditsView(
 }) => CreditsView(
   balanceMicro: balanceMicro,
   balance: "12,345 credits",
-  spendable: spendable ?? (whyOut == null ? "17,345 credits" : "0 credits"),
-  spendableFrom: spendableFrom,
   worth: worthWords,
-  outOfCredit: whyOut != null,
-  whyOut: whyOut,
   whyOutMessage: whyOut == null ? null : "Out: ${whyOut.name}.",
   free: free,
   plan: plan,
@@ -119,20 +112,8 @@ CreditsView creditsView(
   summary: summary,
 );
 
-/// The free tier's day, whose credit line is `line`, but as the rest says.
-FreeView freeView(
-  String line, {
-  TimedWords? lead,
-  TimedWords? low,
-  String? balance,
-  String? trial,
-}) => FreeView(
-  line: line,
-  lead: lead,
-  low: low,
-  offersPlan: false,
-  balance: balance,
-  trial: trial,
+/// The free tier's routines information.
+const freeView = FreeView(
   routines: "Routines wait.",
   routineWait: "Waits for Cloud.",
 );

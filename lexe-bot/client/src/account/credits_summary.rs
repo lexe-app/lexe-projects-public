@@ -10,7 +10,7 @@ use crate::{
     credit::{self, CREDIT_MICRO},
     view::{
         CreditsAction, CreditsPlan, CreditsPlanPrice, CreditsRefill,
-        CreditsStanding, CreditsSummary, WhyOut,
+        CreditsStanding, CreditsSummary, PlanStanding, WhyOut,
     },
 };
 
@@ -19,6 +19,7 @@ impl Credits {
         &self,
         pays: Pays,
         why_out: Option<WhyOut>,
+        plan_standing: Option<&PlanStanding>,
     ) -> CreditsSummary {
         let plan = self.summary_plan();
         let paid = self.plan.as_ref().filter(|_| self.plan_active());
@@ -56,7 +57,7 @@ impl Credits {
         let refill = self.summary_refill(&plan, daily_credits);
         let pays = pays.given(&self.offer);
         let action = self.summary_action(pays, &plan, why_out);
-        let plan_price = self.summary_plan_price(pays);
+        let plan_price = self.summary_plan_price(pays, plan_standing);
         let trial_waiting = free
             .filter(|day| day.trial.state == Some(TrialState::Waiting))
             .map(|day| credit::helpers::free_credits(day.trial.micro));
@@ -77,13 +78,28 @@ impl Credits {
         }
     }
 
-    /// An existing plan uses its own payment method. The USD offer stands
-    /// in for the plan's monthly price, which its record does not carry.
-    fn summary_plan_price(&self, pays: Pays) -> Option<CreditsPlanPrice> {
-        let apple = match &self.plan {
-            Some(plan) => plan.method == PayMethod::Apple,
-            None => pays == Pays::ThroughApple,
+    /// A plan whose next payment continues it uses its own payment method.
+    /// A new purchase uses the storefront, as Start and Restart do for
+    /// absent, broken and ended plans. Unknown uses the recorded method.
+    fn summary_plan_price(
+        &self,
+        pays: Pays,
+        standing: Option<&PlanStanding>,
+    ) -> Option<CreditsPlanPrice> {
+        let held = match standing {
+            None
+            | Some(PlanStanding::Broken { .. } | PlanStanding::Ended { .. }) =>
+                None,
+            Some(
+                PlanStanding::Active { .. }
+                | PlanStanding::Due { .. }
+                | PlanStanding::Retrying { .. }
+                | PlanStanding::Unknown,
+            ) => self.plan.as_ref(),
         };
+        let apple = held.map_or(pays == Pays::ThroughApple, |plan| {
+            plan.method == PayMethod::Apple
+        });
         if apple {
             if pays != Pays::ThroughApple {
                 return None;
@@ -95,7 +111,9 @@ impl Credits {
                 }
             });
         }
-        let cents = self.due().map_or(self.offer.plan_cents, |due| due.cents);
+        let cents = held
+            .and_then(|plan| plan.due.as_ref())
+            .map_or(self.offer.plan_cents, |due| due.cents);
         Some(CreditsPlanPrice::Usd {
             amount: credit::dollars(cents),
         })

@@ -107,12 +107,7 @@ void main() {
     final (t, opened) = await pumpSettings(tester);
     await tapVersion(tester, 5);
     t.dispatched.clear();
-    const tier = FreeView(
-      line: "Free",
-      offersPlan: false,
-      routines: "",
-      routineWait: "",
-    );
+    const tier = FreeView(routines: "", routineWait: "");
 
     Future<void> check(String? reason) async {
       await tester.pump();

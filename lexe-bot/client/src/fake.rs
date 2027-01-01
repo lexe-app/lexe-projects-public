@@ -472,6 +472,9 @@ pub enum Scenario {
     /// Signed in, with the plan broken and the cloud home's computer
     /// deleted three days ago, so that it gets a new one with the plan.
     ComputerDeleted,
+    /// As [`Scenario::ComputerDeleted`], with the broken plan paid through
+    /// Apple.
+    ComputerDeletedApple,
     /// Signed in, with the cloud home's computer deleted two days ago: the
     /// user's next wake makes it a new one.
     ComputerDeletedActive,
@@ -709,6 +712,8 @@ pub enum Scenario {
     PlanEnded,
     /// Signed in, with the plan bought through Apple, which renews it.
     PlanApple,
+    /// Previously paid through Apple, now ended with a new purchase available.
+    PlanAppleEnded,
     /// As [`Scenario::PlanApple`], with its renewal turned off at Apple.
     PlanAppleEnds,
     /// As [`Scenario::PlanAppleEnds`], with the Visa renewing it once
@@ -862,6 +867,7 @@ impl Client {
             | Scenario::PlanRetryFails
             | Scenario::PlanEnded => world.methods_scenario(scenario, now),
             Scenario::PlanApple
+            | Scenario::PlanAppleEnded
             | Scenario::PlanAppleEnds
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying =>
@@ -893,7 +899,10 @@ impl Client {
                 world.secrets_kept(now, secret::MAX_SECRETS),
             Scenario::RoutineMissed => world.routine_missed(now),
             Scenario::Bots => world.bots(now),
-            Scenario::ComputerDeleted => {
+            Scenario::ComputerDeleted | Scenario::ComputerDeletedApple => {
+                if scenario == Scenario::ComputerDeletedApple {
+                    plan.method = PayMethod::Apple;
+                }
                 let paid_until = now / 1000 - 48 * day;
                 *plan = PlanStatus {
                     paid_until,
@@ -903,6 +912,14 @@ impl Client {
                     ..plan.clone()
                 };
                 world.delete_computer(now / 1000 - 3 * day, false);
+                if scenario == Scenario::ComputerDeletedApple {
+                    world.wallet_connected(
+                        WalletKind::Nwc,
+                        "Alby Hub",
+                        now,
+                        day,
+                    );
+                }
             }
             Scenario::ComputerDeletedActive =>
                 world.delete_computer(now / 1000 - 2 * day, false),
@@ -2673,6 +2690,7 @@ impl Ctx {
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
             | Scenario::PlanApple
+            | Scenario::PlanAppleEnded
             | Scenario::PlanAppleEnds
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying
@@ -2699,6 +2717,7 @@ impl Ctx {
             | Scenario::RoutineReplied
             | Scenario::Bots
             | Scenario::ComputerDeleted
+            | Scenario::ComputerDeletedApple
             | Scenario::ComputerDeletedActive
             | Scenario::ComputerNew
             | Scenario::WalletConnected
@@ -2965,6 +2984,7 @@ impl Ctx {
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
             | Scenario::PlanApple
+            | Scenario::PlanAppleEnded
             | Scenario::PlanAppleEnds
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying
@@ -2991,6 +3011,7 @@ impl Ctx {
             | Scenario::RoutineReplied
             | Scenario::Bots
             | Scenario::ComputerDeleted
+            | Scenario::ComputerDeletedApple
             | Scenario::ComputerDeletedActive
             | Scenario::ComputerNew
             | Scenario::WalletConnected
@@ -9121,16 +9142,28 @@ impl World {
         let plan = self.plan.as_mut().expect("Seeded");
         plan.method = PayMethod::Apple;
         plan.renews = scenario == Scenario::PlanAppleThenCard;
-        plan.apple = Some(match scenario {
+        plan.apple = match scenario {
+            Scenario::PlanAppleEnded => None,
             Scenario::PlanAppleEnds | Scenario::PlanAppleThenCard =>
-                AppleRenewal::Ends,
-            Scenario::PlanAppleRetrying => AppleRenewal::Retrying,
-            _ => AppleRenewal::Renews,
-        });
-        if scenario == Scenario::PlanAppleRetrying {
+                Some(AppleRenewal::Ends),
+            Scenario::PlanAppleRetrying => Some(AppleRenewal::Retrying),
+            _ => Some(AppleRenewal::Renews),
+        };
+        if matches!(
+            scenario,
+            Scenario::PlanAppleEnded | Scenario::PlanAppleRetrying
+        ) {
             plan.paid_until = now / 1000 - 3 * 24 * 60 * 60;
             plan.state = PlanState::Lapsed;
             plan.allowance = None;
+        }
+        if scenario == Scenario::PlanAppleEnded {
+            self.wallet_connected(
+                WalletKind::Nwc,
+                "Alby Hub",
+                now,
+                24 * 60 * 60,
+            );
         }
     }
 
@@ -12251,7 +12284,7 @@ mod test {
             PreviewView, ProductView, RoutineView, RunView, SandboxView,
             ScheduleView, SearchView, SendMode, SendView, SessionView,
             SettingsView, ToolStatus, TurnOutcome, WaitingView, WalletKind,
-            WalletStanding, WhyOut,
+            WalletStanding, WhyOut, credit_reason,
         },
     };
 
@@ -14398,6 +14431,7 @@ mod test {
             ("routine_replied", Scenario::RoutineReplied),
             ("bots", Scenario::Bots),
             ("computer_deleted", Scenario::ComputerDeleted),
+            ("computer_deleted_apple", Scenario::ComputerDeletedApple),
             ("computer_deleted_active", Scenario::ComputerDeletedActive),
             ("computer_new", Scenario::ComputerNew),
             ("wallet_connected", Scenario::WalletConnected),
@@ -14471,6 +14505,7 @@ mod test {
             ("plan_retry_fails", Scenario::PlanRetryFails),
             ("plan_ended", Scenario::PlanEnded),
             ("plan_apple", Scenario::PlanApple),
+            ("plan_apple_ended", Scenario::PlanAppleEnded),
             ("plan_apple_ends", Scenario::PlanAppleEnds),
             ("plan_apple_then_card", Scenario::PlanAppleThenCard),
             ("plan_apple_retrying", Scenario::PlanAppleRetrying),
@@ -14768,10 +14803,10 @@ mod test {
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.clone().unwrap();
-        assert!(credits.out_of_credit && credits.balance_micro < 0);
-        assert_eq!(credits.why_out, Some(WhyOut::BelowZero));
-        let words = "Your balance is 420 credits below zero. Buy extra \
-                     credits to go on.";
+        assert!(credits.balance_micro < 0);
+        assert_eq!(credit_reason(&credits), Some(WhyOut::BelowZero));
+        let words =
+            "Your balance is 420 credits below zero. Buy credits to go on.";
         assert_eq!(credits.why_out_message.as_deref(), Some(words));
         let home = |m: &Mirror, kind| {
             m.homes.iter().find(|h| h.kind == kind).cloned().unwrap()
@@ -14851,8 +14886,7 @@ mod test {
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
             let credits = ui.mirror.credits.clone().unwrap();
-            assert_eq!(credits.why_out, why_out, "{scenario:?}");
-            assert_eq!(credits.out_of_credit, why_out.is_some());
+            assert_eq!(credit_reason(&credits), why_out, "{scenario:?}");
             let balance_micro = credits.balance_micro;
             let refused = why_out.map(|why| {
                 ErrorView::no_credit(Some(why), balance_micro, None, Pays::Here)
@@ -14878,9 +14912,11 @@ mod test {
                     assert_eq!(allowance.percent_used, 40);
                     assert_eq!(allowance.left, "3,000");
                     assert!(!allowance.used_up);
-                    let from = "3,000 of this week's 5,000 weekly credits are \
-                                left, and 12,345 are extra credits.";
-                    assert_eq!(credits.spendable_from.as_deref(), Some(from));
+                    let summary = credits.summary.unwrap();
+                    assert_eq!(
+                        (summary.left, summary.weekly_left, summary.saved),
+                        (15_345, 3_000, 12_345)
+                    );
                 }
                 Scenario::PlanUsedUp => {
                     assert_eq!(credits.balance, "0 credits");
@@ -14930,40 +14966,36 @@ mod test {
         }
     }
 
-    /// Each free scenario shows its day, why nothing can be spent if it
-    /// can't, and whether Cloud goes on without its computer.
+    /// Each free scenario shows what can be spent and whether Cloud goes on
+    /// without its computer.
     #[tokio::test(start_paused = true)]
     async fn shows_each_free_day() {
         let cases = [
-            (Scenario::FirstChatFree, "62 free credits left today", None),
-            (Scenario::FreeDayLeft, "62 free credits left today", None),
-            (
-                Scenario::FreeDaySpent,
-                "0 free credits left today",
-                Some(WhyOut::DaySpent),
-            ),
-            (Scenario::FreeDoor, "Free", Some(WhyOut::Door)),
-            (Scenario::FreeTrial, "2,400 credits", None),
-            (
-                Scenario::FreeComputerSpent,
-                "62 free credits left today",
-                None,
-            ),
+            (Scenario::FirstChatFree, 62, 0, None),
+            (Scenario::FreeDayLeft, 62, 0, None),
+            (Scenario::FreeDaySpent, 0, 0, Some(WhyOut::DaySpent)),
+            (Scenario::FreeDoor, 0, 0, Some(WhyOut::Door)),
+            (Scenario::FreeTrial, 2_462, 2_400, None),
+            (Scenario::FreeComputerSpent, 62, 0, None),
         ];
-        for (scenario, line, why_out) in cases {
+        for (scenario, left, saved, why_out) in cases {
             let client = client(scenario);
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
             let credits = ui.mirror.credits.clone().unwrap();
-            assert_eq!(credits.why_out, why_out, "{scenario:?}");
-            assert_eq!(credits.out_of_credit, why_out.is_some());
+            assert_eq!(credit_reason(&credits), why_out, "{scenario:?}");
             assert_eq!(credits.plan, None);
-            let free = credits.free.expect("On the free tier");
-            assert_eq!(free.line, line, "{scenario:?}");
+            let summary = credits.summary.unwrap();
+            assert_eq!(
+                (summary.left, summary.saved),
+                (left, saved),
+                "{scenario:?}"
+            );
             let trial = scenario == Scenario::FreeTrial;
+            let free = credits.free.expect("On the free tier");
             assert_eq!(free.balance.is_some(), trial, "{scenario:?}");
             let spent = scenario == Scenario::FreeComputerSpent;
-            assert_eq!(free.computer_spent.is_some(), spent, "{scenario:?}");
+            assert_eq!(summary.computer_spent, spent, "{scenario:?}");
         }
     }
 
@@ -15010,11 +15042,8 @@ mod test {
     async fn spends_the_free_tiers_pools() {
         use crate::view::HomeKind;
 
-        let cases = [
-            (Scenario::FreeDayLeft, "31 free credits left today"),
-            (Scenario::FreeTrial, "2,368 credits"),
-        ];
-        for (scenario, line) in cases {
+        let cases = [(Scenario::FreeDayLeft, 31), (Scenario::FreeTrial, 2_368)];
+        for (scenario, expected) in cases {
             let client = client(scenario);
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
@@ -15022,11 +15051,17 @@ mod test {
                 m.homes.iter().find(|h| h.kind == HomeKind::Cloud).cloned()
             };
             assert!(cloud(&ui.mirror).unwrap().selected, "{scenario:?}");
-            let free_line = |m: &Mirror| {
-                let free = m.credits.as_ref().and_then(|c| c.free.as_ref());
-                free.map(|free| free.line.clone())
+            let on_computer = scenario == Scenario::FreeTrial;
+            let pool = |m: &Mirror| {
+                let summary = m.credits.as_ref()?.summary.as_ref()?;
+                Some(if on_computer {
+                    summary.saved
+                } else {
+                    summary.left - summary.saved
+                })
             };
-            let before = free_line(&ui.mirror);
+            let before = pool(&ui.mirror).expect("Initial credit");
+            assert_eq!(before, if on_computer { 2_400 } else { 62 });
 
             // A reply that ends the turn, which is charged as it ends.
             client.dispatch(Intent::Send {
@@ -15052,13 +15087,10 @@ mod test {
             .await;
             // The turn's charge, as the read after it shows.
             let charged = format!("{scenario:?}'s charge");
-            ui.until(&charged, |m| free_line(m) != before).await;
-            let after = free_line(&ui.mirror);
-            assert_eq!(after.as_deref(), Some(line), "{scenario:?}");
+            ui.until(&charged, |m| pool(m) == Some(expected)).await;
 
             // Its files, which it serves only on its computer.
             let files = cloud(&ui.mirror).unwrap().files;
-            let on_computer = scenario == Scenario::FreeTrial;
             let served = (files.changes_files, files.has_trash);
             assert_eq!(served, (on_computer, on_computer), "{scenario:?}");
         }
@@ -15354,7 +15386,7 @@ mod test {
         assert_eq!(ui.mirror.credits, None);
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.as_ref().unwrap();
-        assert_eq!(credits.why_out, Some(WhyOut::NoPlan));
+        assert_eq!(credit_reason(credits), Some(WhyOut::NoPlan));
         assert_eq!(credits.plan, None);
     }
 
@@ -15407,7 +15439,7 @@ mod test {
         })
         .await;
         let credits = ui.mirror.credits.clone().unwrap();
-        assert_eq!(credits.why_out, None);
+        assert_eq!(credit_reason(&credits), None);
         assert_eq!(credits.methods.plan, Some(PayWith::Card));
         assert_eq!(credits.methods.top_up, Some(PayWith::Card));
         ui.until("the payment", newest(CreditKind::Payment)).await;
@@ -15654,7 +15686,7 @@ mod test {
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.as_ref().unwrap();
-        assert!(credits.out_of_credit);
+        assert_eq!(credit_reason(credits), Some(WhyOut::NoPlan));
         assert_eq!(credits.plan, None);
         let cloud = |m: &Mirror| {
             let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
@@ -15670,7 +15702,7 @@ mod test {
 
         client.dispatch(Intent::PayPlan { by: PayWith::Card });
         ui.until("woken", waking).await;
-        assert!(!ui.mirror.credits.as_ref().unwrap().out_of_credit);
+        assert_eq!(credit_reason(ui.mirror.credits.as_ref().unwrap()), None);
     }
 
     /// A message sent while the account can spend nothing waits on its
@@ -15819,7 +15851,7 @@ mod test {
         assert_eq!(outcomes, expected);
         ui.until("Apple's plan", |m| renews(m).is_some()).await;
         let credits = ui.mirror.credits.clone().unwrap();
-        assert_eq!(credits.why_out, None);
+        assert_eq!(credit_reason(&credits), None);
         assert_eq!(credits.balance_micro, balance + 10_000_000);
         let (renewal, standing) = renews(&ui.mirror).unwrap();
         assert_eq!(renewal, AppleRenewal::Renews);

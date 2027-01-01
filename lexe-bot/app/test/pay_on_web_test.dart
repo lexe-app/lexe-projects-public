@@ -13,6 +13,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CardPayWith,
         ChargingPaymentState,
         ComebackView,
+        CreditsAction,
         CreditsSummary,
         CreditsUpdate,
         CreditsView,
@@ -44,6 +45,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingPaymentState,
         StartingPortalView,
         UnconfirmedPaymentState,
+        UsdCreditsPlanPrice,
         WalletKind,
         WalletPayWith,
         WalletStanding,
@@ -67,7 +69,7 @@ import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/components.dart' show forStore, takesPayment;
 import 'package:lexe_bot/widget/methods.dart' show MethodsPanel;
 import 'package:lexe_bot/widget/payment.dart' show Callout, PaymentPanel;
-import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
+import 'package:lexe_bot/widget/plan.dart' show PlanPanel, PlanWelcome;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
 
@@ -121,20 +123,24 @@ final zeus = walletView(
 );
 
 /// No plan and no payment method, with a card or a wallet to add.
-CreditsView noPlan({OfferView offer = offerView, bool withSummary = false}) =>
+CreditsView noPlan({OfferView offer = offerView, bool sellsPlan = false}) =>
     creditsView(
       WhyOut.noPlan,
       balanceMicro: 0,
       connectWallet: true,
       offer: offer,
-      summary: withSummary
-          ? creditSummary(
-              left: 0,
-              standing: const OutCreditsStanding(why: WhyOut.noPlan),
-              plan: const NoPlanCreditsPlan(),
-              dailyCredits: null,
-            )
-          : null,
+      summary: CreditsSummary(
+        left: 0,
+        standing: const OutCreditsStanding(why: WhyOut.noPlan),
+        action: sellsPlan ? CreditsAction.seePlan : CreditsAction.none,
+        plan: const NoPlanCreditsPlan(),
+        planPrice: UsdCreditsPlanPrice(amount: offer.planPrice),
+        planWeeklyCredits: 5000,
+        weeklyLeft: 0,
+        saved: 0,
+        owed: 0,
+        computerSpent: false,
+      ),
     );
 
 /// An active plan that a Visa renews, unless not `renews`, with extra
@@ -241,6 +247,23 @@ Future<TestStore> openPage(
   );
   await tester.pump();
   t.dispatched.clear();
+  return t;
+}
+
+/// Opens the purchase and payment details of an account with no plan.
+Future<TestStore> openNoPlanDetails(
+  WidgetTester tester, {
+  OfferView offer = offerView,
+  bool sellsPlan = false,
+  Server server = const FakeServer(),
+}) async {
+  final t = await openPage(
+    tester,
+    noPlan(offer: offer, sellsPlan: sellsPlan),
+    server: server,
+  );
+  await tap(tester, "Plan details");
+  await tap(tester, "Payment methods");
   return t;
 }
 
@@ -467,7 +490,7 @@ void main() {
     testWidgets("offers no plan and no method to add, but in the US store, "
         "the web's price and a link to its credit page", (tester) async {
       inStore(tester, "USA");
-      final t = await openPage(tester, noPlan());
+      final t = await openNoPlanDetails(tester);
       says([planOnWeb, "None yet."]);
       expect(buttons(tester), [onWeb]);
       expect(chooser, findsNothing);
@@ -493,8 +516,14 @@ void main() {
         lexeReadOnly: offerView.lexeReadOnly,
         planFreeMonths: 1,
       );
-      await openPage(tester, noPlan(offer: offer));
-      expect(find.text(r"$25 a month", findRichText: true), findsOneWidget);
+      await openNoPlanDetails(tester, offer: offer);
+      expect(
+        find.descendant(
+          of: find.byType(PlanPanel),
+          matching: find.text(r"$25 a month", findRichText: true),
+        ),
+        findsOneWidget,
+      );
       says([
         "Your own cloud computer, storage included",
         "5,000 credits each week. We use these credits before your "
@@ -507,7 +536,7 @@ void main() {
     testWidgets("links to its own flavor's web", (tester) async {
       inStore(tester, "USA");
       const staging = RemoteServer("https://staging.lexe.bot", staging: true);
-      await openPage(tester, noPlan(), server: staging);
+      await openNoPlanDetails(tester, server: staging);
       await tap(tester, "Open staging.lexe.bot");
       expect(launcher.opened, ["https://staging.lexe.bot/credits"]);
     }, variant: ios);
@@ -515,7 +544,7 @@ void main() {
     testWidgets("says elsewhere that the plan can't be bought here, with no "
         "link", (tester) async {
       inStore(tester, "FRA");
-      await openPage(tester, noPlan());
+      await openNoPlanDetails(tester);
       says([planElsewhere]);
       expect(find.text(planOnWeb), findsNothing);
       expect(buttons(tester), isEmpty);
@@ -524,7 +553,7 @@ void main() {
     testWidgets("says so too when the storefront doesn't answer, once it "
         "has waited a second", (tester) async {
       storeKit(tester, () => Completer<String?>().future);
-      await openPage(tester, noPlan());
+      await openNoPlanDetails(tester);
       expect(find.text(planElsewhere), findsNothing);
       await tester.pump(const Duration(seconds: 1));
       says([planElsewhere]);
@@ -533,9 +562,9 @@ void main() {
 
     testWidgets("asks the storefront each time it opens", (tester) async {
       final asked = inStore(tester, "USA");
-      await openPage(tester, noPlan());
+      await openNoPlanDetails(tester);
       await tester.pumpWidget(const SizedBox());
-      await openPage(tester, noPlan());
+      await openNoPlanDetails(tester);
       expect(asked(), 2);
     }, variant: ios);
 
@@ -760,7 +789,7 @@ void main() {
       tester,
     ) async {
       inStore(tester, "USA");
-      final t = await pumpPlan(tester, noPlan(withSummary: true));
+      final t = await pumpPlan(tester, noPlan());
       await tester.pump();
       // The heading, as the credit line says there is no plan.
       says(["Plan", planOnWeb]);
@@ -796,7 +825,7 @@ void main() {
       tester,
     ) async {
       inStore(tester, "DEU");
-      await pumpApp(tester, credits: noPlan(withSummary: true));
+      await pumpApp(tester, credits: noPlan());
       await tester.pump();
       says(["Plan", planElsewhere]);
       expect(find.text("Start your plan"), findsNothing);
@@ -838,13 +867,24 @@ void main() {
       final asked = inStore(tester, "USA");
       for (final credits in [
         noPlan(),
-        creditsView(WhyOut.ended, plan: planView(ended), connectWallet: true),
+        creditsView(
+          WhyOut.ended,
+          plan: planView(ended),
+          summary: endedSummary(),
+          connectWallet: true,
+        ),
       ]) {
         await openPage(tester, credits);
+        await tap(
+          tester,
+          credits.plan == null ? "Plan details" : "Manage plan",
+        );
+        await tester.pumpAndSettle();
         says([planElsewhere]);
         expect(find.textContaining("on the web"), findsNothing);
         expect(buttons(tester), isEmpty);
         expect(chooser, findsNothing);
+        await tester.pumpWidget(const SizedBox());
       }
       expect(asked(), 0);
     }, variant: stores);
@@ -897,7 +937,7 @@ void main() {
     testWidgets("the plan where an account can't run without one says it "
         "can't be bought here", (tester) async {
       final asked = inStore(tester, "USA");
-      await pumpPlan(tester, noPlan(withSummary: true));
+      await pumpPlan(tester, noPlan());
       await tester.pump();
       says(["Plan", planElsewhere]);
       expect(find.text("Start your plan"), findsNothing);
@@ -921,8 +961,12 @@ void main() {
     testWidgets("the credit page starts the plan by card or by a wallet to "
         "connect", (tester) async {
       final asked = inStore(tester, "USA");
-      final t = await openPage(tester, noPlan());
-      expect(buttons(tester), ["Start the plan", "Add a payment method"]);
+      final t = await openNoPlanDetails(tester, sellsPlan: true);
+      expect(buttons(tester), [
+        "Start plan",
+        "Start the plan",
+        "Add a payment method",
+      ]);
 
       await tap(tester, "Start the plan");
       for (final row in ["Add a card", "Connect a wallet"]) {
@@ -932,6 +976,7 @@ void main() {
         );
       }
       expect(buttons(tester), [
+        "Start plan",
         "Continue to Stripe",
         "Cancel",
         "Add a payment method",
@@ -941,6 +986,7 @@ void main() {
 
       await tap(tester, "Connect a wallet");
       expect(buttons(tester), [
+        "Start plan",
         "Lexe",
         "Alby Go",
         "Zeus",
@@ -992,7 +1038,7 @@ void main() {
 
     testWidgets("the plan above Chats can be paid there", (tester) async {
       final asked = inStore(tester, "USA");
-      await pumpPlan(tester, noPlan(withSummary: true));
+      await pumpPlan(tester, noPlan(sellsPlan: true));
       says(["Start your plan"]);
       final welcome = find.byType(PlanWelcome);
       expect(buttons(tester, within: welcome), ["Start the plan"]);

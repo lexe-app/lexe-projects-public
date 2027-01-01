@@ -707,6 +707,82 @@ void main() {
     );
   }
 
+  for (final (device, scenario, price, label, restartHint) in const [
+    (
+      TargetPlatform.iOS,
+      "plan_lapsed",
+      r"$29.99",
+      "Restart the plan",
+      r"$29.99 pays for the plan from today.",
+    ),
+    (
+      TargetPlatform.android,
+      "plan_apple_ended",
+      r"$25",
+      "Restart the plan",
+      r"$25 pays for the plan from today until ",
+    ),
+    (TargetPlatform.iOS, "computer_deleted", r"$29.99", "Subscribe", null),
+    (
+      TargetPlatform.android,
+      "computer_deleted_apple",
+      r"$25",
+      "Start the plan",
+      null,
+    ),
+  ]) {
+    testWidgets(
+      "agrees on the new purchase price in $scenario on $device",
+      (tester) async {
+        await phone(tester, size: const Size(390, 844));
+        final sellsApple = device == TargetPlatform.iOS;
+        final store = startFake(
+          scenario,
+          pays: sellsApple ? rs.Pays.throughApple : rs.Pays.here,
+        );
+        if (sellsApple) {
+          inStore(tester, "USA");
+          ApplePurchases(store, FakeAppStore());
+        }
+        await drawUntil(tester, () => store.credits.value?.summary != null);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: LxTheme.light(),
+            home: CreditsPage(store: store),
+          ),
+        );
+        await untilShown(tester, find.text("$price a month"));
+        final manage = find.text("Manage plan");
+        await tester.ensureVisible(manage);
+        await tester.tap(manage);
+        final start = find.text(label);
+        await untilShown(tester, start);
+        if (restartHint == null) {
+          await untilShown(
+            tester,
+            find.descendant(
+              of: find.byType(PlanPanel),
+              matching: find.text("$price a month", findRichText: true),
+            ),
+          );
+        }
+        if (!sellsApple) {
+          await tester.ensureVisible(start);
+          await tester.tap(start);
+          final wallet = find.text("Alby Hub");
+          await untilShown(tester, wallet);
+          await tester.ensureVisible(wallet);
+          await tester.tap(wallet);
+          await untilShown(tester, find.text("Pay $price with Alby Hub"));
+        }
+        if (restartHint != null) {
+          await untilShown(tester, find.textContaining(restartHint));
+        }
+      },
+      variant: TargetPlatformVariant.only(device),
+    );
+  }
+
   testWidgets("aligns a plan price at the edge, then under the label", (
     tester,
   ) async {

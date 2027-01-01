@@ -143,14 +143,15 @@ use crate::{
         AccountDeletion, AppleOutcome, ApprovalMode, Block, BlockContent,
         ChangeAuthor, ChangeView, ChatSummary, CodeTask, ComputerView,
         ConnectBy, ConnectState, ConnectView, ConnectableView,
-        ConnectionProvider, ConnectionState, CreditKind, DeletionState,
-        DepositView, EmailChange, ErrorKind, ErrorView, Grant, HomeConnectView,
-        HomeState, LinkPurpose, MemoryEntryView, MemoryView, MissedView,
-        NextComputer, NotKeptReason, NwcWallet, PairingState, PayMethod,
-        PayWith, PaymentState, PlanStanding, PortalView, RecoveryChange,
-        RenewalView, RunView, ScheduleView, SendMode, SessionStep, SessionTask,
-        SessionView, SignupPolicy, SyncState, TurnOutcome, WaitingView,
-        WakeStep, WalletKind, WalletStanding, WalletView, WhyOut,
+        ConnectionProvider, ConnectionState, CreditKind, CreditsAction,
+        CreditsStanding, DeletionState, DepositView, EmailChange, ErrorKind,
+        ErrorView, Grant, HomeConnectView, HomeState, LinkPurpose,
+        MemoryEntryView, MemoryView, MissedView, NextComputer, NotKeptReason,
+        NwcWallet, PairingState, PayMethod, PayWith, PaymentState,
+        PlanStanding, PortalView, RecoveryChange, RenewalView, RunView,
+        ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
+        SignupPolicy, SyncState, TurnOutcome, WaitingView, WakeStep,
+        WalletKind, WalletStanding, WalletView, WhyOut, credit_reason,
     },
 };
 
@@ -9375,7 +9376,9 @@ async fn a_send_wakes_its_home_once_the_account_may_spend() {
     watch.until("the cloud home", shows(home)).await;
     let out = |out: bool| {
         move |w: &Watch| {
-            w.credits.as_ref().is_some_and(|c| c.out_of_credit == out)
+            w.credits
+                .as_ref()
+                .is_some_and(|c| credit_reason(c).is_some() == out)
         }
     };
     watch.until("no credit", out(true)).await;
@@ -9417,7 +9420,11 @@ async fn a_send_that_finds_credit_wakes_once() {
     sign_up(&client, &mut watch).await;
     let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
-    let out = |w: &Watch| w.credits.as_ref().is_some_and(|c| c.out_of_credit);
+    let out = |w: &Watch| {
+        w.credits
+            .as_ref()
+            .is_some_and(|c| credit_reason(c).is_some())
+    };
     watch.until("no credit", out).await;
 
     platform.servers().spendable_micro = Some(5_000_000);
@@ -10490,7 +10497,9 @@ async fn runs_out_of_credit() {
     let balance = |micro| {
         move |w: &Watch| {
             let credits = w.credits.as_ref();
-            credits.is_some_and(|c| c.balance_micro == micro && c.out_of_credit)
+            credits.is_some_and(|c| {
+                c.balance_micro == micro && credit_reason(c).is_some()
+            })
         }
     };
     watch.until("no credit", balance(-1)).await;
@@ -10694,7 +10703,11 @@ fn shows_balance(micro: i64) -> impl Fn(&Watch) -> bool {
 }
 
 fn out_of_credit(out: bool) -> impl Fn(&Watch) -> bool {
-    move |w| w.credits.as_ref().is_some_and(|c| c.out_of_credit == out)
+    move |w| {
+        w.credits
+            .as_ref()
+            .is_some_and(|c| credit_reason(c).is_some() == out)
+    }
 }
 
 /// An unlock shows the credit the device kept before a read of it is
@@ -11099,7 +11112,7 @@ async fn refuses_a_top_up_it_cant_send() {
         by: PayWith::Card,
     });
     watch
-        .until("no plan", failed("Extra credits need an active plan."))
+        .until("no plan", failed("Buying credits needs an active plan."))
         .await;
 
     // Back from paying for the plan elsewhere, a check reads the account.
@@ -11651,7 +11664,7 @@ async fn wakes_once_the_plan_is_paid() {
         // Lapsed with renewal off, it ended.
         let ended = |w: &Watch| {
             let credits = w.credits.as_ref();
-            credits.is_some_and(|c| c.why_out == Some(WhyOut::Ended))
+            credits.is_some_and(|c| credit_reason(c) == Some(WhyOut::Ended))
         };
         watch.until("ended", ended).await;
 
@@ -11674,7 +11687,9 @@ async fn wakes_once_the_plan_is_paid() {
         }
         watch
             .until("paid", |w| {
-                w.credits.as_ref().is_some_and(|c| !c.out_of_credit)
+                w.credits
+                    .as_ref()
+                    .is_some_and(|c| credit_reason(c).is_none())
             })
             .await;
         servers_hold(&platform, "a wake", |s| s.wakes == 1).await;

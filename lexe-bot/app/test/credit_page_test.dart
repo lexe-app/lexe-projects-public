@@ -54,6 +54,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         NwcConnectHow,
         NwcWallet,
         OpenPortalIntent,
+        OutCreditsStanding,
         PaidPaymentState,
         PayMethod,
         PayPlanIntent,
@@ -494,10 +495,18 @@ void main() {
         expect(height, greaterThanOrEqualTo(44));
       }
 
-      final free = freeView("0 free credits left today");
-      credits.value = creditsView(WhyOut.daySpent, free: free);
+      credits.value = creditsView(
+        WhyOut.daySpent,
+        free: freeView,
+        summary: creditSummary(
+          left: 0,
+          standing: const OutCreditsStanding(why: WhyOut.daySpent),
+          dailyCredits: 0,
+        ),
+      );
       await tester.pump();
-      expect(find.text("0 free credits left today"), findsNothing);
+      expect(find.text("Out of credits"), findsNothing);
+      expect(find.textContaining("free credits"), findsNothing);
       await tester.tap(find.text("Credits"));
       expect(opened, isTrue);
     },
@@ -1219,13 +1228,8 @@ void main() {
       tester,
     ) async {
       const runs = "Your cloud computer runs on them.";
-      FreeView free(String? balance) => FreeView(
-        line: "Free",
-        offersPlan: false,
-        balance: balance,
-        routines: "",
-        routineWait: "",
-      );
+      FreeView free(String? balance) =>
+          FreeView(balance: balance, routines: "", routineWait: "");
 
       final t = await openPage(tester, credits());
       await tap(tester, "Buy credits");

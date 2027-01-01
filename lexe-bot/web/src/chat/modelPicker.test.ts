@@ -270,7 +270,7 @@ describe("ModelPicker", () => {
     const onpick = vi.fn();
     const page = render(ModelPicker, {
       models: [FLASH, GLM],
-      credits: creditsView(null, { free: freeView("Free") }),
+      credits: creditsView(null, { free: freeView }),
       value: FLASH.id,
       label: "Model",
       onpick,
@@ -297,7 +297,7 @@ describe("ModelPicker", () => {
         models: single
           ? [FLASH]
           : [FLASH, { ...GLM, with_plan: "With a plan" }],
-        credits: single ? creditsView(null, { free: freeView("Free") }) : null,
+        credits: single ? creditsView(null, { free: freeView }) : null,
         value: FLASH.id,
         label: "Model for new chats",
         lastUsed,

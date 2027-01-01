@@ -867,7 +867,11 @@ async fn closes_at_once_on_a_home_no_wake_can_help() {
     platform.servers().spendable_micro = Some(0);
     sign_up(&client, &mut watch).await;
     let home = cloud_home(&platform).await;
-    let out = |w: &Watch| w.credits.as_ref().is_some_and(|c| c.out_of_credit);
+    let out = |w: &Watch| {
+        w.credits
+            .as_ref()
+            .is_some_and(|c| credit_reason(c).is_some())
+    };
     watch.until("out of credit", out).await;
     watch
         .until("asleep", state_is(home, HomeState::Asleep))

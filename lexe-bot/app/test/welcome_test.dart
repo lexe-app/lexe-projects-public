@@ -259,7 +259,7 @@ void main() {
     );
     expect(tester.widget<TextField>(box).controller!.text, "Go on");
 
-    t.store.credits.value = creditsView(null, free: freeView("100 left"));
+    t.store.credits.value = creditsView(null, free: freeView);
     await tester.pump();
     expect(find.text("Only 8 credits left", findRichText: true), findsNothing);
     expect(tester.widget<TextField>(box).controller!.text, "Go on");

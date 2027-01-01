@@ -100,6 +100,8 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   routine_replied: "Signed in, with a routine's reply you haven't seen",
   bots: "Signed in, with two bots, a routine in no bot and a reminder",
   computer_deleted: "Signed in, with the plan broken and no cloud computer",
+  computer_deleted_apple:
+    "Signed in, with a plan bought through Apple that broke and no cloud computer",
   computer_deleted_active: "Signed in, with no cloud computer, made when used",
   computer_new: "Signed in, with the cloud home on a new computer",
   wallet_connected: "Signed in, with a wallet that renews the plan",
@@ -196,9 +198,10 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "Signed in, with a chat whose reply links three files and a folder",
   methods_no_plan: "Signed in, with no plan, an Alby Hub and a Visa",
   methods:
-    "Signed in, with the plan renewed by an Alby Hub, extra credits by a " +
+    "Signed in, with the plan renewed by an Alby Hub, credits bought by a " +
     "Coinos, and a Visa",
-  plan_extra_in_use: "Signed in, with this week's credits used up, on extra",
+  plan_extra_in_use:
+    "Signed in, with this week's credits used up, spending saved credits",
   plan_renewal_off: "Signed in, with renewal off and the Coinos expired",
   plan_due: "Signed in, with the plan due, the Alby Hub's try failed",
   plan_due_card: "Signed in, with the plan due, the Visa declined",
@@ -206,6 +209,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   plan_retry_fails: "Signed in, with the plan due, where each retry fails",
   plan_ended: "Signed in, with the plan ended as renewal was off",
   plan_apple: "Signed in, with the plan bought through Apple, which renews it",
+  plan_apple_ended: "Signed in, with a plan bought through Apple that ended",
   plan_apple_ends:
     "Signed in, with the plan bought through Apple, its renewal off there",
   plan_apple_then_card:

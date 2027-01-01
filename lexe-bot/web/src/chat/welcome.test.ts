@@ -1076,7 +1076,7 @@ describe("a model or an effort picked in the composer", () => {
   }
 
   function free() {
-    views.credits = creditsView(null, { free: freeView("Free") });
+    views.credits = creditsView(null, { free: freeView });
     views.settings = { ...settings(GLM.id), new_chat_model: FLASH.id };
     views.models = [FLASH, { ...GLM, with_plan: "With a plan" }];
   }

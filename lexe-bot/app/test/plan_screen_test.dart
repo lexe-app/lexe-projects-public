@@ -759,7 +759,7 @@ void main() {
 
     testWidgets("an asleep home's chat says why it waits", (tester) async {
       final t = TestStore()..signIn();
-      final credits = out(WhyOut.usedUp, withSummary: false);
+      final credits = out(WhyOut.usedUp);
       t.apply(CreditsUpdate(credits: credits));
       t.apply(
         const ChatUpdate(
@@ -782,7 +782,7 @@ void main() {
         ),
       );
       expect(
-        find.widgetWithText(CreditCallout, credits.whyOutMessage!),
+        find.text("Out of credits. This week's credits are used up."),
         findsOneWidget,
       );
       expect(find.text("Queued"), findsNothing);

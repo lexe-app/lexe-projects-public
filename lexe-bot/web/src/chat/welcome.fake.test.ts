@@ -311,7 +311,7 @@ describe("a new chat's page, on the fake", () => {
     const usedUp = {
       label: "Out of credits",
       detail:
-        "This week's credits are used up. Buy extra credits " +
+        "This week's credits are used up. Buy credits " +
         "to go on now, or wait for the weekly credits to reset.",
     };
     expect(waitsForCredit(cloud!, views.credits)).toEqual(usedUp);

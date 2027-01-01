@@ -333,7 +333,7 @@ describe("Offline Settings and chat", () => {
     render(PrivacySettings, {
       view: {
         ...unlocked,
-        credits: creditsView(null, { free: freeView("Free") }),
+        credits: creditsView(null, { free: freeView }),
       },
       onrequest: vi.fn<Request>(),
     });

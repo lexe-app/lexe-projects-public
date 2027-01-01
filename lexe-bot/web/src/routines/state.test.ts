@@ -234,7 +234,7 @@ describe("asksFirst", () => {
 });
 
 describe("freeWaitLine", () => {
-  const free = creditsView(null, { free: freeView("Free") });
+  const free = creditsView(null, { free: freeView });
   const asleep = cloud({ kind: "asleep" });
 
   it("says a routine on Cloud waits for it to be awake", () => {

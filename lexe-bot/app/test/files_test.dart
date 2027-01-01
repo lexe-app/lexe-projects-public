@@ -1883,10 +1883,7 @@ void main() {
       final out = CreditsView(
         balanceMicro: 0,
         balance: "0 credits",
-        spendable: "0 credits",
         worth: read.worth,
-        outOfCredit: true,
-        whyOut: WhyOut.usedUp,
         summary: standingSummary(WhyOut.usedUp),
         whyOutMessage: "The plan's credit is used up.",
         plan: read.plan,

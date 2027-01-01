@@ -121,8 +121,8 @@ async fn a_reply_brings_the_next_charge_to_the_composer() {
         .until("the low credit warning", |w| {
             w.credits
                 .as_ref()
-                .and_then(|c| c.free.as_ref())
-                .is_some_and(|day| day.low.is_some())
+                .and_then(|c| c.summary.as_ref())
+                .is_some_and(|summary| summary.standing == CreditsStanding::Low)
         })
         .await;
     check_charge_reads(&platform, first).await;
@@ -150,7 +150,9 @@ async fn no_credit_interrupts_even_a_short_poll_wait() {
     assert!(refused <= first + FAST_READS);
     watch
         .until("out of credit", |w| {
-            w.credits.as_ref().is_some_and(|c| c.out_of_credit)
+            w.credits
+                .as_ref()
+                .is_some_and(|c| credit_reason(c).is_some())
         })
         .await;
 }
@@ -161,7 +163,7 @@ async fn no_credit_interrupts_even_a_short_poll_wait() {
 async fn the_days_credits_wake_the_cloud_home_without_its_computer() {
     let (client, platform, watch, _) =
         free_account(without_computer(), day(38_000, None), 0).await;
-    assert!(!watch.credits.as_ref().unwrap().out_of_credit);
+    assert_eq!(credit_reason(watch.credits.as_ref().unwrap()), None);
     client.dispatch(send("Hi"));
     let started =
         async || !platform.servers().provisioned_without_computer.is_empty();
@@ -293,7 +295,7 @@ async fn at_the_days_limit_nothing_wakes() {
     let (client, platform, watch, _) =
         free_account(without_computer(), day(100_000, None), 0).await;
     let credits = watch.credits.as_ref().unwrap();
-    assert_eq!(credits.why_out, Some(WhyOut::DaySpent));
+    assert_eq!(credit_reason(credits), Some(WhyOut::DaySpent));
     client.dispatch(send("Hi"));
     tokio::time::sleep(Duration::from_millis(300)).await;
     let servers = platform.servers();
@@ -331,8 +333,8 @@ async fn a_sign_in_pause_mints_a_token_at_once() {
     assert!(!shown.get());
     assert_eq!(token_asks(&platform), asked + 1);
     assert_eq!(platform.servers().free.as_ref().unwrap().paused, None);
-    let line = &watch.credits.as_ref().unwrap().free.as_ref().unwrap().line;
-    assert_eq!(line, "62 free credits left today");
+    let summary = watch.credits.as_ref().unwrap().summary.as_ref().unwrap();
+    assert_eq!((summary.left, summary.saved), (62, 0));
 }
 
 /// A mint for the pause that fails fails the read, so the credit shown
@@ -356,7 +358,7 @@ async fn a_failed_mint_fails_the_read() {
         token_asks(&platform) > asked
     };
     watch.until("a failed mint", failed).await;
-    assert_eq!(watch.credits.as_ref().unwrap().why_out, None);
+    assert_eq!(credit_reason(watch.credits.as_ref().unwrap()), None);
 
     // The history's page goes on the token cached.
     client.dispatch(Intent::OpenCredits);
@@ -405,11 +407,15 @@ async fn a_pause_that_outlasts_its_mint_shows() {
     let credits = watch.credits.as_ref().unwrap();
     let words = "Your free credits were paused while you were away.";
     assert_eq!(credits.why_out_message.as_deref(), Some(words));
-    let free = credits.free.as_ref().unwrap();
-    assert_eq!(free.line, "Free");
-    let lead = free.lead.as_ref().map(|lead| lead.before.as_str());
-    assert_eq!(lead, Some(words));
-    assert!(!free.offers_plan);
+    let summary = credits.summary.as_ref().unwrap();
+    assert_eq!(
+        summary.standing,
+        CreditsStanding::Out {
+            why: WhyOut::SignIn
+        }
+    );
+    assert_eq!(summary.action, CreditsAction::None);
+    assert_eq!(summary.refill, None);
 
     let reads = account_reads(&platform);
     poll_until("more reads", async || account_reads(&platform) >= reads + 3)
@@ -500,8 +506,10 @@ async fn a_mint_that_fails_with_a_read_meanwhile_is_asked_again() {
 
     platform.servers().refuse_on = None;
     let ended = |w: &Watch| {
-        let free = w.credits.as_ref().and_then(|c| c.free.as_ref());
-        free.is_some_and(|f| f.line == "62 free credits left today")
+        w.credits
+            .as_ref()
+            .and_then(|c| c.summary.as_ref())
+            .is_some_and(|summary| summary.left == 62 && summary.saved == 0)
     };
     watch.until("the pause ended", ended).await;
 }
@@ -589,7 +597,7 @@ async fn a_day_of_no_credits_is_no_free_tier() {
     watch.until("the credit", |w| w.credits.is_some()).await;
     let credits = watch.credits.as_ref().unwrap();
     assert_eq!(credits.free, None);
-    assert_eq!(credits.why_out, Some(WhyOut::NoPlan));
+    assert_eq!(credit_reason(credits), Some(WhyOut::NoPlan));
 }
 
 /// A wake whose host goes to sleep while it boots reads the pool it ran
@@ -640,7 +648,7 @@ fn minting(servers: &Servers) -> bool {
 
 /// The credit shows the day paused for want of a sign-in.
 fn paused(watch: &Watch) -> bool {
-    let why = watch.credits.as_ref().and_then(|credits| credits.why_out);
+    let why = watch.credits.as_ref().and_then(credit_reason);
     why == Some(WhyOut::SignIn)
 }
 

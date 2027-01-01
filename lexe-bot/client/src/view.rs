@@ -3547,18 +3547,6 @@ pub struct CreditsView {
     pub balance_micro: i64,
     /// The same, in words.
     pub balance: String,
-    /// What the account may spend now, in words: while the plan is active,
-    /// what is left of the week's allowance and the balance, else nothing.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub spendable: String,
-    /// Where `spendable` comes from: what is left of this week's allowance
-    /// and the balance, in whole credits that add up to it, less what either
-    /// owes: `3,515 of this week's 5,000 weekly credits are left, and 0 are
-    /// extra credits.`, `None of this week's 5,000 weekly credits are left,
-    /// and 10,000 are extra credits, less the 1,234 you owe.` Absent while
-    /// the account may spend under a credit.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub spendable_from: Option<String>,
     /// What a credit is worth and what spends credits, as the Credits page
     /// says under its lead: `1,000 credits are worth $1. Credits pay for
     /// your agent's models and web searches, and for the time Cloud's
@@ -3566,13 +3554,7 @@ pub struct CreditsView {
     /// balance alone runs the computer, so while it is under a credit, the
     /// words leave the computer out.
     pub worth: String,
-    /// The account can spend nothing, so turns end and wakes are refused.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub out_of_credit: bool,
-    /// Why, while out of credit.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub why_out: Option<WhyOut>,
-    /// The same in words, as a refusal for want of credit says it.
+    /// Why credit was refused, in words.
     pub why_out_message: Option<String>,
     /// The free tier's day's credits, while the server says them: to an
     /// account without an active plan, while the tier is on and gives some.
@@ -3623,6 +3605,15 @@ pub struct CreditsSummary {
     pub trial_waiting: Option<u64>,
     /// Cloud's computer has spent its pool while other homes can still run.
     pub computer_spent: bool,
+}
+
+/// Why an account read says it is out of credit.
+#[cfg(test)]
+pub(crate) fn credit_reason(credits: &CreditsView) -> Option<WhyOut> {
+    match credits.summary.as_ref().expect("Account summary").standing {
+        CreditsStanding::Out { why } => Some(why),
+        _ => None,
+    }
 }
 
 /// The next credit refill. Times are in Unix seconds.
@@ -3812,7 +3803,7 @@ pub enum WhyOut {
     /// On the free tier, the balance its cloud computer ran on is spent
     /// while the day's credits are not, which Cloud can't run on, as this
     /// client starts Cloud only with its computer
-    /// ([`FreeView::computer_spent`] where it starts Cloud without it).
+    /// ([`CreditsSummary::computer_spent`] where it starts Cloud without it).
     ComputerSpent,
     /// Its plan, or the free tier's pause, is in a state this version
     /// doesn't know.
@@ -3842,18 +3833,17 @@ impl WhyOut {
                 "Your plan has lapsed. Restart the plan to go on.",
             (Self::Lapsed | Self::Ended, false) => "Your plan has lapsed.",
             (Self::UsedUp, true) =>
-                "This week's credits are used up. Buy extra credits to go on \
+                "This week's credits are used up. Buy credits to go on \
                  now, or wait for the weekly credits to reset.",
             (Self::UsedUp, false) =>
                 "This week's credits are used up until they reset.",
             (Self::BelowZero, _) => {
                 let below = credit::below_zero_words(balance_micro);
-                // Extra credits need an active plan, which the free tier's
-                // account has not.
+                // Buying credits requires a plan. Free accounts have none.
                 let ask = match (asks, free) {
                     (false, _) => "",
                     (true, Some(_)) => " Start the plan to go on.",
-                    (true, None) => " Buy extra credits to go on.",
+                    (true, None) => " Buy credits to go on.",
                 };
                 return format!("Your balance is {below} below zero.{ask}");
             }
@@ -3906,49 +3896,9 @@ impl WhyOut {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct FreeView {
-    /// The credit in a few words, in the place of [`CreditsView::spendable`]
-    /// on the line always on screen: that, while the balance is above zero;
-    /// else what is left of the day's credits to spend, `62 free credits
-    /// left today`; or `Free`, while they are paused. The day's credits pay
-    /// no debt, so a balance below zero takes from what they may spend.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub line: String,
-    /// What the Credits page leads with, which also stands in the chat
-    /// box's place while the account can spend nothing for want of the
-    /// day's credits ([`WhyOut::DaySpent`], [`WhyOut::Door`],
-    /// [`WhyOut::SignIn`], and [`WhyOut::BelowZero`] on the free tier), or
-    /// nothing on Cloud ([`WhyOut::ComputerSpent`]).
-    /// What is left of them, `62 of 100 free credits left today. They go
-    /// back to 100 at 4:00 PM.`; once they and the balance are spent, `You
-    /// have used your free credits for now. 100 more arrive at 4:00 PM, or
-    /// start the plan to go on.`, asking for the plan where the user may
-    /// start it here; or why they don't pay, or Cloud doesn't run, as
-    /// [`CreditsView::why_out_message`] says it. None while they are paused
-    /// for a reason this version doesn't know.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub lead: Option<TimedWords>,
-    /// By the composer while at most a tenth of the day's credits remain.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub low: Option<TimedWords>,
-    /// Whether [`Self::lead`] offers the plan, as the limit, a balance
-    /// below zero, the wait for an email address and a spent computer do
-    /// where the user may start it here, so that a button beside it may
-    /// start it.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub offers_plan: bool,
     /// What the balance pays for, while it is at least a credit, said under
     /// its amount: `Your cloud computer runs on them.`
     pub balance: Option<String>,
-    /// While the balance the cloud computer ran on is spent and the day's
-    /// credits are not, to a client that starts Cloud without its computer,
-    /// what a chat on Cloud says beside its box.
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub computer_spent: Option<ComputerSpentView>,
-    /// While the account's trial waits for a later day: `Today's trials are
-    /// all taken. Yours, 2,500 credits, arrives on a later day. There is
-    /// nothing more to do.`
-    /// TODO(ai): Remove once the web and the app show the credits summary.
-    pub trial: Option<String>,
     /// What the Routines page says of them: `With a plan, routines on Cloud
     /// run at their set times. Without one, a routine on Cloud runs when
     /// Cloud is next awake.`
@@ -3956,35 +3906,6 @@ pub struct FreeView {
     /// What a routine on the cloud home says of its next run: `Runs when
     /// Cloud is next awake. With a plan it runs at its set time.`
     pub routine_wait: String,
-}
-
-/// On the free tier, that Cloud goes on without its computer, whose
-/// balance is spent.
-/// TODO(ai): Remove once the web and the app show the credits summary.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "ts", derive(TS))]
-pub struct ComputerSpentView {
-    /// `You have used the credits your cloud computer runs on. Your agent
-    /// goes on without it, or start the plan to give it one again.`, with
-    /// no plan where the user may not start it here.
-    pub words: String,
-    /// Whether `words` offer the plan, so that a button beside them may
-    /// start it.
-    pub offers_plan: bool,
-}
-
-// TODO(ai): Remove once the web and the app show the credits summary.
-/// Words around a time, which each client writes as a time of day in the
-/// device's time zone: `before`, then the time `at` if there is one, in
-/// unix milliseconds, then `after`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "ts", derive(TS))]
-pub struct TimedWords {
-    pub before: String,
-    pub at: Option<u64>,
-    pub after: String,
 }
 
 /// An account's monthly plan.

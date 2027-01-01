@@ -47,6 +47,7 @@ import 'package:lexe_bot/updater.dart' show FakeUpdater;
 import 'package:lexe_bot/widget/feedback.dart'
     show FeedbackDialog, shareFeedback;
 
+import '../test/credits_simple_test.dart' show creditSummary;
 import '../test/fixtures.dart';
 import '../test/settings_fixture.dart' show overviewSettings;
 import 'flow_test.dart' show Tour;
@@ -321,12 +322,15 @@ CreditsView bare(TestStore t) {
   return CreditsView(
     balanceMicro: 0,
     balance: "0 credits",
-    spendable: "0 credits",
     worth: credits.worth,
-    outOfCredit: true,
     can: credits.can,
     offer: credits.offer,
     methods: const MethodsView(wallets: []),
+    summary: creditSummary(
+      left: 0,
+      standing: const rs.OutCreditsStanding(why: rs.WhyOut.noPlan),
+      plan: const rs.NoPlanCreditsPlan(),
+    ),
   );
 }
 
@@ -336,11 +340,10 @@ CreditsView unconfirmed(TestStore t, {required bool cantCheck}) {
   return CreditsView(
     balanceMicro: credits.balanceMicro,
     balance: credits.balance,
-    spendable: credits.spendable,
     worth: credits.worth,
-    outOfCredit: credits.outOfCredit,
     plan: credits.plan,
     methods: credits.methods,
+    summary: credits.summary,
     can: credits.can,
     offer: credits.offer,
     payment: PaymentView(

@@ -33,14 +33,10 @@ export function creditsView(
     ),
     balance_micro: 12_345_678,
     balance: "12,345 credits",
-    spendable: why_out ? "0 credits" : "17,345 credits",
-    spendable_from: null,
     worth:
       "1,000 credits are worth $1. Credits pay for your agent's models and " +
       "web searches, and for the time Cloud's computer is awake and the " +
       "data that it sends.",
-    out_of_credit: why_out !== null,
-    why_out,
     why_out_message: why_out && `Out: ${why_out}.`,
     free: null,
     plan: null,
@@ -73,24 +69,12 @@ export function creditsView(
   };
 }
 
-/** The free tier's day, as its `line` reads, but as `change` says. */
-export function freeView(
-  line: string,
-  change: Partial<FreeView> = {},
-): FreeView {
-  return {
-    line,
-    lead: null,
-    low: null,
-    offers_plan: false,
-    balance: null,
-    computer_spent: null,
-    trial: null,
-    routines: "Routines wait.",
-    routine_wait: "Waits for Cloud.",
-    ...change,
-  };
-}
+/** The free tier's routines information. */
+export const freeView: FreeView = {
+  balance: null,
+  routines: "Routines wait.",
+  routine_wait: "Waits for Cloud.",
+};
 
 /** A plan that stands as `standing`. */
 export function planView(standing: PlanStanding): PlanView {

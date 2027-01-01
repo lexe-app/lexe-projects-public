@@ -41,7 +41,7 @@ fn expected() -> CreditsSummary {
 
 #[tokio::test(start_paused = true)]
 async fn free_credits_summaries() {
-    use CreditsAction::*;
+    use CreditsAction::{AddEmail, SeePlan};
     use CreditsStanding::*;
     use Scenario::*;
 
@@ -63,19 +63,27 @@ async fn free_credits_summaries() {
         (FreeComputerSpent, 62, 0, Normal, SeePlan, true),
     ];
     for (scenario, left, saved, standing, action, computer_spent) in cases {
+        let platform = NativePlatform::new(Handle::current());
+        let next_day = || (platform.now_ms() / 1000 / DAY + 1) * DAY;
+        let before = next_day();
         let view = read(scenario, Pays::Here).await;
-        let free = view.free.unwrap();
-        let at = free.lead.unwrap().at;
-        let refill = at.map(|millis| {
-            assert_eq!(millis % (DAY * 1000), 0);
-            CreditsRefill::Daily {
-                credits: 100,
-                at: millis / 1000,
-            }
-        });
-        assert_eq!(refill.is_some(), scenario != FreeDoor);
+        let after = next_day();
+        let summary = view.summary.unwrap();
+        let refill = summary.refill;
+        if scenario == FreeDoor {
+            assert_eq!(refill, None);
+        } else {
+            assert!(
+                matches!(
+                    refill,
+                    Some(CreditsRefill::Daily { credits: 100, at })
+                        if at == before || at == after
+                ),
+                "{scenario:?}: {refill:?}"
+            );
+        }
         assert_eq!(
-            view.summary.unwrap(),
+            summary,
             CreditsSummary {
                 left,
                 refill,
@@ -288,6 +296,62 @@ async fn price_follows_the_plan_payment_method() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_ended_plan_restarts_at_the_storefront_price() {
+    // The card and the restart offered on Apple use the same StoreKit
+    // product, whose localized amount is supplied by the app.
+    let apple = read(Scenario::PlanLapsed, Pays::ThroughApple).await;
+    assert!(matches!(
+        apple.plan.unwrap().standing,
+        PlanStanding::Ended { .. }
+    ));
+    let product = apple.offer.apple.unwrap().plan_product;
+    let summary = apple.summary.unwrap();
+    assert_eq!(summary.action, CreditsAction::SeePlan);
+    assert_eq!(
+        summary.plan_price,
+        Some(CreditsPlanPrice::AppStore { product })
+    );
+
+    // Where Apple does not sell, the ended Apple plan has a USD restart.
+    for pays in [Pays::Here, Pays::Elsewhere] {
+        let view = read(Scenario::PlanAppleEnded, pays).await;
+        let PlanStanding::Ended { comeback, .. } = view.plan.unwrap().standing
+        else {
+            panic!("Expected an ended Apple plan");
+        };
+        let summary = view.summary.unwrap();
+        assert_eq!(comeback.price, view.offer.plan_price);
+        assert_eq!(summary.plan_price, Some(usd_price(&comeback.price)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broken_plan_starts_again_at_the_storefront_price() {
+    let apple = read(Scenario::ComputerDeleted, Pays::ThroughApple).await;
+    assert!(matches!(
+        apple.plan.unwrap().standing,
+        PlanStanding::Broken { .. }
+    ));
+    let product = apple.offer.apple.unwrap().plan_product;
+    let summary = apple.summary.unwrap();
+    assert_eq!(summary.action, CreditsAction::SeePlan);
+    assert_eq!(
+        summary.plan_price,
+        Some(CreditsPlanPrice::AppStore { product })
+    );
+
+    for pays in [Pays::Here, Pays::Elsewhere] {
+        let view = read(Scenario::ComputerDeletedApple, pays).await;
+        assert!(matches!(
+            view.plan.unwrap().standing,
+            PlanStanding::Broken { .. }
+        ));
+        let summary = view.summary.unwrap();
+        assert_eq!(summary.plan_price, Some(usd_price(&view.offer.plan_price)));
+    }
+}
+
 #[test]
 fn price_uses_due_cents_and_needs_an_apple_product() {
     let mut world = World::seed(NOW * 1000);
@@ -297,6 +361,19 @@ fn price_uses_due_cents_and_needs_an_apple_product() {
         world.pays = pays;
         assert_eq!(world_summary(&world).plan_price, Some(usd_price("$25")));
     }
+    world.plan.as_mut().unwrap().paid_until = NOW - 3 * DAY;
+    world.plan.as_mut().unwrap().state = PlanState::Lapsed;
+    let paused = world_summary(&world);
+    assert!(matches!(
+        paused.plan,
+        CreditsPlan::PaymentDue { paused: true, .. }
+    ));
+    assert_eq!(paused.plan_price, Some(usd_price("$25")));
+
+    world.plan.as_mut().unwrap().state = PlanState::Unknown;
+    let unknown = world_summary(&world);
+    assert_eq!(unknown.plan, CreditsPlan::Unknown);
+    assert_eq!(unknown.plan_price, paused.plan_price);
 
     let mut world = World::seed(NOW * 1000);
     world.apple_scenario(Scenario::PlanApple, NOW * 1000);

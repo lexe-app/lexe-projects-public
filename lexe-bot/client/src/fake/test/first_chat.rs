@@ -101,8 +101,10 @@ async fn a_free_account_starts_from_its_opening() {
     // The Lisbon task asks for a "long" weekend, so the fake gives its
     // long reply. The turn ends when the day's credits are charged.
     ui.until("the free turn's charge", |m| {
-        let free = m.credits.as_ref().and_then(|c| c.free.as_ref());
-        free.is_some_and(|f| f.line == "31 free credits left today")
+        m.credits
+            .as_ref()
+            .and_then(|c| c.summary.as_ref())
+            .is_some_and(|summary| summary.left == 31 && summary.saved == 0)
     })
     .await;
     let cloud = cloud_connect(&ui.mirror).expect("Seeded");

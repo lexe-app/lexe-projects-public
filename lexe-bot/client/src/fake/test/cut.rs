@@ -119,11 +119,8 @@ async fn a_cut_turn_shows_its_note() {
 #[tokio::test(start_paused = true)]
 async fn a_continuation_costs_what_the_balance_falls_by() {
     // What the account may spend, in whole credits, once it is read.
-    let spendable = |m: &Mirror| {
-        let words = &m.credits.as_ref()?.spendable;
-        let digits = words.chars().filter(char::is_ascii_digit);
-        digits.collect::<String>().parse::<i64>().ok()
-    };
+    let spendable =
+        |m: &Mirror| Some(m.credits.as_ref()?.summary.as_ref()?.left);
     let shown = ["message", "thought", "cut"];
     let (client, mut ui, chat) =
         opened(Scenario::CutThinking, "Launch plan page", &shown).await;
@@ -138,7 +135,7 @@ async fn a_continuation_costs_what_the_balance_falls_by() {
     .await;
     let after = spendable(&ui.mirror).expect("Read");
     let charged = World::TURN_MICRO / credit::CREDIT_MICRO;
-    assert_eq!(before - after, charged);
+    assert_eq!(before - after, charged as u64);
 
     let cost =
         ui.mirror

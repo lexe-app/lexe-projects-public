@@ -28,12 +28,7 @@ import 'welcome_test.dart' show drawn, opening, openingIn, pumpNewChat;
 final paid = creditsView(null, plan: activePlan(1795046400));
 final free = creditsView(
   null,
-  free: const FreeView(
-    line: "Free",
-    offersPlan: false,
-    routines: "",
-    routineWait: "",
-  ),
+  free: const FreeView(routines: "", routineWait: ""),
 );
 
 final flash = models.first;

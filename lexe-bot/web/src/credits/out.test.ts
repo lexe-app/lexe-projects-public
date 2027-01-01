@@ -36,13 +36,13 @@ describe("on the free tier", () => {
   });
 
   it("is out for a debt the day's credits don't pay", () => {
-    const free = freeView("0 free credits left today");
-    expect(standing(credits("below_zero", { free }))).toBe("free_out");
+    expect(standing(credits("below_zero", { free: freeView }))).toBe(
+      "free_out",
+    );
   });
 
   it("is out on Cloud for its computer's spent credits", () => {
-    const free = freeView("62 free credits left today");
-    const out = credits("computer_spent", { free });
+    const out = credits("computer_spent", { free: freeView });
     expect(standing(out)).toBe("free_out");
   });
 });

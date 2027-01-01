@@ -244,9 +244,7 @@ class TestStore {
         credits: CreditsView(
           balanceMicro: 12340000,
           balance: "12,340 credits",
-          spendable: "15,340 credits",
           worth: r"1,000 credits are worth $1.",
-          outOfCredit: false,
           summary: CreditsSummary(
             left: 15340,
             standing: NormalCreditsStanding(),
