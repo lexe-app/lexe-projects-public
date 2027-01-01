@@ -104,6 +104,14 @@ let focusNew = false;
 const formShown = $derived(
   !!editing || adding || (adds && !bot && !routines.length),
 );
+/**
+ * "New routine" shows above the list, except with no routines yet, as the
+ * form shows at once then. While a routine is edited it stays, disabled,
+ * and that form shows under the list, so that the list stays where it is.
+ */
+const hasButton = $derived(adds && (!!bot || routines.length > 0));
+/** A new routine's form takes the button's place. */
+const newOnTop = $derived(hasButton && adding && !editing);
 /** The days a weekly routine may pick, in this browser's order. */
 const week = weekOrder();
 
@@ -392,6 +400,21 @@ function run(routine: RoutineView) {
   <p class="asks">{views.credits.free.routines}</p>
 {/if}
 
+{#if newOnTop}
+  {@render routineForm()}
+{:else if hasButton}
+  <button
+    type="button"
+    class="secondary new-routine"
+    disabled={formShown}
+    bind:this={newButton}
+    onclick={startAdding}
+  >
+    <Icon name="plus" size={16} />
+    {bot ? "Add a routine" : "New routine"}
+  </button>
+{/if}
+
 {#if routines.length}
   <ul class="list" aria-label={label}>
     {#each routines as routine (routine.id)}
@@ -475,7 +498,7 @@ function run(routine: RoutineView) {
   <p class="none">No routines yet.</p>
 {/if}
 
-{#if formShown}
+{#snippet routineForm()}
   <form class="new" onsubmit={save} novalidate {@attach holdPage}>
     <h2>{editing ? "Edit routine" : "New routine"}</h2>
     <div class="field">
@@ -639,16 +662,10 @@ function run(routine: RoutineView) {
       {/if}
     </div>
   </form>
-{:else if adds}
-  <button
-    type="button"
-    class="secondary new-routine"
-    bind:this={newButton}
-    onclick={startAdding}
-  >
-    <Icon name="plus" size={16} />
-    {bot ? "Add a routine" : "New routine"}
-  </button>
+{/snippet}
+
+{#if formShown && !newOnTop}
+  {@render routineForm()}
 {/if}
 
 <style>
@@ -774,6 +791,11 @@ function run(routine: RoutineView) {
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
+  }
+
+  /* Above the list, as near to what is over it as the button is. */
+  .new:has(~ .list, ~ .none) {
+    margin-top: 0;
   }
 
   .new textarea {

@@ -863,8 +863,39 @@ describe("a new routine", () => {
     expect(prompt().value).toBe("");
   });
 
+  it("opens above the list, in the place of its button", () => {
+    const { target, click, control } = form(routine());
+    const list = target.querySelector(".list")!;
+    /** Whether `e` comes before the list. */
+    const above = (e: Element) =>
+      !!(list.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING);
+    expect(above(control("New routine"))).toBe(true);
+    click("New routine");
+    expect(() => control("New routine")).toThrow();
+    expect(above(target.querySelector("form")!)).toBe(true);
+    click("Cancel");
+    expect(target.querySelector("form")).toBeNull();
+    expect(above(control("New routine"))).toBe(true);
+  });
+
+  it("can't be started while one is edited, under the list", () => {
+    const { target, control, click, heading } = editing(routine());
+    const [list, edited] = target.querySelectorAll(".list, form");
+    expect([list?.className, edited?.tagName]).toEqual([
+      expect.stringContaining("list"),
+      "FORM",
+    ]);
+    const button = () => control("New routine") as HTMLButtonElement;
+    expect(button().disabled).toBe(true);
+    click("Cancel");
+    expect(button().disabled).toBe(false);
+    click("New routine");
+    expect(heading()).toBe("New routine");
+  });
+
   it("shows at once while there are none, and closes once added", () => {
     const { fill, submit, heading, control } = form();
+    expect(() => control("New routine")).toThrow();
     fill("textarea", "Water the plants");
     submit();
     expect(sent).toMatchObject([{ prompt: "Water the plants" }]);
