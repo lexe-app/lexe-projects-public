@@ -27,6 +27,7 @@ import CopyLink from "../ui/CopyLink.svelte";
 import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
+import Select from "../ui/Select.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { toast } from "../ui/toast.svelte";
 import { discardChanges, edits, refocus, stillSaving } from "./edit.svelte";
@@ -658,22 +659,19 @@ it. -->
         Files
       </svelte:element>
       {#if home && pickHome && views.homes.length > 1}
-        <select
-          class="home-pick"
-          aria-label="Home"
-          value={home.id}
-          onchange={(e) => {
-            // It shows the home that the page is on, which changes only once
-            // the page goes there: a question may hold it here.
-            const picked = e.currentTarget.value;
-            e.currentTarget.value = home.id;
-            go(folderPlace(picked));
-          }}
-        >
-          {#each views.homes as each (each.id)}
-            <option value={each.id}>{each.name}</option>
-          {/each}
-        </select>
+        <!-- It names the home that the page is on, which changes only once the
+        page goes there: a question may hold it here. That home may have left
+        the account, while a file of it is edited. -->
+        <div class="home-pick">
+          <Select
+            label="Home"
+            look="button"
+            value={home.id}
+            options={views.homes.map(({ id, name }) => ({ value: id, name }))}
+            placeholder={home.name}
+            onpick={(picked) => go(folderPlace(picked))}
+          />
+        </div>
       {/if}
       {#if home && (!notice || copy || asText)}
         <div class="head-actions">
@@ -1224,11 +1222,11 @@ it. -->
     font-weight: var(--fw-strong);
   }
 
+  /* A long name is cut short, to stay on the row of "Files" on a phone. */
   .home-pick {
-    width: auto;
-    min-height: 2.25rem;
+    min-width: 0;
+    max-width: min(14rem, 50cqi);
     margin-left: var(--space-2);
-    font-size: var(--fs-sm);
   }
 
   .head-actions {

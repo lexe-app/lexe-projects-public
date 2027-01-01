@@ -149,11 +149,35 @@ async function start(scenario: FakeScenario, path: string, on?: string) {
     window.dispatchEvent(e);
     return e.defaultPrevented;
   };
-  const picker = () => target.querySelector<HTMLSelectElement>(".home-pick")!;
-  /** Picks the home `id` in the page's head. */
-  const pickHome = (id: string) => {
-    picker().value = id;
-    picker().dispatchEvent(new Event("change", { bubbles: true }));
+  /** The button in the page's head that opens the menu of homes. */
+  const picker = () =>
+    target.querySelector<HTMLElement>(".home-pick [aria-haspopup=menu]")!;
+  /** What the picker shows, and its label to a screen reader. */
+  const picked = () => [words(picker()), picker().getAttribute("aria-label")];
+  const homeRows = () => [
+    ...target.querySelectorAll<HTMLElement>(
+      ".home-pick [role=menu] [role=menuitemradio]",
+    ),
+  ];
+  const pressPicker = () => {
+    picker().click();
+    flushSync();
+  };
+  /** The names of the homes checked in the picker's menu. */
+  const checkedHomes = () => {
+    pressPicker();
+    const checked = homeRows().filter(
+      (row) => row.getAttribute("aria-checked") === "true",
+    );
+    pressPicker();
+    return checked.map(words);
+  };
+  /** Picks the home named `name` in the page's head. */
+  const pickHome = (name: string) => {
+    pressPicker();
+    homeRows()
+      .find((row) => words(row) === name)!
+      .click();
     flushSync();
   };
   return {
@@ -162,6 +186,7 @@ async function start(scenario: FakeScenario, path: string, on?: string) {
     asked,
     back,
     box,
+    checkedHomes,
     click,
     control,
     editable,
@@ -176,8 +201,9 @@ async function start(scenario: FakeScenario, path: string, on?: string) {
     goesOn,
     holdsTab,
     home,
+    homeRows,
     listedSize,
-    picker,
+    picked,
     pickHome,
     router,
     saves,
@@ -709,20 +735,33 @@ describe("leaving an edit, on the fake", { timeout: 60_000 }, () => {
   it("names the page's home in the picker until it goes to another", async () => {
     const page = await start("connections_none", NOTES);
     const at = page.address();
-    const home = page.home().id;
-    const other = page.views.homes.find((h) => h.id !== home)!.id;
-    expect(page.picker().value).toBe(home);
+    const home = page.home();
+    const other = page.views.homes.find((h) => h.id !== home.id)!;
+    expect(page.picked()).toEqual([home.name, `Home: ${home.name}`]);
+    expect(page.checkedHomes()).toEqual([home.name]);
     await page.editTo("Mine\n");
-    page.pickHome(other);
+    page.pickHome(other.name);
     await answer(DISCARD, "Keep editing");
     page.goesOn(at, "Mine\n");
-    expect(page.picker().value).toBe(home);
+    expect(page.picked()).toEqual([home.name, `Home: ${home.name}`]);
+    expect(page.checkedHomes()).toEqual([home.name]);
 
-    page.pickHome(other);
+    page.pickHome(other.name);
     await answer(DISCARD, "Discard");
     await until(() => {
-      expect(page.address()).toBe(page.filesPath(other));
-      expect(page.picker().value).toBe(other);
+      expect(page.address()).toBe(page.filesPath(other.id));
+      expect(page.picked()).toEqual([other.name, `Home: ${other.name}`]);
     });
+    expect(page.checkedHomes()).toEqual([other.name]);
+  });
+
+  it("only closes the picker's menu when its own home is picked", async () => {
+    const page = await start("connections_none", NOTES);
+    const at = page.address();
+    await page.editTo("Mine\n");
+    page.pickHome(page.home().name);
+    expect(page.homeRows()).toEqual([]);
+    expect(page.asked()).toEqual([]);
+    page.goesOn(at, "Mine\n");
   });
 });
