@@ -499,11 +499,15 @@ class BlockView extends StatelessWidget {
     ),
     final ConnectorOfferBlockContent offer => ValueListenableBuilder(
       valueListenable: this.actions.homes,
-      builder: (context, homes, _) => ConnectorOfferCard(
-        offer: offer,
-        current: this.currentOffer(block),
-        home: homes.where((home) => home.id == offer.home).firstOrNull,
-        actions: this.actions,
+      builder: (context, homes, _) => ValueListenableBuilder(
+        valueListenable: this.actions.settings,
+        builder: (context, settings, _) => ConnectorOfferCard(
+          offer: offer,
+          current: this.currentOffer(block),
+          home: homes.where((home) => home.id == offer.home).firstOrNull,
+          settings: settings,
+          actions: this.actions,
+        ),
       ),
     ),
     TurnEndBlockContent(:final outcome, :final branches) => Column(
@@ -3942,6 +3946,7 @@ class ConnectorOfferCard extends StatelessWidget {
     required this.offer,
     required this.current,
     required this.home,
+    required this.settings,
     required this.actions,
   });
 
@@ -3950,11 +3955,13 @@ class ConnectorOfferCard extends StatelessWidget {
 
   /// The home whose `connect` it shows, if the client knows it.
   final HomeView? home;
+  final rs.SettingsView? settings;
   final BlockActions actions;
 
   @override
   Widget build(BuildContext context) {
     final offer = this.offer;
+    final step = offerStep(offer);
     final unavailable = this.home?.connect.can is UnavailableConnectableView;
     return _OfferFrame(
       key: this.actions.offerKey(offer.home, offer.call),
@@ -3966,17 +3973,13 @@ class ConnectorOfferCard extends StatelessWidget {
       icon: LxIcons.plug,
       title: connectTitle(offer.name, offer.target),
       reasons: [?offer.why],
-      does: serviceDoes((
-        name: offer.name,
-        host: offer.host,
-        runBy: offer.runBy,
-        what: offer.what,
-      )),
+      does: serviceDoes(step, this.home, this.settings),
+      settings: this.settings,
       actions: this.actions,
       buttons: (open) => [
         if (!unavailable)
           FilledButton(
-            onPressed: () => open(offerStep(offer)),
+            onPressed: () => open(step),
             style: smallButton,
             child: const Text("Continue"),
           ),
@@ -4002,7 +4005,7 @@ class _OfferFrame extends StatefulWidget {
     required this.title,
     required this.reasons,
     required this.does,
-    this.settings,
+    required this.settings,
     required this.actions,
     required this.buttons,
   });
@@ -4019,7 +4022,7 @@ class _OfferFrame extends StatefulWidget {
   final List<String> reasons;
   final String? does;
 
-  /// As [ConnectSteps.settings]; none for a service, whose step has no mail.
+  /// As [ConnectSteps.settings].
   final rs.SettingsView? settings;
   final BlockActions actions;
 

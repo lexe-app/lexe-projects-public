@@ -61,7 +61,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/connections.dart'
     show AddressStep, flowLine, stepTitle;
 import 'package:lexe_bot/connectors.dart'
-    show againStep, listedStep, offerStep, tokenAt, updateLine;
+    show againStep, listedStep, offerStep, serviceDoes, tokenAt, updateLine;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show BlockActions, BlockView;
@@ -104,6 +104,14 @@ const ticktick = ListedConnectorView(
   what: "tasks",
   tokenAt: "In the web app: Settings > Account > API Token",
 );
+
+const heyAccess =
+    "The agent can reach your mail, calendar and to-dos through HEY's own tools.";
+const asksBeforeChanging = "It asks before a tool that changes anything.";
+const asksBeforeSending =
+    "It asks before using tools that may send to other people. "
+    "Your Settings let it go ahead without asking for other changes. "
+    "Some tools still ask every time.";
 
 /// What the user is told of a pasted token where nobody says where to make
 /// one.
@@ -364,6 +372,36 @@ void main() {
   });
 
   group("a service's step", () {
+    for (final (mode, send, approval) in [
+      (ApprovalMode.ask, SendMode.ask, asksBeforeChanging),
+      (ApprovalMode.ask, SendMode.auto, asksBeforeChanging),
+      (ApprovalMode.auto, SendMode.ask, asksBeforeSending),
+      (
+        ApprovalMode.auto,
+        SendMode.auto,
+        "Your Settings let it go ahead without asking, including when it "
+            "sends to other people. Some tools still ask every time.",
+      ),
+    ]) {
+      test(
+        "describes approvals with changes set to $mode and sending to $send",
+        () {
+          final settings = approvals(mode, send).settings;
+          final added = heyConnector(service: null);
+          final shown = home(connectors: [added]);
+          expect(
+            serviceDoes(listedStep(hey), shown, settings),
+            "$heyAccess $approval",
+          );
+          const byAddress =
+              "The agent can use the server's own tools. It asks before each use "
+              "unless you've chosen Always allow for that tool.";
+          expect(serviceDoes(null, shown, settings), byAddress);
+          expect(serviceDoes(againStep(added), shown, settings), byAddress);
+        },
+      );
+    }
+
     test("reads where its token is made from the home as it shows", () {
       final step = listedStep(ticktick);
       expect(tokenAt(step, home()), ticktick.tokenAt);
@@ -1293,15 +1331,22 @@ void main() {
         "Hatch's reply",
       );
       final block = store.blocks[key];
+      await waitFor(tester, () => store.settings.value != null);
+      expect(store.settings.value?.mode, ApprovalMode.auto);
+      expect(store.settings.value?.send.mode, SendMode.ask);
       await pumpBlock(tester, store, block);
       expect(find.text("Connect HEY"), findsOneWidget);
       expect(
         find.text("To look for Hatch's reply in your HEY mail"),
         findsOneWidget,
       );
+      final does = find.text("$heyAccess $asksBeforeSending");
+      expect(does, findsOneWidget);
 
       await tap(tester, "Continue");
       expect(find.text("mcp.hey.com, run by 37signals"), findsOneWidget);
+      expect(does, findsOneWidget);
+      expect(find.textContaining(asksBeforeChanging), findsNothing);
       expect(find.text("Use an API token instead"), findsNothing);
       await tester.tap(find.text("Agree and continue"));
       await waitFor(
@@ -1382,8 +1427,11 @@ void main() {
       final block = store.blocks[key];
       await pumpBlock(tester, store, block);
       expect(find.text("Connect HEY work"), findsOneWidget);
+      final namesHey = find.textContaining("through HEY's own tools");
+      expect(namesHey, findsOneWidget);
       await tap(tester, "Continue");
       expect(find.text("Account name"), findsNothing);
+      expect(namesHey, findsOneWidget);
       await tester.tap(find.text("Agree and continue"));
       await waitFor(
         tester,

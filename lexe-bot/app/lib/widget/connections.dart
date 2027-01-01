@@ -309,8 +309,7 @@ class ConnectSteps extends StatelessWidget {
   /// made, if it knows the home.
   final HomeView? view;
 
-  /// The account's settings, which say what a provider's mail allows, once
-  /// they come.
+  /// The account's settings, for what the agent can do and when it asks.
   final SettingsView? settings;
   final List<ConnectableProvider> providers;
 
@@ -480,6 +479,11 @@ class ConnectSteps extends StatelessWidget {
     key: ObjectKey(step),
     home: this.home,
     step: step,
+    does: serviceDoes(
+      step is ServiceStep ? step : null,
+      this.view,
+      this.settings,
+    ),
     tokenAt: tokenAt(step, this.view),
     reveal: this.reveal,
     start: this.start,
@@ -804,6 +808,7 @@ class _ServiceForm extends StatefulWidget {
     super.key,
     required this.home,
     required this.step,
+    required this.does,
     required this.tokenAt,
     required this.reveal,
     required this.start,
@@ -814,6 +819,7 @@ class _ServiceForm extends StatefulWidget {
 
   /// A [ServiceStep] or an [AddressStep].
   final ConnectStep step;
+  final String does;
 
   /// Where the user makes a token that its server takes, `""` where nobody
   /// says, or null where the step takes none.
@@ -951,7 +957,7 @@ class _ServiceFormState extends State<_ServiceForm> {
     final box = _Box(
       rows: [
         if (this.widget.step case ServiceStep(:final about))
-          _ServiceRow(about: about)
+          _ServiceRow(about: about, does: this.widget.does)
         else
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -986,7 +992,7 @@ class _ServiceFormState extends State<_ServiceForm> {
                 ),
               ),
               const SizedBox(height: Space.s300),
-              Text(serviceDoes(null), style: _lineStyle(p)),
+              Text(this.widget.does, style: _lineStyle(p)),
             ],
           ),
         if (this.widget.step case ServiceStep(asksAccountName: true))
@@ -1067,9 +1073,10 @@ class _ServiceFormState extends State<_ServiceForm> {
 /// A service in its step: its name, where its server is and who runs it,
 /// and what the agent reaches through it.
 class _ServiceRow extends StatelessWidget {
-  const _ServiceRow({required this.about});
+  const _ServiceRow({required this.about, required this.does});
 
   final ServiceAbout about;
+  final String does;
 
   @override
   Widget build(BuildContext context) {
@@ -1082,7 +1089,7 @@ class _ServiceRow extends StatelessWidget {
           Text(server, style: _lineStyle(p)),
         Padding(
           padding: const EdgeInsets.only(top: Space.s100),
-          child: Text(serviceDoes(this.about), style: _lineStyle(p)),
+          child: Text(this.does, style: _lineStyle(p)),
         ),
       ],
     );

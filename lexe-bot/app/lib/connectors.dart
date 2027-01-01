@@ -4,8 +4,11 @@
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AddressConnectTarget,
         AgainConnectTarget,
         AnotherConnectTarget,
+        ApprovalMode,
+        ConnectTarget,
         ConnectedConnectorStateView,
         ConnectorOfferBlockContent,
         ConnectorView,
@@ -15,6 +18,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ListedConnectorView,
         ReadyConnectableView,
         RemovedConnectorStateView,
+        SendMode,
+        SettingsView,
         SignInConnectorStateView,
         UnknownConnectorStateView;
 import 'package:lexe_bot/connections.dart'
@@ -72,6 +77,15 @@ ServiceStep offerStep(ConnectorOfferBlockContent offer) => ServiceStep(
   tokens: false,
 );
 
+ConnectorView? _targetConnector(ConnectTarget target, HomeView? home) =>
+    switch (target) {
+      AgainConnectTarget(:final connector) ||
+      AnotherConnectTarget(
+        :final connector,
+      ) => home?.connectors.where((c) => c.id == connector).firstOrNull,
+      _ => null,
+    };
+
 /// Where the user makes an API token that `step`'s server takes in place
 /// of a sign-in, as `home` says now: `""` for a server that may take one,
 /// which nobody says, and null where the step takes none. A connector the
@@ -83,10 +97,8 @@ String? tokenAt(ConnectStep step, HomeView? home) {
     case ListedConnectTarget(:final key):
       final listed = home?.connect.listed ?? const [];
       return listed.where((s) => s.key == key).firstOrNull?.tokenAt;
-    case AgainConnectTarget(:final connector) ||
-        AnotherConnectTarget(:final connector):
-      final connectors = home?.connectors ?? const [];
-      final kept = connectors.where((c) => c.id == connector).firstOrNull;
+    case AgainConnectTarget() || AnotherConnectTarget():
+      final kept = _targetConnector(step.target, home);
       if (kept == null) return null;
       return kept.listed != null ? kept.service?.tokenAt : "";
     case _:
@@ -108,17 +120,37 @@ String? serverLine(ServiceAbout about) => switch ((about.host, about.runBy)) {
   (null, null) => null,
 };
 
-/// What a connector lets the agent do: of a service the home lists, reach
-/// what it says; of any other server, `about` null for one by its address,
-/// its tools, each of which asks.
-String serviceDoes(ServiceAbout? about) {
-  final (name, what) = (about?.name, about?.what);
-  if (name == null || what == null) {
-    return "The agent can use the server's own tools, and asks before each "
-        "one until you allow it always.";
+/// What the step says the agent can do and when it asks.
+/// Twin of `serviceDoes` in the web's `connectors.ts`.
+String serviceDoes(ServiceStep? step, HomeView? home, SettingsView? settings) {
+  final connector = step == null ? null : _targetConnector(step.target, home);
+  if (step == null ||
+      step.target is AddressConnectTarget ||
+      (connector != null && connector.listed == null)) {
+    return "The agent can use the server's own tools. It asks before each use "
+        "unless you've chosen Always allow for that tool.";
   }
-  return "The agent can reach your $what through $name's own tools, and "
-      "asks before a tool that changes anything.";
+
+  final about = step.about;
+  final name = step.target is ListedConnectTarget
+      ? about.name
+      : connector?.service?.name;
+  final tools = name == null ? "the service's own tools" : "$name's own tools";
+  final what = about.what;
+  final reach = what == null
+      ? "The agent can use $tools."
+      : "The agent can reach your $what through $tools.";
+  if (settings == null) return reach;
+  if (settings.mode == ApprovalMode.ask) {
+    return "$reach It asks before a tool that changes anything.";
+  }
+  if (settings.send.mode == SendMode.ask) {
+    return "$reach It asks before using tools that may send to other people. "
+        "Your Settings let it go ahead without asking for other changes. "
+        "Some tools still ask every time.";
+  }
+  return "$reach Your Settings let it go ahead without asking, including when "
+      "it sends to other people. Some tools still ask every time.";
 }
 
 /// The number of tools offered by a service.
