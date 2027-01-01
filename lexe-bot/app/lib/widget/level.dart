@@ -100,7 +100,6 @@ class _WhoCanRead extends StatelessWidget {
     );
     final navigator = Navigator.of(context);
     return AppAlertDialog(
-      scrollable: true,
       // The question is quieter than its answer, which the dialog opened for.
       title: Text(
         "Who can read this chat",

@@ -171,7 +171,6 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
           },
           child: AppAlertDialog(
             title: const Text("Delete your account"),
-            scrollable: true,
             content: SizedBox(
               width: 420,
               child: Column(

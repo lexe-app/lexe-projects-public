@@ -1105,24 +1105,18 @@ class _RoutineEditorState extends State<_RoutineEditor> {
       style: TextStyle(color: p.fgSecondary),
     );
 
-    Widget scrollForm(Widget form) {
-      // The first field's floating label extends above its border.
-      final padding = EdgeInsets.only(
-        top: MediaQuery.textScalerOf(context).scale(Space.s200),
-      );
-      return largeText
-          ? Padding(padding: padding, child: form)
-          : SingleChildScrollView(padding: padding, child: form);
-    }
-
     return FieldDialog(
       title: editing ? "Edit routine" : "New routine",
       submitLabel: editing ? "Save" : "Add routine",
       onSubmit: this.save,
       content: SizedBox(
         width: 440,
-        child: scrollForm(
-          Column(
+        // The first field's floating label extends above its border.
+        child: Padding(
+          padding: EdgeInsets.only(
+            top: MediaQuery.textScalerOf(context).scale(Space.s200),
+          ),
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [

@@ -762,7 +762,6 @@ class _RenameDialogState extends State<_RenameDialog> {
                 vertical: maxLines == 1 ? 0 : 4,
               )
             : null,
-        scrollable: true,
         content: SizedBox(
           width: 380,
           child: TextField(
@@ -823,8 +822,6 @@ class _ExportDialogState extends State<_ExportDialog> {
   @override
   Widget build(BuildContext context) => AppAlertDialog(
     title: const Text("Export chat"),
-    // The rows can be taller than a phone on its side.
-    scrollable: true,
     content: SizedBox(
       width: 380,
       child: Column(

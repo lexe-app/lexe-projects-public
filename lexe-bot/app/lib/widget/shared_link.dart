@@ -79,7 +79,6 @@ class SharedLinksList extends StatelessWidget {
     final effect = share.stopNotice ?? "The link will stop working.";
     final confirmed = await confirmForGood(
       context,
-      scrollable: true,
       title: share.snapshotChat == null
           ? "Stop sharing ${share.fileName}?"
           : "Stop sharing this snapshot?",

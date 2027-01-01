@@ -246,7 +246,6 @@ Future<bool> confirmForGood(
   required String body,
   String cancel = "Cancel",
   required String action,
-  bool scrollable = false,
   Settles<bool>? settles,
 }) async {
   final p = LxPalette.of(context);
@@ -255,7 +254,6 @@ Future<bool> confirmForGood(
     builder: (context) => SelfAnswering(
       settles: settles,
       child: AppAlertDialog(
-        scrollable: scrollable,
         title: title == null ? null : Text(title),
         // Untitled, it is the question.
         content: DialogWords(
@@ -297,7 +295,6 @@ class AppAlertDialog extends StatelessWidget {
     required this.content,
     this.insetPadding,
     this.pinActions = false,
-    this.scrollable = false,
     this.title,
   });
 
@@ -307,7 +304,6 @@ class AppAlertDialog extends StatelessWidget {
   final Widget content;
   final EdgeInsets? insetPadding;
   final bool pinActions;
-  final bool scrollable;
   final Widget? title;
 
   static bool usesLargeText(BuildContext context) =>
@@ -319,20 +315,15 @@ class AppAlertDialog extends StatelessWidget {
     return usesLargeText(context) && keyboard > 0 && height - keyboard < 540;
   }
 
+  /// The least room in which the actions stay in view under the content, at
+  /// large text and at less: two rows of them can fill a smaller one.
+  static const double _roomForLarge = 280;
+  static const double _room = 200;
+
   @override
   Widget build(BuildContext context) {
     final largeText = usesLargeText(context);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-    final shortViewport =
-        largeText &&
-        keyboard > 0 &&
-        MediaQuery.sizeOf(context).height - keyboard < 300;
-    // Two rows of actions can fill the space just above the keyboard.
-    final scrollActions = shortViewport && !this.pinActions;
-    final content = _HeightUnasked(child: this.content);
-    final actions = [
-      for (final action in this.actions) _RoomyButtons.action(context, action),
-    ];
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (notification) {
         if (!largeText || keyboard == 0 || notification.depth != 0) {
@@ -347,60 +338,88 @@ class AppAlertDialog extends StatelessWidget {
         }
         return false;
       },
-      child: _RoomyButtons(
-        child: AlertDialog(
-          title: this.title,
-          titleTextStyle: largeText
-              ? DialogTheme.of(
-                  context,
-                ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
-              : null,
-          titlePadding: largeText
-              ? const EdgeInsets.fromLTRB(24, 16, 24, 0)
-              : null,
-          contentPadding: largeText
-              ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
-              : null,
-          insetPadding:
-              this.insetPadding ??
-              (largeText
-                  ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
-                  : null),
-          actionsPadding: largeText
-              ? EdgeInsets.fromLTRB(
-                  12,
-                  shortViewport ? 0 : 4,
-                  12,
-                  shortViewport ? 0 : 8,
-                )
-              : null,
-          scrollable: this.scrollable || largeText,
-          content: largeText
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    content,
-                    if (scrollActions) ...[
-                      const SizedBox(height: Space.s300),
-                      OverflowBar(
-                        alignment: MainAxisAlignment.end,
-                        spacing: 8,
-                        overflowAlignment: OverflowBarAlignment.end,
-                        overflowDirection:
-                            this.actionsOverflowDirection ??
-                            VerticalDirection.down,
-                        overflowSpacing: this.actionsOverflowButtonSpacing ?? 0,
-                        children: actions,
-                      ),
-                    ],
-                  ],
-                )
-              : content,
-          actions: scrollActions ? null : actions,
-          actionsOverflowButtonSpacing: this.actionsOverflowButtonSpacing,
-          actionsOverflowDirection: this.actionsOverflowDirection,
+      // Clears the keyboard as a Dialog would, but out here, so that what
+      // the dialog shows goes by the room it has while the keyboard moves.
+      child: AnimatedPadding(
+        padding: MediaQuery.viewInsetsOf(context),
+        duration: const Duration(milliseconds: 100),
+        curve: Curves.decelerate,
+        child: MediaQuery.removeViewInsets(
+          context: context,
+          removeLeft: true,
+          removeTop: true,
+          removeRight: true,
+          removeBottom: true,
+          child: LayoutBuilder(
+            builder: (context, constraints) => this._dialog(
+              context,
+              largeText: largeText,
+              short:
+                  constraints.maxHeight < (largeText ? _roomForLarge : _room),
+            ),
+          ),
         ),
+      ),
+    );
+  }
+
+  Widget _dialog(
+    BuildContext context, {
+    required bool largeText,
+    required bool short,
+  }) {
+    final scrollActions = short && !this.pinActions;
+    final actions = [
+      for (final action in this.actions) _RoomyButtons.action(context, action),
+    ];
+    return _RoomyButtons(
+      child: AlertDialog(
+        title: this.title,
+        titleTextStyle: largeText
+            ? DialogTheme.of(
+                context,
+              ).titleTextStyle?.copyWith(fontSize: Fonts.size300)
+            : null,
+        titlePadding: largeText
+            ? const EdgeInsets.fromLTRB(24, 16, 24, 0)
+            : null,
+        contentPadding: largeText
+            ? const EdgeInsets.fromLTRB(24, 12, 24, 12)
+            : null,
+        insetPadding:
+            this.insetPadding ??
+            (largeText
+                ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
+                // Pinned actions may fill the room above a keyboard.
+                : this.pinActions
+                ? const EdgeInsets.symmetric(horizontal: 40, vertical: 4)
+                : null),
+        actionsPadding: largeText
+            ? EdgeInsets.fromLTRB(12, short ? 0 : 4, 12, short ? 0 : 8)
+            : null,
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _HeightUnasked(child: this.content),
+            if (scrollActions) ...[
+              const SizedBox(height: Space.s300),
+              OverflowBar(
+                alignment: MainAxisAlignment.end,
+                spacing: 8,
+                overflowAlignment: OverflowBarAlignment.end,
+                overflowDirection:
+                    this.actionsOverflowDirection ?? VerticalDirection.down,
+                overflowSpacing: this.actionsOverflowButtonSpacing ?? 0,
+                children: actions,
+              ),
+            ],
+          ],
+        ),
+        actions: scrollActions ? null : actions,
+        actionsOverflowButtonSpacing: this.actionsOverflowButtonSpacing,
+        actionsOverflowDirection: this.actionsOverflowDirection,
       ),
     );
   }
@@ -484,7 +503,6 @@ class FieldDialog extends StatelessWidget {
     this.insetPadding,
     required this.onSubmit,
     this.pinActions = false,
-    this.scrollable = false,
     required this.submitLabel,
     required this.title,
   });
@@ -493,7 +511,6 @@ class FieldDialog extends StatelessWidget {
   final EdgeInsets? insetPadding;
   final VoidCallback onSubmit;
   final bool pinActions;
-  final bool scrollable;
   final String submitLabel;
   final String title;
 
@@ -503,7 +520,6 @@ class FieldDialog extends StatelessWidget {
       title: Text(this.title),
       insetPadding: this.insetPadding,
       pinActions: this.pinActions,
-      scrollable: this.scrollable,
       content: this.content,
       actions: [
         TextButton(

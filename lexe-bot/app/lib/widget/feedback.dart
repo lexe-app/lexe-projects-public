@@ -286,8 +286,6 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
     final lines = compact ? 1 : 4;
     final dialog = AppAlertDialog(
       title: Text(feedback.title),
-      // Twenty screenshots and a keyboard may outgrow a phone's screen.
-      scrollable: true,
       content: SizedBox(
         width: 420,
         child: Column(

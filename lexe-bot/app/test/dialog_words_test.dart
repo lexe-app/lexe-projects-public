@@ -495,6 +495,32 @@ void main() {
     checkButtons(tester, find.byType(ModelSwitchWarning));
   });
 
+  for (final name in names.keys) {
+    everywhere("$name holds as the keyboard moves", (
+      tester,
+      screen,
+      scale,
+    ) async {
+      await show(tester, name, screen, scale);
+      tester.takeException();
+      // The keyboard's height changes frame by frame, and the dialog follows
+      // it with an animation of its own.
+      for (final to in const [
+        [0.2, 0.4, 0.6, 0.8, 1.0],
+        [0.8, 0.6, 0.4, 0.2, 0.0],
+      ]) {
+        await tester.showKeyboard(fields.last);
+        for (final part in to) {
+          raise(tester, screen, screen.keyboard * part);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(tester.takeException(), isNull, reason: "at $part");
+        }
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: "at ${to.last}, still");
+      }
+    });
+  }
+
   for (final MapEntry(key: (name, width), value: places) in standard.entries) {
     testWidgets(
       "$name at standard text stays where it was, $width points",
