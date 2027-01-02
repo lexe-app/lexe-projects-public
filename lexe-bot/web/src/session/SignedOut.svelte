@@ -17,7 +17,7 @@ import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
 import MacApp from "../ui/MacApp.svelte";
 import PasswordField from "../ui/PasswordField.svelte";
-import { refocusAfterWork } from "../ui/refocus.svelte";
+import { focusError, refocusAfterWork } from "../ui/refocus.svelte";
 import AuthLayout from "./AuthLayout.svelte";
 import CodeForm from "./CodeForm.svelte";
 import { gateInvite } from "./gate";
@@ -128,6 +128,9 @@ let policy = $state<SignupPolicy | null>(null);
 let hasInvite = $state(false);
 let form = $state<HTMLFormElement>();
 
+/** The error that showed as the form was sent, until the core answers. */
+let sentOver: ErrorView | null | undefined;
+
 let held: AwaitingCode | null = null;
 /**
  * The mailed code the session awaits, held through the work that entering
@@ -140,6 +143,14 @@ const mailed = $derived.by(() => {
 /** What follows the form shows in its place. */
 const hidden = $derived(!!(working || mailed || recovery));
 refocusAfterWork(() => hidden, () => form);
+
+// The core refuses some forms with no work to hide them, as one with a
+// mistyped account number.
+$effect(() => {
+  if (error === sentOver || sentOver === undefined || hidden) return;
+  sentOver = undefined;
+  focusError(form);
+});
 
 const shownForm = $derived<Form>(
   page === "sign_up" && !withEmail ? "no_email" : page,
@@ -314,10 +325,14 @@ $effect(() => {
   send();
 });
 
-function submit(e: SubmitEvent) {
+async function submit(e: SubmitEvent) {
   e.preventDefault();
   checked = true;
-  if (page !== "sign_in" && confirm !== password) return;
+  if (page !== "sign_in" && confirm !== password) {
+    await tick();
+    focusError(form);
+    return;
+  }
   sent = shownForm;
   if (!elsewhere) return send();
   waiting = true;
@@ -329,6 +344,9 @@ function submit(e: SubmitEvent) {
  * typed takes the gate's.
  */
 async function send() {
+  sentOver = error;
+  // The same refusal again is no change, so go to its reason now.
+  if (shown) focusError(form);
   if (page === "sign_in") {
     // Password managers save the name as sent, so send a number bare.
     if (/^[\d\s]+$/.test(name)) name = bareAccountNumber(name);
