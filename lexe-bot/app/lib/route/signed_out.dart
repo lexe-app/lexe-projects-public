@@ -162,6 +162,10 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
   /// if it can't, the sign-up shows as it did before lexe.bot could say.
   SignupPolicy? policy;
 
+  /// A sign-up was refused for its invite. A server whose policy is unknown
+  /// may refuse one, and the form then asks for an invite until it is left.
+  bool inviteRefused = false;
+
   @override
   void initState() {
     super.initState();
@@ -221,6 +225,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
     if (isNew && _signInNotices.contains(error.kind)) {
       this.form = _Form.signIn;
     }
+    if (isNew && error.kind == ErrorKind.invite) this.inviteRefused = true;
     if (old != null && isNew) {
       this.resent = false;
       announce(this.context, error.message);
@@ -261,6 +266,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
     this.confirm.clear();
     this.passwordOk = false;
     this.checked = false;
+    this.inviteRefused = false;
     this.dismissed = _sessionError(this.widget.session);
   });
 
@@ -373,9 +379,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
         : null;
     final inviteError = errorOf(ErrorKind.invite);
     final inviteOnly = this.policy == SignupPolicy.inviteOnly;
-    // A server whose policy is unknown may still refuse a sign-up for want
-    // of an invite.
-    final asksInvite = store.asksInvite || inviteOnly || inviteError != null;
+    final asksInvite = store.asksInvite || inviteOnly || this.inviteRefused;
     void back() => this.show(_Form.landing);
 
     /// A new password, its verdict, and the same again to confirm it.

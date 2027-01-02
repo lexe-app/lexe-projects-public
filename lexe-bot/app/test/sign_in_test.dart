@@ -413,6 +413,31 @@ void main() {
       expect(tester.widget<EditableText>(text).focusNode.hasFocus, isTrue);
     });
 
+    testWidgets("goes on asking for an invite until the form is left", (
+      tester,
+    ) async {
+      final t = await openSignUp(tester);
+      for (final error in const [
+        ErrorView(kind: ErrorKind.invite, message: "Sign-up needs an invite"),
+        ErrorView(kind: ErrorKind.email, message: "That isn't an email"),
+      ]) {
+        await show(
+          t,
+          tester,
+          SignedOutSessionView(signUpUnfinished: false, error: error),
+        );
+        expect(field("Invite code"), findsOneWidget);
+      }
+      await tester.tap(find.text("Sign up without an email"));
+      await tester.pumpAndSettle();
+      expect(field("Invite code"), findsOneWidget);
+
+      await tester.tap(find.byTooltip("Back"));
+      await tester.pumpAndSettle();
+      await openForm(tester, "Create an account");
+      expect(field("Invite code"), findsNothing);
+    });
+
     const stagingHint =
         "Staging only: the invite code keeps people outside Lexe from making "
         "free accounts. Get your code at staging.lexe.bot.";
