@@ -1631,6 +1631,11 @@ with a mark for what the open sidebar says of Settings and the sync. -->
   }
 
   @media (max-width: 879px) {
+    /* On a short phone the homes give way, and scroll. */
+    .nav {
+      flex: none;
+    }
+
     .chat :is(a, .row),
     .chat :global(.menu-root .trigger) {
       height: 2.75rem;
