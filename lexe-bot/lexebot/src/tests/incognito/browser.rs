@@ -612,7 +612,7 @@ async fn a_folders_path_leaves_room_for_chromiums_socket() {
     let rig = Rig::new().await;
     let folders = Folders::of(HomeId::from_array([0xff; 16]));
     let (folder, _keeper) = folders.make(&*rig.computer).await;
-    let socket = folder.join("org.chromium.Chromium.XXXXXX/SingletonSocket");
+    let socket = folder.join(".org.chromium.Chromium.XXXXXX/SingletonSocket");
     let len = socket.as_os_str().len();
     assert!(len <= MAX, "{socket:?} has {len} bytes");
 }
