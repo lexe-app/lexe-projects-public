@@ -25,7 +25,8 @@
 // by kind in Settings, a call that asks
 // first because its chat read mail, a press that pays at its card, a chat's
 // photos, one in the viewer, and two dropped on its composer, the chats
-// searched, and a chat's export menus.
+// searched, a chat's export menus, and an incognito chat, from the menu that
+// starts it to its end, and a home that offers none.
 // It screenshots each, in light and in dark.
 //
 // `just run-design <scenario>` runs the app in one.
@@ -60,6 +61,7 @@ import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/route/chat.dart'
     show ChatHeader, ChatPane, NewChatWelcome;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
+import 'package:lexe_bot/route/live_view.dart' show LiveViewPage;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
 import 'package:lexe_bot/route/viewer.dart' show PictureViewer;
 import 'package:lexe_bot/store.dart' show ClientStore;
@@ -77,7 +79,17 @@ import 'package:lexe_bot/widget/homes.dart'
         UnreachableNotice,
         haltOf,
         outOfCreditLine;
+import 'package:lexe_bot/widget/incognito.dart'
+    show
+        IncognitoMask,
+        IncognitoWelcome,
+        MoreNewChats,
+        endIncognitoChat,
+        incognitoChat,
+        newIncognitoChat;
+import 'package:lexe_bot/widget/live_stage.dart' show LiveStage;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
+import 'package:lexe_bot/widget/model_switch.dart' show ModelSwitchWarning;
 
 import '../test/fake.dart' show TestSaver;
 import 'files_test.dart' show drag;
@@ -1450,6 +1462,19 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     );
     await h.shoot("76-connection-expires-card");
   },
+  "incognito": incognitoChats,
+  // A home that runs, and offers no incognito chats.
+  "privacy_model_choice": (t) async {
+    final h = t.h;
+    await h.untilThat(
+      "a home online",
+      () => h.store.homes.value.any((home) => home.state is OnlineHomeState),
+    );
+    await h.until(find.text("New chat"));
+    expect(h.store.homes.value.any((home) => home.incognito), isFalse);
+    expect(find.byType(MoreNewChats), findsNothing);
+    await h.shoot("127-incognito-not-offered");
+  },
 };
 
 void main() {
@@ -1605,6 +1630,146 @@ Future<void> dropFiles(Harness h, Finder over, List<String> paths) async {
     (_) {},
   );
   await h.settle();
+}
+
+/// Goes through two incognito chats, each from the menu beside "New chat" to
+/// its end. The first moves to a model outside a TEE before any message. The
+/// second gets a reply, a call that asks, and a page in the run's private
+/// browser.
+Future<void> incognitoChats(Tour t) async {
+  final h = t.h;
+  ChatView? chat() => h.store.chat.value;
+  Future<void> ended() => h.untilThat(
+    "the turn's end",
+    () => chat()?.run == RunView.idle && chat()?.browser == false,
+  );
+
+  await startIncognito(t, "Work laptop", shot: "127-incognito-menu");
+  await h.shoot("127-incognito-empty");
+
+  // The laptop can use a model outside a TEE. The person confirms the switch
+  // before any message, and the chat stays empty.
+  await h.tap(find.byTooltip(RegExp("^Model: ")));
+  final model = find.text("Bay Pro").hitTestable();
+  await h.until(model);
+  await h.tap(model);
+  await h.until(find.byType(ModelSwitchWarning));
+  await h.shoot("127-incognito-model-asked");
+  await h.tap(find.widgetWithText(FilledButton, "Switch model"));
+  await h.untilGone(find.byType(ModelSwitchWarning));
+  await h.until(find.byTooltip("Model: Bay Pro"));
+  await h.until(find.byType(IncognitoWelcome).hitTestable());
+  await h.shoot("127-incognito-model-confirmed");
+  await endOpenIncognito(t);
+
+  // A message and its reply, after which the home titles the chat. The mask
+  // is in the header, and on the chat's row.
+  final saved = h.store.chats.value.length;
+  await startIncognito(t, "Cloud");
+  await t.send("A quick one");
+  await h.until(t.inChat(t.text("quick answer")));
+  await ended();
+  await t.hideKeyboard();
+  const title = "Going through the notes";
+  await h.until(within<ChatHeader>(find.text(title)));
+  await h.shoot("127-incognito-reply");
+  if (!h.wide) {
+    await t.back();
+    await h.until(within<ChatTile>(find.byType(IncognitoMask)).hitTestable());
+    await h.shoot("127-incognito-row");
+    await t.openChat(title);
+  }
+
+  // What the mask explains.
+  await h.tap(within<ChatHeader>(find.byTooltip(incognitoChat)));
+  await h.until(find.widgetWithText(AlertDialog, incognitoChat));
+  await h.shoot("127-incognito-explained");
+  await h.tap(find.widgetWithText(TextButton, "Close"));
+  await h.untilGone(find.byType(AlertDialog));
+
+  // A call that asks, with no answer that lasts.
+  await t.send("Look at my notes");
+  final allow = find.widgetWithText(FilledButton, "Allow");
+  await h.until(allow);
+  await t.hideKeyboard();
+  await t.reveal(allow);
+  expect(find.textContaining("Always allow"), findsNothing);
+  await h.shoot("127-incognito-approval");
+  await h.tap(allow);
+  await h.until(t.inChat(t.text("Saved to")));
+  await ended();
+
+  // The run's private browser, offered in the header, and its live view.
+  await t.send("Browse the shop");
+  final browser = within<ChatHeader>(
+    find.bySemanticsLabel("See the agent's browser"),
+  );
+  await h.until(browser);
+  await t.hideKeyboard();
+  await h.shoot("127-incognito-browser");
+  await h.tap(browser);
+  await h.untilThat(
+    "the shop's page",
+    () => drawn(find.byType(LiveStage)) == 1,
+  );
+  await h.shoot("127-incognito-live-view");
+  await h.tap(within<LiveViewPage>(find.byTooltip("Close")));
+  await h.untilGone(find.byType(LiveViewPage));
+  await h.tap(t.button("Stop"));
+  await ended();
+
+  // Ending it asks first, then the chat is gone.
+  await endOpenIncognito(t, shot: "127-incognito-end");
+  await h.untilGone(find.text(title));
+  expect(find.byType(ChatTile), findsNWidgets(saved));
+  expect(find.byType(IncognitoMask), findsNothing);
+  await h.shoot("127-incognito-ended");
+}
+
+/// Starts an incognito chat on the home named `home`, from the menu beside
+/// "New chat", which it shoots as `shot` if given.
+Future<void> startIncognito(Tour t, String home, {String? shot}) async {
+  final h = t.h;
+  await ready(t);
+  if (h.store.selectedHome?.name != home) {
+    await t.press(t.text("Runs on "));
+    await h.tap(
+      find.ancestor(
+        of: find.textContaining("$home · "),
+        matching: find.byType(CheckedPopupMenuItem<String>),
+      ),
+    );
+    await h.untilThat(home, () => h.store.selectedHome?.name == home);
+  }
+  await t.back();
+  final more = find.byType(MoreNewChats).hitTestable();
+  await h.until(more);
+  await h.tap(more);
+  final start = find.text(newIncognitoChat).hitTestable();
+  await h.until(start);
+  if (shot != null) await h.shoot(shot);
+  await h.tap(start);
+  await h.until(find.byType(IncognitoWelcome).hitTestable());
+}
+
+/// Ends the open incognito chat, the only one, from its header, shooting the
+/// question as `shot` if given.
+Future<void> endOpenIncognito(Tour t, {String? shot}) async {
+  final h = t.h;
+  final end = within<ChatHeader>(
+    find.byWidgetPredicate(
+      (widget) =>
+          widget is Text && widget.data == endIncognitoChat ||
+          widget is IconButton && widget.tooltip == endIncognitoChat,
+    ),
+  );
+  await h.tap(end);
+  await h.until(find.text("End this incognito chat?"));
+  if (shot != null) await h.shoot(shot);
+  await h.tap(find.widgetWithText(FilledButton, "End chat"));
+  await h.untilGone(find.byType(AlertDialog));
+  await h.untilThat("the chat gone", () => !h.store.hasIncognito);
+  await h.until(find.byType(ChatTile).hitTestable());
 }
 
 /// Searches the chats, from their list: an answer's words, the matches
