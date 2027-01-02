@@ -45,6 +45,28 @@ const names = {
     "Time zone",
   ],
   "edit routine": ["Message to the agent", "Name (optional)", "Time zone"],
+  "edit a routine in a chat": [
+    "Message to the agent",
+    "Name (optional)",
+    "Time zone",
+  ],
+  "edit a routine in a chat still loading": [
+    "Message to the agent",
+    "Name (optional)",
+    "Time zone",
+  ],
+  "edit a routine whose chat was deleted": [
+    "Message to the agent",
+    "Name (optional)",
+    "Time zone",
+    "Chat name (optional)\nThis routine's previous chat was deleted.",
+  ],
+  "edit a routine on a home with no chats": [
+    "Message to the agent",
+    "Name (optional)",
+    "Time zone",
+    "Chat name (optional)\nThis routine's previous chat was deleted.",
+  ],
   "report reply": ["What was wrong (optional)"],
   "share feedback": ["Your feedback"],
   "rename file": [""],
@@ -58,6 +80,13 @@ const examples = {
   ("share feedback", 0):
       "Even if it worked, tell us what felt off or took too many steps.",
 };
+
+/// Names of a person's own, which may end in an ellipsis: a chat's title, and
+/// the message that names a chat to make.
+const ownNames = [
+  "My reading list for the summer",
+  "Sort my Downloads into folders",
+];
 
 /// Where each field and button is at standard text, by the dialog and the
 /// screen's width: left, top, right and bottom. Only the dialogs that showed
@@ -114,6 +143,8 @@ const standard = <(String, int), List<(double, double, double, double)>>{
     (64, 471, 326, 527),
     (64, 351, 195, 399),
     (195, 351, 326, 399),
+    (64, 664, 195, 720),
+    (195, 664, 326, 720),
     (110.6, 718, 181.1, 762),
     (189.1, 718, 326, 762),
   ],
@@ -123,6 +154,8 @@ const standard = <(String, int), List<(double, double, double, double)>>{
     (64, 579, 326, 635),
     (64, 351, 195, 399),
     (195, 351, 326, 399),
+    (64, 772, 195, 828),
+    (195, 772, 326, 828),
     (151.5, 718, 222, 762),
     (230, 718, 326, 762),
   ],
@@ -222,10 +255,11 @@ bool _cut(RenderParagraph paragraph) {
 }
 
 /// Checks that the texts of `part` are whole, but for an address too long for
-/// a line.
+/// a line and the `ownNames`.
 void checkWords(WidgetTester tester, Finder part, String state) {
   expect(tester.takeException(), isNull, reason: state);
-  expect(cutTexts(tester, part), isEmpty, reason: "cut, $state");
+  final cut = cutTexts(tester, part).where((text) => !ownNames.contains(text));
+  expect(cut, isEmpty, reason: "cut, $state");
   final split = splitWords(
     tester,
     part,
@@ -394,28 +428,93 @@ void main() {
     });
   }
 
-  everywhere("the routine form's menus keep their words whole", (
+  // A new routine has no menu of chats yet, and an edit's menu of homes is
+  // disabled.
+  for (final (name, opening) in [
+    ("new routine", [0, 1]),
+    ("edit a routine in a chat", [0, 2]),
+  ]) {
+    everywhere("the menus of $name keep their words whole", (
+      tester,
+      screen,
+      scale,
+    ) async {
+      await show(tester, name, screen, scale);
+      final menus = find.byWidgetPredicate(
+        (widget) => widget is DropdownButton,
+      );
+      expect(menus, findsNWidgets(opening.last + 1));
+      for (final i in opening) {
+        await tester.ensureVisible(menus.at(i));
+        await tester.pumpAndSettle();
+        await tester.tap(menus.at(i));
+        await tester.pumpAndSettle();
+        final items = find.byWidgetPredicate(
+          (widget) => "${widget.runtimeType}".startsWith("_DropdownMenu<"),
+        );
+        expect(items, findsOne);
+        // A chat's own title may end in an ellipsis.
+        expect(splitWords(tester, items), isEmpty, reason: "menu $i");
+        expect(tester.takeException(), isNull, reason: "menu $i");
+        Navigator.of(tester.element(items)).pop();
+        await tester.pumpAndSettle();
+      }
+    });
+  }
+
+  everywhere("the ends of where a routine posts leave its words whole", (
     tester,
     screen,
     scale,
   ) async {
-    await show(tester, "new routine", screen, scale);
-    final menus = find.byWidgetPredicate((widget) => widget is DropdownButton);
-    expect(menus, findsNWidgets(3));
-    for (var i = 0; i < 3; i++) {
-      await tester.ensureVisible(menus.at(i));
-      await tester.pumpAndSettle();
-      await tester.tap(menus.at(i));
-      await tester.pumpAndSettle();
-      final items = find.byWidgetPredicate(
-        (widget) => "${widget.runtimeType}".startsWith("_DropdownMenu<"),
+    await show(tester, "edit a routine in a chat", screen, scale);
+    tester.takeException();
+    final words = find.textContaining("each\u00a0time");
+    await tester.ensureVisible(words.first);
+    await tester.pumpAndSettle();
+    final control = find.ancestor(
+      of: words.first,
+      matching: find.byType(SegmentedButton<bool>),
+    );
+    final style = tester.widget<SegmentedButton<bool>>(control).style!;
+    final drawn = tester
+        .getRect(
+          find.ancestor(of: words.first, matching: find.byType(TextButton)),
+        )
+        .expandToInclude(
+          tester.getRect(
+            find.ancestor(of: words.last, matching: find.byType(TextButton)),
+          ),
+        );
+    final outline = style.shape!.resolve({})!.getOuterPath(drawn);
+    for (final paragraph in tester.renderObjectList<RenderParagraph>(
+      find.descendant(of: control, matching: find.byType(RichText)),
+    )) {
+      final origin = paragraph.localToGlobal(Offset.zero);
+      final lines = paragraph.getBoxesForSelection(
+        TextSelection(
+          baseOffset: 0,
+          extentOffset: paragraph.text.toPlainText().length,
+        ),
       );
-      expect(items, findsOne);
-      // A chat's own title may end in an ellipsis.
-      expect(splitWords(tester, items), isEmpty, reason: "menu $i");
-      expect(tester.takeException(), isNull, reason: "menu $i");
-      Navigator.of(tester.element(items)).pop();
-      await tester.pumpAndSettle();
+      for (final line in lines) {
+        final box = line.toRect().shift(origin);
+        // A line's letters leave about a fifth of it free above and below.
+        final ink = Rect.fromLTRB(
+          box.left,
+          box.top + box.height / 5,
+          box.right,
+          box.bottom - box.height / 5,
+        );
+        for (final corner in [
+          ink.topLeft,
+          ink.topRight,
+          ink.bottomLeft,
+          ink.bottomRight,
+        ]) {
+          expect(outline.contains(corner), isTrue, reason: "$box in $drawn");
+        }
+      }
     }
   });
 

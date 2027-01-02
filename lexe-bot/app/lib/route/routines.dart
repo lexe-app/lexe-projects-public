@@ -46,6 +46,7 @@ import 'package:lexe_bot/widget/components.dart'
         fitsWords,
         openPage;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
+import 'package:lexe_bot/widget/posting_to.dart' show PostingTo;
 
 /// Opens the routines: a page on a phone, a dialog on a wide screen. Their
 /// link to a chat closes every page over the chats, then calls `onChat`.
@@ -834,8 +835,8 @@ enum Repeat {
   }
 }
 
-/// The most characters of a routine's name, as the core's
-/// `Routine::MAX_NAME_CHARS`.
+/// The most characters of a routine's name, or of its own chat's, as the
+/// core's `Routine::MAX_NAME_CHARS`.
 const _maxName = 60;
 
 /// Creates a routine, or changes `routine`.
@@ -873,7 +874,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
   );
   String? home;
 
-  /// Where the person had the routine post, in this form; null if untouched.
+  /// Where the person had the routine post, in this form, a chat to make with
+  /// its name as typed; null while that is as the routine has it.
   RoutineChatView? picked;
   late bool auto = this.widget.routine?.auto ?? false;
   bool once = false;
@@ -978,10 +980,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
     return this.schedule == null ? "Say when." : null;
   }
 
-  /// Says afresh what the form lacks, once a save tried.
-  void edited(String _) {
-    if (this.checked) this.setState(() {});
-  }
+  /// Says afresh what the form lacks, and the name its chat gets.
+  void edited(String _) => this.redraw();
 
   void redraw() => this.setState(() {});
 
@@ -1011,6 +1011,45 @@ class _RoutineEditorState extends State<_RoutineEditor> {
   RoutineChatView get posts =>
       this.chosen ?? this.current?.posts ?? const FreshRoutineChatView();
 
+  /// The routine's chat, if it isn't offered, as a first sync hasn't listed
+  /// it.
+  ChatRoutineChatView? get loading => switch (this.current?.posts) {
+    final ChatRoutineChatView posts when !this.offers(posts.id) => posts,
+    _ => null,
+  };
+
+  /// The routine is to have a chat of its own, with no name given, which its
+  /// home then titles by the message alone.
+  bool get ownUnnamed => this.current?.posts == const OwnRoutineChatView();
+
+  /// The name a chat made for the routine gets if none is typed.
+  String get defaultChatName {
+    final name = this.name.text.trim();
+    if (name.isNotEmpty && !this.ownUnnamed) return name;
+    return this.prompt.text.trim().split("\n").first.trim();
+  }
+
+  /// Where a save says the routine posts; null if that is as it was.
+  RoutineChatView? get changedPosts {
+    var posts = this.chosen;
+    if (posts case OwnRoutineChatView(:final name)) {
+      final typed = name?.trim() ?? "";
+      posts = OwnRoutineChatView(
+        name: typed.isNotEmpty
+            ? typed
+            : this.ownUnnamed
+            ? null
+            : this.defaultChatName,
+      );
+    }
+    return posts == this.current?.posts ? null : posts;
+  }
+
+  /// Takes a pick in "Posting to". One back at the routine's own is none.
+  void pick(RoutineChatView posts) => this.setState(
+    () => this.picked = posts == this.current?.posts ? null : posts,
+  );
+
   void save() {
     final prompt = this.prompt.text.trim();
     final name = this.name.text.trim();
@@ -1034,7 +1073,9 @@ class _RoutineEditorState extends State<_RoutineEditor> {
         schedule: schedule,
         prompt: prompt,
         name: name.isEmpty ? null : name,
-        posts: routine == null ? this.posts : this.chosen,
+        posts:
+            this.changedPosts ??
+            (routine == null ? const FreshRoutineChatView() : null),
         enabled: routine?.enabled ?? true,
         auto: this.auto,
       ),
@@ -1065,9 +1106,6 @@ class _RoutineEditorState extends State<_RoutineEditor> {
   Widget build(BuildContext context) {
     final store = this.widget.store;
     final editing = this.widget.routine != null;
-    final chats = this.chats;
-    final posts = this.posts;
-    final deleted = this.chosen == null && (this.current?.chatDeleted ?? false);
     final lacking = this.checked ? this.lacking : null;
     final p = LxPalette.of(context);
     final label = Fonts.fontUI.copyWith(
@@ -1145,6 +1183,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 example: "Notes summary",
                 field: (decoration) => TextField(
                   controller: this.name,
+                  onChanged: this.edited,
                   maxLength: _maxName,
                   decoration: decoration,
                 ),
@@ -1257,8 +1296,12 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 onChanged: editing
                     ? null
                     : (home) => this.setState(() {
+                        // A chat is its home's alone.
+                        if (home != this.home &&
+                            this.picked is ChatRoutineChatView) {
+                          this.picked = null;
+                        }
                         this.home = home;
-                        this.picked = null;
                       }),
                 items: [
                   for (final home in store.homes.value)
@@ -1267,40 +1310,16 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               ),
               const SizedBox(height: Space.s300),
               Text("POSTING TO", style: label),
-              DropdownButton<RoutineChatView>(
-                value: posts,
-                isExpanded: true,
-                itemHeight: null,
-                onChanged: (posts) => this.setState(() => this.picked = posts),
-                items: [
-                  const DropdownMenuItem(
-                    value: FreshRoutineChatView(),
-                    child: Text("A new chat each time"),
-                  ),
-                  for (final (:id, :label) in chats)
-                    DropdownMenuItem(
-                      value: ChatRoutineChatView(id: id),
-                      child: Text(label, overflow: TextOverflow.ellipsis),
-                    ),
-                  // It shows, but can't be chosen again.
-                  if (posts is OwnRoutineChatView)
-                    DropdownMenuItem(
-                      value: posts,
-                      enabled: false,
-                      child: const Text("A new chat just for this routine"),
-                    ),
-                  if (posts case ChatRoutineChatView(
-                    :final id,
-                  ) when !this.offers(id))
-                    DropdownMenuItem(
-                      value: posts,
-                      enabled: false,
-                      child: const Text("A chat still loading"),
-                    ),
-                ],
+              const SizedBox(height: Space.s200),
+              PostingTo(
+                chatDeleted: this.current?.chatDeleted ?? false,
+                chats: this.chats,
+                defaultName: this.defaultChatName,
+                loading: this.loading,
+                maxName: _maxName,
+                onPick: this.pick,
+                posts: this.posts,
               ),
-              if (deleted)
-                Text("This routine's previous chat was deleted.", style: label),
               const SizedBox(height: Space.s300),
               _SwitchRow(
                 title: "Skip approvals for this routine",

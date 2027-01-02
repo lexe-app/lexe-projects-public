@@ -33,7 +33,15 @@ import 'package:lexe_bot/widget/models.dart' show openModelPrices;
 import 'composer_test.dart' show pumpComposer, tapPaperclip;
 import 'email_setting_test.dart' as email;
 import 'fixtures.dart'
-    show TestStore, chatAt, chatView, homes, replyBlock, textFile, userBlock;
+    show
+        TestStore,
+        chatAt,
+        chatSummary,
+        chatView,
+        homes,
+        replyBlock,
+        textFile,
+        userBlock;
 import 'phone_width_test.dart' show phone, routinesPage;
 import 'report_test.dart' show openReport;
 import 'settings_fixture.dart' show overviewSettings;
@@ -238,23 +246,29 @@ Future<void> _effect(WidgetTester tester, TestStore t) async {
 Future<void> _routine(
   WidgetTester tester,
   TestStore t, {
-  bool edit = false,
+  rs.RoutineChatView? edit,
+  List<rs.ChatSummary> chats = const [],
 }) async {
-  await routinesPage(tester, [if (edit) _editedRoutine]);
+  final t = await routinesPage(tester, [if (edit != null) _edited(edit)]);
+  t.apply(rs.ChatsUpdate(chats: chats));
   await _press(
     tester,
-    edit ? find.text(_editedRoutine.prompt) : find.byTooltip("New routine"),
+    edit == null ? find.byTooltip("New routine") : find.text(_prompt),
   );
 }
 
-const _editedRoutine = rs.RoutineView(
+const _prompt = "Sort my Downloads into folders";
+
+/// A routine that posts as `posts`, its earlier chat deleted if it is to have
+/// another.
+rs.RoutineView _edited(rs.RoutineChatView posts) => rs.RoutineView(
   id: "routine",
   home: "cloud",
-  schedule: rs.CronScheduleView(expr: "0 17 * * 5", tz: "UTC"),
-  prompt: "Sort my Downloads into folders",
+  schedule: const rs.CronScheduleView(expr: "0 17 * * 5", tz: "UTC"),
+  prompt: _prompt,
   name: "Downloads",
-  posts: rs.FreshRoutineChatView(),
-  chatDeleted: false,
+  posts: posts,
+  chatDeleted: posts is rs.OwnRoutineChatView,
   enabled: true,
   done: false,
   auto: false,
@@ -445,7 +459,46 @@ final alerts = <(String, OpenDialog, bool)>[
     false,
   ),
   ("new routine", _routine, true),
-  ("edit routine", (tester, t) => _routine(tester, t, edit: true), true),
+  (
+    "edit routine",
+    (tester, t) => _routine(tester, t, edit: const rs.FreshRoutineChatView()),
+    true,
+  ),
+  (
+    "edit a routine in a chat",
+    (tester, t) => _routine(
+      tester,
+      t,
+      edit: rs.ChatRoutineChatView(id: chatView.id),
+      chats: [chatSummary(chatView.id, "My reading list for the summer")],
+    ),
+    true,
+  ),
+  (
+    "edit a routine in a chat still loading",
+    (tester, t) => _routine(
+      tester,
+      t,
+      edit: const rs.ChatRoutineChatView(id: "unlisted"),
+      chats: [chatSummary(chatView.id, "My reading list for the summer")],
+    ),
+    true,
+  ),
+  (
+    "edit a routine whose chat was deleted",
+    (tester, t) => _routine(
+      tester,
+      t,
+      edit: const rs.OwnRoutineChatView(),
+      chats: [chatSummary(chatView.id, "My reading list for the summer")],
+    ),
+    true,
+  ),
+  (
+    "edit a routine on a home with no chats",
+    (tester, t) => _routine(tester, t, edit: const rs.OwnRoutineChatView()),
+    true,
+  ),
   ("report reply", (tester, t) async => openReport(tester), true),
   (
     "share feedback",

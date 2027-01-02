@@ -63,8 +63,9 @@ import 'package:lexe_bot/route/routines.dart'
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show ApprovalAnswer;
-import 'package:lexe_bot/widget/components.dart' show Spinner;
+import 'package:lexe_bot/widget/components.dart' show Spinner, WholeWords;
 import 'package:lexe_bot/widget/file_edit.dart' show FileText;
+import 'package:lexe_bot/widget/posting_to.dart' show PostingTo;
 
 import 'fake.dart';
 import 'fixtures.dart';
@@ -1122,13 +1123,73 @@ void main() {
       return t;
     }
 
-    final posting = find.byType(DropdownButton<RoutineChatView>);
+    final posting = find.byType(PostingTo);
+    final chatMenu = find.byType(DropdownButton<ChatRoutineChatView>);
+    final homeMenu = find.byType(DropdownButton<String>);
+    final chatName = find.widgetWithText(TextField, "Chat name (optional)");
     RoutineChatView inChat(String id) => ChatRoutineChatView(id: id);
     const own = OwnRoutineChatView();
+    const fresh = FreshRoutineChatView();
+    const same = "The same chat each\u00a0time";
+    const each = "A new chat each\u00a0time";
+    const existing = "Use an existing chat";
+    const create = "Create a new chat for this routine";
 
-    /// `words`, as "Posting to" shows them.
-    Finder shown(String words) =>
-        find.descendant(of: posting, matching: find.text(words));
+    /// What "Posting to" has chosen, and its field's chat or name as typed.
+    List<String> chosen(WidgetTester tester) {
+      T only<T extends Widget>(bool Function(Widget) test) => tester.widget<T>(
+        find.descendant(of: posting, matching: find.byWidgetPredicate(test)),
+      );
+      if (only<SegmentedButton<bool>>(
+        (w) => w is SegmentedButton<bool>,
+      ).selected.single) {
+        return [each];
+      }
+      String name() => tester.widget<TextField>(chatName).controller!.text;
+      if (find.text(create).evaluate().isEmpty) return [same, name()];
+      final group = only<RadioGroup>((w) => w is RadioGroup);
+      if ((group.groupValue as Enum).name == "own") {
+        return [same, create, name()];
+      }
+      final menu = tester.widget<DropdownButton<ChatRoutineChatView>>(chatMenu);
+      final item = menu.items!.where((i) => i.value == menu.value).firstOrNull;
+      return [
+        same,
+        existing,
+        switch (item?.child ?? menu.hint) {
+          Text(:final data?) => data,
+          Padding(child: WholeWords(:final text)) => text,
+          final shown => fail("the chat shows as $shown"),
+        },
+      ];
+    }
+
+    /// The labels of the chats "Posting to" offers.
+    List<String> offered(WidgetTester tester) => [
+      for (final item
+          in tester
+              .widget<DropdownButton<ChatRoutineChatView>>(chatMenu)
+              .items!)
+        (item.child as Text).data!,
+    ];
+
+    /// The name the chat gets if none is typed, as its field's hint says.
+    String? hint(WidgetTester tester) =>
+        tester.widget<TextField>(chatName).decoration!.hintText;
+
+    /// Picks `option`, a segment or a radio, by its words.
+    Future<void> choose(WidgetTester tester, String option) async {
+      await tester.ensureVisible(find.text(option));
+      await tester.tap(find.text(option));
+      await tester.pumpAndSettle();
+    }
+
+    /// Types `name` for the chat to make.
+    Future<void> typeName(WidgetTester tester, String name) async {
+      await tester.ensureVisible(chatName);
+      await tester.enterText(chatName, name);
+      await tester.pump();
+    }
 
     /// Picks `label` in the menu `menu`.
     Future<void> pick(WidgetTester tester, Finder menu, String label) async {
@@ -1188,14 +1249,11 @@ void main() {
       ];
       final t = await open(tester, [], chats);
       expect(find.text("POSTING TO"), findsOneWidget);
-      expect(find.text("A new chat each time"), findsOneWidget);
-      await tester.ensureVisible(posting);
-      await tester.tap(posting);
-      await tester.pumpAndSettle();
-      expect(find.text("Trip to Lisbon"), findsWidgets);
-      expect(find.text("Work notes"), findsNothing);
-      await tester.tap(find.text("Trip to Lisbon").last);
-      await tester.pumpAndSettle();
+      expect(chosen(tester), [each]);
+      await choose(tester, same);
+      await choose(tester, existing);
+      expect(offered(tester), ["Look at my notes", "Trip to Lisbon"]);
+      await pick(tester, chatMenu, "Trip to Lisbon");
       expect((await save(t, tester)).posts, inChat("b"));
     });
 
@@ -1205,11 +1263,9 @@ void main() {
         chat("a", "Look at my notes", now),
         chat("i", "A private matter", now, incognito: true),
       ]);
-      await tester.ensureVisible(posting);
-      await tester.tap(posting);
-      await tester.pumpAndSettle();
-      expect(find.text("Look at my notes"), findsWidgets);
-      expect(find.text("A private matter"), findsNothing);
+      await choose(tester, same);
+      await choose(tester, existing);
+      expect(offered(tester), ["Look at my notes"]);
     });
 
     testWidgets("another home's chats are offered on that home alone", (
@@ -1221,11 +1277,22 @@ void main() {
         chat("w", "Work notes", now, home: "laptop"),
       ];
       final t = await open(tester, [], chats);
-      await pick(tester, posting, "Look at my notes");
+      await choose(tester, same);
+      await choose(tester, existing);
+      expect(chosen(tester), [same, existing, "Look at my notes"]);
+      // The home it is on already changes nothing.
+      await pick(tester, homeMenu, "Cloud");
+      expect(chosen(tester), [same, existing, "Look at my notes"]);
       // A chat of the home it was on can't be the new home's.
-      await pick(tester, find.byType(DropdownButton<String>), "Work laptop");
-      expect(find.text("A new chat each time"), findsOneWidget);
-      await pick(tester, posting, "Work notes");
+      await pick(tester, homeMenu, "Work laptop");
+      expect(chosen(tester), [each]);
+      // Nor does it come back with its home.
+      await pick(tester, homeMenu, "Cloud");
+      expect(chosen(tester), [each]);
+      await pick(tester, homeMenu, "Work laptop");
+      await choose(tester, same);
+      await choose(tester, existing);
+      expect(offered(tester), ["Work notes"]);
       final saved = await save(t, tester);
       expect((saved.home, saved.posts), ("laptop", inChat("w")));
     });
@@ -1239,10 +1306,9 @@ void main() {
       ];
       final edit = routine(posts: inChat("b"));
       final t = await open(tester, [edit], chats, edit: edit);
-      expect(shown("Trip to Lisbon"), findsOneWidget);
+      expect(chosen(tester), [same, existing, "Trip to Lisbon"]);
       // A routine stays on its home.
-      final home = find.byType(DropdownButton<String>);
-      expect(tester.widget<DropdownButton<String>>(home).onChanged, isNull);
+      expect(tester.widget<DropdownButton<String>>(homeMenu).onChanged, isNull);
       final saved = await save(t, tester);
       expect((saved.id, saved.posts), (edit.id, null));
     });
@@ -1251,34 +1317,45 @@ void main() {
       final chats = [chat("b", "Trip to Lisbon", DateTime.now())];
       final edit = routine(posts: inChat("b"));
       final t = await open(tester, [edit], chats, edit: edit);
-      await pick(tester, posting, "A new chat each time");
-      expect((await save(t, tester)).posts, const FreshRoutineChatView());
+      await choose(tester, each);
+      expect(chosen(tester), [each]);
+      expect((await save(t, tester)).posts, fresh);
     });
 
-    const ownOption = "A new chat just for this routine";
     const note = "This routine's previous chat was deleted.";
 
-    testWidgets("its own new chat shows, and can't be chosen again", (
+    testWidgets("its own new chat shows, until another is picked", (
       tester,
     ) async {
       final chats = [chat("a", "Look at my notes", DateTime.now())];
       final edit = routine(posts: own, chatDeleted: true);
       final t = await open(tester, [edit], chats, edit: edit);
-      expect(shown(ownOption), findsOneWidget);
+      expect(chosen(tester), [same, create, ""]);
       expect(find.text(note), findsOneWidget);
-      final items = tester
-          .widget<DropdownButton<RoutineChatView>>(posting)
-          .items!;
-      expect(items.last.enabled, isFalse);
 
-      await pick(tester, posting, "Look at my notes");
+      await choose(tester, existing);
+      expect(chosen(tester), [same, existing, "Look at my notes"]);
+      expect(offered(tester), ["Look at my notes"]);
       expect(find.text(note), findsNothing);
-      await tester.tap(posting);
-      await tester.pumpAndSettle();
-      expect(find.text(ownOption), findsNothing);
-      await tester.tap(find.text("Look at my notes").last);
-      await tester.pumpAndSettle();
       expect((await save(t, tester)).posts, inChat("a"));
+    });
+
+    testWidgets("a screen reader reads the name with its note, apart from the "
+        "radios", (tester) async {
+      final chats = [chat("a", "Look at my notes", DateTime.now())];
+      final edit = routine(posts: own, chatDeleted: true);
+      await open(tester, [edit], chats, edit: edit);
+      await tester.ensureVisible(chatName);
+      await tester.pump();
+      final field = tester.getSemantics(
+        find.descendant(of: chatName, matching: find.byType(EditableText)),
+      );
+      expect(field.label, "Chat name (optional)\n$note");
+      expect(field.childrenCount, 0);
+      expect(
+        tester.getSemantics(find.text(create)),
+        isSemantics(label: create, isChecked: true),
+      );
     });
 
     testWidgets("a save leaves its own new chat as it is", (tester) async {
@@ -1293,7 +1370,7 @@ void main() {
     ) async {
       final edit = routine(posts: own);
       await open(tester, [edit], [], edit: edit);
-      expect(shown(ownOption), findsOneWidget);
+      expect(chosen(tester), [same, ""]);
       expect(find.text(note), findsNothing);
     });
 
@@ -1304,7 +1381,7 @@ void main() {
       final t = await open(tester, [edit], chats, edit: edit);
       t.apply(RoutinesUpdate(routines: [routine(posts: inChat("a"))]));
       await tester.pump();
-      expect(shown("Look at my notes"), findsOneWidget);
+      expect(chosen(tester), [same, existing, "Look at my notes"]);
       expect(find.text(note), findsNothing);
       expect((await save(t, tester)).posts, isNull);
     });
@@ -1315,10 +1392,12 @@ void main() {
       final chats = [chat("a", "Look at my notes", DateTime.now())];
       final edit = routine();
       final t = await open(tester, [edit], chats, edit: edit);
-      await pick(tester, posting, "Look at my notes");
+      await choose(tester, same);
+      await choose(tester, existing);
+      expect(chosen(tester), [same, existing, "Look at my notes"]);
       t.apply(const ChatsUpdate(chats: []));
       await tester.pump();
-      expect(shown("A new chat each time"), findsOneWidget);
+      expect(chosen(tester), [each]);
       expect((await save(t, tester)).posts, isNull);
     });
 
@@ -1368,14 +1447,177 @@ void main() {
         "is listed, and a save leaves it", (tester) async {
       final edit = routine(posts: inChat("unread"));
       final t = await open(tester, [edit], [], edit: edit);
-      expect(shown("A chat still loading"), findsOneWidget);
+      expect(chosen(tester), [same, existing, "A chat still loading"]);
+      // With no other listed either, there is none to pick.
+      expect(
+        tester.widget<DropdownButton<ChatRoutineChatView>>(chatMenu).onChanged,
+        isNull,
+      );
       expect(find.text(note), findsNothing);
+      // It can still be gone back to.
+      await choose(tester, create);
+      await choose(tester, existing);
+      expect(chosen(tester), [same, existing, "A chat still loading"]);
       t.apply(
         ChatsUpdate(chats: [chat("unread", "Trip to Lisbon", DateTime.now())]),
       );
       await tester.pump();
-      expect(shown("Trip to Lisbon"), findsOneWidget);
+      expect(chosen(tester), [same, existing, "Trip to Lisbon"]);
       expect((await save(t, tester)).posts, isNull);
+    });
+
+    testWidgets("a chat still loading has no row of its own beside those "
+        "listed", (tester) async {
+      final chats = [chat("a", "Look at my notes", DateTime.now())];
+      final edit = routine(posts: inChat("unread"));
+      final t = await open(tester, [edit], chats, edit: edit);
+      expect(chosen(tester), [same, existing, "A chat still loading"]);
+      expect(offered(tester), ["Look at my notes"]);
+      await pick(tester, chatMenu, "Look at my notes");
+      expect(chosen(tester), [same, existing, "Look at my notes"]);
+      expect((await save(t, tester)).posts, inChat("a"));
+    });
+
+    for (final (what, posts) in [
+      ("a new chat each time", fresh),
+      ("a chat", inChat("a")),
+      ("a chat to make", own),
+      ("a chat to make, with a name", const OwnRoutineChatView(name: "Plants")),
+    ]) {
+      testWidgets("a save after a move away and back leaves $what", (
+        tester,
+      ) async {
+        final chats = [chat("a", "Look at my notes", DateTime.now())];
+        final edit = routine(posts: posts);
+        final t = await open(tester, [edit], chats, edit: edit);
+        final before = chosen(tester);
+        await choose(tester, posts == fresh ? same : each);
+        expect(chosen(tester), isNot(before));
+        await choose(tester, posts == fresh ? each : same);
+        expect(chosen(tester), before);
+        expect((await save(t, tester)).posts, isNull);
+      });
+    }
+
+    testWidgets("a chat that a run made shows after a move away and back", (
+      tester,
+    ) async {
+      final chats = [chat("a", "Look at my notes", DateTime.now())];
+      final edit = routine(posts: own);
+      final t = await open(tester, [edit], chats, edit: edit);
+      await choose(tester, each);
+      await choose(tester, same);
+      t.apply(RoutinesUpdate(routines: [routine(posts: inChat("a"))]));
+      await tester.pump();
+      expect(chosen(tester), [same, existing, "Look at my notes"]);
+      expect((await save(t, tester)).posts, isNull);
+    });
+
+    for (final (what, name, typed, hints, saved) in [
+      ("the message's first line", "", "", "Water the plants", null),
+      ("the routine's name", "Plants", "", "Plants", null),
+      ("the name typed", "Plants", " Garden ", "Plants", "Garden"),
+    ]) {
+      testWidgets("a new routine's chat to make is called by $what", (
+        tester,
+      ) async {
+        final chats = [chat("a", "Look at my notes", DateTime.now())];
+        final t = await open(tester, [], chats);
+        await choose(tester, same);
+        expect(chosen(tester), [same, create, ""]);
+        expect(tester.widget<TextField>(chatName).maxLength, 60);
+        // Each typed with the choice made already, for the hint to follow.
+        final message = find.widgetWithText(TextField, "Message to the agent");
+        await tester.enterText(message, "Water the plants\nand the herbs");
+        await tester.enterText(
+          find.widgetWithText(TextField, "Name (optional)"),
+          name,
+        );
+        await typeName(tester, typed);
+        expect(hint(tester), hints);
+        expect(
+          (await save(t, tester)).posts,
+          OwnRoutineChatView(name: saved ?? hints),
+        );
+      });
+    }
+
+    testWidgets("a chat to make keeps its name while others are looked at", (
+      tester,
+    ) async {
+      final chats = [
+        chat("a", "Look at my notes", DateTime.now()),
+        chat("b", "Trip to Lisbon", DateTime.now()),
+      ];
+      await open(tester, [], chats);
+      await choose(tester, same);
+      await typeName(tester, "Garden");
+      await choose(tester, existing);
+      await pick(tester, chatMenu, "Trip to Lisbon");
+      // The radio chosen already changes nothing.
+      await choose(tester, existing);
+      await choose(tester, each);
+      await choose(tester, same);
+      expect(chosen(tester), [same, existing, "Trip to Lisbon"]);
+      await choose(tester, create);
+      expect(chosen(tester), [same, create, "Garden"]);
+    });
+
+    for (final (what, typed, saved) in [
+      ("left as it was", ["Herbs", "Garden "], null),
+      ("changed", ["Herbs"], "Herbs"),
+      // It gets the name that the empty field shows.
+      ("cleared", [""], "Water the plants"),
+    ]) {
+      testWidgets("a named chat to make is saved by its name, $what", (
+        tester,
+      ) async {
+        final edit = routine(posts: const OwnRoutineChatView(name: "Garden"));
+        final chats = [chat("a", "Look at my notes", DateTime.now())];
+        final t = await open(tester, [edit], chats, edit: edit);
+        expect(chosen(tester), [same, create, "Garden"]);
+        for (final name in typed) {
+          await typeName(tester, name);
+        }
+        expect(chosen(tester), [same, create, typed.last]);
+        expect(hint(tester), "Water the plants");
+        final posts = (await save(t, tester)).posts;
+        expect(posts, saved == null ? null : OwnRoutineChatView(name: saved));
+      });
+    }
+
+    testWidgets("a chat to make with no name is the message's to name, "
+        "whatever the routine's", (tester) async {
+      final edit = routine(name: "Plants", posts: own);
+      final t = await show(tester, [edit], []);
+      await tester.tap(find.text("Plants"));
+      await tester.pumpAndSettle();
+      expect(hint(tester), "Water the plants");
+      await typeName(tester, "Garden");
+      await typeName(tester, " ");
+      final saved = await save(t, tester);
+      expect((saved.name, saved.posts), ("Plants", null));
+    });
+
+    testWidgets("a home with no chats offers only one to make", (tester) async {
+      const first = "The routine's first run makes the chat.";
+      await open(tester, [], []);
+      expect(find.text(first), findsNothing);
+      await choose(tester, same);
+      expect(chosen(tester), [same, ""]);
+      expect(find.text(existing), findsNothing);
+      expect(find.text(first), findsOneWidget);
+    });
+
+    testWidgets("a chat to make stays so on another home", (tester) async {
+      await open(tester, [], [
+        chat("a", "Look at my notes", DateTime.now()),
+        chat("w", "Work notes", DateTime.now(), home: "laptop"),
+      ]);
+      await choose(tester, same);
+      await typeName(tester, "Garden");
+      await pick(tester, homeMenu, "Work laptop");
+      expect(chosen(tester), [same, create, "Garden"]);
     });
 
     // Its home writes it without the deleted chat then, so nothing says any
@@ -1420,7 +1662,8 @@ void main() {
       /// Opens the form, which shows the own chat, and the note if `noted`.
       Future<void> form({required bool noted}) async {
         await tester.tap(find.text("Water the plants"));
-        await untilShown(tester, shown(ownOption));
+        await untilShown(tester, posting);
+        expect(chosen(tester), [same, create, ""]);
         expect(find.text(note), noted ? findsOneWidget : findsNothing);
         // A spinner on the page may keep it from settling.
         Navigator.of(tester.element(posting)).pop();
