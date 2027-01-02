@@ -59,7 +59,8 @@ let tapped = $state(false);
 let draft = $state("");
 /** A paste refused for taking the text past the cap, until the next input. */
 let pasteRefused = $state(false);
-/** The edit's box, while editing. */
+/** The edit's form and its box, while editing. */
+let form = $state<HTMLFormElement>();
 let field = $state<HTMLTextAreaElement>();
 /** Past the cap, which the core would refuse. */
 const tooLong = $derived(draft.length > MAX_MESSAGE);
@@ -68,13 +69,19 @@ const sendable = $derived(
   (!!draft.trim() || content.attachments.length > 0) && !tooLong,
 );
 
-// Grow with the text, up to the CSS max-height.
+// Grow with the text, up to the CSS max-height, its buttons still in view.
 $effect(() => {
   if (!field) return;
   void draft;
   field.style.height = "auto";
   field.style.height = `${field.scrollHeight}px`;
+  showForm();
 });
+
+/** Brings the whole edit into view, where the browser may show its box alone. */
+function showForm() {
+  form?.scrollIntoView({ block: "nearest" });
+}
 
 function edit() {
   draft = content.text;
@@ -128,6 +135,9 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
 }
 </script>
 
+<!-- As a phone's keyboard opens under the edit. -->
+<svelte:window onresize={showForm} />
+
 <!-- A tap is a touch screen's hover; a key reaches each action itself. -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -137,6 +147,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
   {#if editing}
     <form
       class="edit"
+      bind:this={form}
       onsubmit={(e) => {
         e.preventDefault();
         saveEdit();
@@ -279,7 +290,8 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
 
   .edit textarea {
     min-height: 3rem;
-    max-height: 16rem;
+    /* In a short window, as over a phone's keyboard, its buttons fit too. */
+    max-height: min(16rem, 100dvh - 9rem);
     padding: 0;
     border: 0;
     background: none;

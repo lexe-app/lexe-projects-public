@@ -1357,6 +1357,14 @@ $effect.pre(() => {
     padding: 0 var(--gutter) calc(var(--space-2) + env(safe-area-inset-bottom));
   }
 
+  /* While a message is edited over a small phone's keyboard, the edit has
+     the room. */
+  @media (max-height: 25rem) {
+    .chat-page:has(:global(form.edit)) > :is(.jump, .foot) {
+      display: none;
+    }
+  }
+
   .out {
     display: flex;
     flex-direction: column;
