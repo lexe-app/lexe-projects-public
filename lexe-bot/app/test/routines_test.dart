@@ -1256,8 +1256,7 @@ void main() {
     });
 
     const ownOption = "A new chat just for this routine";
-    const note =
-        "The routine's chat was deleted, so its next run makes a new one.";
+    const note = "This routine's previous chat was deleted.";
 
     testWidgets("its own new chat shows, and can't be chosen again", (
       tester,

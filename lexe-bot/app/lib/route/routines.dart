@@ -1300,11 +1300,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 ],
               ),
               if (deleted)
-                Text(
-                  "The routine's chat was deleted, so its next run makes a new "
-                  "one.",
-                  style: label,
-                ),
+                Text("This routine's previous chat was deleted.", style: label),
               const SizedBox(height: Space.s300),
               _SwitchRow(
                 title: "Skip approvals for this routine",

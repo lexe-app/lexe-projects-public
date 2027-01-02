@@ -49,7 +49,7 @@ const same = $derived(
 /** What to know of the chat to make. */
 const hint = $derived(
   chatDeleted
-    ? "The routine's chat was deleted, so its next run makes a new one."
+    ? "This routine's previous chat was deleted."
     : !offersChats
       ? "The routine's first run makes the chat."
       : null,

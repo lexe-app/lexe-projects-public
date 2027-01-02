@@ -253,8 +253,7 @@ describe("the chat a routine posts to", () => {
     ]);
   });
 
-  const note =
-    "The routine's chat was deleted, so its next run makes a new one.";
+  const note = "This routine's previous chat was deleted.";
 
   it("is the routine's own, which a save leaves, until another is picked", () => {
     const own = { posts: { kind: "own", name: null } } as const;
