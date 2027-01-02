@@ -6,6 +6,7 @@ import { dispatch, views } from "../lib/views.svelte";
 import { signInName } from "../ui/accountNumber";
 import Icon from "../ui/Icon.svelte";
 import PasswordField from "../ui/PasswordField.svelte";
+import { focusError } from "../ui/refocus.svelte";
 import Spinner from "../ui/Spinner.svelte";
 
 /** The account's change-password form and its result. */
@@ -25,6 +26,7 @@ let changed = $state(false);
 /** The password's form is open, from "Change password" until it changes. */
 let changingPassword = $state(false);
 let changePasswordButton = $state<HTMLButtonElement>();
+let form = $state<HTMLFormElement>();
 
 const mismatch = $derived(
   checked && confirm !== password ? "The passwords don't match." : "",
@@ -35,7 +37,10 @@ function changePassword(e: SubmitEvent) {
   e.preventDefault();
   checked = true;
   changed = false;
-  if (confirm !== password) return;
+  if (confirm !== password) {
+    void showError();
+    return;
+  }
   dispatch({ kind: "change_password", current, password });
 }
 
@@ -46,8 +51,14 @@ $effect(() => {
   views.passwordChanged = null;
   failed = outcome.error;
   changed = !outcome.error;
-  if (changed) void closePasswordForm();
+  void (changed ? closePasswordForm() : showError());
 });
+
+/** Goes to the refused form's error, once it shows. */
+async function showError() {
+  await tick();
+  focusError(form);
+}
 
 /** Opens the password's form, at its first field. */
 async function openPasswordForm() {
@@ -91,7 +102,7 @@ async function closePasswordForm() {
     signs out your other devices, but your recovery code stays the
     same and your agent keeps running.
   </p>
-  <form class="password" onsubmit={changePassword}>
+  <form class="password" onsubmit={changePassword} bind:this={form}>
     <!-- For password managers, which file a password by its
       account. -->
     <input
