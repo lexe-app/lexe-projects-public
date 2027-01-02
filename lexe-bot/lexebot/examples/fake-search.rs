@@ -10,6 +10,7 @@
 use std::{env, net::SocketAddr};
 
 use lexebot::test_utils::search::FakeSearch;
+use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() {
@@ -17,7 +18,8 @@ async fn main() {
         Some(addr) => addr.parse::<SocketAddr>().expect("An address"),
         None => SocketAddr::from(([127, 0, 0, 1], 0)),
     };
-    let fake = FakeSearch::start_on(addr).await;
+    let listener = TcpListener::bind(addr).await.expect("Binds");
+    let fake = FakeSearch::serve(listener);
     println!("Serving the fake search at {}", fake.url);
     std::future::pending::<()>().await;
 }
