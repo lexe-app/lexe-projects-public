@@ -94,7 +94,7 @@ export class Draft {
       } else if (file.size > largest) {
         refused.push(`${file.name} is over ${formatSize(largest)}.`);
       } else {
-        const id = nextId++;
+        const id = fileId();
         this.files.push({
           id,
           name: file.name,
@@ -126,7 +126,7 @@ export class Draft {
   fill(text: string, attachments: AttachmentView[]): void {
     this.text = text;
     this.files = attachments.map((attachment) => ({
-      id: nextId++,
+      id: fileId(),
       name: attachment.name ?? attachment.media_type,
       size: attachment.size,
       mediaType: attachment.media_type,
@@ -177,6 +177,11 @@ export function isImage(file: ComposerFile): boolean {
 }
 
 let nextId = 0;
+
+/** A chip's key that no other file of the tab has. */
+export function fileId(): number {
+  return nextId++;
+}
 
 /** The last upload asked for, which the next waits for. */
 let uploads = Promise.resolve();

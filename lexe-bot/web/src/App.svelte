@@ -13,7 +13,13 @@ import { demoBuild } from "./lib/demo";
 import { appName } from "./lib/deployment";
 import { LOCAL_TZ } from "./lib/format";
 import { TurnNotices } from "./lib/notices.svelte";
-import { chatPath, navigate, parseRoute, router } from "./lib/router.svelte";
+import {
+  chatPath,
+  navigate,
+  parseRoute,
+  router,
+  shownRoute,
+} from "./lib/router.svelte";
 import {
   connect,
   dispatch,
@@ -58,7 +64,7 @@ const UNREADABLE =
   "reloading doesn't help, you can reset this browser.";
 const RESET = { label: "Reset this browser", take: resetDevice };
 
-const route = $derived(parseRoute(router.path, router.search));
+const route = $derived(shownRoute());
 const session = $derived(views.session);
 let demoEntry = demoBuild && location.pathname === "/";
 let stopDemoUpdates: (() => void) | undefined;
@@ -166,9 +172,16 @@ $effect(() => {
 
 /** Whether the tab shows. */
 let visible = $state(document.visibilityState === "visible");
-/** The chat the user can see: a chat's page, open, in a tab that shows. */
+/**
+ * The chat the user can see: a chat's page, open, in a tab that shows. An
+ * incognito chat has no unread mark to clear.
+ */
 const viewing = $derived(
-  account && route.page === "chat" && visible && views.chat?.id === route.chat
+  account &&
+    route.page === "chat" &&
+    visible &&
+    views.chat?.id === route.chat &&
+    !views.chat?.incognito
     ? route.chat
     : null,
 );
@@ -186,12 +199,23 @@ const gone = new GoneNotice();
 onDestroy(() => gone.close());
 $effect(() => gone.follow(session));
 
-/** A turn's end or ask, while the page goes unseen. */
+const incognito = $derived(views.chats.filter((chat) => chat.incognito));
+/** Ends the incognito chats, whose end forgets what the page keeps of them. */
+function endIncognito() {
+  for (const { id } of incognito) dispatch({ kind: "end_incognito", chat: id });
+}
+
+/** A turn's end or ask, while the page goes unseen: an incognito chat's none. */
 const notices = new TurnNotices();
 onDestroy(() => notices.close());
+const noticed = $derived(
+  incognito.length
+    ? views.chats.filter((chat) => !chat.incognito)
+    : views.chats,
+);
 $effect(() => {
   const live = account?.sync.state.kind === "live";
-  notices.follow(views.chats, views.blocks, live);
+  notices.follow(noticed, views.blocks, live);
 });
 
 // What the page keeps of a chat goes with it, deleted here or elsewhere: its
@@ -294,7 +318,8 @@ const signedOutPage = $derived(
 );
 
 $effect(() => {
-  const chat = views.chat?.title;
+  // The browser keeps the titles of the pages it showed.
+  const chat = views.chat?.incognito ? "Incognito chat" : views.chat?.title;
   const title =
     account === null
       ? null
@@ -316,10 +341,15 @@ $effect(() => {
 });
 </script>
 
+<!-- A page that the browser keeps for Back keeps no incognito chat. -->
 <svelte:window
   onhashchange={() => {
     if (location.hash) fragments++;
   }}
+  onbeforeunload={(e) => {
+    if (incognito.length) e.preventDefault();
+  }}
+  onpagehide={endIncognito}
 />
 <svelte:document
   onvisibilitychange={() => (visible = document.visibilityState === "visible")}

@@ -13,7 +13,7 @@ import { FEEDBACK, shareFeedback } from "../chat/feedback";
 import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
 import { openDesktopView } from "../desktop/open";
-import { deleteChat, signOut } from "../lib/actions";
+import { deleteChat, endIncognito, signOut } from "../lib/actions";
 import { demoBuild, demoStoryPath } from "../lib/demo";
 import { device } from "../lib/device.svelte";
 import {
@@ -23,7 +23,7 @@ import {
   navigate,
   router,
 } from "../lib/router.svelte";
-import { dispatch, views } from "../lib/views.svelte";
+import { dispatch, startIncognito, views } from "../lib/views.svelte";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
 import { notificationPermission } from "../settings/notificationPermission.svelte";
 import { openSettings, settingsDestination } from "../settings/open";
@@ -54,12 +54,13 @@ import UpdateNotice from "./UpdateNotice.svelte";
 
 /**
  * The bots, the search of the chats, "New chat", "New bot" where the client
- * shows bots, and the chats (each running or waiting marked), the homes and
- * their state, the credit, "Share feedback" where the client can send it,
- * and the account's menu. In the drawer, each home has one line, which opens
- * it in Settings, and the cloud home's Desktop. Collapsed, a strip of buttons
- * (`SidebarStrip`) stands in its place, and what the open sidebar holds, such
- * as its scroll and a code half typed, waits out of sight and reach.
+ * shows bots, and the chats (each running or waiting marked, and an incognito
+ * one by a mask), the homes and their state, the credit, "Share feedback"
+ * where the client can send it, and the account's menu. In the drawer, each
+ * home has one line, which opens it in Settings, and the cloud home's
+ * Desktop. Collapsed, a strip of buttons (`SidebarStrip`) stands in its
+ * place, and what the open sidebar holds, such as its scroll and a code half
+ * typed, waits out of sight and reach.
  */
 let {
   account,
@@ -156,9 +157,15 @@ const syncLabel = $derived(
 );
 /** The pinned bot being dragged to another place among them. */
 let dragged = $state<string | null>(null);
-/** The chat open, which "Share feedback" offers. */
+/** The chat open, which "Share feedback" offers, unless it is incognito. */
 const openChat = $derived(
-  page === "chat" ? views.chats.find((chat) => chat.id === current) : null,
+  page === "chat"
+    ? views.chats.find((chat) => chat.id === current && !chat.incognito)
+    : null,
+);
+/** Whether the home that new chats go to offers incognito chats. */
+const offersIncognito = $derived(
+  views.homes.some((home) => home.selected && home.incognito),
 );
 /**
  * The bot whose row takes focus once `shown` says the rows show what was
@@ -193,6 +200,18 @@ function follow(e: MouseEvent, path: string) {
 function newChat(e: MouseEvent) {
   newBot.bot = null;
   follow(e, "/");
+}
+
+function newIncognito() {
+  newBot.bot = null;
+  startIncognito();
+  onnavigate();
+}
+
+/** Shows an incognito chat, which has no address for a link to name. */
+function showIncognito(chat: string) {
+  navigate("/", { incognito: chat });
+  onnavigate();
 }
 
 /** Collapses the sidebar, and focuses the strip's button that expands it. */
@@ -607,6 +626,14 @@ with a mark for what the open sidebar says of Settings and the sync. -->
           >
             <Icon name="plus" size={16} /> New chat
           </a>
+          {#if offersIncognito}
+            <Menu label="More ways to start a chat">
+              {#snippet trigger()}<Icon name="chevron-down" size={16} />{/snippet}
+              <button type="button" role="menuitem" onclick={newIncognito}>
+                <Icon name="mask" size={16} /> New incognito chat
+              </button>
+            </Menu>
+          {/if}
         </div>
         {#if views.bots}
           {@const botOpen = newOpen && !!newBot.bot}
@@ -627,7 +654,30 @@ with a mark for what the open sidebar says of Settings and the sync. -->
             {@const open = chat.id === current && page === "chat"}
             {@const restart = storyPath(chat.id)}
             <li class={["chat", open && "current"]}>
-              {#if renaming === chat.id}
+              {#if chat.incognito}
+                <button
+                  type="button"
+                  class="row"
+                  aria-current={open ? "page" : undefined}
+                  onclick={() => showIncognito(chat.id)}
+                >
+                  <span class="marker" role="img" aria-label="Incognito chat">
+                    <Icon name="mask" size={16} />
+                  </span>
+                  <span class="title">{chat.title}</span>
+                  {@render markers(chat)}
+                </button>
+                <Menu label="More for {chat.title}">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="danger"
+                    onclick={() => endIncognito(chat.id)}
+                  >
+                    <Icon name="x" size={16} /> End incognito chat
+                  </button>
+                </Menu>
+              {:else if renaming === chat.id}
                 <RenameField {chat} ondone={() => renamed(chat.id)} />
               {:else}
                 <a
@@ -1084,7 +1134,8 @@ with a mark for what the open sidebar says of Settings and the sync. -->
   }
 
   .chat a,
-  .new button {
+  .row,
+  .new .chat > button {
     display: flex;
     gap: var(--space-2);
     align-items: center;
@@ -1096,29 +1147,34 @@ with a mark for what the open sidebar says of Settings and the sync. -->
     text-decoration: none;
   }
 
-  .chat a:focus-visible {
+  .chat a:focus-visible,
+  .row:focus-visible {
     outline-offset: -2px;
   }
 
   /* Their icons under the search's. Their words stay on one line, where the
      current one's heavier type would otherwise wrap in half the row. */
   .new a,
-  .new button {
+  .new .chat > button {
     padding: 0 var(--space-3);
     white-space: nowrap;
   }
 
-  .new button {
+  .new .chat > button,
+  .row {
     width: 100%;
     background: transparent;
     font-weight: inherit;
   }
 
-  .new .current button {
-    color: var(--text-strong);
-    font-weight: var(--fw-label);
+  .row {
+    border: 0;
+    line-height: inherit;
+    text-align: left;
   }
 
+  .new .current > button,
+  .chat.current .row,
   .chat.current a {
     color: var(--text-strong);
     font-weight: var(--fw-label);
@@ -1180,8 +1236,21 @@ with a mark for what the open sidebar says of Settings and the sync. -->
     opacity: 1;
   }
 
-  .chat:is(:hover, :focus-within, .current) a {
+  .chat:is(:hover, :focus-within, .current) :is(a, .row) {
     padding-right: 2.5rem;
+  }
+
+  /* New chat's other ways always show, beside its words. */
+  .new .chat :global(.menu-root) {
+    opacity: 1;
+  }
+
+  .new .chat :global(.menu-root .trigger) {
+    width: 1.75rem;
+  }
+
+  .new .chat:has(:global(.menu-root)) a {
+    padding-right: 1.75rem;
   }
 
   .none {
@@ -1556,13 +1625,13 @@ with a mark for what the open sidebar says of Settings and the sync. -->
       opacity: 1;
     }
 
-    .chat a {
+    .chat :is(a, .row) {
       padding-right: 2.5rem;
     }
   }
 
   @media (max-width: 879px) {
-    .chat a,
+    .chat :is(a, .row),
     .chat :global(.menu-root .trigger) {
       height: 2.75rem;
     }

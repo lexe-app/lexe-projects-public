@@ -10,8 +10,8 @@ import {
   type FilesPlace,
   folderPlace,
   openPane,
-  parseRoute,
   router,
+  shownRoute,
 } from "../lib/router.svelte";
 import { onAccountGone, onChatGone, views } from "../lib/views.svelte";
 
@@ -89,7 +89,7 @@ export class ChatTabs {
 
 /** The chat whose page shows, beside which its tabs show; null elsewhere. */
 export function chatShown(): string | null {
-  const route = parseRoute(router.path);
+  const route = shownRoute();
   if (route.page !== "chat" || !route.chat) return null;
   return views.chat?.id === route.chat ? route.chat : null;
 }

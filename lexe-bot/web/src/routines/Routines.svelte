@@ -151,12 +151,14 @@ function chatTitle(posts: RoutineChatView): string {
 }
 
 /**
- * The chats "Posting to" offers: the routine's home's, by title. Where a
- * title repeats, each adds its last activity's day, and where the day
- * repeats too, the time.
+ * The chats "Posting to" offers: the saved ones of the routine's home, by
+ * title. Where a title repeats, each adds its last activity's day, and where
+ * the day repeats too, the time.
  */
 const chatChoices = $derived.by(() => {
-  const chats = views.chats.filter((chat) => chat.home === homeId);
+  const chats = views.chats.filter(
+    (chat) => chat.home === homeId && !chat.incognito,
+  );
   const dated = ({ title, updated_at }: ChatSummary) =>
     `${title} · ${day(updated_at)}`;
   const titles = counts(chats.map(({ title }) => title));

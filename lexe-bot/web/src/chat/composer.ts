@@ -33,6 +33,11 @@ export function composerKey(
  */
 export const MAX_MESSAGE = 100_000;
 
+/** Why a field that can't attach a paste as a file refuses a long one. */
+export const TOO_LONG =
+  "This message is too long. A message can have at most " +
+  `${MAX_MESSAGE.toLocaleString("en")} characters.`;
+
 /**
  * The box's placeholder, in a chat or a new one: to the bot named `bot`, or
  * else to lexe.bot.

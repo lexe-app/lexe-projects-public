@@ -32,7 +32,13 @@ import { toast } from "../ui/toast.svelte";
 import { announce, announceChanges } from "./announce.svelte";
 import { applyBlocks, type BlockList, NO_BLOCKS, openChat } from "./blocks";
 import { type DemoAction, type DemoPlayback, demoBuild } from "./demo";
-import { chatPath, navigate, parseRoute, router } from "./router.svelte";
+import {
+  chatPath,
+  forgetIncognito,
+  navigate,
+  router,
+  shownRoute,
+} from "./router.svelte";
 
 export const DEMO_REPLY = "This is a demo. Sign up to ask your own.";
 
@@ -198,9 +204,24 @@ let opening: string | null | undefined;
  */
 let routeAsked = false;
 
+/**
+ * That an incognito chat was asked for, and the chat open at the time, which
+ * it isn't, until it opens.
+ */
+let starting: { from: string | null } | null = null;
+
 function openChatIntent(chat: string | null): void {
   opening = chat;
+  starting = null;
   dispatch({ kind: "open_chat", chat });
+}
+
+/** Starts an incognito chat, which shows once it opens, whatever the page. */
+export function startIncognito(): void {
+  routeAsked = true;
+  opening = undefined;
+  starting = { from: views.chat?.id ?? null };
+  dispatch({ kind: "start_incognito" });
 }
 
 function apply(update: Update): void {
@@ -289,6 +310,7 @@ function apply(update: Update): void {
       views.passwordChanged = { error: update.error };
       break;
     case "error": {
+      starting = null;
       // The chat asked for may not exist; stay where the core is.
       if (opening !== undefined) {
         opening = undefined;
@@ -327,13 +349,14 @@ export function onChatGone(forget: (chat: string) => void): () => void {
 /**
  * Forgets each chat that `chats` drops from the list, and a message the core
  * gave for its composer. While the account isn't open the core lists no
- * chats, which deletes none.
+ * chats, which deletes none but the incognito ones, which end with it.
  */
 function forgetDropped(chats: ChatSummary[]): void {
-  if (views.session?.kind !== "ready") return;
+  const ready = views.session?.kind === "ready";
   const listed = new Set(chats.map((chat) => chat.id));
-  for (const { id } of views.chats) {
-    if (listed.has(id)) continue;
+  for (const { id, incognito } of views.chats) {
+    if (listed.has(id) || !(ready || incognito)) continue;
+    if (incognito) forgetIncognito(id);
     if (views.composer?.chat === id) views.composer = null;
     for (const forget of forgetters) forget(id);
   }
@@ -389,15 +412,22 @@ function forgetAccountGone(session: SessionView): void {
 }
 
 /**
- * Puts the open chat in the address bar, while a chat's page shows: in place
- * of a new chat's page or of a chat that went, else as a new entry.
+ * Puts the open chat in the address bar, while a chat's page shows, or on any
+ * page an incognito chat just started: in place of a new chat's page or of a
+ * chat that went, else as a new entry.
  */
 function followOpenChat(): void {
-  const route = parseRoute(router.path);
-  if (route.page !== "chat") return;
+  const route = shownRoute();
   const chat = views.chat?.id ?? null;
-  if (route.chat === chat) return;
-  navigate(chatPath(chat), { replace: route.chat === null || chat === null });
+  const incognito = views.chat?.incognito ? chat : null;
+  const started = !!starting && !!incognito && incognito !== starting.from;
+  if (started) starting = null;
+
+  const onChat = route.page === "chat";
+  if (!(onChat || started) || (onChat && route.chat === chat)) return;
+  const replace = onChat && (route.chat === null || chat === null);
+  const path = incognito ? "/" : chatPath(chat);
+  navigate(path, { replace, incognito });
 }
 
 /**

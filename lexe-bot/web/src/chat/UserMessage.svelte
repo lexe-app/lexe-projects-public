@@ -8,7 +8,12 @@ import Menu from "../ui/Menu.svelte";
 import { byKind } from "./attached";
 import Branches from "./Branches.svelte";
 import Bubble from "./Bubble.svelte";
-import { composerKey, MAX_MESSAGE, pastesPastCap } from "./composer";
+import {
+  composerKey,
+  MAX_MESSAGE,
+  pastesPastCap,
+  TOO_LONG,
+} from "./composer";
 import MessageFiles from "./MessageFiles.svelte";
 import MessagePictures from "./MessagePictures.svelte";
 import { confirmPastEffects } from "./past";
@@ -20,7 +25,8 @@ import SnapshotAction from "./SnapshotAction.svelte";
  * a message may be sent, Edit (in place: a new version from here, with the
  * same files) and a menu of Rewind (back to before it, its text and files in
  * the composer), which show on hover, focus or a tap, while the menu is
- * open, and always with versions. One that a routine's run sent says so.
+ * open, and always with versions. One that a routine's run sent says so. In
+ * an incognito chat the one action is Copy.
  */
 let {
   key,
@@ -29,6 +35,7 @@ let {
   effectsAfter,
   sends = true,
   sharesSnapshots = false,
+  incognito = false,
 }: {
   /** The block's. */
   key: string;
@@ -39,10 +46,12 @@ let {
   /** A message may be sent, which an edit does, and the composer shows. */
   sends?: boolean;
   sharesSnapshots?: boolean;
+  incognito?: boolean;
 } = $props();
 
 /** Its pictures show above its text, and its other files below. */
 const files = $derived(byKind(content.attachments));
+const editable = $derived(sends && !incognito);
 const shareable = $derived(sharesSnapshots && !!content.text.trim());
 let editing = $state(false);
 /** A tap showed the actions. */
@@ -143,10 +152,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
         {@attach (element) => element.focus()}
       ></textarea>
       {#if tooLong || pasteRefused}
-        <p class="error-text" role="alert">
-          This message is too long. A message can have at most
-          {MAX_MESSAGE.toLocaleString("en")} characters.
-        </p>
+        <p class="error-text" role="alert">{TOO_LONG}</p>
       {/if}
       {#if content.attachments.length}
         <MessageFiles files={content.attachments} />
@@ -188,7 +194,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
           <Icon name="copy" size={15} />
         </button>
       {/if}
-      {#if sends}
+      {#if editable}
         <button
           type="button"
           class="ghost icon sm"
@@ -199,10 +205,10 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
           <Icon name="pencil" size={15} />
         </button>
       {/if}
-      {#if sends || shareable}
+      {#if editable || shareable}
         <Menu label="More for this message" triggerClass="ghost icon sm">
           {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
-          {#if sends}
+          {#if editable}
             <button type="button" role="menuitem" onclick={rewind}>
               <Icon name="rewind" size={16} />
               Go back to before this message

@@ -5,10 +5,12 @@ import {
   botPath,
   chatPath,
   filesPath,
+  forgetIncognito,
   guardLeaving,
   navigate,
   parseRoute,
   router,
+  shownRoute,
   takeFragment,
   trashPath,
 } from "./router.svelte";
@@ -314,6 +316,50 @@ describe("a guard on leaving", () => {
       stayed();
     },
   );
+});
+
+describe("an incognito chat's entry", () => {
+  const ID = "0a1b2c";
+  const chat = { page: "chat", chat: ID };
+  const newChat = { page: "chat", chat: null };
+  beforeEach(() => {
+    navigate("/", { replace: true });
+    navigate("/", { incognito: ID });
+  });
+  afterEach(() => forgetIncognito(ID));
+
+  it("shows the chat, and keeps none of its id", () => {
+    expect(shownRoute()).toEqual(chat);
+    expect(chatPath(ID)).toBe("/");
+    expect(chatPath(ID, "cd")).not.toContain(ID);
+    expect(JSON.stringify([location.href, history.state])).not.toMatch(
+      /0a1b2c|incognito/i,
+    );
+  });
+
+  it("is one of its own, beside a new chat's", () => {
+    const { length } = history;
+    navigate("/", { incognito: ID });
+    expect(history.length).toBe(length);
+    navigate("/");
+    expect(history.length).toBe(length + 1);
+    expect(shownRoute()).toEqual(newChat);
+    history.back();
+    expect(shownRoute()).toEqual(chat);
+  });
+
+  it("shows a new chat once the chat ended", () => {
+    navigate("/settings");
+    forgetIncognito(ID);
+    history.back();
+    expect(shownRoute()).toEqual(newChat);
+  });
+
+  it("shows a new chat after a reload", async () => {
+    vi.resetModules();
+    const fresh = await import("./router.svelte");
+    expect(fresh.shownRoute()).toEqual(newChat);
+  });
 });
 
 describe("takeFragment", () => {

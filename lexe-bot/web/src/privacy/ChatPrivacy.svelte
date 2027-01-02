@@ -7,7 +7,7 @@ import type {
 import PickMenu from "../ui/PickMenu.svelte";
 import PickRow from "../ui/PickRow.svelte";
 import type { ChooseModel } from "./controls";
-import PrivacyDialog from "./PrivacyDialog.svelte";
+import SwitchWarning from "./SwitchWarning.svelte";
 
 let {
   chat,
@@ -17,6 +17,7 @@ let {
   prompt,
   switching,
   restrictions,
+  suppresses = true,
   onchoose,
 }: {
   chat: string;
@@ -26,6 +27,8 @@ let {
   prompt?: string;
   switching: boolean;
   restrictions?: PrivacyRestrictionsView;
+  /** The warning offers to stay away from then on. */
+  suppresses?: boolean;
   onchoose: (choice: ChooseModel) => void;
 } = $props();
 
@@ -34,13 +37,6 @@ const exposure = {
   zdr: "Outside a TEE",
   unchecked: "Outside a TEE · Unchecked route",
   unknown: "Exposure unknown",
-};
-const nextMessage = {
-  tee: "Your next message goes only to a model in checked secure hardware.",
-  zdr: "The model’s host can read your next message outside a TEE.",
-  unchecked:
-    "Whoever runs the model can read your next message. This home connects directly without checking the route.",
-  unknown: "We can’t tell who can read your next message on this route.",
 };
 
 let button = $state<HTMLButtonElement>();
@@ -143,32 +139,23 @@ $effect(() => {
 
 {#if warned && warning && !switching}
   {@const pending = warning}
-  <PrivacyDialog
+  <SwitchWarning
     title="Switch this chat to {catalog.get(warned.model)?.name ??
       warned.model}?"
-    cancel="Cancel"
+    level={warned.level}
+    {restrictions}
+    action="Switch model"
     opener={button}
+    onconfirm={() => confirm(pending)}
     oncancel={dismiss}
   >
-    <p>{nextMessage[warned.level ?? "unknown"]}</p>
-    <p>
-      Your next message can include this chat’s history, attachments, summaries
-      and tool results, including memories quoted in them.
-      {#if restrictions?.non_tee_memory_allowed}
-        It can also include new shared memory.
-      {/if}
-    </p>
-    <p>Switching back can’t undo what you send.</p>
-    <label class="check">
-      <input type="checkbox" bind:checked={skip}>
-      Don’t show again
-    </label>
-    {#snippet actions()}
-      <button type="button" onclick={() => confirm(pending)}>
-        Switch model
-      </button>
-    {/snippet}
-  </PrivacyDialog>
+    {#if suppresses}
+      <label class="check">
+        <input type="checkbox" bind:checked={skip}>
+        Don’t show again
+      </label>
+    {/if}
+  </SwitchWarning>
 {/if}
 
 <style>

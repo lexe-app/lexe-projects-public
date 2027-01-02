@@ -8,7 +8,7 @@ import Icon from "../ui/Icon.svelte";
  * The agent asks the user to choose: the question, `children` if any, and,
  * under "Reply with:", a button per option, which sends the option's text as
  * the user's message. Once a message follows, its option, if it is one, stays
- * marked.
+ * marked. `onanswer`, if given, sends it instead, and may ask first.
  */
 let {
   chat,
@@ -17,6 +17,7 @@ let {
   status,
   running,
   sends = true,
+  onanswer,
   children,
 }: {
   chat: string;
@@ -27,6 +28,7 @@ let {
   running: boolean;
   /** A message may be sent, which an answer is. */
   sends?: boolean;
+  onanswer?: (text: string) => void;
   children?: Snippet;
 } = $props();
 
@@ -41,6 +43,7 @@ const live = $derived(!answered && !running && !sent && sends);
 
 function pick(option: string) {
   if (!live) return;
+  if (onanswer) return onanswer(option);
   sent = true;
   dispatch({ kind: "send", chat, text: option, model: null });
 }

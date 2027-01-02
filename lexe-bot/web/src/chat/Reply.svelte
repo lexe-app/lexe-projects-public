@@ -22,7 +22,8 @@ import TurnCost, { splitShown } from "./TurnCost.svelte";
  * here) and Report, and the model and what the request cost under it; while
  * it streams, only its versions. The actions show on hover, focus or a tap,
  * while the menu is open, and always if `last` or with versions. The cost
- * opens to its split if the request made web searches.
+ * opens to its split if the request made web searches. In an incognito chat
+ * the one action is Copy.
  */
 let {
   key,
@@ -36,6 +37,7 @@ let {
   effectsAfterMessage,
   sends = true,
   sharesSnapshots = false,
+  incognito = false,
 }: {
   /** The chat block's key: see `Markdown`'s. */
   key: string;
@@ -55,6 +57,7 @@ let {
   /** A message may be sent, which Regenerate does. */
   sends?: boolean;
   sharesSnapshots?: boolean;
+  incognito?: boolean;
 } = $props();
 
 /**
@@ -128,7 +131,7 @@ async function fork() {
           <Icon name="copy" size={15} />
         </button>
       {/if}
-      {#if endsTurn && sends}
+      {#if endsTurn && sends && !incognito}
         <button
           type="button"
           class="ghost icon sm"
@@ -139,30 +142,32 @@ async function fork() {
           <Icon name="refresh" size={15} />
         </button>
       {/if}
-      <Menu
-        label="More for this reply"
-        triggerClass="ghost icon sm"
-        align="start"
-      >
-        {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
-        {#if endsTurn}
-          <button type="button" role="menuitem" onclick={fork}>
-            <Icon name="branch" size={16} />
-            New chat from here
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onclick={() => (reporting = true)}
-          >
-            <Icon name="flag" size={16} />
-            {REPORT.action}
-          </button>
-        {/if}
-        {#if shareable}
-          <SnapshotAction {chat} node={content.node} />
-        {/if}
-      </Menu>
+      {#if !incognito}
+        <Menu
+          label="More for this reply"
+          triggerClass="ghost icon sm"
+          align="start"
+        >
+          {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
+          {#if endsTurn}
+            <button type="button" role="menuitem" onclick={fork}>
+              <Icon name="branch" size={16} />
+              New chat from here
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => (reporting = true)}
+            >
+              <Icon name="flag" size={16} />
+              {REPORT.action}
+            </button>
+          {/if}
+          {#if shareable}
+            <SnapshotAction {chat} node={content.node} />
+          {/if}
+        </Menu>
+      {/if}
       {#if endsTurn && model}
         <span class="model">{model}</span>
       {/if}

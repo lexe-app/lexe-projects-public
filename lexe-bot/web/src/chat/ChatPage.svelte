@@ -8,7 +8,7 @@ import CreditStatus from "../credits/CreditStatus.svelte";
 import { places } from "../credits/places.svelte";
 import { freeTimeLine } from "../credits/plan";
 import { cloudComputerNotice, composerLimit } from "../credits/simple";
-import { deleteChat } from "../lib/actions";
+import { deleteChat, endIncognito } from "../lib/actions";
 import {
   effectsAfter,
   endsCutTurn,
@@ -64,6 +64,7 @@ import Ghost from "../ui/Ghost.svelte";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
+import AboutIncognito from "./AboutIncognito.svelte";
 import BlockView from "./BlockView.svelte";
 import ChatLinksDialog from "./ChatLinksDialog.svelte";
 import Composer from "./Composer.svelte";
@@ -71,6 +72,7 @@ import { finePrint } from "./composer";
 import { expanded } from "./expanded.svelte";
 import { exportChat } from "./export";
 import { FEEDBACK, shareFeedback } from "./feedback";
+import { NOT_SAVED } from "./incognito";
 import { levelIcon, readers } from "./level";
 import RenameField from "./RenameField.svelte";
 import {
@@ -93,7 +95,8 @@ import { openLiveView } from "./watch";
 /**
  * The open chat, or a new one: its title and menu, its blocks in the list,
  * what the agent is doing, and the composer, which takes files dropped
- * anywhere on the page.
+ * anywhere on the page. An incognito chat has a mask that explains it and an
+ * End button, and none of what acts on a saved chat.
  */
 let {
   routed = null,
@@ -154,6 +157,7 @@ const left = $derived(
 const chat = $derived(
   awaited || (routed === null && views.chat?.id === left) ? null : views.chat,
 );
+const incognito = $derived(!!chat?.incognito);
 /** The blocks, each answered approval folded into its tool call's row. */
 const folded = $derived(foldApprovals(views.blocks.items));
 const blocks = $derived(folded.items);
@@ -192,7 +196,11 @@ const unsure = $derived(
 const freeTime = $derived(
   account?.sync.first_sync
     ? null
-    : freeTimeLine(credits, views.chats.length, now()),
+    : freeTimeLine(
+        credits,
+        views.chats.filter((chat) => !chat.incognito).length,
+        now(),
+      ),
 );
 const composes = $derived(!!credits && !halt && !awaited && !creditOut);
 
@@ -336,6 +344,22 @@ const rows = $derived.by((): Row[] => {
   return rows;
 });
 
+/** An incognito chat is open from before its first message. */
+const unbegun = $derived(incognito && !blocks.length && !status);
+
+// A chat just started takes the focus: its box, for the person to type at
+// once, or on a touch screen, whose keyboard that would open, its heading.
+// The menu that started it gives the focus back to its button as it closes,
+// so this comes after.
+$effect(() => {
+  if (!unbegun) return;
+  tick().then(() => {
+    const touch = matchMedia("(pointer: coarse)").matches;
+    const box = composer?.querySelector<HTMLElement>("[role=textbox]");
+    (touch ? welcomeTitle : (box ?? welcomeTitle))?.focus();
+  });
+});
+
 /** Drops the new bot, and focuses the new chat's heading. */
 async function cancelBot() {
   newBot.bot = null;
@@ -381,6 +405,10 @@ let renaming = $state(false);
 let reading = $state(false);
 /** The header's lock, which opens it and takes focus back. */
 let lock = $state<HTMLButtonElement>();
+/** What an incognito chat keeps shows. */
+let explaining = $state(false);
+/** The header's mask, which opens it and takes focus back. */
+let mask = $state<HTMLButtonElement>();
 const switchedOutside = $derived(
   chat?.model_selection?.outcome.kind === "done" &&
     chat.model_selection.target !== "tee",
@@ -394,6 +422,11 @@ let welcomeTitle = $state<HTMLElement>();
 let composer = $state<HTMLElement>();
 let composerView = $state<Composer>();
 const held = $derived(composerView?.sendHeld() ?? false);
+/** A card's answer in an incognito chat goes through the client's draft. */
+const onanswer = $derived(
+  incognito ? (text: string) => composerView?.sendAnswer(text) : undefined,
+);
+const answerable = $derived(!incognito || composerView?.answerable() === true);
 /** Whether a halted home's notice showed, as of the last change. */
 let haltShown = false;
 /** The credit notice in the composer’s place. */
@@ -558,7 +591,7 @@ $effect.pre(() => {
   {#if !demoBuild && dragDepth && composes}
     <div class="drop" aria-hidden="true">
       <Icon name="paperclip" size={28} />
-      Drop files to attach to your message
+      Drop {incognito ? "images" : "files"} to attach to your message
     </div>
   {/if}
   <header class="chat-head">
@@ -566,6 +599,19 @@ $effect.pre(() => {
     {#if chat && renaming}
       <RenameField {chat} ondone={() => (renaming = false)} />
     {:else}
+      {#if incognito}
+        <button
+          bind:this={mask}
+          type="button"
+          class="ghost icon sm mask"
+          aria-label="Incognito chat"
+          aria-haspopup="dialog"
+          title="Incognito chat"
+          onclick={() => (explaining = true)}
+        >
+          <Icon name="mask" size={18} />
+        </button>
+      {/if}
       <h1 class="title">
         {#if bot?.page}
           {@const page = bot.page}
@@ -612,7 +658,7 @@ $effect.pre(() => {
           Cancel
         </button>
       {/if}
-      {#if chat}
+      {#if chat && !incognito}
         <button
           type="button"
           class="ghost icon sm rename-chat"
@@ -643,7 +689,17 @@ $effect.pre(() => {
           <span>Browser</span>
         </button>
       {/if}
-      {#if chat}
+      {#if chat && incognito}
+        <button
+          type="button"
+          class="secondary sm end"
+          aria-label="End incognito chat"
+          title="End incognito chat"
+          onclick={() => endIncognito(chat.id)}
+        >
+          End
+        </button>
+      {:else if chat}
         <Menu label="Chat actions" bind:button={chatMenu}>
           {#if home}
             <p class="menu-where">
@@ -726,7 +782,15 @@ $effect.pre(() => {
   </header>
 
   <div class="body">
-    {#if chat}
+    {#if unbegun}
+      <div class="welcome">
+        <h2 tabindex="-1" bind:this={welcomeTitle}>What should we do?</h2>
+        <p class="muted">{NOT_SAVED}</p>
+        {#if failed}
+          <p><HostFailedLine /></p>
+        {/if}
+      </div>
+    {:else if chat}
       {#key chat.id}
         {#snippet line({ block, at }: Line)}
           <BlockView
@@ -743,11 +807,15 @@ $effect.pre(() => {
             answer={block.content.kind === "tool_call"
               ? folded.answers.get(block.content.node)
               : undefined}
-            turnMessage={block.content.kind === "turn_end"
+            turnMessage={block.content.kind === "turn_end" && !incognito
               ? tryAgainFrom(blocks, at)
               : null}
-            oncontinue={at === blocks.length - 1 ? () => goOn(block) : null}
-            sends={!creditOut && !held}
+            oncontinue={at === blocks.length - 1 && !incognito
+              ? () => goOn(block)
+              : null}
+            sends={!creditOut && !held && answerable}
+            {incognito}
+            {onanswer}
           />
         {/snippet}
         <VirtualList
@@ -948,7 +1016,10 @@ $effect.pre(() => {
     </div>
   {/if}
 
-  {#if reading && exposedHistory}
+  {#if explaining && incognito}
+    <AboutIncognito opener={mask} onclose={() => (explaining = false)} />
+  {/if}
+  {#if reading && exposedHistory && !incognito}
     <HistoryDialog
       switched={switchedOutside}
       opener={lock}
@@ -1052,6 +1123,11 @@ $effect.pre(() => {
     color: inherit;
   }
 
+  .mask,
+  .end {
+    flex: none;
+  }
+
   .exposed {
     flex: none;
     gap: var(--space-1);
@@ -1113,6 +1189,17 @@ $effect.pre(() => {
       width: 2rem;
       padding: 0;
       border-radius: var(--radius);
+    }
+  }
+
+  /* An incognito chat's exposure leaves its title no room on a small phone,
+     so only a screen reader gets the title there. */
+  @container chat-head (width < 22rem) {
+    .mask + .title:has(+ .exposed) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
     }
   }
 

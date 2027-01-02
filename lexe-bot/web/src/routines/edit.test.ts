@@ -198,6 +198,8 @@ describe("the chat a routine posts to", () => {
       { id: "a", home: "cloud", title: "Notes" },
       { id: "b", home: "laptop", title: "Notes" },
       { id: "c", home: "laptop", title: "Plan" },
+      // Nor one that it doesn't save.
+      { id: "d", home: "cloud", title: "Tide", incognito: true },
     ] as ChatSummary[];
     const { field, choose } = form();
     const posting = () => field<HTMLSelectElement>("Posting to");

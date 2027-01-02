@@ -33,6 +33,7 @@ import {
   teeRequired,
   unlockedDefault,
 } from "../privacy/controls";
+import SwitchWarning from "../privacy/SwitchWarning.svelte";
 import { openSettings, settingsDestination } from "../settings/open";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -42,6 +43,7 @@ import {
   pastedName,
   pastesPastCap,
   placeholder,
+  TOO_LONG,
 } from "./composer";
 import {
   type ComposerFile,
@@ -51,6 +53,7 @@ import {
 } from "./drafts.svelte";
 import EffortPicker from "./EffortPicker.svelte";
 import FileChip from "./FileChip.svelte";
+import { IMAGE_TYPES, IncognitoDraft } from "./incognitoDraft.svelte";
 import { liveStyling } from "./liveStyling";
 import ModelPicker from "./ModelPicker.svelte";
 import { messageLanguage } from "./messageLanguage";
@@ -71,7 +74,9 @@ import StopButton from "./StopButton.svelte";
  * the message past the core's cap, and by a drop on the chat (`attach`). Each
  * is a chip above the box, or a picture a tile, while it uploads and once it
  * has, and Send waits for them all. The chat's text and files are kept until
- * sent.
+ * sent. An incognito chat's are the client's alone to keep, and it takes only
+ * images. Its Send waits for the turn that runs, and first asks about a model
+ * outside a TEE.
  */
 let {
   chat,
@@ -87,15 +92,29 @@ let {
 /** The box's editor, while it shows. */
 let editor: EditorView | undefined;
 let picker = $state<HTMLInputElement>();
-/** Why each file of the last attach was refused. */
+/** Why each file of the last attach, or the last paste, was refused. */
 let refused = $state<string[]>([]);
 
 const id = $derived(chat?.id ?? null);
-const draft = $derived(draftOf(id));
+const incognito = $derived(!!chat?.incognito);
+/** An incognito chat's draft, which the client holds. */
+const unsaved = $derived.by(() => {
+  const view = incognito && untrack(() => chat?.incognito);
+  return id && view ? new IncognitoDraft(id, view) : null;
+});
+const saved = $derived(draftOf(id));
+const draft = $derived(unsaved ?? saved);
+$effect.pre(() => {
+  const view = chat?.incognito;
+  if (view) untrack(() => unsaved?.follow(view));
+});
 /** The chat's home, or where a new chat goes. */
 const home = $derived(
   views.homes.find((h) => (chat ? h.id === chat.home : h.selected)),
 );
+const attachWords = $derived(unsaved ? "Attach images" : "Attach files");
+/** What a screen reader hears of a file on its way. */
+const adding = $derived(unsaved ? "Adding" : "Uploading");
 /** A turn runs that Stop can stop. */
 const stoppable = $derived(!demoBuild && !!chat && canStop(chat, home));
 const touch = window.matchMedia("(pointer: coarse)");
@@ -161,7 +180,11 @@ const hold = $derived(
   ),
 );
 const chooseTee = $derived(hold === "model" || hold === "unknown");
-const canSend = $derived(!hold && !switching && draft.sendable);
+/** An incognito chat takes its next message only once its turn has ended. */
+const turnRuns = $derived(incognito && chat?.run !== "idle");
+const canSend = $derived(
+  !hold && !switching && !turnRuns && draft.sendable,
+);
 
 /** Other ways to send on this page follow the same lock. */
 export function sendHeld() {
@@ -301,19 +324,80 @@ export async function attach(files: File[]) {
     if (files.length) showDemoReply();
     return;
   }
-  refused = await draft.attach(files);
+  const to = draft;
+  const why = await to.attach(files);
+  if (draft === to) refused = why;
+}
+
+/** An incognito message that waits for the person to confirm its model. */
+let asking = $state.raw<{ answer: string | null } | null>(null);
+const confirms = $derived(chat?.incognito?.confirm ?? null);
+/** The client no longer asks, as another model was picked or the chat went. */
+$effect(() => {
+  if (!confirms) asking = null;
+});
+
+/**
+ * Sends the incognito chat's draft, or `answer` in its place, which a card
+ * offers: once the person confirms a model outside a TEE, where the client
+ * asks for that.
+ */
+function sendIncognito(answer: string | null) {
+  if (confirms) asking = { answer };
+  else sendUnsaved(answer);
+}
+
+function confirmSend(answer: string | null) {
+  if (chat && confirms) {
+    const { model, seen } = confirms;
+    dispatch({
+      kind: "choose_model",
+      chat: chat.id,
+      model,
+      seen,
+      warning: "confirmed",
+    });
+  }
+  asking = null;
+  sendUnsaved(answer);
+}
+
+/** The client empties the draft as it sends it, and keeps one it refuses. */
+function sendUnsaved(answer: string | null) {
+  if (!id || !unsaved) return;
+  const typed = unsaved.text;
+  if (answer !== null) unsaved.text = answer;
+  dispatch({ kind: "send_incognito", chat: id });
+  if (answer !== null) unsaved.text = typed;
+  requestedModel = null;
+  refused = [];
+  onsend?.();
+  focusBox();
+}
+
+/**
+ * Sends a card's `answer` in an incognito chat, beside what the box holds.
+ * The images attached would go with it, so `answerable` says when it can't.
+ */
+export function sendAnswer(answer: string) {
+  if (answerable()) sendIncognito(answer);
+}
+
+export function answerable() {
+  return !hold && !turnRuns && !draft.files.length;
 }
 
 function send() {
   if (!canSend) return;
+  if (unsaved) return sendIncognito(null);
   if (demoBuild) {
     showDemoReply();
   } else {
     const text = draft.text.trim();
-    const attachments = draft.attachments;
+    const attachments = saved.attachments;
     sendMessage({ chat: id, text, ...picks(), attachments }, opening);
   }
-  draft.clear();
+  saved.clear();
   requestedModel = null;
   refused = [];
   if (!demoBuild) onsend?.();
@@ -347,7 +431,9 @@ function onpaste(e: ClipboardEvent, view: EditorView): boolean {
     ? pastedText(view, data.getData("text/plain"))
     : [...data.files];
   if (!files.length) return false;
-  attach(files);
+  // An incognito chat takes no text files.
+  if (text && unsaved) refused = [TOO_LONG];
+  else attach(files);
   return true;
 }
 
@@ -374,15 +460,17 @@ $effect(() => {
   if (demoBuild || !fill || fill.chat !== id) return;
   views.composer = null;
   if (fill.unsent && !untrack(() => draft.empty)) return;
-  draft.fill(fill.text, fill.attachments);
+  saved.fill(fill.text, fill.attachments);
   editor?.focus();
 });
 
-const emptyWords = $derived(placeholder(!!chat, bot));
+/** An incognito chat is open from before its first message. */
+const begun = $derived(!!chat && !(incognito && !views.blocks.items.length));
+const emptyWords = $derived(placeholder(begun, bot));
 /** The words the box shows while empty, which change with the chat. */
 const emptyWordsSlot = new Compartment();
 /** The draft the editor shows, and its text as the editor last saw it. */
-let shown: { draft: Draft; text: string } | null = null;
+let shown: { draft: Draft | IncognitoDraft; text: string } | null = null;
 
 /**
  * The box shows `words` while empty, drawn by CSS: screen readers take the
@@ -493,6 +581,19 @@ $effect(() => {
 });
 </script>
 
+{#if asking && confirms}
+  {@const { answer } = asking}
+  <SwitchWarning
+    title="Send to {views.models.find((m) => m.id === confirms.model)?.name ??
+      confirms.model}?"
+    level={confirms.level}
+    restrictions={views.settings?.privacy?.in_force}
+    action="Send"
+    onconfirm={() => confirmSend(answer)}
+    oncancel={() => (asking = null)}
+  />
+{/if}
+
 <form
   class="composer"
   onsubmit={(e) => {
@@ -504,10 +605,10 @@ $effect(() => {
     <FileChip
       name={file.name}
       size={file.size}
-      busy={file.state.kind === "uploading" ? "Uploading" : null}
+      busy={file.state.kind === "uploading" ? adding : null}
       why={file.state.kind === "failed" ? file.state.why : null}
       onretry={file.state.kind === "failed" && file.file
-        ? () => draft.retry(file.id)
+        ? () => saved.retry(file.id)
         : undefined}
       onremove={() => draft.remove(file.id)}
     />
@@ -530,7 +631,7 @@ $effect(() => {
       {/if}
       {#if file.state.kind === "uploading"}
         <span class="busy"><Spinner size={14} /></span>
-        <span class="sr-only">Uploading</span>
+        <span class="sr-only">{adding}</span>
       {/if}
       <button
         type="button"
@@ -563,7 +664,9 @@ $effect(() => {
   {/if}
   {#if !seesImages && draft.files.some(isImage)}
     <p class="note">
-      This model can't see images, so it gets the file but not the picture.
+      This model can't see images{unsaved
+        ? "."
+        : ", so it gets the file but not the picture."}
     </p>
   {/if}
   {#each refused as why}
@@ -610,24 +713,32 @@ $effect(() => {
         <button
           type="button"
           class="ghost icon attach"
-          aria-label="Attach files"
-          title="Attach files"
+          aria-label={attachWords}
+          title={attachWords}
           onclick={() => picker?.click()}
         >
           <Icon name="paperclip" size={18} />
         </button>
-        <input bind:this={picker} type="file" multiple hidden onchange={onpick} />
+        <input
+          bind:this={picker}
+          type="file"
+          multiple
+          hidden
+          accept={unsaved ? IMAGE_TYPES : undefined}
+          onchange={onpick}
+        />
         {@const prompt =
           chooseTee && !switching ? "Choose a TEE model" : undefined}
-        {#if chat?.model_choices}
+        {#if chat && (unsaved || chat.model_choices)}
           <ChatPrivacy
             chat={chat.id}
-            options={chat.model_choices}
+            options={chat.model_choices ?? []}
             models={views.models}
             value={pendingModel ?? model}
             {prompt}
             {switching}
             restrictions={views.settings?.privacy?.in_force}
+            suppresses={!unsaved}
             onchoose={chooseModel}
           />
         {:else}
@@ -653,9 +764,11 @@ $effect(() => {
         />
       {/if}
     </div>
-    {#if stoppable && draft.empty && chat}
+    {#if chat && stoppable && (draft.empty || turnRuns)}
       <StopButton {chat} />
-    {:else}
+    {/if}
+    <!-- Beside Stop, so that a press of it just as the turn ends can't send. -->
+    {#if !stoppable || !draft.empty}
       <button
         type="submit"
         class="icon send"
@@ -818,7 +931,6 @@ $effect(() => {
     display: flex;
     gap: var(--space-2);
     align-items: center;
-    justify-content: space-between;
   }
 
   .tools {
@@ -826,6 +938,7 @@ $effect(() => {
     gap: var(--space-1);
     align-items: center;
     min-width: 0;
+    margin-right: auto;
     margin-left: calc(-1 * var(--space-2));
   }
 

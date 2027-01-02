@@ -58,6 +58,8 @@ let {
   turnMessage = null,
   oncontinue = null,
   sends = true,
+  incognito = false,
+  onanswer,
 }: {
   block: Block;
   chat: string;
@@ -98,6 +100,10 @@ let {
    * chat box's place, when what would send one is hidden or disabled.
    */
   sends?: boolean;
+  /** The chat is incognito, which no action goes back in, forks or reports. */
+  incognito?: boolean;
+  /** Takes a card's answer, in place of a message sent as it is. */
+  onanswer?: (text: string) => void;
 } = $props();
 
 const content = $derived(block.content);
@@ -146,6 +152,7 @@ function goOn() {
         {effectsAfter}
         {sends}
         {sharesSnapshots}
+        {incognito}
       />
     {:else if content.branches}
       <div class="versions">
@@ -187,6 +194,7 @@ function goOn() {
       {effectsAfterMessage}
       {sends}
       {sharesSnapshots}
+      {incognito}
     />
   {:else if content.kind === "reasoning"}
     <Disclosure key={block.key}>
@@ -224,9 +232,10 @@ function goOn() {
       status={content.state}
       {running}
       {sends}
+      {onanswer}
     />
   {:else if content.kind === "hand_over"}
-    <HandOverCard {chat} {content} {running} {sends} />
+    <HandOverCard {chat} {content} {running} {sends} {onanswer} />
   {:else if content.kind === "pictures"}
     <PicturesCard {content} />
   {:else if content.kind === "products"}

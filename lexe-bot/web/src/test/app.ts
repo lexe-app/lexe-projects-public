@@ -20,9 +20,16 @@ afterEach(() => {
 export const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 10_000, interval: 5 });
 
-/** Mounts the app on the fake in `scenario`, at `path`. */
-export async function startApp(scenario: FakeScenario, path = "/") {
-  history.replaceState(null, "", path);
+/**
+ * Mounts the app on the fake in `scenario`, at `path`, whose history entry has
+ * `state`, as a reload keeps it.
+ */
+export async function startApp(
+  scenario: FakeScenario,
+  path = "/",
+  state: unknown = null,
+) {
+  history.replaceState(state, "", path);
   const fake = await startFake(scenario);
   const { flushSync, mount, unmount } = await import("svelte");
   const App = (await import("../App.svelte")).default;

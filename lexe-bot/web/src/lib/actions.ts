@@ -4,7 +4,7 @@ import type { SettingsView } from "../../wasm/lexe_bot_wasm.js";
 import { routinesDeleted, routinesOf } from "../bots/bots";
 import { confirmDialog } from "../ui/confirm";
 import { day } from "./format";
-import { dispatch, erasesDeleted, views } from "./views.svelte";
+import { dispatch, erasesDeleted, onChatGone, views } from "./views.svelte";
 
 /**
  * Deletes `chat`, once the user confirms. Only while lexe.bot erases deleted
@@ -26,6 +26,27 @@ export async function deleteChat(chat: { id: string; title: string }) {
     confirmLabel: "Delete",
   });
   if (ok) dispatch({ kind: "delete", chat: chat.id });
+}
+
+/**
+ * Ends incognito chat `chat`, once the user confirms. One that ends meanwhile,
+ * as at a lock, takes the question with it.
+ */
+export async function endIncognito(chat: string) {
+  const ended = Promise.withResolvers<boolean>();
+  const stop = onChatGone((gone) => {
+    if (gone === chat) ended.resolve(false);
+  });
+  const ok = await confirmDialog({
+    title: "End this incognito chat?",
+    body:
+      "Its messages and drafts will disappear. Actions the agent already " +
+      "took stay done.",
+    confirmLabel: "End incognito chat",
+    settled: ended.promise,
+  });
+  stop();
+  if (ok) dispatch({ kind: "end_incognito", chat });
 }
 
 /**

@@ -1,5 +1,5 @@
 <script lang="ts">
-import { tick, untrack } from "svelte";
+import { onMount, tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import type { AccountView } from "../../wasm/lexe_bot_wasm.js";
 import BotPage from "../bots/BotPage.svelte";
@@ -12,7 +12,7 @@ import FilesPage from "../files/FilesPage.svelte";
 import { demoBuild } from "../lib/demo";
 import { device } from "../lib/device.svelte";
 import { navigate, type Route } from "../lib/router.svelte";
-import { dispatch, views } from "../lib/views.svelte";
+import { dispatch, onChatGone, views } from "../lib/views.svelte";
 import RoutinesPage from "../routines/RoutinesPage.svelte";
 import CloudKey from "../settings/CloudKey.svelte";
 import DebugPage from "../settings/DebugPage.svelte";
@@ -54,6 +54,7 @@ let drawerOpen = $state(false);
 let deleting = $state(false);
 let toggle = $state<HTMLButtonElement>();
 let drawer = $state<HTMLElement>();
+let side = $state<HTMLElement>();
 
 /** The page showing: the bots' pages only where the client shows bots. */
 const page = $derived(
@@ -73,6 +74,24 @@ async function openDrawer() {
   drawer?.querySelector<HTMLElement>("button, a")?.focus();
 }
 
+/** An incognito chat ended, other than with the account's session. */
+let ended = $state(false);
+onMount(() =>
+  onChatGone((chat) => {
+    const gone = views.chats.find(({ id }) => id === chat);
+    if (gone?.incognito && views.session?.kind === "ready") ended = true;
+  }),
+);
+
+/** Shows the list of chats, in the drawer on a phone, and focuses "New chat". */
+async function showList() {
+  if (narrow.current) drawerOpen = true;
+  await tick();
+  const links = (drawer ?? side)?.querySelectorAll<HTMLElement>('a[href="/"]');
+  // The wordmark leads there too, first, and the strip's link is an icon.
+  [...(links ?? [])].findLast((link) => !link.closest("[inert]"))?.focus();
+}
+
 /** Closes the drawer, and focuses its button once the page isn't inert. */
 async function closeDrawer({ refocus = true } = {}) {
   drawerOpen = false;
@@ -90,6 +109,13 @@ $effect(() => {
 $effect(() => {
   void route;
   if (untrack(() => drawerOpen)) closeDrawer({ refocus: false });
+});
+
+// An end returns to the list, after the change of page closes the drawer above.
+$effect(() => {
+  if (!ended) return;
+  ended = false;
+  showList();
 });
 
 // The Routines page's address, which people kept, goes to the Bots page,
@@ -172,7 +198,7 @@ function back() {
     />
   {/snippet}
   {#if !settingsWindow && !narrow.current}
-    <div class="side">{@render sidebar()}</div>
+    <div class="side" bind:this={side}>{@render sidebar()}</div>
   {:else if !settingsWindow && drawerOpen}
     <div
       class="side drawer"
