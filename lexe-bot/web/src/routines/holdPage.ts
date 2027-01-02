@@ -23,7 +23,10 @@ export function holdPage(form: HTMLElement) {
       scrollTop;
     content.style.minHeight = `${end - top}px`;
   };
-  // Its least height is what it is held at, so it mustn't shrink to that.
+  // Its least height is what it is held at, so it mustn't shrink to that, not
+  // even for a frame. Under reduced motion every change of style is a short
+  // transition, which would start from the old value.
+  content.style.transitionProperty = "none";
   content.style.flexShrink = "0";
   hold();
   page.addEventListener("scroll", hold, { passive: true });
@@ -33,5 +36,6 @@ export function holdPage(form: HTMLElement) {
     page.removeEventListener("scroll", hold);
     resized.disconnect();
     content.style.minHeight = content.style.flexShrink = "";
+    content.style.transitionProperty = "";
   };
 }

@@ -1126,6 +1126,15 @@ function openLaidOut() {
 describe("the page a routine's form is on", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("doesn't shrink for a frame as a form opens, under reduced motion", () => {
+    const { click, sections } = openLaidOut();
+    // There each style's change is a transition, which no test lays out.
+    const { flexShrink, transitionProperty } = sections().style;
+    expect([flexShrink, transitionProperty]).toEqual(["0", "none"]);
+    click("Cancel");
+    expect(sections().style.transitionProperty).toBe("");
+  });
+
   it("doesn't move as the form gets shorter, until it is scrolled", () => {
     const { pick, at, scrollTo } = openLaidOut();
     pick(SAME);
