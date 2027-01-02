@@ -392,8 +392,8 @@ impl Agent for AgentHarness {
 /// bot's chat grows by each run, and a smaller context is a cheaper run.
 const RUN_COMPACT_AT: u64 = 32_000;
 
-/// How the harness uses each model the provider serves: one `lexebot` knows
-/// by its window, which sets how long its responses may be, and any other as
+/// How the harness uses each model the home serves: one `lexebot` knows by
+/// its window, which sets how long its responses may be, and any other as
 /// if its window were 32k tokens. Those of `seeing` see images. With `bots` on,
 /// a turn nobody attends compacts at `RUN_COMPACT_AT` if that is sooner.
 pub fn models(served: &[ModelId], seeing: &[ModelId], bots: bool) -> Models {
@@ -408,6 +408,10 @@ pub fn models(served: &[ModelId], seeing: &[ModelId], bots: bool) -> Models {
     /// Its chat models with windows of 128k to 256k tokens. A context at
     /// `compact_at` and a response at the higher limit would pass 128k.
     const MEDIUM: [&str; 3] = ["gemma4-31b", "gpt-oss-120b", "llama3-3-70b"];
+    /// The outside models, with windows of 1M and 400k tokens. Each token
+    /// costs far more there, so their contexts stay smaller.
+    const OUTSIDE: [&str; 2] =
+        ["anthropic/claude-sonnet-5.5", "openai/gpt-5.2"];
     let other = ModelConfig {
         max_tokens: 4_096,
         compact_at: Some(24_000),
@@ -423,12 +427,17 @@ pub fn models(served: &[ModelId], seeing: &[ModelId], bots: bool) -> Models {
         max_tokens: 32_768,
         ..medium
     };
+    let outside = ModelConfig {
+        compact_at: Some(64_000),
+        ..medium
+    };
     let by_id = served
         .iter()
         .map(|model| {
             let config = match model.0.as_str() {
                 id if LARGE.contains(&id) => large,
                 id if MEDIUM.contains(&id) => medium,
+                id if OUTSIDE.contains(&id) => outside,
                 _ => other,
             };
             let sees_images = seeing.contains(model);
@@ -956,6 +965,7 @@ pub(crate) mod test {
     use lexe_bot_core::{
         ids::{ChatId, WriterId},
         log::Node,
+        outside::OutsideModel,
     };
     use serde_json::json;
 
@@ -1260,8 +1270,9 @@ pub(crate) mod test {
         assert_eq!(rest, b"\nb.txt\x002:short\nc.t");
     }
 
-    /// Each model `lexebot` knows has the limit of its window's size, and
-    /// all compact at the same size. Any other's are smaller.
+    /// Each model `lexebot` knows, every outside one among them, has the limit
+    /// of its window's size. All of a route compact at the same size. Any
+    /// other's are smaller.
     #[test]
     fn a_models_window_sets_its_limits() {
         let limits = [
@@ -1272,8 +1283,14 @@ pub(crate) mod test {
             ("gemma4-31b", 16_384, 96_000),
             ("gpt-oss-120b", 16_384, 96_000),
             ("llama3-3-70b", 16_384, 96_000),
+            ("anthropic/claude-sonnet-5.5", 16_384, 64_000),
+            ("openai/gpt-5.2", 16_384, 64_000),
             ("tiny", 4_096, 24_000),
         ];
+        for outside in &OutsideModel::ALL {
+            let known = limits.iter().any(|(id, ..)| *id == outside.id);
+            assert!(known, "{}", outside.id);
+        }
         let served = limits.map(|(id, ..)| ModelId::from(id));
         let models = models(&served, &[], false);
         for (id, max_tokens, compact_at) in limits {
