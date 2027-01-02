@@ -60,6 +60,7 @@ mod private_session;
 pub mod proxy;
 mod relay;
 pub mod release;
+mod relocks;
 mod replaced;
 pub mod run;
 pub mod sandbox;

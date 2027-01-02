@@ -43,6 +43,7 @@ use crate::{
     pairing::Pairing,
     plan::{self, Answers, Rules},
     proxy::Proxied,
+    relocks::RelockFiles,
     schedule::MadeChat,
     secrets::Secrets,
     share::ShareStore,
@@ -72,6 +73,9 @@ pub struct Home {
     pub browser: Option<Browser>,
     /// A cloud home's mark on its computer; `None` on a machine.
     pub marks: Option<Marks>,
+    /// Where a cloud home keeps the relocks that wait, if it takes them and
+    /// has a computer.
+    pub relock_files: Option<RelockFiles>,
     pub tap: Arc<Tap>,
     /// A machine home's `tinfoil-proxy`, if its turns go through one.
     pub proxy: Option<Proxied>,
@@ -589,6 +593,7 @@ impl Home {
             ToHome::DesktopControl { take } =>
                 browser::desktop_control(self, client, take),
             ToHome::Seen { read } => self.log.vouch(read),
+            ToHome::Relock { record } => self.log.relock(record),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::PutSecret {
@@ -618,7 +623,6 @@ impl Home {
             | ToHome::Incognito { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
-            | ToHome::Relock { .. }
             | ToHome::ShareReceiver
             | ToHome::Unknown => (),
         }

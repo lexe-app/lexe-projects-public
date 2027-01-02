@@ -43,12 +43,12 @@ use lexe_bot_core::{
     ids::{AccountNumber, HomeId, ModelId, WriterId},
     keys::{AgentSecret, BotSeed, HomeKey, KdfParams, StretchedPassword},
     log::{
-        Body, DeviceSig, Home, HomeKind, Prompt, Record, RecordRef,
-        SignedRecord, Usage, erase, model::Model,
+        Body, DeviceSig, Home, HomeKind, Privacy, PrivacyChange, Prompt,
+        Record, RecordRef, SignedRecord, Usage, erase, model::Model,
     },
     mark::Mark,
     seal::LogKey,
-    session::SeenMark,
+    session::{Relock, SeenMark},
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -327,6 +327,44 @@ impl Device {
     /// Seals `body` as [`Self::seal_next`] does, as written at `at`, in
     /// unix milliseconds.
     fn seal_at(&self, body: Body, at: u64) -> (RecordRef, SealedRecord) {
+        (self.next_ref(), self.seal_signed(&self.sign_at(body, at)))
+    }
+
+    /// Turns the lock on in this device's next record, returning it as the
+    /// device sends it to a cloud home, and as it seals it for the log.
+    pub fn relock(&mut self) -> (RecordRef, Relock, SealedRecord) {
+        let change = PrivacyChange::TeeOnly(true);
+        let body = Body::Privacy(Privacy::V1 {
+            after: None,
+            change,
+        });
+        let (re, signed) =
+            (self.next_ref(), self.sign_at(body, crate::time::now_ms()));
+        self.n += 1;
+        let relock = Relock::new(&signed).unwrap();
+        (re, relock, self.seal_signed(&signed))
+    }
+
+    /// Forgets its last `count` records, as a device that loses those it
+    /// hasn't sent does.
+    pub fn forget(&mut self, count: u64) {
+        self.n -= count;
+    }
+
+    fn next_ref(&self) -> RecordRef {
+        RecordRef {
+            writer: self.writer,
+            n: self.n,
+        }
+    }
+
+    fn seal_signed(&self, signed: &SignedRecord) -> SealedRecord {
+        let sealed = self.key.seal_signed(&mut SysRng::new(), signed);
+        SealedRecord(sealed.unwrap())
+    }
+
+    /// Signs `body` as this device's next record, written at `at`.
+    fn sign_at(&self, body: Body, at: u64) -> SignedRecord {
         let record = Record {
             v: Record::VERSION,
             epoch: self.epoch,
@@ -336,14 +374,11 @@ impl Device {
             body,
             device: None,
         };
-        let re = record.as_ref();
-        let signed = match &self.own_key {
+        match &self.own_key {
             Some(own_key) =>
                 SignedRecord::sign_from_device(&self.signer, own_key, record),
             None => SignedRecord::sign(&self.signer, record),
-        };
-        let sealed = self.key.seal_signed(&mut SysRng::new(), &signed);
-        (re, SealedRecord(sealed.unwrap()))
+        }
     }
 
     pub fn write(&mut self, backend: &FakeBackend, body: Body) -> RecordRef {

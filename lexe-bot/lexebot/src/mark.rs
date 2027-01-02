@@ -3,7 +3,7 @@
 //! written in turn: a write cut short leaves the other slot whole, and a
 //! start takes the valid slot of the higher sequence number.
 
-use std::{fmt, path::Path, sync::Arc, time::Duration};
+use std::{fmt, future::Future, path::Path, sync::Arc, time::Duration};
 
 use lexe_bot_agent::computer::{Computer, ComputerError};
 use lexe_bot_core::mark::{Mark, MarkKey};
@@ -37,13 +37,6 @@ impl Marks {
     /// The slots, which relative paths put in [`Self::DIR`].
     pub const SLOTS: [&str; 2] =
         [".lexe-bot/log-mark-0", ".lexe-bot/log-mark-1"];
-    /// How long a home waits after a read fails to read again, as often as
-    /// it asks the tool server whether it is up.
-    const RETRY: Duration = if cfg!(test) {
-        Duration::from_millis(50)
-    } else {
-        Duration::from_secs(2)
-    };
     /// How long a tool waits for its mark to be written before it runs.
     pub const AT_TOOL: Duration = Duration::from_secs(30);
     /// How long a stopping home waits for its mark to be written, within
@@ -62,22 +55,7 @@ impl Marks {
     /// slot of the higher sequence number, or `None` if neither is valid.
     /// A read that fails but for an absent file is tried again.
     pub async fn read(&self) -> Option<Mark> {
-        let mut failed = false;
-        let read = loop {
-            match self.read_slots().await {
-                Ok(read) => break read,
-                Err(error) if !failed => {
-                    tracing::warn!(
-                        "Failed to read the mark, retrying: {error}"
-                    );
-                    failed = true;
-                }
-                Err(error) =>
-                    tracing::debug!("Failed to read the mark again: {error}"),
-            }
-            tokio::time::sleep(Self::RETRY).await;
-        };
-
+        let read = until_read("the mark", || self.read_slots()).await;
         for (slot, read) in Self::SLOTS.iter().zip(&read) {
             match read {
                 Ok(_) | Err(NoMark::Absent) => (),
@@ -158,6 +136,34 @@ impl Marks {
             };
         }
         Ok(read)
+    }
+}
+
+/// What `read` reads of `what` from the computer, tried again for as long as
+/// it fails.
+pub async fn until_read<T, F>(what: &str, read: impl Fn() -> F) -> T
+where
+    F: Future<Output = Result<T, ComputerError>>,
+{
+    /// As often as the home asks the tool server whether it is up.
+    const RETRY: Duration = if cfg!(test) {
+        Duration::from_millis(50)
+    } else {
+        Duration::from_secs(2)
+    };
+
+    let mut failed = false;
+    loop {
+        match read().await {
+            Ok(read) => return read,
+            Err(error) if !failed => {
+                tracing::warn!("Failed to read {what}, retrying: {error}");
+                failed = true;
+            }
+            Err(error) =>
+                tracing::debug!("Failed to read {what} again: {error}"),
+        }
+        tokio::time::sleep(RETRY).await;
     }
 }
 

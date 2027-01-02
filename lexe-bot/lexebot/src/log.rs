@@ -97,7 +97,7 @@ use lexe_bot_core::{
     },
     mark::Mark,
     seal::{LogKey, OpenError, SealedBlob, TooLong},
-    session::SeenMark,
+    session::{Relock, SeenMark},
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -112,6 +112,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::{
     backend::{Backend, BackendError, Backoff, Pings, Unreachable},
     pairing::Pairing,
+    relocks::Relocks,
     start::Limits,
     tap::Tap,
     time,
@@ -178,6 +179,9 @@ pub struct HomeLog {
     /// Set once a mark vouches for the log ([`Gate`]), as a machine home's
     /// replica does from the start.
     checked: watch::Sender<bool>,
+    /// Changes as the home reads a `privacy` record or takes a relock, if it
+    /// takes them.
+    privacy: watch::Sender<()>,
     /// Set once the home stops, which ends every wait for the log.
     closed: watch::Sender<bool>,
     /// Why the log is unavailable now, if it is.
@@ -581,6 +585,8 @@ struct Seen {
     mark: Option<(u64, [u8; 32])>,
     /// A cloud home's chained hashes; `None` on a machine.
     chain: Option<Chain>,
+    /// Of a cloud home that takes them ([`HomeLog::take_relocks`]).
+    relocks: Option<Relocks>,
     unauthentic: Unauthentic,
 }
 
@@ -646,6 +652,7 @@ impl Seen {
             last: None,
             mark,
             chain,
+            relocks: None,
             unauthentic: Unauthentic::default(),
         }
     }
@@ -885,6 +892,7 @@ impl HomeLog {
             max_unauthentic,
             max_replica_bytes,
             halted: watch::channel(None).0,
+            privacy: watch::channel(()).0,
             closed: watch::channel(false).0,
             unavailable: watch::channel(Unavailable::default()).0,
         };
@@ -1513,6 +1521,60 @@ impl HomeLog {
             return None;
         }
         Some(level)
+    }
+
+    /// Has a cloud home take relocks ([`Relocks`]), which a home that doesn't
+    /// enforce the account's lock ignores. Called before the home reads any
+    /// record, as each `privacy` record may settle one.
+    pub fn take_relocks(&self) {
+        let mut seen = self.seen.write().unwrap();
+        debug_assert!(seen.last.is_none() && seen.chain.is_some());
+        seen.relocks = Some(Relocks::default());
+    }
+
+    /// Takes a device's `relock`, if the home takes them.
+    pub fn relock(&self, relock: Relock) {
+        self.change_relocks(|relocks, model| {
+            relocks.take(relock, &self.account_pk, model)
+        });
+    }
+
+    /// Takes the relocks that the home `kept` on its computer.
+    pub fn take_kept_relocks(&self, kept: Vec<Relock>) {
+        self.change_relocks(|relocks, model| {
+            relocks.take_kept(kept, &self.account_pk, model);
+            true
+        });
+    }
+
+    fn change_relocks(
+        &self,
+        change: impl FnOnce(&mut Relocks, &Model) -> bool,
+    ) {
+        let mut seen = self.seen.write().unwrap();
+        let Seen { model, relocks, .. } = &mut *seen;
+        let Some(relocks) = relocks else { return };
+        if change(relocks, model) {
+            self.privacy.send_replace(());
+        }
+    }
+
+    /// The relocks that wait, and the privacy edit the home acts on: the
+    /// last of those to arrive, or else the last effective edit in the log.
+    pub fn relocks(&self) -> (Vec<Relock>, Option<RecordRef>) {
+        let seen = self.seen.read().unwrap();
+        let relocks = seen.relocks.as_ref();
+        let waiting = relocks.map(Relocks::waiting).unwrap_or_default();
+        let revision = seen.model.privacy().revision;
+        let edit = relocks
+            .and_then(Relocks::last)
+            .or_else(|| revision.map(|revision| revision.record));
+        (waiting, edit)
+    }
+
+    /// Changes as [`Self::relocks`] may.
+    pub fn subscribe_privacy(&self) -> watch::Receiver<()> {
+        self.privacy.subscribe()
     }
 
     /// The furthest record that a device's mark waits for, or 0.
@@ -2976,6 +3038,11 @@ impl HomeLog {
                             seen.changed.insert(routine.id, changed);
                         }
                     }
+                    Body::Privacy(edit) =>
+                        if let Some(relocks) = &mut seen.relocks {
+                            relocks.settle(&record, edit);
+                            self.privacy.send_replace(());
+                        },
                     Body::Purge { seqs, blobs } => {
                         self.note_purge(seq, seqs, blobs);
                         self.erase_memory(seen, seqs);

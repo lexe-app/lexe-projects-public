@@ -116,6 +116,8 @@ struct HubState {
     /// gets: its device may have left it for the provider's page.
     ended: VecDeque<(ConnectFlowId, ConnectOutcome)>,
     enforces_tee_only: bool,
+    /// The privacy edit the home acts on, as far as its clients may know.
+    privacy_edit: Option<RecordRef>,
 }
 
 struct Client {
@@ -189,6 +191,7 @@ impl Hub {
             connections: ConnectionsState::Starting,
             ended: VecDeque::new(),
             enforces_tee_only: false,
+            privacy_edit: None,
         };
         Self {
             state: Mutex::new(state),
@@ -426,6 +429,16 @@ impl Hub {
         state.send_status();
     }
 
+    /// The home acts on the privacy `edit`, which every status names from
+    /// now.
+    pub fn set_privacy_edit(&self, edit: Option<RecordRef>) {
+        let mut state = self.state.lock().unwrap();
+        if state.privacy_edit != edit {
+            state.privacy_edit = edit;
+            state.send_status();
+        }
+    }
+
     /// The home halted, for `why`, which every status says from now.
     pub fn set_halted(&self, why: String) {
         let mut state = self.state.lock().unwrap();
@@ -578,7 +591,7 @@ impl HubState {
             enforces_tee_only: self.enforces_tee_only,
             incognito: false,
             no_computer: self.kind == HubKind::ChatOnly,
-            privacy_edit: None,
+            privacy_edit: self.privacy_edit,
             reaches_outside_tee: false,
             enclaves: Some(self.enclaves.clone()),
         }

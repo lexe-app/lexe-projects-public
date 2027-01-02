@@ -62,7 +62,9 @@ use crate::{
     pairing::Pairing,
     pictures::{self, Keeper},
     proxy::{Proxied, Proxy},
-    relay, schedule,
+    relay,
+    relocks::RelockFiles,
+    schedule,
     secrets::Secrets,
     share, skills,
     start::{self, Credentials, MachineFiles, Place, RunLock, Search, Start},
@@ -772,6 +774,12 @@ impl Running {
             reader,
             limits,
         );
+        // Only a cloud home has a route that a relock closes.
+        let takes_relocks =
+            gates.enforce_tee_only && matches!(place, Place::Cloud { .. });
+        if takes_relocks {
+            log.take_relocks();
+        }
         let caught_up = async {
             // A read that fails for now reads on from the last record read.
             let cant = failing("the log can't be read");
@@ -1026,6 +1034,8 @@ impl Running {
             .map(|secret| {
                 Marks::new(MarkKey::derive(secret, &id), computer.clone())
             });
+        let relock_files = (takes_relocks && place.has_computer())
+            .then(|| RelockFiles::new(computer.clone()));
         let shown = match place.has_computer() {
             true => helpers::computer_shown(&log, &*computer),
             false => ComputerState::Absent,
@@ -1090,6 +1100,7 @@ impl Running {
             share_store,
             browser,
             marks,
+            relock_files,
             tap,
             proxy,
             prompt,
@@ -1127,6 +1138,10 @@ impl Running {
             serving.push(tasks.spawn(helpers::watch_computer(home.clone())));
         } else {
             serving.push(tasks.spawn(helpers::time_vouched(home.clone())));
+        }
+        if takes_relocks {
+            serving.push(tasks.spawn(helpers::keep_relocks(home.clone())));
+            serving.push(tasks.spawn(helpers::mark_privacy(home.clone())));
         }
         // Only a cloud home has a browser, whose tabs a deleted chat leaves,
         // and which a press that pays keeps open.
@@ -1899,6 +1914,59 @@ mod helpers {
         );
         home.hub
             .set_computer(computer_shown(&home.log, &*home.computer));
+    }
+
+    /// Keeps the relocks that wait on the home's computer, with those kept
+    /// before, and then tells the clients the privacy edit the home acts on.
+    /// So a relock that a status names outlasts the home.
+    pub(super) async fn keep_relocks(home: Arc<Home>) {
+        let mut changed = home.log.subscribe_privacy();
+        let mut kept = match &home.relock_files {
+            Some(files) => files.read().await,
+            None => Vec::new(),
+        };
+        home.log.take_kept_relocks(kept.clone());
+
+        let mut backoff = Backoff::new();
+        loop {
+            changed.borrow_and_update();
+            let (waiting, edit) = home.log.relocks();
+            if let Some(files) = &home.relock_files
+                && waiting != kept
+            {
+                if let Err(error) = files.write(&waiting).await {
+                    tracing::warn!("Failed to keep the relocks: {error}");
+                    backoff.wait().await;
+                    continue;
+                }
+                kept = waiting;
+            }
+            home.hub.set_privacy_edit(edit);
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Writes a cloud home's mark at each privacy edit that takes effect, so
+    /// that no later start takes a log without it.
+    pub(super) async fn mark_privacy(home: Arc<Home>) {
+        if home.log.checked().await.is_err() {
+            return;
+        }
+        let mut changed = home.log.subscribe_privacy();
+        let mut marked = None;
+        loop {
+            changed.borrow_and_update();
+            let revision = home.log.read(|model| model.privacy().revision);
+            if marked != revision {
+                home.write_mark(Marks::AT_TOOL).await;
+                marked = revision;
+            }
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// Times the check of a start without a computer, which ends once a
