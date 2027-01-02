@@ -2024,7 +2024,7 @@ dependencies = [
 
 [[package]]
 name = "lexe-bot-agent"
-version = "0.1.4-nightly.20270101"
+version = "0.1.4-nightly.20270102"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "lexe-bot-client"
-version = "0.1.4-nightly.20270101"
+version = "0.1.4-nightly.20270102"
 dependencies = [
  "dcap-qvl",
  "der 0.8.3",
@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "lexe-bot-core"
-version = "0.1.4-nightly.20270101"
+version = "0.1.4-nightly.20270102"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "lexe-bot-wasm"
-version = "0.1.4-nightly.20270101"
+version = "0.1.4-nightly.20270102"
 dependencies = [
  "futures-util",
  "js-sys",
@@ -2456,7 +2456,7 @@ dependencies = [
 
 [[package]]
 name = "lexebot"
-version = "0.1.4-nightly.20270101"
+version = "0.1.4-nightly.20270102"
 dependencies = [
  "anyhow",
  "async-trait",
