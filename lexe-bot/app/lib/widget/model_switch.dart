@@ -103,11 +103,15 @@ class ModelSwitchWarning extends StatefulWidget {
     required this.name,
     required this.level,
     required this.sharedMemory,
+    this.suppressible = true,
   });
 
   final String name;
   final rs.PrivacyLevelView? level;
   final bool sharedMemory;
+
+  /// Whether it offers not to show again, which the account remembers.
+  final bool suppressible;
 
   @override
   State<ModelSwitchWarning> createState() => _ModelSwitchWarningState();
@@ -210,15 +214,16 @@ class _ModelSwitchWarningState extends State<ModelSwitchWarning> {
                 if (this.widget.sharedMemory)
                   const Text("It can also include new shared memory."),
                 const Text("Switching back can’t undo what you send."),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  visualDensity: VisualDensity.standard,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  title: const Text("Don’t show again"),
-                  value: this.suppress,
-                  onChanged: (value) =>
-                      this.setState(() => this.suppress = value ?? false),
-                ),
+                if (this.widget.suppressible)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.standard,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text("Don’t show again"),
+                    value: this.suppress,
+                    onChanged: (value) =>
+                        this.setState(() => this.suppress = value ?? false),
+                  ),
                 actions,
               ],
             ),

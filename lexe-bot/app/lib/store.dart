@@ -1,7 +1,8 @@
 // The app's copy of the client's views. It applies each batch of updates the
 // client sends, and widgets listen to the parts they show.
 
-import 'dart:async' show StreamController, scheduleMicrotask, unawaited;
+import 'dart:async'
+    show Completer, StreamController, scheduleMicrotask, unawaited;
 import 'dart:io' show FileSystemException;
 
 import 'package:app_rs_dart/ffi/app_rs.dart'
@@ -36,6 +37,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CutTurnOutcome,
         DismissConnectionIntent,
         EffectBlockContent,
+        EndIncognitoIntent,
         ErrorKind,
         ErrorUpdate,
         ErrorView,
@@ -120,6 +122,16 @@ typedef BlockJump = ({String chat, String key, bool mark});
 /// [FailedCallException] with why it couldn't.
 typedef Attach =
     Future<AttachmentView> Function(
+      String name,
+      String mediaType,
+      Uint8List data,
+    );
+
+/// Adds an image to incognito chat `chat`'s draft, which the client holds in
+/// memory. Throws a [FailedCallException] with why it couldn't.
+typedef AttachIncognito =
+    Future<void> Function(
+      String chat,
       String name,
       String mediaType,
       Uint8List data,
@@ -257,6 +269,7 @@ class ClientStore {
     this._signupPolicy,
     this._joinWaitlist,
     this._attach,
+    this._attachIncognito,
     this._exportChat,
     this._reportReply,
     this._sendFeedback,
@@ -299,6 +312,12 @@ class ClientStore {
       );
       return (await attached).attachment;
     },
+    attachIncognito: (chat, name, mediaType, data) => client.attachIncognito(
+      chat: chat,
+      name: name,
+      mediaType: mediaType,
+      data: data,
+    ),
     exportChat: (chat, parts) => client.exportChat(chat: chat, parts: parts),
     reportReply: (node, note) => client.reportReply(node: node, note: note),
     sendFeedback: (text, pictures, chat) =>
@@ -335,6 +354,7 @@ class ClientStore {
   final Future<SignupPolicy?> Function()? _signupPolicy;
   final Future<ErrorView?> Function(String email)? _joinWaitlist;
   final Attach? _attach;
+  final AttachIncognito? _attachIncognito;
   final ExportChat? _exportChat;
   final ReportReply? _reportReply;
   final SendFeedback? _sendFeedback;
@@ -717,6 +737,38 @@ class ClientStore {
   /// Empties the composer of draft `draft` of its files.
   void clearFiles(String draft) => this._filesOf(draft).value = const [];
 
+  /// Adds an image to incognito chat `chat`'s draft, which the client holds
+  /// and [ChatView.incognito] shows. Throws a [FailedCallException] with why
+  /// it couldn't. Only a store over a client can.
+  Future<void> attachIncognito(
+    String chat,
+    String name,
+    String mediaType,
+    Uint8List data,
+  ) => this._attachIncognito!(chat, name, mediaType, data);
+
+  /// Whether the home that new chats go to offers incognito chats.
+  bool get offersIncognito => this.selectedHome?.incognito ?? false;
+
+  /// Whether an incognito chat exists, which closing the app would lose.
+  bool get hasIncognito => this.chats.value.any((chat) => chat.incognito);
+
+  /// Ends every incognito chat. Completes once the client has.
+  Future<void> endIncognito() async {
+    for (final chat in this.chats.value) {
+      if (chat.incognito) this.dispatch(EndIncognitoIntent(chat: chat.id));
+    }
+    if (!this.hasIncognito) return;
+    final ended = Completer<void>();
+    void check() {
+      if (!this.hasIncognito && !ended.isCompleted) ended.complete();
+    }
+
+    this.chats.addListener(check);
+    await ended.future;
+    this.chats.removeListener(check);
+  }
+
   /// Saves chat `chat` as a Markdown file that holds `parts`, which the
   /// client makes from what this device holds, where the saver places it:
   /// in the save dialog on a desktop, by the share sheet on a phone. A
@@ -964,6 +1016,7 @@ class ClientStore {
         if (this.chats.value.isEmpty &&
             chats.length == 1 &&
             !chats.single.held &&
+            !chats.single.incognito &&
             this.selectedHome?.newChat is OpeningNewChatView) {
           this._firstRequest = chats.single.id;
         }
@@ -1130,7 +1183,7 @@ class ClientStore {
   /// - or once the session names another account, as one that another
   ///   client on the device signed in to before this one took it back.
   ///
-  /// A lock keeps it all.
+  /// A lock keeps it all but the incognito chats, which it ends.
   void _forgetAccountGone(SessionView session) {
     final kept = this._account;
     this._account = switch (session) {
@@ -1151,6 +1204,7 @@ class ClientStore {
       this._awaitingConnect.clear();
       this._refusal = null;
     }
+    if (gone || session is! ReadySessionView) this._forgetIncognito();
     if (gone) {
       this._dismissedShares.clear();
       this.homes.value = const [];
@@ -1160,6 +1214,27 @@ class ClientStore {
         ...this._files.keys,
       }, endSession: true);
     }
+  }
+
+  /// Forgets the incognito chats, and what was drawn of them, without
+  /// waiting for the client to say they are gone.
+  void _forgetIncognito() {
+    final ended = {
+      for (final chat in this.chats.value)
+        if (chat.incognito) chat.id,
+    };
+    if (this.chat.value case ChatView(:final id, incognito: _?)) {
+      ended.add(id);
+      this._leavePictures();
+      this.blocks.clear();
+      this.chat.value = null;
+    }
+    if (ended.isEmpty) return;
+    this.chats.value = [
+      for (final chat in this.chats.value)
+        if (!chat.incognito) chat,
+    ];
+    this._forget(ended);
   }
 
   /// Forgets the drafts under `keys` and their files, and the pictures kept,

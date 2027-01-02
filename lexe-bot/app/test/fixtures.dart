@@ -82,6 +82,7 @@ import 'package:lexe_bot/store.dart'
     show
         AppleTransactions,
         Attach,
+        AttachIncognito,
         ClientStore,
         FakeServer,
         ReportReply,
@@ -121,6 +122,8 @@ class TestStore {
         this.attached.add(name);
         return this.answerAttach(name, mediaType, data);
       },
+      attachIncognito: (chat, name, mediaType, data) =>
+          this.answerAttachIncognito(chat, name, mediaType, data),
       exportChat: (chat, parts) {
         this.exported.add((chat: chat, parts: parts));
         return this.answerExport(chat);
@@ -173,6 +176,11 @@ class TestStore {
     mediaType: mediaType,
     size: data.length,
   );
+
+  /// What an image added to an incognito chat answers: by default, that it
+  /// is added.
+  AttachIncognito answerAttachIncognito =
+      (chat, name, mediaType, data) async {};
 
   /// Each chat exported, with the parts asked for, in order.
   final List<({String chat, ExportParts parts})> exported = [];
@@ -464,6 +472,8 @@ HomeView homeAt(
   EnclaveCheckView? enclave,
   bool enforces = false,
   bool? selected,
+  bool incognito = false,
+  HomeState? state,
 }) {
   final home = homes.firstWhere((home) => home.kind == kind);
   return HomeView(
@@ -478,10 +488,11 @@ HomeView homeAt(
     files: home.files,
     memory: home.memory,
     secrets: home.secrets,
-    state: home.state,
+    state: state ?? home.state,
     level: level,
     enforcesTeeOnly: enforces,
     enclave: enclave,
+    incognito: incognito,
   );
 }
 
