@@ -18,6 +18,7 @@ use crate::{
     incognito::{INTERRUPTED, Image},
     intent::ModelChoiceWarning,
     live_view::{LiveInput, LiveView, LiveViewEvent},
+    verification::EnclaveChecks,
     view::{AttachmentView, ExportParts, SearchView},
 };
 
@@ -302,12 +303,29 @@ impl Device {
         self.platform.native.rows().await
     }
 
-    /// Waits for the client to have read and sent all there is, so that only
-    /// what comes next changes what it keeps.
+    /// Waits for the client to have read, sent and kept all there is, so that
+    /// only what comes next changes what it keeps.
     async fn settle(&mut self) {
         let account = Writer::of(&self.client).account;
         let platform = self.platform.clone();
         poll_until("a settled device", async || {
+            // The client keeps these in tasks of their own: when its check of
+            // the home's key deposit ended, the home's report of its
+            // checkers, and the credit.
+            let (checked, report) = self.client.inner().read(|state| {
+                let state = &state.session.account().unwrap().state;
+                let checked = state.deposit_check.working.is_none();
+                (checked, state.verification.enclaves.clone())
+            });
+            let load =
+                async |key: &str| platform.load(key.to_owned()).await.unwrap();
+            let kept = load(EnclaveChecks::KEY).await;
+            let reported =
+                kept.and_then(|kept| EnclaveChecks::kept(&kept)) == report;
+            if !checked || !reported || load(Ctx::CREDIT).await.is_none() {
+                return false;
+            }
+
             let logged = platform.servers().logs[&account].len();
             let rows = platform.native.rows().await;
             let kept = rows.iter().filter(|(table, _)| table == "replica");
