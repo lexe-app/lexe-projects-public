@@ -152,7 +152,7 @@ const SCENARIOS = {
     await shot("composer");
   },
   sync_offline: (ctx) => sendUnsynced(ctx, "Offline, retrying"),
-  sync_refused: (ctx) => sendUnsynced(ctx, "Not sent"),
+  sync_refused: (ctx) => sendUnsynced(ctx, "This device has stopped syncing"),
   cloud_start_failed: async (ctx) => {
     // The wake that sending starts waits for a new host, which fails to
     // start as the first did.
@@ -164,7 +164,7 @@ const SCENARIOS = {
     await shot("failed");
     const chat = page.getByRole("main");
     await chat.getByRole("button", { name: "Try again" }).click();
-    await page.getByText("Waking Cloud").waitFor();
+    await page.getByText("Waking Cloud…", { exact: true }).waitFor();
     await shot("retrying");
     await drawer(ctx);
   },
@@ -205,32 +205,28 @@ const SCENARIOS = {
     await shot("asks");
   },
   no_credit: async (ctx) => {
-    // A new chat on Cloud, whose wake is refused.
+    // A new chat takes no message, and its button opens the amount to buy.
     const { page, shot } = ctx;
     const chat = page.getByRole("main");
-    await send(page, "Look at my notes");
-    await chat.getByText("Credit below zero").waitFor();
-    // The composer's focus, back after sending, wakes it once more.
-    await page.waitForTimeout(800);
-    await chat.getByText("Credit below zero").waitFor();
-    await shot("cloud");
-
-    // A turn on the laptop, paired, ends for want of credit.
+    await chat.getByText("Your balance is 420 credits below zero.").waitFor();
+    await shot("limit");
     await drawer(ctx);
-    await page.getByRole("button", { name: "Pair this device" }).click();
-    await page.getByLabel("Pairing code for Work laptop").fill("1234 5678");
-    await page.getByRole("button", { name: "Pair", exact: true }).click();
-    const laptop = page.getByRole("button", { name: /^Work laptop/ });
-    await laptop.getByText("Online").waitFor();
-    await laptop.click();
-    await page.getByRole("link", { name: "New chat" }).click();
-    await send(page, "Give me a quick fact");
-    await chat.getByRole("note").getByText("credits below zero").waitFor();
-    await shot("turn");
+    if (ctx.size === "phone") await page.keyboard.press("Escape");
+    await chat.getByRole("link", { name: "Buy credits" }).click();
+    await page.getByLabel("Amount").waitFor();
+    await shot("buy");
   },
   routine_replied: drawer,
   bots,
-  computer_deleted: (ctx) => computer(ctx, /computer was deleted on/),
+  computer_deleted: async (ctx) => {
+    const { page, shot } = ctx;
+    await computerSetting(ctx, /computer was deleted on/);
+    await go(page, "/");
+    await page
+      .getByText("Your plan has ended and your cloud computer is gone.")
+      .waitFor();
+    await shot("chat");
+  },
   computer_deleted_active: (ctx) => computer(ctx, /computer was deleted on/),
   computer_new: (ctx) =>
     computer(ctx, /has a new computer, so files from before/),
@@ -412,6 +408,7 @@ const PAGES = {
         await page.getByRole("button", { name: "Chats and homes" }).click();
       }
       await page.getByRole("link", { name: "Signing in to the shop" }).click();
+      await page.getByRole("button", { name: "2 steps" }).click();
       const title = page.getByText("Typed a secret into");
       await title.waitFor();
       await title.scrollIntoViewIfNeeded();
@@ -451,12 +448,13 @@ const PAGES = {
   wallet_lexe: {
     scenario: "connect_expires",
     path: "/credits",
-    show: (ctx) => connectWallet(ctx, "Lexe", /^Waiting for your approval/),
+    show: (ctx) => connectWallet(ctx, "Lexe", "Scan with the Lexe app"),
   },
   connect_rejected: {
     scenario: "connect_rejected",
     path: "/credits",
-    show: (ctx) => connectWallet(ctx, "Alby Go", /^Reason: /),
+    show: (ctx) =>
+      connectWallet(ctx, "Alby Go", "Your wallet declined the request."),
   },
   connect_expires: {
     scenario: "connect_expires",
@@ -497,14 +495,18 @@ const PAGES = {
     path: "/credits",
     show: async (ctx) => {
       await planFromWallet(ctx, "Charging your wallet…", "charging");
-      await waitShot(ctx, "Try again", "failed");
+      await waitShot(
+        ctx,
+        "Your $25 payment from Lexe didn't go through.",
+        "failed",
+      );
     },
   },
   invoice_paid: {
     scenario: "invoice_paid",
     path: "/credits",
     show: async (ctx) => {
-      await topUp(ctx, "Pay a Lightning invoice");
+      await askInvoice(ctx);
       await waitShot(
         ctx,
         "Pay this invoice from any Lightning wallet.",
@@ -517,7 +519,7 @@ const PAGES = {
     scenario: "invoice_expires",
     path: "/credits",
     show: async (ctx) => {
-      await topUp(ctx, "Pay a Lightning invoice");
+      await askInvoice(ctx);
       await waitShot(ctx, "This invoice expired unpaid.", "expired");
     },
   },
@@ -528,18 +530,35 @@ const PAGES = {
       await ctx.page
         .getByRole("button", { name: "Buy extra credits", exact: true })
         .click();
-      await waitShot(ctx, "Pay a Lightning invoice", "form");
+      await waitShot(ctx, "Pay an invoice", "form");
     },
   },
   plan_wallet_instead: {
     scenario: "signed_in",
     path: "/credits",
-    show: (ctx) => planAfterConnect(ctx, "Renew from wallet instead"),
+    show: async (ctx) => {
+      // From the card, which pays for the plan, to the wallet.
+      const plan = await planAfterConnect(ctx);
+      await plan.getByRole("button", { name: "Change" }).click();
+      await plan.getByRole("radio", { name: /^Lexe/ }).check();
+      await ctx.shot("plan");
+      await plan.getByRole("button", { name: "Use Lexe" }).click();
+      await waitShot(ctx, "Payment method changed", "changed");
+    },
   },
   plan_wallet_renews: {
     scenario: "plan_comped",
     path: "/credits",
-    show: (ctx) => planAfterConnect(ctx, "Renew from wallet"),
+    show: async (ctx) => {
+      // The wallet is the plan's only method, which the switch has renew it.
+      const plan = await planAfterConnect(ctx);
+      const renew = plan.getByRole("switch", { name: "Renew automatically" });
+      await renew.scrollIntoViewIfNeeded();
+      await ctx.shot("plan");
+      await renew.click();
+      await plan.getByText(/^Lexe pays /).waitFor();
+      await ctx.shot("renews");
+    },
   },
   wallet_return: {
     scenario: "signed_in",
@@ -620,7 +639,7 @@ const PAGES = {
     show: async ({ page, shot }) => {
       // An address the core refuses, by its field.
       await signUp(page, PASSWORD, "not an address");
-      await page.getByText("Not an email address").waitFor();
+      await page.getByText("That doesn't look like an email address").waitFor();
       await shot("bad-email");
       await page
         .getByRole("button", { name: "Sign up without an email" })
@@ -716,7 +735,9 @@ const PAGES = {
       const { page, shot } = ctx;
       const dialog = await openEmail(ctx, "Add email", "add");
       await sendCode(dialog, "nope");
-      await dialog.getByText("Not an email address").waitFor();
+      await dialog
+        .getByText("That doesn't look like an email address")
+        .waitFor();
       await shot("bad-email");
       await sendCode(dialog, "new@example.com");
       await shot("sending");
@@ -1280,7 +1301,7 @@ async function go(page, path) {
 
 /** Adds a routine on Cloud, which the page shows waiting for a device. */
 async function addRoutine(page) {
-  await page.getByLabel("What should the agent do?").fill("Water the plants");
+  await page.getByLabel("Message to the agent").fill("Water the plants");
   await page.getByRole("button", { name: "Add routine" }).click();
   await page.getByText(/waits for one of your devices/).waitFor();
 }
@@ -1323,11 +1344,21 @@ async function sandbox({ page, shot }, line) {
   await shot("home");
 }
 
+/** What `computerSetting` shows, then a chat sent to the computer. */
+async function computer(ctx, line) {
+  const { page, shot } = ctx;
+  await computerSetting(ctx, line);
+  await go(page, "/");
+  await send(page, "Look at my notes");
+  await page.waitForTimeout(800);
+  await shot("sent");
+}
+
 /**
  * A cloud home's computer, deleted or new: the list, then its row in
- * Settings, whose `line` says so, then a chat sent to it.
+ * Settings, whose `line` says so.
  */
-async function computer(ctx, line) {
+async function computerSetting(ctx, line) {
   const { page, size, shot } = ctx;
   await drawer(ctx);
   if (size === "phone") await page.keyboard.press("Escape");
@@ -1335,10 +1366,6 @@ async function computer(ctx, line) {
   await openHomeSetting(page, "Cloud");
   await page.getByText(line).scrollIntoViewIfNeeded();
   await shot("settings");
-  await go(page, "/");
-  await send(page, "Look at my notes");
-  await page.waitForTimeout(800);
-  await shot("sent");
 }
 
 /** Opens a Credits disclosure if the page didn't open it itself. */
@@ -1437,24 +1464,24 @@ async function planFromWallet(ctx, text, step) {
   await waitShot(ctx, text, step);
 }
 
-/** Tops up the suggested amount by the button named `name`. */
-async function topUp({ page }, name) {
+/** Asks for extra credits by a Lightning invoice. */
+async function askInvoice({ page }) {
   await page
     .getByRole("button", { name: "Buy extra credits", exact: true })
     .click();
-  await page.getByRole("button", { name }).click();
+  await page.getByRole("radio", { name: /^Pay an invoice/ }).check();
+  await page.getByRole("button", { name: "Show the invoice" }).click();
 }
 
-/** Connects Lexe's wallet, then shows the plan's `button` for it. */
-async function planAfterConnect(ctx, button) {
-  const { page, shot } = ctx;
+/** Connects Lexe's wallet, then opens the plan, which it may pay for. */
+async function planAfterConnect({ page }) {
   await openWallets(page);
   await page.getByRole("button", { name: "Lexe", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Disconnect" })
+    .waitFor({ timeout: 15_000 });
   await openCreditDetails(page, "Manage plan");
-  const offered = page.getByRole("button", { name: button, exact: true });
-  await offered.waitFor({ timeout: 15_000 });
-  await page.evaluate(() => scrollTo(0, 0));
-  await shot("plan");
+  return page.getByRole("region", { name: "Plan", exact: true });
 }
 
 /** Selects the account number `shown`, which must copy as bare digits. */
@@ -1561,16 +1588,15 @@ async function startPlan({ page, shot }, ends, step) {
 /** Pays for the plan, then for a top-up, each on Stripe's page. */
 async function payThenTopUp(ctx) {
   const { page, shot } = ctx;
-  const paid = page.getByText(/^Paid\./);
-  await startPlan(ctx, () => paid, "paid");
-  await page.getByRole("button", { name: "Done" }).click();
+  const paid = (what) => page.getByText(what);
+  await startPlan(ctx, () => paid(/^Paid\. The plan is paid until/), "paid");
   await page
     .getByRole("button", { name: "Buy extra credits", exact: true })
     .click();
   await page.getByText("25,000 credits", { exact: true }).waitFor();
   await shot("top-up");
   await page.getByRole("button", { name: "Continue to Stripe" }).click();
-  await paid.waitFor({ timeout: 15_000 });
+  await paid(/^Paid\. .* were added/).waitFor({ timeout: 15_000 });
   await shot("top-up-paid");
 }
 
@@ -1666,12 +1692,14 @@ async function memory({ page, shot }) {
     .getByText("Noted in my memory")
     .waitFor();
   await shot("chat");
+  await page.getByRole("button", { name: "1 step" }).click();
   await page.getByRole("link", { name: "What your agent remembers" }).click();
-  const block = page.locator(".memory:focus");
-  await block.waitFor();
+  await page.locator(".memory:focus").waitFor();
   await shot("settings");
 
   // An edit, which Save and Cancel follow, and the switch.
+  const block = page.locator(".memory").first();
+  await block.getByRole("button", { name: "Edit" }).first().click();
   const field = block.getByRole("textbox");
   await field.fill(`${await field.inputValue()}\nDrinks it green.`);
   await shot("edited");
@@ -1794,9 +1822,14 @@ async function exportChat({ page, size, shot }) {
   await page.getByRole("main").getByText("Day 1").first().waitFor();
   await page.getByRole("button", { name: "Chat actions" }).click();
   await shot("chat-menu");
-  const saved = page.waitForEvent("download");
   await page.getByRole("menuitem", { name: "Export" }).click();
-  const name = (await saved).suggestedFilename();
+  const dialog = page.getByRole("dialog", { name: "Export chat" });
+  await dialog.waitFor();
+  await shot("parts");
+  const saved = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "Export" }).click();
+  // WebKit on Linux writes each space as an underscore.
+  const name = (await saved).suggestedFilename().replaceAll("_", " ");
   if (name !== `${title}.md`) throw new Error(`Saved as ${name}`);
 
   if (size === "phone") await drawer();
@@ -2106,14 +2139,17 @@ async function freeStop(ctx) {
   for (const text of ["A quick one", "Another quick one"]) {
     await newChat(ctx);
     await send(page, text);
-    await page.getByText("Sure! Here is a quick answer").waitFor();
+    await page
+      .getByRole("region", { name: "Messages" })
+      .getByText("Sure! Here is a quick answer")
+      .waitFor();
   }
   if (size === "phone") {
     await page.getByRole("button", { name: "Chats and homes" }).click();
   }
   await page.getByRole("link", { name: /Toil on/ }).click();
   await page
-    .locator(".foot.free-out")
+    .locator(".foot.out")
     .getByRole("button", { name: "Stop" })
     .waitFor();
   await page.waitForTimeout(400);
