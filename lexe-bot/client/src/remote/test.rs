@@ -548,6 +548,8 @@ struct Servers {
     /// Refuses to provision a host, with this status and error: a host's
     /// own, which lexe.cloud's relay passes on, or lexe.cloud's.
     refuse_provision: Option<(u16, ErrorResponse)>,
+    /// Refuses what is sealed to a host's provision key, likewise.
+    refuse_sealed: Option<(u16, ErrorResponse)>,
     /// The provisioned tenant, as its host has it: waiting for its disk
     /// until [`Servers::attach_blank_disk`].
     tenant: Option<ContainerState>,
@@ -2723,10 +2725,13 @@ impl Servers {
     /// opens what was sealed to its key, and starts the service, which
     /// fails if [`Servers::fail_service`] says so.
     fn provision_service_only(&mut self, body: &[u8]) -> Answer {
+        if let Some(refusal) = self.refuse_sealed.clone() {
+            return Err(refusal);
+        }
         let sealed = parse::<SealedServiceOnlyRequest>(body)?;
         let slot = self.service_only.as_mut().unwrap();
-        let key = slot.key.take().unwrap();
-        let request = key.open(&sealed).expect("Sealed to the key");
+        let key = slot.key.take().ok_or_else(no_key)?;
+        let request = key.open(&sealed).map_err(|_| other_key())?;
         slot.service = Some(match self.fail_service.take() {
             Some(message) => ServiceOnlyState::Failed { message },
             None => ServiceOnlyState::Running,
@@ -3026,10 +3031,17 @@ impl Servers {
         Ok(json!(response))
     }
 
+    /// The host's `/provision/sealed`, as lexe.cloud passes it on: opens
+    /// what was sealed to the last key it issued the container, which that
+    /// uses up, opened or not.
     fn provision(&mut self, body: &[u8]) -> Answer {
+        if let Some(refusal) = self.refuse_sealed.clone() {
+            return Err(refusal);
+        }
         let sealed = parse::<SealedProvisionRequest>(body)?;
-        let key = self.host.as_mut().unwrap().key.take().unwrap();
-        let request = key.open(&sealed).expect("Sealed to the key");
+        let key = self.host.as_mut().unwrap().key.take();
+        let key = key.ok_or_else(no_key)?;
+        let request = key.open(&sealed).map_err(|_| other_key())?;
         self.provisioned.push(request);
         self.tenant = Some(ContainerState::WaitingForDisk);
         Ok(json!({}))
@@ -3277,6 +3289,32 @@ fn normalized(email: &str) -> Result<String, (u16, ErrorResponse)> {
 
 fn refused(status: u16, kind: BotErrorKind, msg: &str) -> (u16, ErrorResponse) {
     (status, ErrorResponse::new(kind, msg))
+}
+
+/// A host's own refusal, which lexe.cloud's relay passes on.
+fn hostd_refused(
+    status: u16,
+    kind: HostdErrorKind,
+    msg: &str,
+) -> (u16, ErrorResponse) {
+    let refusal = ErrorResponse {
+        code: kind.code(),
+        msg: msg.to_owned(),
+        data: None,
+    };
+    (status, refusal)
+}
+
+/// A host's refusal of a sealed request whose key was used up, as by another
+/// device's request.
+fn no_key() -> (u16, ErrorResponse) {
+    hostd_refused(404, HostdErrorKind::NoProvisionKey, "No provision key")
+}
+
+/// A host's refusal of a request sealed to a key that another has replaced.
+fn other_key() -> (u16, ErrorResponse) {
+    let msg = "The sealed request does not open with the provision key";
+    hostd_refused(400, HostdErrorKind::Rejection, msg)
 }
 
 /// The refusal of a mailed link that is unknown, expired or used.
@@ -3998,8 +4036,28 @@ struct TestPlatform {
     /// task of a dropped client might append them.
     late_appends: Mutex<Vec<Kept>>,
     held_load: Mutex<Option<HeldLoad>>,
+    own_hold: Arc<Mutex<OwnHold>>,
     /// Natively always; in a browser, by the user's choice.
     seed_kept: SeedKept,
+}
+
+/// A hold of one device's requests, where [`Servers`]' holds take every
+/// device's.
+#[derive(Default)]
+struct OwnHold {
+    /// How the URLs of the requests it holds end, while it holds any.
+    url_end: Option<&'static str>,
+    /// Whether it has held one since it was last set.
+    held: bool,
+}
+
+impl OwnHold {
+    /// Whether it holds the request of `url` for now.
+    fn holds(&mut self, url: &str) -> bool {
+        let holds = self.url_end.is_some_and(|end| url.ends_with(end));
+        self.held |= holds;
+        holds
+    }
 }
 
 /// The next load of `key`, which [`TestPlatform`] reads only once `release`
@@ -4132,8 +4190,12 @@ impl Platform for TestPlatform {
         let now = now_ms / 1000;
         let servers = self.servers.clone();
         let shared = servers.clone();
+        let own_hold = self.own_hold.clone();
         let homes_read = request.url.ends_with("/v1/account");
         let answer = async move {
+            while own_hold.lock().unwrap().holds(&request.url) {
+                tokio::time::sleep(RECHECK).await;
+            }
             let signup = request.url.ends_with("/v1/signup");
             if signup && servers.lock().unwrap().panic_on_signup {
                 panic!("there is no reactor running");
@@ -4734,6 +4796,7 @@ fn device_keeping(seed_kept: SeedKept) -> Arc<TestPlatform> {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
+        own_hold: Arc::default(),
         seed_kept,
     })
 }
@@ -4792,6 +4855,26 @@ async fn cloud_home(platform: &TestPlatform) -> HomeId {
 impl TestPlatform {
     fn servers(&self) -> MutexGuard<'_, Servers> {
         self.servers.lock().unwrap()
+    }
+
+    /// Holds this device's requests whose URLs end with `url_end`, in place
+    /// of any it holds, until [`Self::release`].
+    fn hold(&self, url_end: &'static str) {
+        *self.own_hold.lock().unwrap() = OwnHold {
+            url_end: Some(url_end),
+            held: false,
+        };
+    }
+
+    /// Waits until this device's hold holds a request.
+    async fn until_held(&self) {
+        let held = async || self.own_hold.lock().unwrap().held;
+        poll_until("the held request", held).await;
+    }
+
+    /// Lets the requests this device holds go on.
+    fn release(&self) {
+        *self.own_hold.lock().unwrap() = OwnHold::default();
     }
 
     /// Holds the next load of `key`: told by the receiver once it is asked,
@@ -4938,6 +5021,7 @@ fn another_device(platform: &TestPlatform) -> Arc<TestPlatform> {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
+        own_hold: Arc::default(),
         seed_kept: SeedKept::Always,
     })
 }
@@ -5791,6 +5875,7 @@ async fn keeps_an_account_reset_by_another_client() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
+        own_hold: Arc::default(),
         seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab).unwrap();
@@ -13749,6 +13834,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
+        own_hold: Arc::default(),
         seed_kept: SeedKept::Always,
     });
     {
@@ -14698,6 +14784,7 @@ async fn resets_a_store_a_newer_build_laid_out() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
+        own_hold: Arc::default(),
         seed_kept: SeedKept::Always,
     });
     let client = Client::new(config(), platform.clone()).unwrap();
@@ -15337,6 +15424,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
+        own_hold: Arc::default(),
         seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab).unwrap();
@@ -15637,6 +15725,7 @@ async fn one_client_at_a_time() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
+        own_hold: Arc::default(),
         seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab).unwrap();

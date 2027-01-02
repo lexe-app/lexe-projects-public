@@ -375,6 +375,15 @@ impl Ctx {
         true => Duration::from_secs(2),
         false => Duration::from_secs(2 * 60),
     };
+    /// How long a wake whose provision key another replaced waits before
+    /// each next try, before jitter: half a minute in all.
+    pub(super) const KEY_RETRIES: [Duration; 5] = [
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+        Duration::from_secs(4),
+        Duration::from_secs(8),
+        Duration::from_secs(15),
+    ];
     /// How often a wake waiting to try again looks for what ends the wait.
     const WAKE_RETRY_POLL: Duration = match cfg!(test) {
         true => Duration::from_millis(10),
@@ -725,9 +734,12 @@ impl Ctx {
 
         // A host ready by the wake's answer needs no read of the home.
         let mut booting = Self::boots(&woken);
-        let slot = match Self::ready_slot(woken) {
-            Some(slot) => slot,
-            None => loop {
+        let mut ready = Self::ready_slot(woken);
+        let mut waits = Self::KEY_RETRIES.into_iter();
+        loop {
+            let slot = if let Some(slot) = ready.take() {
+                slot
+            } else {
                 if booting {
                     step(WakeStep::Booting);
                 }
@@ -740,7 +752,7 @@ impl Ctx {
                     &step,
                 );
                 match placed.await? {
-                    Placed::Ready(slot) => break slot,
+                    Placed::Ready(slot) => slot,
                     Placed::Slept => return Ok(Woken::Slept),
                     Placed::GaveUp(failure) =>
                         return Err(Self::gave_up(failure)),
@@ -753,28 +765,48 @@ impl Ctx {
                         let status = &rewoken.status;
                         without_computer = status.without_computer.is_some();
                         booting = Self::boots(&rewoken);
+                        continue;
                     }
                 }
-            },
-        };
-        self.time_wake(home, |t| &mut t.host_ready_ms);
-        if self.is_online(home) {
-            // A session joined while placement was pending. Do not start
-            // it again, but still check any proposed desktop.
-            if let Slot::Desktop(placed) = slot {
-                let wake = self.desktop_wake(&placed)?;
-                let nonce = Nonce::new(SysRng::new().gen_bytes());
-                self.verify_desktop(Some(home), wake, nonce, Self::ADMISSION)
-                    .await?;
+            };
+            self.time_wake(home, |t| &mut t.host_ready_ms);
+            if self.is_online(home) {
+                // A session joined while placement was pending. Do not start
+                // it again, but still check any proposed desktop.
+                if let Slot::Desktop(placed) = slot {
+                    let wake = self.desktop_wake(&placed)?;
+                    let nonce = Nonce::new(SysRng::new().gen_bytes());
+                    let policy = Self::ADMISSION;
+                    self.verify_desktop(Some(home), wake, nonce, policy)
+                        .await?;
+                }
+                return Ok(Woken::Up);
             }
-            return Ok(Woken::Up);
-        }
 
-        match slot {
-            Slot::Desktop(placed) =>
-                self.start_tenant(home, placed, &step).await?,
-            Slot::WithoutComputer(id) =>
-                self.start_without_computer(home, id, &step).await?,
+            let started = match slot {
+                Slot::Desktop(placed) =>
+                    self.start_tenant(home, placed, &step).await,
+                Slot::WithoutComputer(id) =>
+                    self.start_without_computer(home, id, &step).await,
+            };
+            // Another device wakes the home too. If this one's key was used
+            // up, the other has started the home, or was refused and now
+            // waits, so this one goes again at once. If its key was
+            // replaced, it gives the other time to finish.
+            let (e, wait) = match (started, waits.next()) {
+                (Err(e @ TaskError::KeyUsed(_)), Some(_)) =>
+                    (e, Duration::ZERO),
+                (Err(e @ TaskError::KeyReplaced(_)), Some(wait)) =>
+                    (e, Self::jittered(wait)),
+                (started, _) => break started?,
+            };
+            tracing::warn!(
+                "Starting home {home} failed, trying again in {wait:?}: {e}"
+            );
+            self.platform.sleep(wait).await;
+            // This wake woke the home, so a read that finds it asleep ends
+            // the wake.
+            (woke, booting) = (true, false);
         }
         self.expect_start(home);
 
@@ -1349,7 +1381,8 @@ impl Ctx {
         let path = format!("/relay/{}/provision", wake.instance_id);
         self.cloud
             .post::<_, serde_json::Value>(&path, &sealed, Some(&token))
-            .await?;
+            .await
+            .map_err(TaskError::of_sealed)?;
         Ok(())
     }
 
@@ -1630,7 +1663,8 @@ impl Ctx {
         let status = self
             .cloud
             .post::<_, ServiceOnlyStatus>(path, &sealed, Some(&token))
-            .await?;
+            .await
+            .map_err(TaskError::of_sealed)?;
         match status.state {
             TenantState::Failed { message } =>
                 Err(TaskError::Other(ErrorView::start_failed(&message))),

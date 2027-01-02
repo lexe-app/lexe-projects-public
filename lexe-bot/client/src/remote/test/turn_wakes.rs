@@ -3,6 +3,9 @@
 //! that turn, once, and holds the user's stop of the chat's turns, through
 //! its newest request, until that request ends. The stop goes as each of
 //! the capable home's sessions opens, once the log has the request.
+//!
+//! Every device of the account wakes the home for the turn, so their wakes
+//! may meet at its host, which holds one provision key for it at a time.
 
 use lexe_bot_core::session::{Run, RunState};
 
@@ -198,9 +201,154 @@ async fn slept(platform: &TestPlatform, watch: &mut Watch, home: HomeId) {
     {
         let mut servers = platform.servers();
         servers.lexebots.remove(&home);
-        servers.asleep = true;
+        sleep_hosted(&mut servers);
     }
     shown_until(watch, home, asleep).await;
+}
+
+/// Puts the cloud home to sleep, which ends whatever its host ran of it.
+fn sleep_hosted(servers: &mut Servers) {
+    servers.asleep = true;
+    servers.tenant = None;
+    servers.service_only = None;
+}
+
+/// A device of an account, and what it shows.
+struct Shown {
+    client: Client,
+    platform: Arc<TestPlatform>,
+    watch: Watch,
+}
+
+/// Two devices of `config` of one account, whose cloud home is online and
+/// has a send of the first's unanswered, as both read.
+async fn two_devices(config: Config) -> (Shown, Shown, HomeId) {
+    let (client, platform) = client_with(config.clone());
+    let (client, platform, watch) = sign_up_shown(client, platform).await;
+    let number = *platform.servers().accounts.keys().next().unwrap();
+    let phone = Shown {
+        client,
+        platform,
+        watch,
+    };
+    let (client, watch, platform) =
+        sign_in_elsewhere_with(&phone.platform, number, config).await;
+    let laptop = Shown {
+        client,
+        platform,
+        watch,
+    };
+
+    let mut devices = [phone, laptop];
+    let home = cloud_home(&devices[0].platform).await;
+    lexebot_up(&devices[0].platform, &devices[0].client, home);
+    for device in &mut devices {
+        device
+            .watch
+            .until("the credit", |w| w.credits.is_some())
+            .await;
+        device.watch.until("online", state_is(home, ONLINE)).await;
+    }
+    sent(&devices[0].client, &devices[0].platform, home, "Hi", 1).await;
+    for device in &devices {
+        poll_until("the request read", async || {
+            device.client.inner().read(|state| {
+                let account = state.session.account().expect("Unlocked");
+                account.state.model.pending(&home).count() == 1
+            })
+        })
+        .await;
+    }
+    let [phone, laptop] = devices;
+    (phone, laptop, home)
+}
+
+/// Whether `state` is a step of a wake.
+fn wakes(state: &HomeState) -> bool {
+    matches!(state, HomeState::Waking { .. })
+}
+
+/// How many requests whose URLs end with `url_end` the servers got.
+fn requests(servers: &Servers, url_end: &str) -> usize {
+    let ends = |url: &&String| url.ends_with(url_end);
+    servers.urls.iter().filter(ends).count()
+}
+
+/// How many requests the cloud home's host got for a provision key, and how
+/// many sealed to one.
+fn key_requests(servers: &Servers) -> (usize, usize) {
+    let count = |url_end| requests(servers, url_end);
+    (count("/provision/key"), count("/provision"))
+}
+
+/// How many times its host was provisioned with the cloud home.
+fn provisions(servers: &Servers) -> usize {
+    servers.provisioned.len() + servers.provisioned_without_computer.len()
+}
+
+/// Two devices of `config` whose wakes of a home asleep under a turn met:
+/// the host issued the laptop's key in place of the phone's, and each
+/// device's sealed request is held. [`Servers::wakes`] counts from the
+/// home's sleep.
+async fn two_wakes(config: Config) -> (Shown, Shown, HomeId) {
+    let (mut phone, mut laptop, home) = two_devices(config).await;
+    phone.platform.hold("/provision");
+    laptop.platform.hold("/provision/key");
+    {
+        let mut servers = phone.platform.servers();
+        servers.lexebots.remove(&home);
+        sleep_hosted(&mut servers);
+        servers.wakes = 0;
+    }
+    phone.platform.until_held().await;
+    laptop.platform.until_held().await;
+    laptop.platform.hold("/provision");
+    laptop.platform.until_held().await;
+    for device in [&mut phone, &mut laptop] {
+        shown_until(&mut device.watch, home, wakes).await;
+    }
+    (phone, laptop, home)
+}
+
+/// The home of [`two_wakes`] comes up, provisioned once, with no act of the
+/// user's: both devices show it online, and neither a failure. Each woke it
+/// once, and the host got `expected` requests for a key and sealed to one.
+async fn gets_up(
+    mut devices: [Shown; 2],
+    home: HomeId,
+    expected: (usize, usize),
+) {
+    let servers = devices[0].platform.clone();
+    servers_hold(&servers, "a provision", |s| provisions(s) > 0).await;
+    assert_eq!(key_requests(&servers.servers()), expected);
+
+    lexebot_up(&servers, &devices[0].client, home);
+    for device in &mut devices {
+        let up = |state: &HomeState| *state == ONLINE;
+        let shown = shown_until(&mut device.watch, home, up).await;
+        assert!(!shown.iter().any(failed), "{shown:?}");
+    }
+    // Past any wait of theirs.
+    tokio::time::sleep(Ctx::KEY_RETRIES.iter().sum()).await;
+    let servers = servers.servers();
+    assert_eq!(key_requests(&servers), expected);
+    assert_eq!((servers.wakes, provisions(&servers)), (2, 1));
+}
+
+/// Two devices of `config` wake a home at once, and its host refuses both:
+/// first the phone, whose key the laptop's replaced, and then the laptop,
+/// whose key that used up. The laptop goes again at once, and gets the home
+/// up while the phone still waits.
+async fn two_wakes_meet(config: Config) {
+    let (phone, laptop, home) = two_wakes(config).await;
+    let servers = phone.platform.clone();
+    for (n, device) in [&phone, &laptop].into_iter().enumerate() {
+        device.platform.release();
+        let posted = |s: &Servers| key_requests(s).1 > n;
+        servers_hold(&servers, "the sealed request", posted).await;
+    }
+    // The laptop's second of each.
+    gets_up([phone, laptop], home, (3, 3)).await;
 }
 
 /// A home whose computer goes to sleep under a send of the user's that it
@@ -220,6 +368,111 @@ async fn a_home_asleep_under_a_send_is_woken_once() {
     slept(&platform, &mut watch, home).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(platform.servers().wakes, wakes + 1);
+}
+
+/// Two devices' wakes of one home that meet get it up.
+#[tokio::test(start_paused = true)]
+async fn two_wakes_that_meet_get_the_home_up() {
+    two_wakes_meet(config()).await;
+}
+
+/// Likewise of a home that wakes without its computer, whose host holds one
+/// key for it too.
+#[tokio::test(start_paused = true)]
+async fn two_wakes_that_meet_without_the_computer_get_the_home_up() {
+    two_wakes_meet(without_computer()).await;
+}
+
+/// The phone comes back while the laptop is at its second try, and so the
+/// two swap: the laptop is refused first, and the phone goes again at once.
+#[tokio::test(start_paused = true)]
+async fn two_wakes_that_meet_twice_get_the_home_up() {
+    let (phone, laptop, home) = two_wakes(config()).await;
+    phone.platform.release();
+    let posted = |s: &Servers| key_requests(s).1 > 0;
+    servers_hold(&phone.platform, "the sealed request", posted).await;
+
+    phone.platform.hold("/provision");
+    laptop.platform.hold("/provision/key");
+    laptop.platform.until_held().await;
+    laptop.platform.hold("/provision");
+    laptop.platform.until_held().await;
+    phone.platform.until_held().await;
+    assert_eq!(key_requests(&phone.platform.servers()), (4, 2));
+
+    laptop.platform.release();
+    let posted = |s: &Servers| key_requests(s).1 > 2;
+    servers_hold(&laptop.platform, "the sealed request", posted).await;
+    phone.platform.release();
+    // The phone's third of each.
+    gets_up([phone, laptop], home, (5, 5)).await;
+}
+
+/// A wake whose every key is lost, replaced or used up, ends failed, in
+/// words of its own, after its tries: one, and one for each of
+/// [`Ctx::KEY_RETRIES`]. All are the one wake at lexe.bot.
+#[tokio::test(start_paused = true)]
+async fn a_wake_that_never_keeps_its_key_says_so_after_its_tries() {
+    for refusal in [no_key(), other_key()] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = cloud_home(&platform).await;
+        let wakes = platform.servers().wakes;
+        platform.servers().refuse_sealed = Some(refusal);
+
+        client.dispatch(Intent::Wake {
+            home: home.to_string(),
+        });
+        let shown = shown_until(&mut watch, home, failed).await;
+        let Some(HomeState::Failed { error }) = shown.last() else {
+            unreachable!("Shown until failed");
+        };
+        assert_eq!(error.message, "Cloud didn't start. Try again.");
+        let servers = platform.servers();
+        let tries = Ctx::KEY_RETRIES.len() + 1;
+        assert_eq!(key_requests(&servers), (tries, tries));
+        assert_eq!(servers.wakes, wakes + 1);
+    }
+}
+
+/// A home asleep again by the time a wake would ask for another key stays
+/// asleep: the wake was for that turn, once.
+#[tokio::test(start_paused = true)]
+async fn a_home_asleep_again_after_a_lost_key_stays_asleep() {
+    let (client, platform, mut watch, home) = online().await;
+    sent(&client, &platform, home, "Hi", 1).await;
+    let asked = platform.servers().wakes;
+    platform.servers().refuse_sealed = Some(other_key());
+
+    slept(&platform, &mut watch, home).await;
+    let refused = |s: &Servers| key_requests(s).1 > 0;
+    servers_hold(&platform, "the refused request", refused).await;
+    shown_until(&mut watch, home, wakes).await;
+    sleep_hosted(&mut platform.servers());
+    let shown = shown_until(&mut watch, home, asleep).await;
+    assert!(!shown.iter().any(failed), "{shown:?}");
+
+    // Past any wait of its own.
+    tokio::time::sleep(Ctx::KEY_RETRIES.iter().sum()).await;
+    let servers = platform.servers();
+    assert_eq!((servers.wakes, key_requests(&servers)), (asked + 1, (1, 1)));
+}
+
+/// A host's other refusals of a sealed request show at once, and the
+/// request isn't tried again.
+#[tokio::test(start_paused = true)]
+async fn a_host_with_no_slot_is_not_asked_for_another_key() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = cloud_home(&platform).await;
+    let no_slot =
+        hostd_refused(503, HostdErrorKind::NoFreeSlot, "No free slot");
+    platform.servers().refuse_sealed = Some(no_slot);
+
+    client.dispatch(Intent::Wake {
+        home: home.to_string(),
+    });
+    shown_until(&mut watch, home, failed).await;
+    tokio::time::sleep(Ctx::KEY_RETRIES.iter().sum()).await;
+    assert_eq!(key_requests(&platform.servers()), (1, 1));
 }
 
 /// A wake refused for want of credit stands until the account may spend

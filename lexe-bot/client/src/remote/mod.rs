@@ -339,6 +339,14 @@ enum TaskError {
     /// The client is gone, or the account locked or signed out.
     #[error("Stopped")]
     Stopped,
+    /// The cloud home's host issued another provision key in place of the
+    /// one a request was sealed to: see [`Self::of_sealed`].
+    #[error("The provision key was replaced: {0}")]
+    KeyReplaced(ApiError),
+    /// The provision key a request was sealed to was used up, or expired:
+    /// see [`Self::of_sealed`].
+    #[error("The provision key was used up: {0}")]
+    KeyUsed(ApiError),
     #[error("{}", .0.message)]
     Other(ErrorView),
 }
@@ -1752,6 +1760,30 @@ impl TaskError {
         Self::Other(ErrorView::new(ErrorKind::Other, message))
     }
 
+    /// `e`, which refused a request sealed to a host's provision key. A
+    /// host holds one key for a home at a time: the next one asked for
+    /// replaces it, and the next request uses it up, opened or not. So as
+    /// two devices wake a home at once, the host may refuse both: first the
+    /// one whose key was replaced, and then the other, whose key that
+    /// request used up.
+    fn of_sealed(e: ApiError) -> Self {
+        let ApiError::Refused {
+            server: Server::Cloud,
+            code,
+            ..
+        } = &e
+        else {
+            return Self::Api(e);
+        };
+        if *code == HostdErrorKind::Rejection.code() {
+            Self::KeyReplaced(e)
+        } else if *code == HostdErrorKind::NoProvisionKey.code() {
+            Self::KeyUsed(e)
+        } else {
+            Self::Api(e)
+        }
+    }
+
     /// Whether the request may have gone through with no answer that says
     /// so: see [`ApiError::unanswered`].
     fn unanswered(&self) -> bool {
@@ -1856,6 +1888,8 @@ impl TaskError {
             Self::Platform(e) =>
                 ErrorView::new(ErrorKind::Other, e.to_string()),
             Self::Stopped => ErrorView::new(ErrorKind::Other, "Stopped"),
+            Self::KeyReplaced(_) | Self::KeyUsed(_) =>
+                ErrorView::cloud_not_started(),
             Self::Other(view) => view.clone(),
         }
     }

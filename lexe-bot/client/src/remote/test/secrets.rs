@@ -109,6 +109,7 @@ fn reopened(
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
+        own_hold: Arc::default(),
         seed_kept: platform.seed_kept,
     })
 }

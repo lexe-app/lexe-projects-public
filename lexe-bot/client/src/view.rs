@@ -1289,6 +1289,11 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
+    /// A wake failed, as the cloud home's host took none of its provisions.
+    pub(crate) fn cloud_not_started() -> Self {
+        Self::new(ErrorKind::Other, "Cloud didn't start. Try again.")
+    }
+
     /// A wake failed, as no host has room for the cloud home, which waiting
     /// helps.
     pub(crate) fn no_host_room() -> Self {
