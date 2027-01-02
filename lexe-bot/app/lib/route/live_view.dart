@@ -50,8 +50,8 @@ Future<void> openLiveView(
 /// The live view of chat `chat`'s tab on home `home`, as `open` opens it.
 /// It takes the tab's control once the tab shows if `control`. Close and
 /// Back close it, which gives back the control, and it is hidden while the
-/// app is. Its frame is a [LiveStage]. Once the view closed it
-/// holds nothing of the tab.
+/// app is. Its frame is a [LiveStage]. It goes at once with its chat, and
+/// once the view closed it holds nothing of the tab.
 class LiveViewPage extends StatefulWidget {
   const LiveViewPage({
     super.key,
@@ -109,17 +109,21 @@ class _LiveViewPageState extends State<LiveViewPage> {
   final controlButton = FocusNode();
   final keys = StageKeys();
 
+  late final VoidCallback stopForgetting;
+
   bool get mine => this.tab?.control == LiveControl.mine;
 
   @override
   void initState() {
     super.initState();
+    this.stopForgetting = this.widget.store.onForget(this.forget);
     unawaited(this.run());
   }
 
   @override
   void dispose() {
     this.ended = true;
+    this.stopForgetting();
     final view = this.view;
     view?.close();
     if (view is AppLiveView) view.dispose();
@@ -127,6 +131,14 @@ class _LiveViewPageState extends State<LiveViewPage> {
     this.controlButton.dispose();
     this.keys.dispose();
     super.dispose();
+  }
+
+  /// Takes the page away as the store forgets its chat, or every chat. A
+  /// pop's transition would still draw the tab.
+  void forget(Set<String>? chats) {
+    if (chats != null && !chats.contains(this.widget.chat)) return;
+    final route = ModalRoute.of(this.context)!;
+    if (route.isActive) Navigator.of(this.context).removeRoute(route);
   }
 
   /// Opens the view, then shows what it tells until it closes.

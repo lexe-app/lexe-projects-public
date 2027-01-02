@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AnsweredQuestionState,
         ChatView,
+        ChatsUpdate,
         ClosedLiveViewEvent,
         ErrorKind,
         ErrorView,
@@ -29,11 +30,14 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PointerLiveInput,
         QuestionState,
         RunView,
+        SessionUpdate,
+        SignedOutSessionView,
         StateLiveViewEvent,
         TextLiveInput,
         ToolCallBlockContent,
         ToolStatus,
         ToolTitle,
+        Update,
         WaitingQuestionState,
         WakeStep,
         WakingHomeState,
@@ -146,17 +150,18 @@ LiveViewEvent frame(LiveViewState view) => FrameLiveViewEvent(
 );
 
 /// The page over a scripted view, as `control` asks, at 640 by 800, whose
-/// frames decode to `image`.
+/// frames decode to `image`. It is chat "a"'s, of `t`'s store.
 Future<ScriptedView> pumpView(
   WidgetTester tester, {
   bool control = false,
+  TestStore? t,
 }) async {
   final image = (await tester.runAsync(
     () => createTestImage(width: 4, height: 2, cache: false),
   ))!;
   addTearDown(image.dispose);
   final script = ScriptedView();
-  final t = TestStore()..signIn();
+  final store = (t ?? (TestStore()..signIn())).store;
   tester.view.physicalSize = const Size(640, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -171,7 +176,7 @@ Future<ScriptedView> pumpView(
                 MaterialPageRoute<void>(
                   builder: (_) => LiveViewPage(
                     open: (chat, maxWidth) => script,
-                    store: t.store,
+                    store: store,
                     chat: "a",
                     home: "cloud",
                     control: control,
@@ -759,6 +764,37 @@ void main() {
       expect(drawn.debugGetOpenHandleStackTraces(), hasLength(1));
       expect(typing.controller!.text, keysSentinel);
     }, variant: TargetPlatformVariant.all());
+
+    for (final (how, gone) in <(String, Update)>[
+      ("its chat's deletion", const ChatsUpdate(chats: [])),
+      (
+        "a sign-out",
+        const SessionUpdate(
+          session: SignedOutSessionView(signUpUnfinished: false),
+        ),
+      ),
+    ]) {
+      testWidgets("is gone at once after $how", (tester) async {
+        final t = TestStore()..signIn();
+        final kept = chatSummary("a", "Look at my notes");
+        t.apply(ChatsUpdate(chats: [kept, chatSummary("b", "Another")]));
+        final script = await pumpView(tester, t: t);
+        await tell(tester, script, frame(tabState()));
+        t.apply(ChatsUpdate(chats: [kept]));
+        await tester.pump();
+        expect(find.byType(RawImage), findsOne);
+
+        t.apply(gone);
+        await tester.pump();
+        expect(find.byType(LiveViewPage), findsNothing);
+        expect(find.text("Open"), findsOne);
+        expect(script.calls.last, "close");
+        // A page removed twice would throw.
+        t.apply(const ChatsUpdate(chats: []));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets("is hidden while the app is, and closes the view as it "
         "closes", (tester) async {
