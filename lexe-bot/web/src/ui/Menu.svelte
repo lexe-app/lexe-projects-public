@@ -279,6 +279,9 @@ $effect(() => {
     position: absolute;
     top: calc(100% + var(--space-1));
     z-index: 20;
+    /* Placed at once, before the focus scrolls to it: with reduced motion,
+       app.css gives every property a moment's transition. */
+    transition: none;
     animation: drop var(--dur-fast) var(--ease);
   }
 
