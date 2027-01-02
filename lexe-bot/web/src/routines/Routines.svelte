@@ -16,7 +16,7 @@ import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import Select from "../ui/Select.svelte";
 import type { Option } from "../ui/select";
-import { holdPage } from "./holdPage";
+import { holdPage, pageOf } from "./holdPage";
 import PostingTo from "./PostingTo.svelte";
 import {
   describeSchedule,
@@ -86,13 +86,14 @@ let auto = $state(false);
 let checked = $state(false);
 /**
  * The routine the form edits, and its schedule's fields as the form showed
- * them, null if it couldn't. The edit button to give focus back to after.
+ * them, null if it couldn't. The form is in the list, in place of its card.
  */
 let editing = $state.raw<{
   routine: RoutineView;
   shown: ScheduleFields | null;
-  button: HTMLElement;
 } | null>(null);
+/** The routine whose card takes the focus once it shows, after its edit. */
+let focusCard: string | null = null;
 let promptField = $state<HTMLTextAreaElement>();
 /** A new routine's form is open, from "New routine" until added or left. */
 let adding = $state(false);
@@ -108,8 +109,8 @@ const formShown = $derived(
 );
 /**
  * "New routine" shows above the list, except with no routines yet, as the
- * form shows at once then. While a routine is edited it stays, disabled,
- * and that form shows under the list, so that the list stays where it is.
+ * form shows at once then. While a routine is edited, in its card's place,
+ * the button stays, disabled.
  */
 const hasButton = $derived(adds && (!!bot || routines.length > 0));
 /** A new routine's form takes the button's place. */
@@ -335,11 +336,16 @@ $effect(() => {
   newButton.focus();
 });
 
-/** Loads `routine` into the form, from its edit `button`. */
+/**
+ * Loads `routine` into the form, from its edit `button`. The form's top
+ * comes where its card's was on screen, also as another form above closes,
+ * unless its first field would be out of view there.
+ */
 async function edit(routine: RoutineView, button: HTMLElement) {
+  const top = button.closest("li")?.getBoundingClientRect().top;
   const shown = scheduleFields(routine.schedule);
   adding = false;
-  editing = { routine, shown, button };
+  editing = { routine, shown };
   prompt = routine.prompt;
   name = routine.name ?? "";
   ({ repeat, date, time, days, expr } = shown ?? {
@@ -352,15 +358,37 @@ async function edit(routine: RoutineView, button: HTMLElement) {
   auto = routine.auto;
   checked = false;
   await tick();
-  promptField?.focus();
+  promptField?.focus({ preventScroll: true });
+  const form = promptField?.closest("form");
+  const page = form && pageOf(form);
+  if (!promptField || !page || top === undefined) return;
+  const moved = form.getBoundingClientRect().top - top;
+  if (moved) page.scrollBy(0, moved);
+  const field = promptField.getBoundingClientRect();
+  const view = page.getBoundingClientRect();
+  if (field.top < view.top || field.bottom > view.bottom) {
+    promptField.scrollIntoView({ block: "nearest" });
+  }
 }
 
-/** Ends the edit, focus back on the edit button. */
+/** Ends the edit, for the routine's card to show, its edit button focused. */
 function stopEditing() {
-  const button = editing?.button;
+  focusCard = editing?.routine.id ?? null;
   editing = null;
   clear();
-  if (button?.isConnected) button.focus();
+}
+
+/**
+ * Focuses `routine`'s edit button as its card shows again after an edit, and
+ * brings the card into view, as its form may have been scrolled past there.
+ */
+function focusEdited(routine: RoutineView) {
+  return (button: HTMLElement) => {
+    if (focusCard !== routine.id) return;
+    focusCard = null;
+    button.focus({ preventScroll: true });
+    button.closest("li")?.scrollIntoView({ block: "nearest" });
+  };
 }
 
 /** Puts every field back as a new routine's form has it. */
@@ -379,10 +407,13 @@ function toggleDay(day: number) {
   days = days.includes(day) ? days.filter((d) => d !== day) : [...days, day];
 }
 
-// A routine deleted while the form edits it leaves nothing to edit.
+// A routine deleted while the form edits it leaves nothing to edit, nor does
+// one gone from this list, which the form is in.
 $effect(() => {
   const id = editing?.routine.id;
-  if (id && !views.routines.some((r) => r.id === id)) stopEditing();
+  if (!id || routines.some((r) => r.id === id)) return;
+  stopEditing();
+  focusCard = null;
 });
 
 async function remove(routine: RoutineView) {
@@ -438,75 +469,80 @@ function run(routine: RoutineView) {
       {@const line =
         freeWaitLine(routine, state, home, views.credits) ??
         stateLine(state, homeName(routine.home))}
-      <li class={["routine", !routine.enabled && "off"]}>
-        <div class="text">
-          <p class="title">{routine.name || routine.prompt}</p>
-          {#if routine.name}<p class="prompt">{routine.prompt}</p>{/if}
-          <p class="muted small when">
-            {@render scheduleText(routine.schedule)}{#if !bot}{` · on ${homeName(
-                routine.home,
-              )}, in ${chatTitle(routine.posts)}`}{/if}
-            {#if routine.auto}
-              <span class="pill">Goes ahead without asking</span>
-            {/if}
-          </p>
-          <p class="muted small">
-            {#if state.kind === "pending"}
-              <span class="pill warn">{line}</span>
-            {:else if state.kind === "waiting"}
-              {@const path = chatPath(state.chat)}
-              <a href={path} onclick={(e) => followLink(e, path)}>
+      {#if routine.id === editing?.routine.id}
+        <li>{@render routineForm()}</li>
+      {:else}
+        <li class={["routine", !routine.enabled && "off"]}>
+          <div class="text">
+            <p class="title">{routine.name || routine.prompt}</p>
+            {#if routine.name}<p class="prompt">{routine.prompt}</p>{/if}
+            <p class="muted small when">
+              {@render scheduleText(routine.schedule)}{#if !bot}{` · on ${homeName(
+                  routine.home,
+                )}, in ${chatTitle(routine.posts)}`}{/if}
+              {#if routine.auto}
+                <span class="pill">Goes ahead without asking</span>
+              {/if}
+            </p>
+            <p class="muted small">
+              {#if state.kind === "pending"}
+                <span class="pill warn">{line}</span>
+              {:else if state.kind === "waiting"}
+                {@const path = chatPath(state.chat)}
+                <a href={path} onclick={(e) => followLink(e, path)}>
+                  {line}
+                </a>
+              {:else}
                 {line}
-              </a>
-            {:else}
-              {line}
+              {/if}
+            </p>
+          </div>
+          <div class="controls">
+            <!-- One that ran once won't run again. -->
+            {#if !routine.done}
+              <label class="switch">
+                <input
+                  type="checkbox"
+                  checked={routine.enabled}
+                  onchange={() =>
+                    saveRoutine(routine, { enabled: !routine.enabled })}
+                />
+                {switchLabel(routine)}
+              </label>
             {/if}
-          </p>
-        </div>
-        <div class="controls">
-          <!-- One that ran once won't run again. -->
-          {#if !routine.done}
-            <label class="switch">
-              <input
-                type="checkbox"
-                checked={routine.enabled}
-                onchange={() =>
-                  saveRoutine(routine, { enabled: !routine.enabled })}
-              />
-              {switchLabel(routine)}
-            </label>
-          {/if}
-          <!-- Disabled while a run waits, so it isn't asked for twice. -->
-          <button
-            type="button"
-            class="ghost icon sm"
-            aria-label="Run routine now"
-            title="Run now"
-            disabled={routine.running}
-            onclick={() => run(routine)}
-          >
-            <Icon name="play" size={16} />
-          </button>
-          <button
-            type="button"
-            class="ghost icon sm"
-            aria-label="Edit routine"
-            title="Edit"
-            onclick={(e) => edit(routine, e.currentTarget)}
-          >
-            <Icon name="pencil" size={16} />
-          </button>
-          <button
-            type="button"
-            class="ghost icon sm"
-            aria-label="Delete routine"
-            title="Delete"
-            onclick={() => remove(routine)}
-          >
-            <Icon name="trash" size={16} />
-          </button>
-        </div>
-      </li>
+            <!-- Disabled while a run waits, so it isn't asked for twice. -->
+            <button
+              type="button"
+              class="ghost icon sm"
+              aria-label="Run routine now"
+              title="Run now"
+              disabled={routine.running}
+              onclick={() => run(routine)}
+            >
+              <Icon name="play" size={16} />
+            </button>
+            <button
+              type="button"
+              class="ghost icon sm"
+              aria-label="Edit routine"
+              title="Edit"
+              onclick={(e) => edit(routine, e.currentTarget)}
+              {@attach focusEdited(routine)}
+            >
+              <Icon name="pencil" size={16} />
+            </button>
+            <button
+              type="button"
+              class="ghost icon sm"
+              aria-label="Delete routine"
+              title="Delete"
+              onclick={() => remove(routine)}
+            >
+              <Icon name="trash" size={16} />
+            </button>
+          </div>
+        </li>
+      {/if}
     {/each}
   </ul>
 {:else}
@@ -668,7 +704,7 @@ function run(routine: RoutineView) {
   </form>
 {/snippet}
 
-{#if formShown && !newOnTop}
+{#if formShown && !newOnTop && !editing}
   {@render routineForm()}
 {/if}
 
@@ -696,6 +732,8 @@ function run(routine: RoutineView) {
     display: flex;
     gap: var(--space-4);
     align-items: flex-start;
+    /* Brought into view after its edit, it stands off the view's edge. */
+    scroll-margin-block: var(--space-3);
     padding: var(--space-4);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
@@ -790,20 +828,24 @@ function run(routine: RoutineView) {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
-    margin-top: var(--space-4);
     padding: var(--space-6);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
   }
 
-  /* Above the list, as near to what is over it as the button is. */
-  .new:has(~ .list, ~ .none) {
-    margin-top: 0;
+  /* The form that shows at once, while there are no routines. */
+  .none + .new {
+    margin-top: var(--space-4);
   }
 
   .new textarea {
     resize: vertical;
+  }
+
+  /* As its card, it stands off the view's edge once brought into view. */
+  .list textarea {
+    scroll-margin-block: var(--space-3);
   }
 
   /* Under a checkbox's words, past its box. */

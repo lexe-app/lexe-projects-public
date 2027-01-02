@@ -5,13 +5,9 @@
  * scrolled out of sight is gone, and all of it once the form closes.
  */
 export function holdPage(form: HTMLElement) {
-  let scroller = form.parentElement;
-  while (scroller && getComputedStyle(scroller).overflowY !== "auto") {
-    scroller = scroller.parentElement;
-  }
-  const content = scroller?.lastElementChild;
-  if (!scroller || !(content instanceof HTMLElement)) return;
-  const page = scroller;
+  const page = pageOf(form);
+  const content = page?.lastElementChild;
+  if (!page || !(content instanceof HTMLElement)) return;
 
   const hold = () => {
     const { scrollTop, clientHeight, scrollHeight } = page;
@@ -38,4 +34,13 @@ export function holdPage(form: HTMLElement) {
     content.style.minHeight = content.style.flexShrink = "";
     content.style.transitionProperty = "";
   };
+}
+
+/** The page `element` is on: what scrolls it. */
+export function pageOf(element: HTMLElement): HTMLElement | null {
+  let page = element.parentElement;
+  while (page && getComputedStyle(page).overflowY !== "auto") {
+    page = page.parentElement;
+  }
+  return page;
 }

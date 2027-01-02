@@ -14,6 +14,7 @@ import { connect, views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import { selects } from "../test/select";
 import { turns } from "../test/turns";
+import Routines from "./Routines.svelte";
 import RoutinesPage from "./RoutinesPage.svelte";
 
 const sent: Record<string, unknown>[] = [];
@@ -177,10 +178,10 @@ function form(...routines: RoutineView[]) {
 /** The page with `routines`, editing the first, and the form's fields. */
 function editing(...routines: RoutineView[]) {
   const page = form(...routines);
-  const editButton = page.target.querySelector<HTMLElement>(
-    "[aria-label='Edit routine']",
-  )!;
-  editButton.click();
+  /** The first card's edit button, a new one each time the card shows. */
+  const editButton = () =>
+    page.target.querySelector<HTMLElement>("[aria-label='Edit routine']")!;
+  editButton().click();
   flushSync();
   return { ...page, editButton };
 }
@@ -555,7 +556,7 @@ describe("editing a routine", () => {
     ]);
     // The form closes, focus back where the edit began.
     expect(heading()).toBeUndefined();
-    expect(document.activeElement).toBe(editButton);
+    expect(document.activeElement).toBe(editButton());
   });
 
   it("keeps a schedule in another zone that it leaves alone", () => {
@@ -667,7 +668,7 @@ describe("editing a routine", () => {
     click("Cancel");
     expect(sent).toEqual([]);
     expect(heading()).toBeUndefined();
-    expect(document.activeElement).toBe(editButton);
+    expect(document.activeElement).toBe(editButton());
   });
 
   it("stops once the routine is deleted", () => {
@@ -676,6 +677,181 @@ describe("editing a routine", () => {
     flushSync();
     // With no routines left, the form is a new one's.
     expect(heading()).toBe("New routine");
+  });
+});
+
+describe("a routine edited in its card's place", () => {
+  const names = ["Plants", "News", "Books"];
+  const three = () =>
+    names.map((name, i) => routine({ id: `${i}`, name, auto: false }));
+
+  /** The page with three routines, and its list. */
+  function listed() {
+    const page = form(...three());
+    const items = () => [...page.target.querySelectorAll(".list > li")];
+    /** What each place of the list has: a card, by its name, or the form. */
+    const places = () =>
+      items().map((li) =>
+        li.querySelector("form") ? "form" : text(li.querySelector(".title")),
+      );
+    /** The edit button of the card at `place`. */
+    const pencil = (place: number) =>
+      items()[place]!.querySelector<HTMLElement>(
+        "[aria-label='Edit routine']",
+      )!;
+    const open = (place: number) => {
+      pencil(place).click();
+      flushSync();
+    };
+    return { ...page, items, places, pencil, open };
+  }
+
+  it.each([0, 1, 2])("has the form at place %i, and no card of it", (place) => {
+    const { places, open, field, click, submit, pencil } = listed();
+    expect(places()).toEqual(names);
+    const during = names.with(place, "form");
+    open(place);
+    expect(places()).toEqual(during);
+    const name = field<HTMLInputElement>("Name (optional)");
+    expect(name.value).toBe(names[place]);
+    click("Cancel");
+    expect(places()).toEqual(names);
+    expect(document.activeElement).toBe(pencil(place));
+
+    open(place);
+    expect(places()).toEqual(during);
+    submit();
+    expect(sent).toMatchObject([{ id: `${place}` }]);
+    expect(places()).toEqual(names);
+    expect(document.activeElement).toBe(pencil(place));
+  });
+
+  it("moves the form to another whose edit button is pressed", () => {
+    const { places, open, click, pencil } = listed();
+    open(0);
+    open(2);
+    expect(places()).toEqual(["Plants", "News", "form"]);
+    click("Cancel");
+    expect(document.activeElement).toBe(pencil(2));
+  });
+
+  it("keeps the form, and what was typed, as a run changes it", () => {
+    const { places, open, fill, field } = listed();
+    open(1);
+    fill("textarea", "Tell me the news");
+    views.routines = three().with(
+      1,
+      routine({ id: "1", name: "News", last_run: Date.now() }),
+    );
+    flushSync();
+    expect(places()).toEqual(["Plants", "form", "Books"]);
+    const prompt = field<HTMLTextAreaElement>("Message to the agent");
+    expect(prompt.value).toBe("Tell me the news");
+  });
+
+  it("closes the form once it is deleted", () => {
+    const { target, places, open, control } = listed();
+    open(1);
+    views.routines = three().toSpliced(1, 1);
+    flushSync();
+    expect(places()).toEqual(["Plants", "Books"]);
+    expect(target.querySelector("form")).toBeNull();
+    const button = control("New routine") as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+  });
+
+  it("closes the form once it is gone from this list", () => {
+    const routines = three();
+    views.routines = routines;
+    const { target, set, control } = render(Routines, { routines });
+    target.querySelector<HTMLElement>("[aria-label='Edit routine']")!.click();
+    flushSync();
+    set({ routines: routines.slice(1) });
+    const button = () => control("New routine") as HTMLButtonElement;
+    expect(target.querySelector("form")).toBeNull();
+    expect(button().disabled).toBe(false);
+    // Back in it, its card takes no focus.
+    set({ routines });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("opens where its card was on screen, as a form above it closes", async () => {
+    const { target, items, open } = listed();
+    const page = target.querySelector<HTMLElement>("div.routines")!;
+    // As its styles say, which a test doesn't load.
+    page.style.overflowY = "auto";
+    const scrollBy = vi.spyOn(page, "scrollBy");
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    // A card is 100 px tall, and the form 700.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const all = items();
+        const place = all.findIndex((li) => li.contains(this));
+        const above = all
+          .slice(0, Math.max(place, 0))
+          .map((li) => (li.querySelector("form") ? 700 : 100));
+        return new DOMRect(
+          0,
+          above.reduce((sum, height) => sum + height, 0),
+        );
+      },
+    );
+    open(0);
+    await turns();
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(focus.mock.lastCall).toEqual([{ preventScroll: true }]);
+    // The second card stood 700 px down, and its form stands 100 px down.
+    open(1);
+    await turns();
+    expect(scrollBy.mock.calls).toEqual([[0, -600]]);
+  });
+
+  it.each([
+    ["wholly in view", 510, 0],
+    ["cut off by the view's end", 511, 1],
+    ["cut off by the view's top", -1, 1],
+  ])("scrolls no more than its first field needs: %s", async (_, top, n) => {
+    const { target, open, field } = listed();
+    const page = target.querySelector<HTMLElement>("div.routines")!;
+    // As its styles say, which a test doesn't load.
+    page.style.overflowY = "auto";
+    // The view is 600 px tall, and the field 90.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        if (this === page) return new DOMRect(0, 0, 400, 600);
+        const at = this instanceof HTMLTextAreaElement ? top : 0;
+        return new DOMRect(0, at, 400, 90);
+      },
+    );
+    const scrollBy = vi.spyOn(page, "scrollBy");
+    const shown: unknown[] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+      this: Element,
+      how,
+    ) {
+      shown.push([this, how]);
+    });
+    open(1);
+    await turns();
+    const prompt = field("Message to the agent");
+    expect(document.activeElement).toBe(prompt);
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(shown).toEqual(Array(n).fill([prompt, { block: "nearest" }]));
+  });
+
+  it("brings its card into view as the form closes", () => {
+    const { items, open, click } = listed();
+    const shown: unknown[] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+      this: Element,
+      how,
+    ) {
+      shown.push([items().indexOf(this as HTMLElement), how]);
+    });
+    open(1);
+    expect(shown).toEqual([]);
+    click("Cancel");
+    expect(shown).toEqual([[1, { block: "nearest" }]]);
   });
 });
 
@@ -896,13 +1072,9 @@ describe("a new routine", () => {
     expect(above(control("New routine"))).toBe(true);
   });
 
-  it("can't be started while one is edited, under the list", () => {
+  it("can't be started while one is edited, in the list", () => {
     const { target, control, click, heading } = editing(routine());
-    const [list, edited] = target.querySelectorAll(".list, form");
-    expect([list?.className, edited?.tagName]).toEqual([
-      expect.stringContaining("list"),
-      "FORM",
-    ]);
+    expect(target.querySelector(".list form")).not.toBeNull();
     const button = () => control("New routine") as HTMLButtonElement;
     expect(button().disabled).toBe(true);
     click("Cancel");
@@ -1063,9 +1235,10 @@ describe("a new routine", () => {
  * its sections, as tall as their contents, or as their least height if that
  * is more. The contents are 900 px, and 150 more while "Posting to" has its
  * inset. The view shows 600 px of it, or what `resize` gives it. Opens a new
- * routine's form there then, and returns how the page is used.
+ * routine's form there then, or the one that edits the page's routine, and
+ * returns how the page is used.
  */
-function openLaidOut() {
+function openLaidOut(edits = false) {
   const opened = form(routine());
   const HEAD = 50;
   let view = 600;
@@ -1119,7 +1292,11 @@ function openLaidOut() {
   };
   /** How far the page is scrolled, and its height. */
   const at = () => [scrollTop(), pageHeight()];
-  opened.click("New routine");
+  if (edits) {
+    const edit = "[aria-label='Edit routine']";
+    page().querySelector<HTMLElement>(edit)!.click();
+    flushSync();
+  } else opened.click("New routine");
   return { ...opened, at, scrollTo, resize, sections };
 }
 
@@ -1147,6 +1324,14 @@ describe("the page a routine's form is on", () => {
     expect(at()).toEqual([420, 1_020]);
     scrollTo(100);
     expect(at()).toEqual([100, 950]);
+  });
+
+  it("doesn't move as the form in a card's place gets shorter", () => {
+    const { pick, at, scrollTo } = openLaidOut(true);
+    scrollTo(500);
+    expect(at()).toEqual([500, 1_100]);
+    pick(EACH);
+    expect(at()).toEqual([500, 1_100]);
   });
 
   it("is held for a view of another height", () => {
