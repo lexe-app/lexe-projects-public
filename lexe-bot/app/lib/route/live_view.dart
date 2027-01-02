@@ -50,7 +50,8 @@ Future<void> openLiveView(
 /// The live view of chat `chat`'s tab on home `home`, as `open` opens it.
 /// It takes the tab's control once the tab shows if `control`. Close and
 /// Back close it, which gives back the control, and it is hidden while the
-/// app is. Its frame is a [LiveStage].
+/// app is. Its frame is a [LiveStage]. Once the view closed it
+/// holds nothing of the tab.
 class LiveViewPage extends StatefulWidget {
   const LiveViewPage({
     super.key,
@@ -173,7 +174,14 @@ class _LiveViewPageState extends State<LiveViewPage> {
       case PausedLiveViewEvent():
         this.setState(() => this.paused = true);
       case ClosedLiveViewEvent(:final why):
-        this.setState(() => this.closed = why);
+        final last = this.frame?.image;
+        this.setState(() {
+          this.closed = why;
+          this.tab = null;
+          this.frame = null;
+          this.paused = false;
+        });
+        last?.dispose();
         return false;
     }
     return true;

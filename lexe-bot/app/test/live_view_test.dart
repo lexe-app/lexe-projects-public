@@ -152,7 +152,7 @@ Future<ScriptedView> pumpView(
   bool control = false,
 }) async {
   final image = (await tester.runAsync(
-    () => createTestImage(width: 4, height: 2),
+    () => createTestImage(width: 4, height: 2, cache: false),
   ))!;
   addTearDown(image.dispose);
   final script = ScriptedView();
@@ -700,6 +700,65 @@ void main() {
       expect(find.text("This computer didn't answer."), findsOne);
       expect(doing(tester), "Closed");
     });
+
+    testWidgets("says only why it closed, and holds nothing of the page or "
+        "of what was typed", (tester) async {
+      final script = await pumpView(tester);
+      await tell(
+        tester,
+        script,
+        frame(tabState(control: LiveControl.mine, waiting: true)),
+      );
+      await tester.pump();
+      final drawn = tester.widget<RawImage>(find.byType(RawImage)).image!;
+      if (find.text("Keyboard").evaluate().isNotEmpty) {
+        await tester.tap(find.text("Keyboard"));
+        await tester.pump();
+      }
+      // A word half typed, and the mouse down on the page, as it closes.
+      final typing = tester.widget<TextField>(find.byType(TextField));
+      const half = "${keysSentinel}hunt";
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: half,
+          selection: TextSelection.collapsed(offset: half.length),
+          composing: TextRange(start: keysSentinel.length, end: half.length),
+        ),
+      );
+      await tester.pump();
+      expect(typing.controller!.text, half);
+      final mouse = await tester.startGesture(
+        frameBox(tester).center,
+        kind: PointerDeviceKind.mouse,
+      );
+
+      await tell(tester, script, const PausedLiveViewEvent());
+      await tell(
+        tester,
+        script,
+        const ClosedLiveViewEvent(why: "This computer didn't answer."),
+      );
+      await mouse.moveBy(const Offset(10, 10));
+      await mouse.up();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(doing(tester), "Closed");
+      expect(find.text("Your agent's browser"), findsOne);
+      for (final gone in [
+        "Sign in · Shop",
+        "shop.example",
+        "Keyboard",
+        "Give back control",
+        "Resume",
+        "Your agent is waiting for you to give back the browser.",
+      ]) {
+        expect(find.text(gone), findsNothing);
+      }
+      expect(find.byType(RawImage), findsNothing);
+      // Only the test's own handle is left.
+      expect(drawn.debugGetOpenHandleStackTraces(), hasLength(1));
+      expect(typing.controller!.text, keysSentinel);
+    }, variant: TargetPlatformVariant.all());
 
     testWidgets("is hidden while the app is, and closes the view as it "
         "closes", (tester) async {

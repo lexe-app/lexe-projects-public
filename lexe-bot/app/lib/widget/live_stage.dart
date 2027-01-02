@@ -179,8 +179,17 @@ class _LiveStageState extends State<LiveStage> {
   void didUpdateWidget(LiveStage old) {
     super.didUpdateWidget(old);
     if (this.widget.control && !old.control) this.controlStarts();
-    // The screen lets go of what was held as its control ends.
-    if (!this.widget.control) this.held.clear();
+    // The screen lets go of what was held as its control ends, and a word
+    // half typed is dropped.
+    if (old.control && !this.widget.control) {
+      this.held.clear();
+      this.keys.text.text = keysSentinel;
+    }
+    if (this.widget.frame == null) {
+      this.pressed = null;
+      this.touch = null;
+      this.fingers.clear();
+    }
   }
 
   @override
@@ -488,15 +497,20 @@ class _LiveStageState extends State<LiveStage> {
       stage.height / frame.page.height,
     );
     final Fit fit = (box: frame.page * scale, stage: stage);
+    // A pointer that went down on the frame is heard until it goes up, the
+    // frame gone or not.
+    void Function(E) onFrame<E>(void Function(E, Fit) hear) => (e) {
+      if (this.widget.frame != null) hear(e, fit);
+    };
     return Listener(
       behavior: HitTestBehavior.opaque,
-      onPointerDown: (e) => this.pointerDown(e, fit),
-      onPointerMove: (e) => this.pointerMove(e, fit),
-      onPointerHover: (e) => this.pointerMove(e, fit),
-      onPointerUp: (e) => this.pointerUp(e, fit),
-      onPointerCancel: (e) => this.pointerUp(e, fit),
-      onPointerSignal: (e) => this.wheel(e, fit),
-      onPointerPanZoomUpdate: (e) => this.trackpad(e, fit),
+      onPointerDown: onFrame(this.pointerDown),
+      onPointerMove: onFrame(this.pointerMove),
+      onPointerHover: onFrame(this.pointerMove),
+      onPointerUp: onFrame(this.pointerUp),
+      onPointerCancel: onFrame(this.pointerUp),
+      onPointerSignal: onFrame(this.wheel),
+      onPointerPanZoomUpdate: onFrame(this.trackpad),
       // The stage clips a zoomed frame at the stage's edges.
       child: Stack(
         clipBehavior: Clip.hardEdge,
