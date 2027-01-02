@@ -69,7 +69,7 @@ use crate::{
     secrets::Secrets,
     share, skills,
     start::{self, Credentials, MachineFiles, Place, RunLock, Search, Start},
-    tap::{Route, SendSlow, SlowReports, Tap},
+    tap::{OutsideWay, Route, SendSlow, SlowReports, Tap},
     timings::{StartClock, Step},
     update::{Found, Update},
     uploads,
@@ -951,8 +951,13 @@ impl Running {
             slow,
         );
         let privacy = gates.enforce_tee_only.then(|| log.clone());
+        let outside_way = takes_relocks.then(|| match &outside {
+            Some(outside) => OutsideWay::Open(outside.clone()),
+            None => OutsideWay::NoComputer,
+        });
         let tap = Arc::new(
             tap.with_privacy(privacy)
+                .with_outside(outside_way, &started.provider)
                 .with_connection_declarations(declarations),
         );
         let search = search.map(|server| {
@@ -1063,7 +1068,8 @@ impl Running {
                 log.accepts_choices(),
             )
             .with_shares(share_store.is_some())
-            .with_tee_enforcement(gates.enforce_tee_only),
+            .with_tee_enforcement(gates.enforce_tee_only)
+            .with_outside_route(outside.is_some()),
         );
         let tool = share_store.clone().and_then(|store| {
             let delivery = share::LogDelivery {

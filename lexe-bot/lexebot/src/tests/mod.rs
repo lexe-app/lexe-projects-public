@@ -32,6 +32,7 @@ mod login;
 mod machine_keys;
 mod memory;
 mod models;
+mod outside;
 mod paired;
 mod panics;
 mod plans;

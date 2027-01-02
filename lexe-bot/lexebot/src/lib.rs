@@ -52,8 +52,6 @@ pub mod logging;
 pub mod login;
 mod mark;
 mod memory;
-// TODO(ai): Remove once requests take the route.
-#[allow(dead_code)]
 mod outside;
 mod pairing;
 mod pictures;

@@ -5,9 +5,12 @@
 //! model used for `home/usage`, and sends prefills. It times each try until
 //! its answer begins, in one line of the log, and a cloud home reports a
 //! slow one to the backend (`home/slow`).
+//!
+//! A turn on an outside model takes the other route
+//! ([`crate::outside`]), where each try needs a lease, and nothing else does.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     slice,
     str::FromStr,
     sync::{Arc, Mutex},
@@ -26,6 +29,7 @@ use lexe_bot_core::{
     ids::{ChatId, Effort, HomeId, ModelId, NodeId},
     keys::CacheSecret,
     log::{ModelTarget, Usage, model::Model},
+    outside::OutsideModel,
     session::{IncognitoCache, IncognitoPrivacy},
 };
 use lexe_byte_array::ByteArray;
@@ -39,7 +43,10 @@ use tokio::{
 };
 
 use crate::{
-    connections::tools::declarations::Declarations, log::HomeLog, privacy,
+    connections::tools::declarations::Declarations,
+    log::HomeLog,
+    outside::{self, Need, Outside, Refused, Used},
+    privacy,
     secrets::Secrets,
 };
 
@@ -82,6 +89,15 @@ pub struct Tap {
     /// A cloud home's reports of its slow requests.
     slow: Option<Arc<SlowReports>>,
     privacy: Option<Arc<HomeLog>>,
+    /// A cloud home's way to the models outside a TEE, if its gate is open.
+    outside: Option<OutsideWay>,
+}
+
+/// A cloud home's way to the models outside a TEE.
+pub enum OutsideWay {
+    Open(Arc<Outside>),
+    /// It has none while it has no computer to keep the log's mark on.
+    NoComputer,
 }
 
 /// One private run's provider. It shares funding, checks and usage with
@@ -200,24 +216,27 @@ enum Purpose<'a> {
     Summary(&'a SummaryRedaction<'a>),
 }
 
-/// The provider's client, the key it calls with and the models still served.
+/// The first route's client, the key it calls with and the models still
+/// served.
 struct Client {
     key: String,
     key_generation: u64,
     inner: Arc<dyn Provider>,
     listings: BTreeMap<ModelId, Listing>,
+    /// The models that only the outside route may serve.
+    outside: BTreeSet<ModelId>,
+}
+
+/// The retries of a request that failed in a way that may pass.
+struct Retries {
+    step: Duration,
+    tries: usize,
 }
 
 impl Client {
-    fn authorize_turn(
-        &self,
-        route: Route,
-        model: &ModelId,
-    ) -> Result<PrivacyLevel, &'static str> {
-        self.authorize_background(route, model)
-    }
-
-    fn authorize_background(
+    /// Whether `model` may take the first route, which an outside one never
+    /// does.
+    fn authorize(
         &self,
         route: Route,
         model: &ModelId,
@@ -311,6 +330,9 @@ impl Tap {
         Duration::from_secs(5)
     };
 
+    const NO_COMPUTER: &str = "Models outside a TEE need the cloud computer, \
+                               which isn't running now. Choose a TEE model.";
+
     /// A tap of the client `connect` makes for `provider`, which reports its
     /// slow requests to `slow` if any.
     pub fn new(
@@ -327,6 +349,7 @@ impl Tap {
             key_generation: 0,
             inner: connect(provider),
             listings: route.listings(provider),
+            outside: BTreeSet::new(),
         };
         Self {
             connect,
@@ -346,11 +369,40 @@ impl Tap {
             refills: RwLock::new(()),
             slow: slow.map(Arc::new),
             privacy: None,
+            outside: None,
         }
     }
 
     pub fn with_privacy(mut self, log: Option<Arc<HomeLog>>) -> Self {
         self.privacy = log;
+        self
+    }
+
+    /// Serves the outside models too, of those that `provider` doesn't run
+    /// in TEEs, by the `outside` way. Without the computer that it needs,
+    /// each is refused with the reason.
+    pub fn with_outside(
+        mut self,
+        outside: Option<OutsideWay>,
+        provider: &api::Provider,
+    ) -> Self {
+        if outside.is_none() {
+            return self;
+        }
+        let client = self.client.get_mut().unwrap();
+        for model in helpers::outside_models(provider) {
+            let id = ModelId::from(model.id);
+            client.outside.insert(id.clone());
+            if !self.models.contains(&id) {
+                self.models.push(id.clone());
+            }
+            if model.sees_images && !self.sees_images.contains(&id) {
+                self.sees_images.push(id.clone());
+            }
+            let efforts = model.efforts.iter().copied().map(Effort::from);
+            self.efforts.insert(id, efforts.collect());
+        }
+        self.outside = outside;
         self
     }
 
@@ -385,10 +437,13 @@ impl Tap {
         model: &Model,
         level: PrivacyLevel,
     ) -> Result<(), &'static str> {
-        if self.enforces_tee_only() {
-            privacy::authorize(model, level)?;
+        let Some(log) = &self.privacy else {
+            return Ok(());
+        };
+        if level != PrivacyLevel::Tee && log.is_relocked() {
+            return Err(privacy::TEE_ONLY);
         }
-        Ok(())
+        privacy::authorize(model, level)
     }
 
     pub fn allows_memory(&self, model: &Model, chosen: &ModelId) -> bool {
@@ -412,16 +467,32 @@ impl Tap {
         &self.default_model
     }
 
-    /// Check the exact model, even for a new chat or a chat whose words
-    /// have already left the enclaves.
+    /// Check the exact model for a turn, even for a new chat or a chat whose
+    /// words have already left the enclaves.
     pub fn authorize(
         &self,
         model: &ModelId,
     ) -> Result<PrivacyLevel, &'static str> {
-        self.client
-            .lock()
-            .unwrap()
-            .authorize_turn(self.route, model)
+        if !self.is_outside(model) {
+            return self.authorize_first(model);
+        }
+        match &self.outside {
+            Some(OutsideWay::Open(_)) => Ok(PrivacyLevel::Zdr),
+            Some(OutsideWay::NoComputer) | None => Err(Self::NO_COMPUTER),
+        }
+    }
+
+    /// As [`Self::authorize`], for what only the first route may take.
+    pub fn authorize_first(
+        &self,
+        model: &ModelId,
+    ) -> Result<PrivacyLevel, &'static str> {
+        self.client.lock().unwrap().authorize(self.route, model)
+    }
+
+    /// Whether only the outside route may serve `model`.
+    pub fn is_outside(&self, model: &ModelId) -> bool {
+        self.client.lock().unwrap().outside.contains(model)
     }
 
     pub(crate) async fn hold_refills(&self) -> RwLockWriteGuard<'_, ()> {
@@ -437,7 +508,7 @@ impl Tap {
         let client = self.client.lock().unwrap();
         client.listings.get(model).is_some_and(|listing| {
             listing.selection_level == Some(PrivacyLevel::Tee)
-        }) && client.authorize_turn(self.route, model) == Ok(PrivacyLevel::Tee)
+        }) && client.authorize(self.route, model) == Ok(PrivacyLevel::Tee)
     }
 
     /// Checks one target against the current route, listing and account.
@@ -451,23 +522,10 @@ impl Tap {
         }
 
         let id = target.model();
-        let client = self.client.lock().unwrap();
-        let listing = client
-            .listings
-            .get(id)
-            .filter(|_| self.models.contains(id))
-            .ok_or("That model isn't available on this home.")?;
-        match listing.selection_level {
-            Some(PrivacyLevel::Zdr) => (),
-            Some(PrivacyLevel::Tee) =>
-                return Err("That model runs in a TEE. Choose it again."),
-            _ =>
-                return Err(
-                    "This home can't tell how that model handles your data. \
-                     Choose another model.",
-                ),
-        }
-        let level = client.authorize_turn(self.route, id)?;
+        let level = match self.is_outside(id) {
+            true => self.authorize(id)?,
+            false => self.first_zdr_level(id)?,
+        };
         if !self.enforces_tee_only() {
             return Err("This home can't switch to a model outside a TEE.");
         }
@@ -480,6 +538,26 @@ impl Tap {
             );
         }
         Ok(Some(level))
+    }
+
+    /// The level of `model`, listed as outside a TEE on the first route.
+    fn first_zdr_level(
+        &self,
+        model: &ModelId,
+    ) -> Result<PrivacyLevel, &'static str> {
+        let client = self.client.lock().unwrap();
+        let listing = client
+            .listings
+            .get(model)
+            .filter(|_| self.models.contains(model))
+            .ok_or("That model isn't available on this home.")?;
+        match listing.selection_level {
+            Some(PrivacyLevel::Zdr) => client.authorize(self.route, model),
+            Some(PrivacyLevel::Tee) =>
+                Err("That model runs in a TEE. Choose it again."),
+            _ => Err("This home can't tell how that model handles your data. \
+                      Choose another model."),
+        }
     }
 
     pub fn can_prefill(&self, level: PrivacyLevel) -> bool {
@@ -498,9 +576,9 @@ impl Tap {
             return Some(self.models.first().unwrap_or(&self.default_model));
         }
         let client = self.client.lock().unwrap();
-        self.models.iter().find(|model| {
-            client.authorize_background(self.route, model).is_ok()
-        })
+        self.models
+            .iter()
+            .find(|model| client.authorize(self.route, model).is_ok())
     }
 
     /// Those of [`Self::models`] that see images.
@@ -667,6 +745,11 @@ impl Tap {
             }
             old.level == new.level
         });
+        // A model that now runs in TEEs waits for the next start.
+        let outside = helpers::outside_models(provider)
+            .map(|model| ModelId::from(model.id))
+            .collect::<BTreeSet<_>>();
+        client.outside.retain(|model| outside.contains(model));
         if client.key == provider.key {
             return false;
         }
@@ -759,6 +842,15 @@ impl Tap {
                 "Conflicting model selection".to_owned(),
             )));
         }
+        // The first route refuses an outside model.
+        if !matches!(purpose, Purpose::Background)
+            && incognito.is_none()
+            && let Some(OutsideWay::Open(outside)) = &self.outside
+            && self.is_outside(&request.model)
+        {
+            return self.send_outside(outside, request, purpose).await;
+        }
+
         let model = request.model.clone();
         let (key, namespace) = match incognito {
             Some(private) => (
@@ -779,8 +871,7 @@ impl Tap {
         }
         let privacy = incognito.map(|run| &run.log).or(self.privacy.as_ref());
         let mut sent_memory = None;
-        let mut step = Self::RETRY_WAIT;
-        let mut tries = 1;
+        let mut retries = Retries::new();
         let mut attempt = 0;
         let mut cap_deadline = None;
         let mut probed_key = None;
@@ -792,12 +883,7 @@ impl Tap {
             }
             let authorize = |account: Option<&Model>| {
                 let client = self.client.lock().unwrap();
-                let level = match purpose {
-                    Purpose::Background =>
-                        client.authorize_background(self.route, &model),
-                    Purpose::Turn | Purpose::Summary(_) =>
-                        client.authorize_turn(self.route, &model),
-                }?;
+                let level = client.authorize(self.route, &model)?;
                 let allows_memory = match account {
                     Some(account) => {
                         if let Some(run) = incognito {
@@ -817,50 +903,16 @@ impl Tap {
             }
             .map_err(privacy::provider_failure)?;
 
-            // Retries keep the same body. If access was revoked, check
-            // whether the original body contained a memory exchange.
-            if !allows_memory && sent_memory == Some(true) {
-                let has_memory = match purpose {
-                    Purpose::Summary(redact) =>
-                        redact(privacy::withhold_tool).is_some(),
-                    _ => true,
-                };
-                if has_memory {
-                    return Err(privacy::provider_failure(privacy::MEMORY_OFF));
-                }
-            }
-            sent_memory.get_or_insert_with(|| {
-                if !allows_memory {
-                    match purpose {
-                        Purpose::Summary(redact) => {
-                            if let Some(message) =
-                                redact(privacy::withhold_tool)
-                            {
-                                *request
-                                    .messages
-                                    .last_mut()
-                                    .expect("Summary transcript") = message;
-                            }
-                        }
-                        _ => privacy::redact(&mut request),
-                    }
-                }
-                let check_on_retry = privacy.is_some()
-                    && allows_memory
-                    && (matches!(purpose, Purpose::Summary(_))
-                        || privacy::contains_memory(&request));
-                // Grant changes can affect the next request, including the
-                // next step of a turn. Retries reuse this request's snapshot.
-                if incognito.is_none()
-                    && let Some(declarations) = &self.declarations
-                {
-                    declarations.apply(&mut request);
-                }
-                self.secrets.scrub_request(&mut request);
-                check_on_retry
-            });
+            let private = incognito.is_some();
+            self.ready(
+                &mut request,
+                purpose,
+                allows_memory,
+                private,
+                &mut sent_memory,
+            )?;
             attempt += 1;
-            let mut clock = incognito.is_none().then(|| {
+            let mut clock = (!private).then(|| {
                 RequestClock::new(model.clone(), attempt, self.slow.clone())
             });
             let sent = inner.stream(request.clone()).await;
@@ -890,35 +942,158 @@ impl Tap {
                         }
                         return Err(ProviderError::NoCredit);
                     }
-                    if incognito.is_none() {
+                    if !private {
                         tracing::info!("At the key's cap, waiting: {message}");
                     }
                     tokio::time::sleep(Self::CAP_RETRY.min(left)).await;
                 }
-                Err(error) => {
-                    let wait = Self::retry_wait(&error, step)
-                        .filter(|_| tries < Self::TRIES);
-                    let Some(wait) = wait else {
-                        return Err(error);
-                    };
-                    if incognito.is_none() {
-                        tracing::debug!("Retrying a model request: {error:?}");
-                    }
-                    tokio::time::sleep(wait).await;
-                    step *= 2;
-                    tries += 1;
-                }
+                Err(error) => retries.after(error, private).await?,
             }
         };
+        Ok(self.counted(inner, model, clock, None))
+    }
 
-        // Ends the clock at the first event, which begins the answer unless
-        // it fails, logs a failure's detail, and counts the usage the final
-        // response reports.
-        let state =
-            (inner, self.usage.clone(), model, clock, incognito.is_some());
+    /// Sends a turn's `request` on the outside route, where each try needs a
+    /// lease of its own. A key that the provider refuses is asked for again
+    /// once.
+    async fn send_outside(
+        &self,
+        outside: &Outside,
+        mut request: Request,
+        purpose: Purpose<'_>,
+    ) -> Result<ResponseStream, ProviderError> {
+        outside::prepare(&mut request);
+        // `ready` applies them too, but the key has to cover them.
+        if let Some(declarations) = &self.declarations {
+            declarations.apply(&mut request);
+        }
+        let need = Need::of(&request);
+        let model = &need.model;
+        let mut refused_key = None;
+        let mut sent_memory = None;
+        let mut retries = Retries::new();
+        let mut attempt = 0;
+        let (inner, used, clock) = loop {
+            let lease = outside.lease(&need, refused_key).await?;
+            let allows_memory = self
+                .authorize_outside(model)
+                .map_err(privacy::provider_failure)?;
+            self.ready(
+                &mut request,
+                purpose,
+                allows_memory,
+                false,
+                &mut sent_memory,
+            )?;
+            attempt += 1;
+            let mut clock =
+                RequestClock::new(model.clone(), attempt, self.slow.clone());
+            let request = request.clone();
+            let sent = lease
+                .send(async |client| client.stream(request).await)
+                .await;
+            if let Ok(sent) = &sent {
+                clock.responded(sent);
+            }
+            match sent {
+                Ok(Ok(inner)) => break (inner, lease.into_used(), clock),
+                Ok(Err(error)) if Refused::is_of_key(&error) => {
+                    tracing::info!("The outside route's key failed: {error:?}");
+                    if refused_key.replace(lease.key_id).is_some() {
+                        return Err(Refused::NoKey.into());
+                    }
+                }
+                Ok(Err(error)) =>
+                    retries.after(need.refusal(error), false).await?,
+                // The next lease waits for what may pass.
+                Err(Refused::Lock(refusal))
+                    if refusal.may_pass() && retries.take() => {}
+                Err(refused) => return Err(refused.into()),
+            }
+        };
+        Ok(self.counted(inner, need.model, Some(clock), Some(used)))
+    }
+
+    /// Whether a turn on the outside `model` may use the shared memory, if
+    /// the account lets it run there at all.
+    fn authorize_outside(&self, model: &ModelId) -> Result<bool, &'static str> {
+        let log = self.privacy.as_ref().ok_or(privacy::TEE_ONLY)?;
+        if !self.is_outside(model) {
+            return Err(Refused::NOT_OFFERED);
+        }
+        log.read(|account| {
+            self.check_lock(account, PrivacyLevel::Zdr)?;
+            Ok(privacy::allows_memory(account, PrivacyLevel::Zdr))
+        })
+    }
+
+    /// Readies `request` for a try. The first takes out what the home
+    /// withholds, and notes in `sent_memory` whether the body may hold a
+    /// memory exchange. Retries keep the same body, so one fails if access
+    /// to memory was revoked since and the body holds such an exchange.
+    fn ready(
+        &self,
+        request: &mut Request,
+        purpose: Purpose<'_>,
+        allows_memory: bool,
+        private: bool,
+        sent_memory: &mut Option<bool>,
+    ) -> Result<(), ProviderError> {
+        if let Some(sent_memory) = *sent_memory {
+            let has_memory = || match purpose {
+                Purpose::Summary(redact) =>
+                    redact(privacy::withhold_tool).is_some(),
+                _ => true,
+            };
+            return match !allows_memory && sent_memory && has_memory() {
+                true => Err(privacy::provider_failure(privacy::MEMORY_OFF)),
+                false => Ok(()),
+            };
+        }
+
+        if !allows_memory {
+            match purpose {
+                Purpose::Summary(redact) => {
+                    if let Some(message) = redact(privacy::withhold_tool) {
+                        *request
+                            .messages
+                            .last_mut()
+                            .expect("Summary transcript") = message;
+                    }
+                }
+                _ => privacy::redact(request),
+            }
+        }
+        *sent_memory = Some(
+            allows_memory
+                && (matches!(purpose, Purpose::Summary(_))
+                    || privacy::contains_memory(request)),
+        );
+        // Grant changes can affect the next request, including the next step
+        // of a turn. Retries reuse this request's snapshot.
+        if !private && let Some(declarations) = &self.declarations {
+            declarations.apply(request);
+        }
+        self.secrets.scrub_request(request);
+        Ok(())
+    }
+
+    /// The answer `inner`, which ends the clock at its first event, as that
+    /// begins the answer unless it fails, logs a failure's detail, and counts
+    /// the usage that the final response reports. A private one has no clock.
+    /// It holds the outside route's key while it lasts.
+    fn counted(
+        &self,
+        inner: ResponseStream,
+        model: ModelId,
+        clock: Option<RequestClock>,
+        used: Option<Used>,
+    ) -> ResponseStream {
+        let private = clock.is_none();
+        let state = (inner, self.usage.clone(), model, clock, used);
         let events = stream::unfold(
             state,
-            |(mut inner, usage, model, mut clock, private)| async move {
+            move |(mut inner, usage, model, mut clock, used)| async move {
                 let event = inner.next().await;
                 if let Some(mut clock) = clock.take() {
                     match &event {
@@ -937,10 +1112,47 @@ impl Tap {
                     let counts = &mut usage.lock().unwrap();
                     Self::count(counts, model.clone(), used);
                 }
-                Some((event, (inner, usage, model, clock, private)))
+                Some((event, (inner, usage, model, clock, used)))
             },
         );
-        Ok(ResponseStream::new(events))
+        ResponseStream::new(events)
+    }
+}
+
+impl Retries {
+    fn new() -> Self {
+        Self {
+            step: Tap::RETRY_WAIT,
+            tries: 1,
+        }
+    }
+
+    /// Takes one more try, if one is left.
+    fn take(&mut self) -> bool {
+        let left = self.tries < Tap::TRIES;
+        self.tries += usize::from(left);
+        left
+    }
+
+    /// Waits to send again the request that failed with `error`, or gives
+    /// `error` back if it isn't sent again.
+    async fn after(
+        &mut self,
+        error: ProviderError,
+        private: bool,
+    ) -> Result<(), ProviderError> {
+        let Some(wait) = Tap::retry_wait(&error, self.step) else {
+            return Err(error);
+        };
+        if !self.take() {
+            return Err(error);
+        }
+        if !private {
+            tracing::debug!("Retrying a model request: {error:?}");
+        }
+        tokio::time::sleep(wait).await;
+        self.step *= 2;
+        Ok(())
     }
 }
 
@@ -1086,6 +1298,30 @@ impl Drop for RequestClock {
     }
 }
 
+mod helpers {
+    use super::*;
+
+    /// The models that only the outside route may serve, which are none that
+    /// `provider` runs in TEEs.
+    pub(super) fn outside_models(
+        provider: &api::Provider,
+    ) -> impl Iterator<Item = &'static OutsideModel> {
+        // A provider from before levels listed only TEE models.
+        let unlevelled = match provider.levels.is_empty() {
+            true => provider.models.as_slice(),
+            false => &[],
+        };
+        let levelled = provider.levels.iter();
+        let tee_models = levelled
+            .filter(|(_, level)| **level == PrivacyLevel::Tee)
+            .map(|(model, _)| model)
+            .chain(unlevelled);
+        OutsideModel::ALL.iter().filter_map(move |model| {
+            OutsideModel::find(&ModelId::from(model.id), tee_models.clone())
+        })
+    }
+}
+
 #[cfg(test)]
 mod test {
     use std::{collections::VecDeque, iter};
@@ -1100,6 +1336,11 @@ mod test {
     use secrecy::Secret;
 
     use super::*;
+    use crate::{
+        backend::Backend,
+        log::lock::test::{World, within},
+        test_utils::backend::OutsideCall,
+    };
 
     /// Fails each request's first try as unreachable, then answers it with
     /// fixed usage, keeping what it was sent.
@@ -2147,5 +2388,157 @@ mod test {
         };
         assert_eq!(namespace([1; 32]), namespace([1; 32]));
         assert_ne!(namespace([1; 32]), namespace([2; 32]));
+    }
+
+    // --- The outside route --- //
+
+    /// Fails each try with what the next of its steps gives, and answers
+    /// once they run out, keeping what it was sent.
+    struct Outsider {
+        steps: Mutex<VecDeque<Step>>,
+        sent: Mutex<Vec<Request>>,
+    }
+
+    type Step = Box<dyn FnOnce() -> ProviderError + Send>;
+
+    #[async_trait]
+    impl Provider for Outsider {
+        async fn stream(
+            &self,
+            request: Request,
+        ) -> Result<ResponseStream, ProviderError> {
+            let model = request.model.clone();
+            self.sent.lock().unwrap().push(request);
+            let step = self.steps.lock().unwrap().pop_front();
+            step.map_or_else(|| Ok(hi(model)), |step| Err(step()))
+        }
+    }
+
+    /// Sends a turn on an outside model from a home whose checks pass, and
+    /// whose provider meets its tries with `steps`. Returns how it failed, if
+    /// it did, how often it was sent, and how often a key was asked for.
+    async fn send_outside(
+        world: &World,
+        steps: Vec<Step>,
+    ) -> (Option<ProviderError>, usize, usize) {
+        let outsider = Arc::new(Outsider {
+            steps: Mutex::new(steps.into()),
+            sent: Mutex::default(),
+        });
+        let agent = world.account.agent_secret().derive_agent_key_pair();
+        let client = outsider.clone();
+        let outside = Outside::new(
+            world.lock.clone(),
+            Arc::new(Backend::new(&world.fake.url, agent)),
+            Arc::new(move |_, _: &str| client.clone()),
+            World::home(),
+            Arc::new(Secrets::new([])),
+        );
+        let provider = provider("key");
+        let first = Arc::new(Capped::new(0));
+        let funding = Arc::new(Funds::new(true));
+        let tap = capped_tap(fixed(first.clone()), funding)
+            .with_privacy(Some(world.log.clone()))
+            .with_outside(Some(OutsideWay::Open(Arc::new(outside))), &provider);
+
+        let sent = within(tap.test_turn(OutsideModel::ALL[0].id)).await;
+        assert_eq!(first.sent(), 0);
+        let asks = world.fake.outside_calls();
+        let asks = asks.iter().filter(|call| **call != OutsideCall::GiveBack);
+        let sends = outsider.sent.lock().unwrap().len();
+        (sent.err(), sends, asks.count())
+    }
+
+    fn status(status: u16, message: &str) -> ProviderError {
+        ProviderError::Status {
+            status,
+            message: message.to_owned(),
+            retry_after: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relock_between_two_tries_stops_the_second() {
+        let mut world = World::open().await;
+        let (_, relock, _) = world.device.relock();
+        let log = world.log.clone();
+        let relocks: Step = Box::new(move || {
+            log.relock(relock);
+            status(503, "Busy")
+        });
+        let sent = send_outside(&world, vec![relocks]).await;
+        let locked = privacy::provider_failure(privacy::TEE_ONLY);
+        assert_eq!(sent, (Some(locked), 1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_busy_outside_provider_is_tried_again() {
+        let world = World::open().await;
+        let busy: Step = Box::new(|| status(503, "Busy"));
+        assert_eq!(send_outside(&world, vec![busy]).await, (None, 2, 1));
+    }
+
+    /// A key at its cap, or that the provider no longer knows, is asked for
+    /// again once.
+    #[tokio::test]
+    async fn a_refused_outside_key_is_replaced_once() {
+        let at_cap: fn() -> ProviderError = || {
+            let message = "Insufficient credits for this request's upfront \
+                           reservation";
+            ProviderError::AtCap(message.to_owned())
+        };
+        let unknown: fn() -> ProviderError = || status(401, "Unknown key");
+        let no_key = ProviderError::from(Refused::NoKey);
+        for (errors, failed) in [
+            (vec![at_cap], None),
+            (vec![unknown], None),
+            (vec![at_cap, at_cap], Some(no_key.clone())),
+            (vec![unknown, at_cap], Some(no_key)),
+        ] {
+            let world = World::open().await;
+            let steps = errors.into_iter().map(|error| Box::new(error) as Step);
+            let sent = send_outside(&world, steps.collect()).await;
+            assert_eq!(sent, (failed, 2, 2));
+        }
+    }
+
+    /// A request that no host may take is never sent with less asked of the
+    /// hosts.
+    #[tokio::test]
+    async fn a_request_that_no_host_may_take_fails_at_once() {
+        let world = World::open().await;
+        let no_host: Step = Box::new(|| {
+            let message = "No route candidates match the requested provider \
+                           filters";
+            status(400, message)
+        });
+        let sent = send_outside(&world, vec![no_host]).await;
+        assert_eq!(sent, (Some(Refused::NoHost.into()), 1, 1));
+    }
+
+    /// The server can't send a chat outside that is meant for an enclave.
+    #[test]
+    fn a_model_that_also_runs_in_tees_takes_the_first_route() {
+        let [both, outside] =
+            OutsideModel::ALL.map(|model| ModelId::from(model.id));
+        let mut listing = provider("key");
+        let tap = |listing: &api::Provider| {
+            listing_tap(listing, Route::Checked)
+                .with_outside(Some(OutsideWay::NoComputer), listing)
+        };
+        let before = tap(&listing);
+        assert!(before.is_outside(&both) && before.is_outside(&outside));
+
+        listing.models.push(both.clone());
+        for levels in [&[][..], &[(both.clone(), PrivacyLevel::Tee)]] {
+            listing.levels = levels.iter().cloned().collect();
+            let tap = tap(&listing);
+            assert!(!tap.is_outside(&both) && tap.is_outside(&outside));
+            assert_eq!(tap.authorize(&both), Ok(PrivacyLevel::Tee));
+        }
+
+        // A later listing ends the outside route for it too.
+        before.refill(&listing);
+        assert!(!before.is_outside(&both) && before.is_outside(&outside));
     }
 }

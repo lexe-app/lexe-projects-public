@@ -25,7 +25,7 @@ async fn start(world: &World, enforce_tee_only: bool) -> Running {
         .unwrap()
 }
 
-fn send(running: &Running, record: &Relock) {
+pub(super) fn send(running: &Running, record: &Relock) {
     let (_, client) = status(running);
     let record = record.clone();
     running.home.take(client, ToHome::Relock { record });
@@ -39,7 +39,7 @@ fn privacy_edit(running: &Running) -> Option<RecordRef> {
 }
 
 /// Waits until the home says that it acts on `edit`.
-async fn acts_on(world: &World, running: &Running, edit: RecordRef) {
+pub(super) async fn acts_on(world: &World, running: &Running, edit: RecordRef) {
     let what = format!("the home to act on {edit:?}");
     world
         .until(&what, |_| {

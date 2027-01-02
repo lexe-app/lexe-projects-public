@@ -13,7 +13,9 @@ use std::{
     time::Duration,
 };
 
-use lexe_bot_agent::provider::{Provider, openai::OpenAi};
+use lexe_bot_agent::provider::{
+    Message, Provider, ProviderError, Request, openai::OpenAi,
+};
 use lexe_bot_core::{
     api::{BotErrorKind, OutsideKeyRequest, OutsideKeyResponse},
     ids::{HomeId, ModelId},
@@ -21,6 +23,7 @@ use lexe_bot_core::{
 };
 use reqwest::StatusCode;
 use secrecy::SecretString;
+use serde_json::json;
 use tokio::{
     sync::{Mutex, watch},
     time::{self, Instant},
@@ -29,8 +32,29 @@ use tokio::{
 use crate::{
     backend::{Backend, BackendError, Backoff},
     log::lock::{Lock, Refusal},
+    privacy,
     secrets::Secrets,
 };
+
+/// Turns `request` into one that may go outside. It asks for a host that
+/// promises to keep nothing and for an answer paid from credits, and it
+/// carries nothing that would link a chat's requests.
+pub fn prepare(request: &mut Request) {
+    /// The longest answer, if the request sets no limit, as the key is asked
+    /// to pay for one.
+    const MAX_TOKENS: u32 = 16_384;
+
+    request.cache_key = None;
+    request.cache_secret = None;
+    request.max_tokens.get_or_insert(MAX_TOKENS);
+    request.params.retain(|name, _| name == "reasoning_effort");
+    request.params.insert(
+        "provider".to_owned(),
+        json!({ "min_privacy": "zdr", "usage": "credits" }),
+    );
+    // Only the home runs tools: one of the host's could send words on.
+    request.tools.retain(|tool| tool["type"] == "function");
+}
 
 /// Makes a client of an outside provider that calls it with a key.
 pub type Connect =
@@ -83,8 +107,10 @@ pub enum Refused {
     /// The server doesn't offer the model, or names a provider that this
     /// version doesn't know.
     NotOffered,
-    /// The server gave no key for now.
+    /// The server gave no key for now, or the provider refused two.
     NoKey,
+    /// The provider has no host for the model that promises to keep nothing.
+    NoHost,
 }
 
 struct Key {
@@ -285,6 +311,72 @@ impl Outside {
     }
 }
 
+impl Need {
+    /// A request this long is one that a host may refuse as too long.
+    const LONG: u64 = 32_000;
+
+    /// What `request` needs, overestimated.
+    pub fn of(request: &Request) -> Self {
+        /// Most text has about four bytes a token, and code about three.
+        const BYTES_PER_TOKEN: usize = 3;
+        /// The most of an image that the harness sends.
+        const IMAGE_TOKENS: usize = 2_700;
+
+        let mut bytes = request
+            .tools
+            .iter()
+            .map(|tool| tool.to_string().len())
+            .sum::<usize>();
+        let mut images_sent = 0;
+        for message in &request.messages {
+            bytes += match message {
+                Message::System { text } | Message::Tool { text, .. } =>
+                    text.len(),
+                Message::User { text, images } => {
+                    images_sent += images.len();
+                    text.len()
+                }
+                Message::Assistant { text, calls } => calls
+                    .iter()
+                    .map(|call| call.name.len() + call.arguments.len())
+                    .fold(text.len(), usize::saturating_add),
+            };
+        }
+        let input =
+            bytes.div_ceil(BYTES_PER_TOKEN) + images_sent * IMAGE_TOKENS;
+        Self {
+            model: request.model.clone(),
+            input_tokens: u64::try_from(input).unwrap_or(u64::MAX),
+            max_output_tokens: request.max_tokens.map_or(0, u64::from),
+        }
+    }
+
+    /// What `error`, by which the provider refused the request, means here.
+    /// Each host words it its own way that a request is too long, and a chat
+    /// that is compacted for nothing loses less than one that can't go on.
+    pub fn refusal(&self, error: ProviderError) -> ProviderError {
+        let ProviderError::Status {
+            status, message, ..
+        } = &error
+        else {
+            return error;
+        };
+        let words = message.to_lowercase();
+        if words.contains("no route candidates") {
+            return Refused::NoHost.into();
+        }
+        let says_length = ["context", "length", "too long", "too many tokens"]
+            .iter()
+            .any(|says| words.contains(says));
+        let too_long = matches!(status, 400 | 413 | 422)
+            && (says_length || self.input_tokens > Self::LONG);
+        match too_long {
+            true => ProviderError::TooLong(message.clone()),
+            false => error,
+        }
+    }
+}
+
 impl Lease {
     /// Runs the request that `send` makes with the client, if the checks
     /// still pass, and cuts it off if they stop passing before its answer
@@ -332,13 +424,41 @@ impl Drop for Used {
     }
 }
 
+impl From<Refused> for ProviderError {
+    fn from(refused: Refused) -> Self {
+        privacy::provider_failure(refused.words())
+    }
+}
+
 impl Refused {
+    /// The [words](Self::words) of them all.
+    pub const WORDS: [&str; 7] = [
+        privacy::TEE_ONLY,
+        Refusal::GAP,
+        Refusal::LATE,
+        Self::NO_CREDIT,
+        Self::NOT_OFFERED,
+        Self::NO_KEY,
+        Self::NO_HOST,
+    ];
     const NO_CREDIT: &str = "The account's credit is too little for this \
                              model. Add credits, or choose another model.";
-    const NOT_OFFERED: &str =
+    pub const NOT_OFFERED: &str =
         "This model isn't available now. Choose another model.";
     const NO_KEY: &str = "Couldn't get access to this model. Try again in a \
                           moment, or choose another model.";
+    const NO_HOST: &str = "No provider that meets lexe.bot's privacy \
+                           requirements can run this model now. Try again \
+                           later, or choose another model.";
+
+    /// Whether `error` refuses the key, which another may mend: it is at its
+    /// cap, or the provider no longer knows it.
+    pub fn is_of_key(error: &ProviderError) -> bool {
+        matches!(
+            error,
+            ProviderError::AtCap(_) | ProviderError::Status { status: 401, .. }
+        )
+    }
 
     /// Why, for the person.
     pub fn words(self) -> &'static str {
@@ -347,6 +467,7 @@ impl Refused {
             Self::NoCredit => Self::NO_CREDIT,
             Self::NotOffered => Self::NOT_OFFERED,
             Self::NoKey => Self::NO_KEY,
+            Self::NoHost => Self::NO_HOST,
         }
     }
 
@@ -366,6 +487,7 @@ impl Refused {
 mod test {
     use std::sync::Mutex as StdMutex;
 
+    use lexe_bot_agent::provider::CacheSecret;
     use lexe_bot_core::outside::OutsideModel;
     use tokio::{sync::oneshot, task::AbortHandle};
 
@@ -637,5 +759,105 @@ mod test {
         });
         let lost = Refused::Lock(Refusal::NotFollowing);
         assert_eq!(within(unanswered).await, Err(lost));
+    }
+
+    /// A request goes outside with nothing that would link it to another, and
+    /// asks for what the home promises the person.
+    #[test]
+    fn a_request_is_readied_for_outside() {
+        let function = json!({ "type": "function", "function": {} });
+        let mut request = Request {
+            model: need().model,
+            messages: Vec::new(),
+            tools: vec![json!({ "type": "web_search" }), function.clone()],
+            max_tokens: None,
+            cache_key: Some("chat".to_owned()),
+            cache_secret: Some(CacheSecret("secret".to_owned())),
+            params: Default::default(),
+        };
+        for name in ["reasoning_effort", "user", "provider"] {
+            request.params.insert(name.to_owned(), json!("high"));
+        }
+        prepare(&mut request);
+
+        assert_eq!(request.tools, [function]);
+        assert_eq!(request.max_tokens, Some(16_384));
+        assert_eq!(request.cache_key, None);
+        assert_eq!(request.cache_secret, None);
+        let params = json!({
+            "provider": { "min_privacy": "zdr", "usage": "credits" },
+            "reasoning_effort": "high",
+        });
+        assert_eq!(serde_json::to_value(&request.params).unwrap(), params);
+
+        request.max_tokens = Some(1);
+        prepare(&mut request);
+        assert_eq!(request.max_tokens, Some(1));
+    }
+
+    #[test]
+    fn a_need_covers_the_whole_request() {
+        let text = "a".repeat(3_000);
+        let request = Request {
+            model: need().model,
+            messages: vec![
+                Message::System { text: text.clone() },
+                Message::User {
+                    text,
+                    images: Vec::new(),
+                },
+            ],
+            tools: vec![json!("b".repeat(298))],
+            max_tokens: Some(50),
+            cache_key: None,
+            cache_secret: None,
+            params: Default::default(),
+        };
+        let Need {
+            model,
+            input_tokens,
+            max_output_tokens,
+        } = Need::of(&request);
+        assert_eq!(model, request.model);
+        assert_eq!((input_tokens, max_output_tokens), (2_100, 50));
+    }
+
+    /// Hosts word it each their own way that a request is too long, or only
+    /// say that it is bad.
+    #[test]
+    fn a_refusal_that_may_be_of_length_is_one() {
+        let short = need();
+        let long = Need {
+            input_tokens: Need::LONG + 1,
+            ..need()
+        };
+        let refusal = |need: &Need, status, message: &str| {
+            need.refusal(ProviderError::Status {
+                status,
+                message: message.to_owned(),
+                retry_after: None,
+            })
+        };
+        let is_too_long =
+            |error| matches!(error, ProviderError::TooLong { .. });
+
+        for message in [
+            "prompt is too long: 1000001 tokens > 1000000 maximum",
+            "Your input exceeds the context window of this model",
+            "context_length_exceeded",
+        ] {
+            assert!(is_too_long(refusal(&short, 400, message)), "{message}");
+        }
+        assert!(is_too_long(refusal(&long, 400, "Bad request")));
+        assert!(!is_too_long(refusal(&short, 400, "Bad request")));
+        assert!(!is_too_long(refusal(&long, 503, "Bad gateway")));
+
+        // Compacting a chat mends none of these.
+        let message = "No route candidates match the requested provider \
+                       filters for this context length";
+        let no_host = ProviderError::from(Refused::NoHost);
+        assert_eq!(refusal(&long, 400, message), no_host);
+        let at_cap = || ProviderError::AtCap("Out of context".to_owned());
+        assert_eq!(long.refusal(at_cap()), at_cap());
     }
 }

@@ -242,7 +242,7 @@ impl Incognito {
     ) -> Option<String> {
         let writer = self.tap.title_model()?.clone();
         let level = PrivacyLevel::Tee;
-        if self.tap.authorize(&writer) != Ok(level) {
+        if self.tap.authorize_first(&writer) != Ok(level) {
             return None;
         }
         let confirmed = IncognitoPrivacy { level, ..privacy };
@@ -303,7 +303,7 @@ impl Incognito {
             }
             let level = self
                 .tap
-                .authorize(&model)
+                .authorize_first(&model)
                 .map_err(|_| IncognitoRefusal::Model)?;
             privacy::incognito(account, level, confirmed)
                 .map_err(|_| IncognitoRefusal::Model)?;

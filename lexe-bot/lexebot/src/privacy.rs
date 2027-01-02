@@ -13,6 +13,8 @@ use lexe_bot_core::{
     session::IncognitoPrivacy,
 };
 
+use crate::outside::Refused;
+
 pub const TEE_ONLY: &str = "This account sends chats to TEE models only. \
                             This chat's model or route is outside a TEE.";
 pub const MEMORY_OFF: &str = "Shared memory isn't available to this model.";
@@ -61,8 +63,9 @@ pub fn refusal(error: &HarnessError) -> Option<Outcome> {
     let HarnessError::Provider(message) = error else {
         return None;
     };
-    let why = [TEE_ONLY, MEMORY_OFF]
+    let why = [MEMORY_OFF]
         .into_iter()
+        .chain(Refused::WORDS)
         .find(|why| *message == provider_failure(why).to_string())?;
     Some(Outcome::Failed {
         message: why.to_owned(),

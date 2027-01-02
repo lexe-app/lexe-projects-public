@@ -72,6 +72,7 @@ use crate::{
     folders::Folders,
     home::Home,
     log::{HeadMove, HomeLog},
+    outside::Refused,
     replaced,
     start::Place,
     tap::Tap,
@@ -154,20 +155,59 @@ impl<'a> Rules<'a> {
             .clone()
     }
 
-    /// The route must be allowed in its own right and for this history.
+    /// The model that a new chat starts on, and its level. Only a chat whose
+    /// request names an outside model and is `confirmed` starts on one.
+    pub fn new_chat_model(
+        &self,
+        model: &Model,
+        wanted: Option<&ModelId>,
+        confirmed: bool,
+    ) -> Result<(ModelId, PrivacyLevel), &'static str> {
+        const UNCONFIRMED: &str = "Confirm that this chat may go outside a \
+                                   TEE, then send it again.";
+
+        let chosen = self.turn_model(model, wanted);
+        if !self.tap.is_outside(&chosen) {
+            let level = self.tap.authorize(&chosen)?;
+            return Ok((chosen, level));
+        }
+
+        if wanted.is_none() {
+            let default = self.tap.default_model();
+            if self.tap.is_outside(default) {
+                return Err(Refused::NOT_OFFERED);
+            }
+            return Ok((default.clone(), self.tap.authorize(default)?));
+        }
+        let level = self.tap.authorize(&chosen)?;
+        // A locked account's refusal says so, and comes later.
+        if !confirmed && self.tap.check_lock(model, level).is_ok() {
+            return Err(UNCONFIRMED);
+        }
+        Ok((chosen, level))
+    }
+
+    /// The route must be allowed in its own right and for this history. A
+    /// cloud home's chat without a level went only to enclaves.
     pub fn authorize(
         &self,
         chat: &Chat,
         model: &ModelId,
     ) -> Result<PrivacyLevel, &'static str> {
         let level = self.tap.authorize(model)?;
-        if self.log.level(chat).is_some_and(|prior| level > prior) {
-            return Err(
+        let prior = self.log.level(chat);
+        let prior = prior.or(self.cloud.then_some(PrivacyLevel::Tee));
+        if prior.is_none_or(|prior| level <= prior) {
+            return Ok(level);
+        }
+        Err(match self.cloud {
+            true =>
+                "This chat has stayed in TEEs. To go on outside a TEE, choose \
+                 the model for this chat again, or start a new chat.",
+            false =>
                 "This chat stays in the enclaves, and this computer's model \
                  is no longer checked. Start a new chat to go on.",
-            );
-        }
-        Ok(level)
+        })
     }
 
     pub fn prompt(
@@ -726,48 +766,51 @@ fn turn(
         };
     // A resumed turn takes the chat's current choice, even when the
     // opener was a new chat. Record the exact model we checked.
-    let (turn_model, effort, mut record, level) =
-        if let Some(found) = model.chat(&chat) {
-            let chosen = rules.turn_model(model, found.model.as_ref());
-            let level = match rules.authorize(found, &chosen) {
-                Ok(level) => level,
-                Err(why) => return Step::Now(helpers::refuse(opener, why)),
-            };
-            let record = helpers::keep_model(rules, found, &chosen, level);
-            (chosen, found.effort.clone(), record, level)
-        } else {
-            let Request::NewChat {
-                text,
-                attachments,
-                model: wanted,
-                effort,
-                names_effort,
-                ..
-            } = &opener.request
-            else {
-                return Step::Now(helpers::refuse(
-                    opener,
-                    "That chat doesn't exist",
-                ));
-            };
-            let chosen = rules.turn_model(model, wanted.as_ref());
-            let level = match rules.tap.authorize(&chosen) {
-                Ok(level) => level,
-                Err(why) => return Step::Now(helpers::refuse(opener, why)),
-            };
-            let effort = first_effort(model, effort.as_ref(), *names_effort);
-            let record = Body::Chat {
-                chat,
-                home: rules.home,
-                title: helpers::own_chat_name(model, opener)
-                    .unwrap_or_else(|| title::first(text, attachments)),
-                level: Some(level),
-                model: Some(chosen.clone()),
-                effort: effort.clone(),
-                re: None,
-            };
-            (chosen, effort, Some(record), level)
+    let (turn_model, effort, mut record, level) = if let Some(found) =
+        model.chat(&chat)
+    {
+        let chosen = rules.turn_model(model, found.model.as_ref());
+        let level = match rules.authorize(found, &chosen) {
+            Ok(level) => level,
+            Err(why) => return Step::Now(helpers::refuse(opener, why)),
         };
+        let record = helpers::keep_model(rules, found, &chosen, level);
+        (chosen, found.effort.clone(), record, level)
+    } else {
+        let Request::NewChat {
+            text,
+            attachments,
+            model: wanted,
+            effort,
+            names_effort,
+            outside_confirmed,
+            ..
+        } = &opener.request
+        else {
+            return Step::Now(helpers::refuse(
+                opener,
+                "That chat doesn't exist",
+            ));
+        };
+        let chosen =
+            rules.new_chat_model(model, wanted.as_ref(), *outside_confirmed);
+        let (chosen, level) = match chosen {
+            Ok(chosen) => chosen,
+            Err(why) => return Step::Now(helpers::refuse(opener, why)),
+        };
+        let effort = first_effort(model, effort.as_ref(), *names_effort);
+        let record = Body::Chat {
+            chat,
+            home: rules.home,
+            title: helpers::own_chat_name(model, opener)
+                .unwrap_or_else(|| title::first(text, attachments)),
+            level: Some(level),
+            model: Some(chosen.clone()),
+            effort: effort.clone(),
+            re: None,
+        };
+        (chosen, effort, Some(record), level)
+    };
     let effort = rules.turn_effort(&turn_model, effort.as_ref());
     let mut steers = steers(model, chat, opener, &BTreeSet::new(), rng);
     steers.splice(0..0, message.map(|message| (opener.re, message)));

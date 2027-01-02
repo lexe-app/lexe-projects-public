@@ -116,6 +116,7 @@ struct HubState {
     /// gets: its device may have left it for the provider's page.
     ended: VecDeque<(ConnectFlowId, ConnectOutcome)>,
     enforces_tee_only: bool,
+    reaches_outside_tee: bool,
     /// The privacy edit the home acts on, as far as its clients may know.
     privacy_edit: Option<RecordRef>,
 }
@@ -191,6 +192,7 @@ impl Hub {
             connections: ConnectionsState::Starting,
             ended: VecDeque::new(),
             enforces_tee_only: false,
+            reaches_outside_tee: false,
             privacy_edit: None,
         };
         Self {
@@ -208,6 +210,13 @@ impl Hub {
 
     pub fn with_tee_enforcement(mut self, enforces_tee_only: bool) -> Self {
         self.state.get_mut().unwrap().enforces_tee_only = enforces_tee_only;
+        self
+    }
+
+    /// Says whether the home has a route to models outside a TEE, which it
+    /// has whatever the account's lock, credit or key let through.
+    pub fn with_outside_route(mut self, reaches_outside_tee: bool) -> Self {
+        self.state.get_mut().unwrap().reaches_outside_tee = reaches_outside_tee;
         self
     }
 
@@ -592,7 +601,7 @@ impl HubState {
             incognito: false,
             no_computer: self.kind == HubKind::ChatOnly,
             privacy_edit: self.privacy_edit,
-            reaches_outside_tee: false,
+            reaches_outside_tee: self.reaches_outside_tee,
             enclaves: Some(self.enclaves.clone()),
         }
     }

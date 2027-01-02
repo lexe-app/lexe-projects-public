@@ -182,9 +182,9 @@ pub struct HomeLog {
     /// Set once a mark vouches for the log ([`Gate`]), as a machine home's
     /// replica does from the start.
     checked: watch::Sender<bool>,
-    /// Changes as the home reads a `privacy` record or takes a relock, if it
-    /// takes them.
-    privacy: watch::Sender<()>,
+    /// Whether the home acts as locked by its relocks ([`Relocks::locks`]).
+    /// Changes too as it reads a `privacy` record.
+    privacy: watch::Sender<bool>,
     /// Whether a home that takes relocks follows the live log, having read
     /// all that the log held once the socket opened.
     following: watch::Sender<bool>,
@@ -898,7 +898,7 @@ impl HomeLog {
             max_unauthentic,
             max_replica_bytes,
             halted: watch::channel(None).0,
-            privacy: watch::channel(()).0,
+            privacy: watch::channel(false).0,
             following: watch::channel(false).0,
             closed: watch::channel(false).0,
             unavailable: watch::channel(Unavailable::default()).0,
@@ -1571,7 +1571,7 @@ impl HomeLog {
         let Seen { model, relocks, .. } = &mut *seen;
         let Some(relocks) = relocks else { return };
         if change(relocks, model) {
-            self.privacy.send_replace(());
+            self.privacy.send_replace(relocks.locks());
         }
     }
 
@@ -1596,8 +1596,14 @@ impl HomeLog {
         (waiting, edit)
     }
 
+    /// Whether a relock has the home act as locked, whatever its log says.
+    /// May be called within [`Self::read`].
+    pub fn is_relocked(&self) -> bool {
+        *self.privacy.borrow()
+    }
+
     /// Changes as [`Self::relocks`] may.
-    pub fn subscribe_privacy(&self) -> watch::Receiver<()> {
+    pub fn subscribe_privacy(&self) -> watch::Receiver<bool> {
         self.privacy.subscribe()
     }
 
@@ -3073,7 +3079,7 @@ impl HomeLog {
                     Body::Privacy(edit) =>
                         if let Some(relocks) = &mut seen.relocks {
                             relocks.settle(&record, edit);
-                            self.privacy.send_replace(());
+                            self.privacy.send_replace(relocks.locks());
                         },
                     Body::Purge { seqs, blobs } => {
                         self.note_purge(seq, seqs, blobs);

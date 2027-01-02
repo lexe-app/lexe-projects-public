@@ -1107,13 +1107,15 @@ mod helpers {
                 if asked.is_some() && home.tap.enforces_tee_only() {
                     let rules = Rules::of(home);
                     let found = chat.and_then(|id| model.chat(&id));
-                    let chosen = rules.turn_model(
-                        model,
-                        found.and_then(|chat| chat.model.as_ref()),
-                    );
                     let authorized = match found {
-                        Some(chat) => rules.authorize(chat, &chosen),
-                        None => home.tap.authorize(&chosen),
+                        Some(chat) => {
+                            let chosen =
+                                rules.turn_model(model, chat.model.as_ref());
+                            rules.authorize(chat, &chosen)
+                        }
+                        None => rules
+                            .new_chat_model(model, None, false)
+                            .map(|(_, level)| level),
                     };
                     if let Ok(level) = authorized
                         && let Err(why) = home.tap.check_lock(model, level)

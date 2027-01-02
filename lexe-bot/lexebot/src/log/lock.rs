@@ -59,9 +59,8 @@ impl Lock {
         let model = &seen.model;
         let relocks = seen.relocks.as_ref();
         let kept = relocks.map_or(Kept::Lost, Relocks::kept);
-        let locked = model.privacy().tee_only
-            || kept == Kept::Lost
-            || relocks.and_then(Relocks::last).is_some();
+        let locked =
+            model.privacy().tee_only || relocks.is_none_or(Relocks::locks);
 
         let refusals = [
             (
@@ -154,11 +153,12 @@ impl Lock {
 }
 
 impl Refusal {
-    const GAP: &str = "A change from one of your devices is missing from this \
-                       account's history, so lexe.bot can't use models \
-                       outside a TEE. Choose a TEE model.";
-    const LATE: &str = "Couldn't check this account's privacy settings in \
-                        time, so nothing was sent outside a TEE. Try again.";
+    pub const GAP: &str = "A change from one of your devices is missing from \
+                           this account's history, so lexe.bot can't use \
+                           models outside a TEE. Choose a TEE model.";
+    pub const LATE: &str = "Couldn't check this account's privacy settings in \
+                            time, so nothing was sent outside a TEE. Try \
+                            again.";
 
     /// Whether a wait may mend it.
     pub fn may_pass(self) -> bool {

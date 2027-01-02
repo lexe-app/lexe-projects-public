@@ -275,6 +275,13 @@ pub(super) fn slots(world: &World) -> [Option<Vec<u8>>; 2] {
     Marks::SLOTS.map(|slot| world.computer.file(slot))
 }
 
+/// How far the log is marked.
+pub(super) fn marked(world: &World) -> Option<u64> {
+    let key = MarkKey::derive(&world.account.agent_secret(), &world.home);
+    let slots = slots(world).into_iter().flatten();
+    slots.filter_map(|slot| Some(key.verify(&slot)?.seq)).max()
+}
+
 /// The status a client that connects to the home now is told, and the
 /// client's id.
 pub(super) fn status(running: &Running) -> (ToClient, ClientId) {

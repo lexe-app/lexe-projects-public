@@ -110,6 +110,12 @@ impl Relocks {
         waiting.map(|(_, relock)| relock.clone()).collect()
     }
 
+    /// Whether the home acts as locked, whatever the log says: a relock
+    /// waits, or one may be lost.
+    pub fn locks(&self) -> bool {
+        self.kept == Kept::Lost || !self.waiting.is_empty()
+    }
+
     /// The name of the last to arrive of those that wait.
     pub fn last(&self) -> Option<RecordRef> {
         self.waiting.last().map(|(name, _)| *name)

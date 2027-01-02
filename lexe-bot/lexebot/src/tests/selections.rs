@@ -53,7 +53,11 @@ fn open(world: &World) -> Arc<HomeLog> {
     )
 }
 
-fn selection(world: &World, chat: ChatId, target: ModelTarget) -> Body {
+pub(super) fn selection(
+    world: &World,
+    chat: ChatId,
+    target: ModelTarget,
+) -> Body {
     let model = world.model();
     let context = model.selection_context(&chat).unwrap();
     Body::Request {
