@@ -13,8 +13,9 @@ import { shiftInside } from "./place";
  * the checked one. Down and Up open it too; in it, the arrows move between
  * items, and typing goes to the next that starts with what is typed, as in a
  * native select. The keys pass over a disabled item. Choosing an item closes
- * the menu. It opens downward, or upward where only that fits, and
- * moves sideways to stay inside the page. While `busy` it can't be opened.
+ * the menu. It opens downward, or upward where only that fits, or over the
+ * page where neither does, and moves sideways to stay inside the page. While
+ * `busy` it can't be opened.
  */
 let {
   label,
@@ -60,6 +61,8 @@ let menu = $state<HTMLElement>();
 let up = $state(false);
 /** How far the menu moves sideways, in pixels, to stay inside the page. */
 let shift = $state(0);
+/** Where it stands in the window, over the page, as CSS. */
+let over = $state<{ inset: string; width: string } | null>(null);
 
 /** How long after a letter the next still adds to it, in milliseconds. */
 const TYPING_PAUSE = 500;
@@ -80,6 +83,7 @@ function goTo(item?: HTMLElement) {
 
 async function show() {
   shift = 0;
+  over = null;
   typed.text = "";
   open = true;
   await tick();
@@ -97,15 +101,20 @@ async function show() {
  */
 function keepInside() {
   if (!menu) return;
-  const page = document.documentElement;
-  const margin = parseFloat(getComputedStyle(page).fontSize);
-  shift = shiftInside(menu.getBoundingClientRect(), page.clientWidth, margin);
+  const { clientWidth } = document.documentElement;
+  shift = shiftInside(menu.getBoundingClientRect(), clientWidth, margin());
+}
+
+/** 1rem, in pixels. */
+function margin(): number {
+  return parseFloat(getComputedStyle(document.documentElement).fontSize);
 }
 
 /**
  * Opens the menu downward if it fits there, else upward if it fits there.
  * Where it fits neither way, as under the last row of a short list, it opens
- * downward if its scrolling ancestors can scroll it into view, else upward.
+ * downward if its scrolling ancestors can scroll it into view, else over the
+ * page.
  */
 async function place() {
   up = false;
@@ -122,7 +131,23 @@ async function place() {
   // appears in place instead.
   for (const animation of menu.getAnimations()) animation.finish();
   menu.scrollIntoView({ block: "nearest" });
-  up = !below && !fits(menu);
+  if (!fits(menu)) await float(menu);
+}
+
+/**
+ * Lifts the menu out of the ancestors that cut it, by the trigger still, as
+ * tall as it is or as the window lets it be.
+ */
+async function float(menu: HTMLElement) {
+  const { left, width, height } = menu.getBoundingClientRect();
+  // The list may scroll back once the menu no longer lengthens it.
+  over = { inset: "0 auto auto 0", width: `${width}px` };
+  await tick();
+  menu.showPopover?.();
+  const bottom = button?.getBoundingClientRect().bottom ?? 0;
+  const top = Math.min(bottom, innerHeight - margin() - height);
+  over.inset = `${Math.max(margin(), top)}px auto auto ${left}px`;
+  await tick();
 }
 
 /** Whether `el` lies inside the viewport and every scrolling ancestor. */
@@ -242,8 +267,11 @@ $effect(() => {
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div
       bind:this={menu}
-      class={["menu items", align, up && "up"]}
-      style:translate={shift ? `${shift}px 0` : undefined}
+      class={["menu items", align, up && "up", over && "over"]}
+      popover={over ? "manual" : undefined}
+      style:translate={shift && !over ? `${shift}px 0` : undefined}
+      style:inset={over?.inset}
+      style:width={over?.width}
       role="menu"
       tabindex="-1"
       aria-label={label}
@@ -296,6 +324,14 @@ $effect(() => {
   .items.up {
     top: auto;
     bottom: calc(100% + var(--space-1));
+  }
+
+  .items.over {
+    position: fixed;
+    max-height: calc(100dvh - 2rem);
+    margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .items :global([role^="menuitem"]:focus-visible) {
