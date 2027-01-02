@@ -128,6 +128,11 @@
 //!   through when asked again. [`RENEWAL_LINK`] stops a plan that renews, and
 //!   [`NO_RENEWAL_LINK`] finds that nothing renews. Every other token is a dead
 //!   link. A used link is dead too, until the client starts again.
+//! - An incognito chat, which only [`Scenario::Incognito`] offers, answers the
+//!   words "quick", "long", "picture", "places", "choose" and "fail" as above,
+//!   and any other message as a saved chat does. Its home refuses a message
+//!   with "too large", "unsupported" or "no credit" in it, and loses its
+//!   session partway through a reply to "disconnect".
 //! - Feedback is shrunk and sealed to dev's key as the remote does it, a while
 //!   later, and dropped. It fails as the network would in
 //!   [`Scenario::SyncOffline`], and past 10 sends since the client started, as
@@ -252,6 +257,7 @@ mod browser;
 pub mod demo;
 mod desktop;
 mod files;
+mod incognito;
 mod shares;
 
 /// What the fake lexe.bot offers.
@@ -772,6 +778,9 @@ pub enum Scenario {
     ChatSnapshotFails,
     /// A direct laptop can switch an existing TEE chat outside a TEE.
     PrivacyModelChoice,
+    /// Cloud and Work laptop offer incognito chats, and may use models outside
+    /// a TEE.
+    Incognito,
 }
 
 impl FromStr for Scenario {
@@ -1000,6 +1009,7 @@ impl Client {
                 }
             }
             Scenario::PrivacyModelChoice => world.privacy_model_choice(now),
+            Scenario::Incognito => world.offer_incognito(now),
             Scenario::PrivacyLock
             | Scenario::PrivacyRace
             | Scenario::PrivacyStacked => {
@@ -1472,6 +1482,8 @@ struct FakeHome {
     offline: bool,
     enforces_tee_only: bool,
     selects_model: bool,
+    /// What it holds of incognito chats, if it offers them.
+    incognito: Option<incognito::Held>,
     /// The player answers these chats.
     stories: BTreeSet<ChatId>,
     id: HomeId,
@@ -1751,8 +1763,8 @@ impl Backend for FakeBackend {
             // The fake's account follows the log from the start, so it never
             // holds a link.
             Effect::AttachDeadline { .. } => return,
-            // The fake's homes offer no incognito chats.
-            Effect::Incognito(_) => return,
+            Effect::Incognito(home) =>
+                Box::pin(async move { ctx.answer_incognito(home).await }),
             // The fake's homes answer every request.
             Effect::FilesDeadline { .. } | Effect::SecretDeadline { .. } =>
                 return,
@@ -2785,6 +2797,7 @@ impl Ctx {
             | Scenario::ChatSnapshots
             | Scenario::ChatSnapshotFails
             | Scenario::PrivacyModelChoice
+            | Scenario::Incognito
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -3085,6 +3098,7 @@ impl Ctx {
             | Scenario::ChatSnapshots
             | Scenario::ChatSnapshotFails
             | Scenario::PrivacyModelChoice
+            | Scenario::Incognito
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -9774,6 +9788,7 @@ impl FakeHome {
             offline: false,
             enforces_tee_only: false,
             selects_model: false,
+            incognito: None,
             stories: BTreeSet::new(),
             streamed: BTreeMap::new(),
             connectable: match kind {
@@ -9987,7 +10002,7 @@ impl FakeHome {
             selects_model: self.selects_model,
             shares_files: self.shares_files && !no_computer,
             enforces_tee_only: self.enforces_tee_only,
-            incognito: false,
+            incognito: self.incognito.is_some(),
             no_computer,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.
@@ -12629,6 +12644,7 @@ mod test {
     mod efforts;
     mod files;
     mod first_chat;
+    mod incognito;
     mod methods;
     mod privacy;
     mod render_cost;
@@ -14864,6 +14880,7 @@ mod test {
             ("chat_snapshots", Scenario::ChatSnapshots),
             ("chat_snapshot_fails", Scenario::ChatSnapshotFails),
             ("privacy_model_choice", Scenario::PrivacyModelChoice),
+            ("incognito", Scenario::Incognito),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));

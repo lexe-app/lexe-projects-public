@@ -238,6 +238,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   chat_snapshot_fails: "Snapshot publication fails",
   privacy_model_choice:
     "Switch an existing TEE chat to a model outside a TEE on a laptop",
+  incognito: "Signed in, with computers that offer incognito chats",
 };
 
 /** `?fake=<name>` named a scenario the fake doesn't have. */
