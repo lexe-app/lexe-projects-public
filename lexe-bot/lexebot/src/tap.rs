@@ -244,6 +244,7 @@ impl Client {
         let listing = self
             .listings
             .get(model)
+            .filter(|_| !self.outside.contains(model))
             .ok_or("That model isn't available")?;
         route.authorize_background(listing.level)
     }
@@ -2469,6 +2470,60 @@ mod test {
         let sent = send_outside(&world, vec![relocks]).await;
         let locked = privacy::provider_failure(privacy::TEE_ONLY);
         assert_eq!(sent, (Some(locked), 1, 1));
+    }
+
+    /// Nothing that only the first route may take goes to an outside model
+    /// there, even if the server lists it for that route too.
+    #[tokio::test]
+    async fn the_first_route_refuses_an_outside_model_at_every_level() {
+        use PrivacyLevel::{Tee, Unchecked, Zdr};
+
+        let world = World::open().await;
+        let revision = world.log.read(|account| account.privacy().revision);
+        let id = ModelId::from(OutsideModel::ALL[0].id);
+        for route in [Route::Checked, Route::DirectMachine] {
+            for level in [Tee, Zdr, Unchecked] {
+                let mut listing = provider("key");
+                listing.models.push(id.clone());
+                listing.levels.insert(id.clone(), level);
+                let first = Arc::new(Capped::new(0));
+                let funding = Arc::new(Funds::new(true));
+                let connect = fixed(first.clone());
+                // The set of outside models comes from another listing, as
+                // one that runs the model in TEEs would leave it out.
+                let tap = test_tap(&listing, route, connect, funding)
+                    .with_privacy(Some(world.log.clone()))
+                    .with_outside(
+                        Some(OutsideWay::NoComputer),
+                        &provider("key"),
+                    );
+                let tap = Arc::new(tap);
+                assert!(tap.is_outside(&id));
+
+                let cache = IncognitoCache {
+                    key: [1; 16],
+                    namespace: [2; 32],
+                };
+                let confirmed = IncognitoPrivacy {
+                    level: route.level().max(level),
+                    revision: IncognitoPrivacy::revision(revision),
+                    confirmed: true,
+                };
+                let incognito =
+                    tap.incognito(world.log.clone(), cache, confirmed);
+                let turn = || request(&id.0, None);
+                let unavailable =
+                    privacy::provider_failure("That model isn't available");
+                for refused in [
+                    tap.ask(turn()).await.err(),
+                    incognito.ask(turn()).await.err(),
+                    incognito.stream(turn()).await.err(),
+                ] {
+                    assert_eq!(refused.as_ref(), Some(&unavailable));
+                }
+                assert_eq!(first.sent(), 0);
+            }
+        }
     }
 
     #[tokio::test]
