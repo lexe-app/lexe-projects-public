@@ -149,6 +149,16 @@ Future<void> settle(WidgetTester tester) async {
   await tester.pump(const Duration(seconds: 1));
 }
 
+/// The size of the button to the bottom, 0 while it doesn't show.
+double buttonScale(WidgetTester tester) => tester
+    .widget<AnimatedScale>(
+      find.ancestor(
+        of: find.byTooltip("Scroll to the bottom"),
+        matching: find.byType(AnimatedScale),
+      ),
+    )
+    .scale;
+
 ScrollPosition position(WidgetTester tester) => tester
     .state<ScrollableState>(
       find
@@ -364,6 +374,38 @@ void main() {
     );
     await tester.pump();
     expect(tester.getTopLeft(message).dy, closeTo(before, 0.5));
+  });
+
+  testWidgets("hides the button to the bottom as the long reply below the "
+      "reader goes", (tester) async {
+    final before = [
+      userBlock("u0", "Message 0"),
+      reply("r0", 1, streaming: false),
+    ];
+    final t = await pumpList(
+      tester,
+      blocks: [
+        ...before,
+        userBlock("u1", "Message 1"),
+        reply("last", 30, streaming: false),
+      ],
+    );
+    await settle(tester);
+    position(tester).jumpTo(position(tester).maxScrollExtent);
+    await settle(tester);
+    expect(buttonScale(tester), 1.0);
+
+    // This leaves the list past its end, so its layout starts a scroll.
+    t.apply(
+      BlocksUpdate(
+        chat: "a",
+        keys: [for (final block in before) block.key],
+        blocks: const [],
+      ),
+    );
+    await settle(tester);
+    expect(position(tester).pixels, 0.0);
+    expect(buttonScale(tester), 0.0);
   });
 
   for (final (sent, run) in [
@@ -1032,13 +1074,6 @@ void main() {
 
     final button = find.byTooltip("Scroll to the bottom");
     final newest = find.byType(AssistantMessage);
-
-    /// The size of the button to the bottom, 0 while it doesn't show.
-    double buttonScale(WidgetTester tester) => tester
-        .widget<AnimatedScale>(
-          find.ancestor(of: button, matching: find.byType(AnimatedScale)),
-        )
-        .scale;
 
     /// Brings the list to `offset` from its bottom.
     Future<void> scrollTo(WidgetTester tester, double offset) async {

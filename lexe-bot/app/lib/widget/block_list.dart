@@ -7,7 +7,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:lexe_bot/store.dart' show BlockJump, BlockList;
 import 'package:lexe_bot/style.dart' show LxColors, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/blocks.dart'
@@ -365,7 +365,17 @@ class BlockListViewState extends State<BlockListView>
   bool onScroll(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     final pixels = notification.metrics.pixels;
-    this.showScrolledUp(pixels);
+    // A layout that starts or ends a scroll tells of it at once, when the
+    // button can no longer rebuild in this frame.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      _afterFrame(() {
+        if (!this.mounted || !this.controller.hasClients) return;
+        this.showScrolledUp(this.controller.position.pixels);
+      });
+    } else {
+      this.showScrolledUp(pixels);
+    }
     // A long drag can reach beyond the rows the list has laid out.
     if (!this.anchor.pick(pixels) && !this._anchorPickWaits) {
       this._anchorPickWaits = true;
