@@ -8,6 +8,8 @@
 //
 // `just flow <platform>` runs it and copies the screenshots out.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show PendingSendBlockContent, UserBlockContent;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
@@ -121,13 +123,7 @@ class Tour {
   Future<void> type(Finder field, String text) async {
     // A phone's keyboard may cover the field, below the one just typed in,
     // so scroll down to it as a person would.
-    if (this.tester.view.viewInsets.bottom > 0 && field.evaluate().isEmpty) {
-      await this.tester.scrollUntilVisible(
-        field,
-        100,
-        scrollable: find.byType(Scrollable).first,
-      );
-    }
+    if (this.tester.view.viewInsets.bottom > 0) await this.scrollFormTo(field);
     await this.h.until(field);
     final editable = this.tester.widget<EditableText>(
       find.descendant(of: field, matching: find.byType(EditableText)),
@@ -145,6 +141,16 @@ class Tour {
     await this.h.settle(const Duration(milliseconds: 200));
   }
 
+  /// Scrolls a form down until `finder` is built.
+  Future<void> scrollFormTo(Finder finder) async {
+    if (finder.evaluate().isNotEmpty) return;
+    await this.tester.scrollUntilVisible(
+      finder,
+      100,
+      scrollable: find.byType(Scrollable).first,
+    );
+  }
+
   /// Agrees on the step before the account's first use on this device, where
   /// the platform asks it, shooting it as `shot` if given.
   Future<void> agree({String? shot}) async {
@@ -158,6 +164,7 @@ class Tour {
   /// fields.
   Future<void> press(Finder button) async {
     await this.hideKeyboard();
+    await this.scrollFormTo(button);
     await Scrollable.ensureVisible(
       this.tester.element(button.first),
       alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
@@ -181,7 +188,28 @@ class Tour {
       find.descendant(of: find.byType(Composer), matching: find.text(message)),
     );
     await this.h.tap(this.button("Send"));
-    await this.h.until(this.inChat(this.text(message)));
+    final chat = find.byType(BlockListView);
+    await this.h.until(chat);
+    if (this.tester.getSize(chat).height >= 100) {
+      await this.h.until(this.inChat(this.text(message)));
+      return;
+    }
+
+    // The smallest phone's keyboard leaves the chat no room. Without the
+    // keyboard the chat has a little, but the reply can push the message out
+    // of it. So look for the message in the store.
+    await this.hideKeyboard();
+    final blocks = this.h.store.blocks;
+    await this.h.untilThat(
+      "the chat to hold the message",
+      () => blocks.keys.any(
+        (key) => switch (blocks[key].value.content) {
+          UserBlockContent(:final text) ||
+          PendingSendBlockContent(:final text) => text.contains(message),
+          _ => false,
+        },
+      ),
+    );
   }
 
   /// Scrolls the chat up until `finder` is built, then into view.
@@ -199,6 +227,12 @@ class Tour {
     // Centered, so that the actions under a message are in view too.
     await Scrollable.ensureVisible(finder.evaluate().first, alignment: 0.5);
     await this.h.settle(const Duration(milliseconds: 300));
+  }
+
+  /// Scrolls the chat to `finder`, and taps it.
+  Future<void> tapInChat(Finder finder) async {
+    await this.reveal(finder);
+    await this.h.tap(finder);
   }
 
   /// Opens the newest turn's steps, folded under a line such as "2 steps",
@@ -374,8 +408,8 @@ class Tour {
     await this.press(find.widgetWithText(FilledButton, "Create account"));
     await h.until(find.text("Save your recovery code"));
     await h.shoot("06-recovery-code");
-    await h.tap(find.byType(Checkbox));
-    await h.tap(find.text("Continue"));
+    await this.press(find.byType(Checkbox));
+    await this.press(find.text("Continue"));
     await this.agree(shot: "06-model-consent");
 
     // --- A chat --- //
@@ -498,12 +532,12 @@ class Tour {
     await h.until(find.text("Unlock lexe.bot"));
     await h.shoot("21-locked");
     await this.type(find.byType(TextField), "wrong password");
-    await h.tap(find.text("Unlock"));
+    await this.press(find.text("Unlock"));
     await h.until(find.text("Unlocking"));
     await h.until(this.fieldError());
     await h.shoot("22-unlock-failed");
     await this.type(find.byType(TextField), newPassword);
-    await h.tap(find.text("Unlock"));
+    await this.press(find.text("Unlock"));
     await h.until(find.text("HOMES"));
 
     // Sign out.

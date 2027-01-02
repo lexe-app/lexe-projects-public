@@ -95,7 +95,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     // Asking for a link that resets the account, by the recover form: an
     // address refused, then one answered.
-    await h.tap(find.text("Recover with a recovery code"));
+    await t.press(find.text("Recover with a recovery code"));
     await t.hideKeyboard();
     await h.shoot("50-recover");
     await t.press(
@@ -204,15 +204,15 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // waiting list beside it.
     await h.until(find.text("lexe.bot is invite-only for now."));
     await h.shoot("52-invite-only");
-    await h.tap(find.text("Join the waiting list"));
+    await t.press(find.text("Join the waiting list"));
     await t.type(t.field("Email"), "new@example.com");
     await t.press(find.widgetWithText(FilledButton, "Join"));
     await h.until(find.text("Check your mail to confirm your place."));
     await t.hideKeyboard();
     await h.shoot("52-waitlist-joined");
     await h.tap(find.byTooltip("Back"));
-    await h.until(find.text("I have an invite code"));
-    await h.tap(find.text("I have an invite code"));
+    await h.until(find.text("lexe.bot is invite-only for now."));
+    await t.press(find.text("I have an invite code"));
     await signUp(t, email: "new@example.com", button: "Continue");
     // The server refuses a sign-up without an invite before it mails a
     // code, so the field shows its error, and the email stays.
@@ -231,7 +231,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.text("Finish"));
     await h.shoot("54-sign-up-unfinished");
     await h.tap(find.text("Finish"));
-    await h.until(find.text("Finish signing up"));
+    await h.until(find.text("Create your account"));
     await t.press(find.text("Sign up without an email"));
     await h.shoot("55-sign-up-finishing");
     await signUp(t, button: "Finish signing up");
@@ -510,8 +510,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await ready(t);
     await t.send("Please remember I like tea");
     await h.untilThat("the end", () => h.store.chat.value?.run == RunView.idle);
-    await h.tap(find.text("1 step"));
-    await h.until(find.textContaining("Remembered:"));
+    await t.openSteps(t.inChat(find.textContaining("Remembered:")));
     await h.shoot("108-memory-chat");
     await h.tap(find.text("What your agent remembers"));
     await h.until(find.byType(HomeMemory));
@@ -1184,19 +1183,19 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("76-connections-none-card");
     // The step opens with the keyboard still up from the message, and
     // brings its buttons into view above it.
-    await h.tap(find.text("Continue with Google"));
+    await t.tapInChat(find.text("Continue with Google"));
     await h.until(find.text(step));
     await h.shoot("76-connections-none-card-step-keyboard");
     await h.tap(find.text("Cancel"));
     await h.untilGone(find.text(step));
     // Then the whole step, with the keyboard down.
     await t.hideKeyboard();
-    await h.tap(find.text("Continue with Google"));
+    await t.tapInChat(find.text("Continue with Google"));
     await h.until(find.text(step));
     await h.shoot("76-connections-none-card-step");
     // Nothing opens before the user agrees.
     expect(h.launcher.opened.isEmpty, isTrue);
-    await h.tap(find.text("Agree and continue"));
+    await t.tapInChat(find.text("Agree and continue"));
     await h.until(find.text("Finish signing in at Google."));
     await h.shoot("76-connections-none-open", settle: Duration.zero);
     // The sign-in opened itself, once: a fake's, which isn't printed.
@@ -1242,7 +1241,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await ready(t);
     await h.until(find.textContaining("Nice to meet you."));
     await h.shoot("123-first-chat");
-    await h.tap(find.textContaining("Or connect your mail"));
+    await t.press(find.textContaining("Or connect your mail"));
     await h.until(find.text("Connect a new account"));
     await h.shoot("123-first-chat-connect");
   },
@@ -1284,8 +1283,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     );
     await offer(t, "Find Acme's invoice in my mail", "Connect your mail");
     await h.shoot("76-connection-broken-card");
-    await h.tap(find.text("Continue with Google"));
-    await h.tap(find.text("Agree and continue"));
+    await t.tapInChat(find.text("Continue with Google"));
+    await t.tapInChat(find.text("Agree and continue"));
     await h.until(find.text("Connected user@example.com"));
     await h.shoot("76-connection-broken-connected");
     await shootConnections(
@@ -1382,7 +1381,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(t.text("leaving that"));
     await h.shoot("76-offer-waiting-skipped");
     await offer(t, "Look in my mail after all", "Connect your mail");
-    await h.tap(find.widgetWithText(OutlinedButton, "Not now"));
+    await t.tapInChat(find.widgetWithText(OutlinedButton, "Not now"));
     await h.untilGone(find.text("Connect your mail"));
     await h.shoot("76-offer-waiting-not-now");
     await shootConnections(t, "76-offer-waiting-settings");
@@ -1429,8 +1428,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await ready(t);
     await shootConnections(t, "76-connection-fails-settings");
     await offer(t, "Find Acme's invoice in my mail", "Connect your mail");
-    await h.tap(find.text("Continue with Google"));
-    await h.tap(find.text("Agree and continue"));
+    await t.tapInChat(find.text("Continue with Google"));
+    await t.tapInChat(find.text("Agree and continue"));
     await h.until(
       find.text("You said no at Google, so nothing was connected."),
     );
@@ -1441,8 +1440,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await ready(t);
     await shootConnections(t, "76-connection-expires-settings");
     await offer(t, "Find Acme's invoice in my mail", "Connect your mail");
-    await h.tap(find.text("Continue with Google"));
-    await h.tap(find.text("Agree and continue"));
+    await t.tapInChat(find.text("Continue with Google"));
+    await t.tapInChat(find.text("Agree and continue"));
     await h.until(
       find.text(
         "The sign-in at Google took too long. Choose "
@@ -1608,8 +1607,6 @@ Future<void> dropFiles(Harness h, Finder over, List<String> paths) async {
   await h.settle();
 }
 
-/// Waits for the account and its credit, and on a phone opens a new chat:
-/// the welcome, or the plan where it can't run without one.
 /// Searches the chats, from their list: an answer's words, the matches
 /// marked in its excerpt, then words no chat holds; then clears the field.
 Future<void> searchChats(Tour t) async {
@@ -1708,6 +1705,8 @@ Future<void> exportChat(Tour t) async {
   await t.back();
 }
 
+/// Waits for the account and its credit, and on a phone opens a new chat:
+/// the welcome, or the plan where it can't run without one.
 Future<void> ready(Tour t) async {
   await t.h.untilThat(
     "the account",
@@ -2000,7 +1999,9 @@ Finder within<T>(Finder finder) =>
 
 /// Adds a routine on the selected home, from the routines.
 Future<void> addRoutine(Tour t) async {
-  await t.h.tap(find.text("New routine").last);
+  final add = find.text("New routine").last;
+  await t.scrollSettingsTo(add);
+  await t.h.tap(add);
   await t.type(
     t.field("Message to the agent"),
     "Water "
