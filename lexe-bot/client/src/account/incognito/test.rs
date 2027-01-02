@@ -774,6 +774,27 @@ fn a_message_waits_for_its_home() {
     assert_eq!(device.outcomes(), [refused]);
 }
 
+/// A message sent as its home's session ended, before the home shows
+/// another state, waits for the next session: the home isn't taken for one
+/// that offers no incognito chats.
+#[test]
+fn a_message_waits_as_a_session_ends() {
+    let mut device = Device::new(true);
+    let chat = device.start();
+    let online = device.state().home_views();
+    let now = device.now;
+    device.state().session_ended(home(), now);
+    assert_eq!(device.state().home_views()[0].state, online[0].state);
+    device.send(&chat, "Tide?").unwrap();
+    assert_eq!(device.view().run, RunView::Queued);
+    assert!(device.taken().is_empty());
+
+    device.connect(true);
+    let (path, _) = device.take_run();
+    assert_eq!(path.nodes.len(), 1);
+    assert!(device.outcomes().is_empty());
+}
+
 /// A session takes one path at a time, so the next chat's waits for it.
 #[test]
 fn chats_take_turns_to_send() {

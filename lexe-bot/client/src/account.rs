@@ -317,8 +317,9 @@ pub(crate) struct AccountState {
     /// Each home's state: whether its session is open, as the backend
     /// reports it, with the computer an online home's session reports.
     pub home_states: BTreeMap<HomeId, HomeState>,
-    /// The homes whose session opened and said nothing yet, each with how
-    /// it showed before, as it shows until then.
+    /// The homes that are online by [`Self::home_states`] but whose open
+    /// session, if any, said nothing yet, each with how it showed before, as
+    /// it shows until then.
     pub unheard: BTreeMap<HomeId, Option<HomeState>>,
     /// Why each home whose session is open halted, as its status says. The
     /// device knows nothing of a halt while the session is closed.
@@ -2073,7 +2074,12 @@ impl AccountState {
         self.shares_snapshots.remove(&home);
         self.secrets_session_ended(home);
         self.live_calls.session_ended(home);
-        self.unheard.remove(&home);
+        // Online until its next state, though nothing is known of it now.
+        if let Some(shown @ HomeState::Online { .. }) =
+            self.home_states.get(&home)
+        {
+            self.unheard.entry(home).or_insert(Some(shown.clone()));
+        }
         self.connectable.remove(&home);
         self.updates.remove(&home);
         self.model_checks.remove(&home);
