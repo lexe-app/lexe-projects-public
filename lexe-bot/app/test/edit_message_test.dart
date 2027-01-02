@@ -14,13 +14,15 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/route/chat.dart' show ChatPane;
+import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart'
     show EditMessage, StreamingDot, UserMessage;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
 
 import 'fake.dart' show drawUntil, startFake, until, untilShown;
 import 'fixtures.dart';
+import 'phone_width_test.dart' show phone;
 
 const tooLong =
     "This message is too long. A message can have at most 100,000 characters.";
@@ -303,6 +305,35 @@ void main() {
       const RewindIntent(chat: "a", node: "node-1"),
     ]);
   });
+
+  for (final scale in [1.0, 3.12]) {
+    testWidgets("a small phone's keyboard leaves an edit in view, text scale "
+        "$scale", (tester) async {
+      await phone(tester, size: const Size(320, 568));
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpEdit(tester);
+      final composer = find.byType(Composer).hitTestable();
+      expect(composer, findsOne);
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+      await tester.pumpAndSettle();
+      // In the largest text, a person scrolls to the edit's buttons.
+      final shown = tester.getRect(
+        scale == 1 ? find.byType(EditMessage) : field,
+      );
+      final header = tester.getRect(find.byType(ChatHeader));
+      expect(shown.top, greaterThanOrEqualTo(header.bottom));
+      expect(shown.bottom, lessThanOrEqualTo(568 - 260));
+      expect(composer, findsNothing);
+
+      // The composer comes back with the room.
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(composer, findsOne);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   group("an edit past the message cap", () {
     testWidgets("stays open with its text, sending nothing, until under it", (

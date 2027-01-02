@@ -1699,14 +1699,14 @@ class _EditMessageState extends State<EditMessage> {
                   "characters.",
                 ),
               ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            OverflowBar(
+              overflowAlignment: OverflowBarAlignment.end,
+              spacing: Space.s200,
               children: [
                 TextButton(
                   onPressed: this.widget.onCancel,
                   child: const Text("Cancel"),
                 ),
-                const SizedBox(width: Space.s200),
                 FilledButton(
                   onPressed: this.canSend ? this.send : null,
                   style: FilledButton.styleFrom(

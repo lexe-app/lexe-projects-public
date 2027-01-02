@@ -456,7 +456,7 @@ class ChatPaneState extends State<ChatPane> {
                           autofocus:
                               isDesktop && home?.state is! NoComputerHomeState,
                         );
-                        return Padding(
+                        final controls = Padding(
                           padding: padding,
                           child: SingleChildScrollView(
                             primary: false,
@@ -609,6 +609,14 @@ class ChatPaneState extends State<ChatPane> {
                             ),
                           ),
                         );
+                        // A small phone's keyboard leaves too little room for
+                        // both the controls and a message being edited.
+                        final yields =
+                            !isDesktop &&
+                            this.editing != null &&
+                            room.maxHeight <
+                                3 * Composer.compactHeight(context);
+                        return Offstage(offstage: yields, child: controls);
                       },
                     ),
                   );
