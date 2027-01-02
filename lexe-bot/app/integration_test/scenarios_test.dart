@@ -47,6 +47,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RunView,
         SendMode,
         SendView,
+        UnreachableHomeState,
         WakingHomeState;
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
@@ -173,7 +174,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pick(t, "Lexe");
     await shootCreditsFrom(t, "Payment method", "44-wallet-plan");
     await pressCredits(t, "Use Lexe");
-    await h.until(find.text("Payment method changed"));
+    await h.untilSaid("Payment method changed");
     await closeCredits(t);
 
     // Removing the machine home, once its name is typed.
@@ -184,6 +185,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(t.settingsHome);
     await h.untilGone(find.widgetWithText(InkWell, "Work laptop"));
     await h.until(find.text("Work laptop removed.").hitTestable());
+    // The notice of the payment method lasts a few seconds more.
+    await h.untilGone(find.text("Payment method changed"));
     await h.shoot("96-home-removed");
 
     // Signing out clears the device, which the fake takes a moment over.
@@ -420,8 +423,14 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(t.text("Runs on Cloud"));
     await h.shoot("106-home-unreachable-new-chat");
     // A phone lists the homes on the chats page, not beside the new chat.
+    // Its line there asks for nothing, so it has the home's name alone.
     await t.back();
-    await h.until(t.text("Trying again"));
+    await h.untilThat(
+      "the home out of reach",
+      () =>
+          h.store.homes.value.any((home) => home.state is UnreachableHomeState),
+    );
+    await h.until(find.widgetWithText(HomeLine, "Cloud"));
     if (!h.wide) await h.shoot("106-home-unreachable-chats");
 
     // A message waits on it, with why over the composer, until the home
@@ -450,7 +459,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     // Its warning in the home list opens Settings at the disk.
     final warning = find.text(disk.warning!.title);
-    await h.tap(within<HomeTile>(warning));
+    await h.tap(within<HomeLine>(warning));
     await t.scrollSettingsTo(within<DiskRow>(warning));
     await h.shoot("101-disk-almost-full-settings");
   },
@@ -674,7 +683,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pressCredits(t, "Lexe");
     await shootCreditsFrom(t, r"Pay $25 with Lexe", "76-plan-none-wallet");
     await pressCredits(t, r"Pay $25 with Lexe");
-    await h.until(t.text("Paid. The plan is paid until"));
+    await h.untilSaid("Paid. The plan is paid until");
     await closeCredits(t);
     await h.until(find.text("What should we do?"));
     await h.shoot("76-plan-none-started");
@@ -733,7 +742,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.openChat("Three days in Lisbon");
 
     // The chat's Desktop opens its cloud home's desktop, drawn once open.
-    await h.tap(within<ChatHeader>(find.text("Desktop")));
+    await openDesktop(t);
     await h.until(find.text("Take control"));
     await h.shoot("122-desktop-shown");
 
@@ -787,7 +796,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     await checkout(t, starting: "81-checkout-starting");
     await h.shoot("81-checkout-ready");
-    await h.until(t.text("Paid. The plan is paid until"));
+    await h.untilSaid("Paid. The plan is paid until");
     await showCredits(t, t.text("Renews on"));
     await h.shoot("82-checkout-paid");
 
@@ -801,7 +810,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.text("Continue on Stripe"));
     expect(h.launcher.opened.last, startsWith("https://checkout.invalid/pay/"));
     await shootCreditsFrom(t, "Continue on Stripe", "87-extra-ready");
-    await h.until(find.text("Paid. 40,000 credits were added."));
+    await h.untilSaid("Paid. 40,000 credits were added.");
     await shootCreditsFrom(t, "Buy extra credits", "88-extra-paid");
   },
   "checkout_fails": (t) async {
@@ -934,7 +943,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     await payInvoice(t);
     await h.shoot("48-invoice", settle: Duration.zero);
-    await h.until(find.text("Paid. 25,000 credits were added."));
+    await h.untilSaid("Paid. 25,000 credits were added.");
     await shootCreditsFrom(t, "Buy extra credits", "48-invoice-paid");
   },
   "invoice_expires": (t) async {
@@ -957,7 +966,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pick(t, "Visa ending in 4242");
     await shootCreditsFrom(t, "Payment method", "111-methods-change");
     await pressCredits(t, "Use Visa ending in 4242");
-    await h.until(find.text("Payment method changed"));
+    await h.untilSaid("Payment method changed");
     await shootCreditsFrom(t, "Payment method", "111-methods-changed");
     await pressCredits(t, "Change");
     await pick(t, "Alby Hub");
@@ -969,7 +978,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pressCredits(t, "Buy extra credits");
     await shootCreditsFrom(t, "Pay with", "111-methods-extra");
     await pressCredits(t, r"Pay $25 with Coinos");
-    await h.until(find.text("Paid. 25,000 credits were added."));
+    await h.untilSaid("Paid. 25,000 credits were added.");
     await showCredits(t, find.text("37,345"));
 
     // The plan's wallet disconnected: nothing renews the plan.
@@ -992,7 +1001,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
       "112-methods-no-plan-choose",
     );
     await pressCredits(t, r"Pay $25 with Alby Hub");
-    await h.until(t.text("Paid. The plan is paid until"));
+    await h.untilSaid("Paid. The plan is paid until");
     await h.until(t.text("Renews on"));
     await shootCreditsFrom(t, "Manage plan", "112-methods-no-plan-started");
   },
@@ -1034,7 +1043,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pressCredits(t, "Retry now");
     await showCredits(t, find.text("Charging your wallet…"));
     await h.shoot("115-plan-due-charging", settle: Duration.zero);
-    await h.until(t.text("Paid. The plan is paid until"));
+    await h.untilSaid("Paid. The plan is paid until");
     await showCredits(t, t.text("Renews on"));
     await h.shoot("115-plan-due-paid");
   },
@@ -1045,7 +1054,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // Paid at once by the card, with no page of Stripe's.
     await openCreditDetail(t, "Manage plan");
     await pressCredits(t, "Retry now");
-    await h.until(t.text("Paid. The plan is paid until"));
+    await h.untilSaid("Paid. The plan is paid until");
     expect(h.launcher.opened, isEmpty);
   },
   "plan_paused": (t) async {
@@ -1059,7 +1068,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pick(t, "Coinos");
     await shootCreditsFrom(t, "Payment method", "117-plan-paused-change");
     await pressCredits(t, r"Pay $25 with Coinos");
-    await h.until(t.text("Paid. The plan is paid until"));
+    await h.untilSaid("Paid. The plan is paid until");
   },
   "plan_retry_fails": (t) async {
     await openCredits(t);
@@ -1081,7 +1090,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
       "119-plan-ended-choose",
     );
     await pressCredits(t, r"Pay $25 with Coinos");
-    await h.until(t.text("Paid. The plan is paid until"));
+    await h.untilSaid("Paid. The plan is paid until");
     await h.until(t.text("Renews on"));
   },
   "wallet_waits": (t) async {
@@ -1620,6 +1629,31 @@ Future<void> searchChats(Tour t) async {
   await h.until(find.byType(ChatTile));
 }
 
+/// Opens the desktop of the open chat's cloud home from the chat's header: by
+/// its button, labelled or an icon, or from the chat's menu where a small
+/// phone's header has no room for the button.
+Future<void> openDesktop(Tour t) async {
+  final h = t.h;
+  await h.untilThat("the chat's cloud home", () {
+    final home = h.store.chat.value?.home;
+    return home != null && h.store.home(home)?.kind == HomeKind.cloud;
+  });
+  final actions = within<ChatHeader>(find.byTooltip("Chat actions"));
+  await h.until(actions.hitTestable());
+  final button = within<ChatHeader>(
+    find.byWidgetPredicate(
+      (widget) =>
+          widget is Text && widget.data == "Desktop" ||
+          widget is IconButton && widget.tooltip == "Desktop",
+    ),
+  );
+  if (button.evaluate().isNotEmpty) return h.tap(button);
+  await h.tap(actions);
+  final item = find.widgetWithText(PopupMenuItem<String>, "Desktop");
+  await h.until(item.hitTestable());
+  await h.tap(item);
+}
+
 /// Exports a chat from its row's menu, which a secondary click opens on a
 /// desktop and a long press on a phone, then from the chat's menu: each
 /// menu open, then its dialog confirmed with nothing ticked.
@@ -1660,7 +1694,7 @@ Future<void> exportChat(Tour t) async {
   if (isDesktop) {
     await h.tester.tap(row, buttons: kSecondaryButton);
   } else {
-    await h.tester.longPress(row);
+    await h.longPress(row);
   }
   await confirmExport("51-export-row-menu");
 
@@ -1854,7 +1888,7 @@ Future<void> shootUpdate(Tour t, String name) async {
   await ready(t);
   // A phone lists the homes on the chats page, not beside the new chat.
   await t.back();
-  await h.until(within<HomeTile>(find.text("Update ready")));
+  await h.until(within<HomeLine>(find.text("Update ready")));
   await h.shoot("$name-homes");
   await t.openSettings();
   await t.openSetting("Work laptop");
