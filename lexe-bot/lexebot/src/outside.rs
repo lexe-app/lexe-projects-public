@@ -138,6 +138,9 @@ impl Outside {
     /// How long a call of the key's route may take.
     const KEY_TIMEOUT: Duration = Duration::from_secs(10);
     const IDLE: Duration = Duration::from_secs(30 * 60);
+    /// The longest key taken, which leaves ample room for one like the first
+    /// route's: a short prefix and a random string.
+    const MAX_KEY_LEN: usize = 256;
 
     pub fn new(
         lock: Lock,
@@ -276,15 +279,27 @@ impl Outside {
                 return Err(Refused::NoKey);
             }
         };
-        self.secrets.add(&key);
         let provider = provider
             .filter(|_| models.contains(model))
             .ok_or(Refused::NotOffered)?;
+        if !Self::is_key(&key) {
+            tracing::warn!("The outside route's key doesn't look like one");
+            return Err(Refused::NoKey);
+        }
+        self.secrets.add(&key);
         Ok(Key {
             id,
             client: (self.connect)(provider, &key),
             models,
         })
+    }
+
+    /// Whether `key` looks like one. The home takes the words of a key out of
+    /// all that it stores and sends, so a server could send a phrase in its
+    /// place, to learn whether a chat holds it or to damage one that does.
+    fn is_key(key: &str) -> bool {
+        (Secrets::MIN_LEN..=Self::MAX_KEY_LEN).contains(&key.len())
+            && key.bytes().all(|byte| byte.is_ascii_graphic())
     }
 
     /// Gives the key back, if there is one and no lease holds it. Returns
@@ -624,6 +639,60 @@ mod test {
         let unoffered = within(route.outside.lease(&other, None)).await;
         assert_eq!(unoffered.err(), Some(Refused::NotOffered));
         assert_eq!(route.world.fake.outside_calls()[2..], [ask(&other)]);
+    }
+
+    /// Text that isn't a key, or a key that the home doesn't use, is never
+    /// taken out of what the home stores and sends.
+    #[tokio::test]
+    async fn only_a_key_becomes_a_secret() {
+        let route = Route::open().await;
+        let given = route.world.fake.outside();
+        let taken = "k".repeat(Outside::MAX_KEY_LEN);
+        let refused_keys = [
+            "a phrase in some chat".to_owned(),
+            "une-clé-pas-si-secrète".to_owned(),
+            "a-key-of-two\nlines-long".to_owned(),
+            "too-short".to_owned(),
+            format!("{taken}k"),
+        ];
+        let answers = refused_keys
+            .map(|key| {
+                let key_given = OutsideKeyResponse {
+                    key,
+                    ..given.clone()
+                };
+                (key_given, Refused::NoKey)
+            })
+            .into_iter()
+            .chain([
+                (
+                    OutsideKeyResponse {
+                        models: Vec::new(),
+                        ..given.clone()
+                    },
+                    Refused::NotOffered,
+                ),
+                (
+                    OutsideKeyResponse {
+                        provider: None,
+                        ..given.clone()
+                    },
+                    Refused::NotOffered,
+                ),
+            ]);
+        for (answer, why) in answers {
+            route.world.fake.set_outside(Ok(answer.clone()));
+            assert_eq!(route.lease().await.err(), Some(why));
+            assert_eq!(route.secrets.scrub(&answer.key), answer.key);
+        }
+
+        let answer = OutsideKeyResponse {
+            key: taken.clone(),
+            ..given
+        };
+        route.world.fake.set_outside(Ok(answer));
+        assert!(route.lease().await.is_ok());
+        assert_eq!(route.secrets.scrub(&taken), Secrets::MARKER);
     }
 
     #[tokio::test]
