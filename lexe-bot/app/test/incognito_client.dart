@@ -17,6 +17,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatView,
         ChatsUpdate,
         ChooseModelIntent,
+        ClosedLiveViewEvent,
         ComputerView,
         ConfirmModelView,
         EndIncognitoIntent,
@@ -37,13 +38,21 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SendIncognitoIntent,
         SessionUpdate,
         SetIncognitoDraftIntent,
+        SignOutIntent,
+        SignedOutSessionView,
         StartIncognitoIntent,
         StopIntent,
+        ToolCallBlockContent,
+        ToolStatus,
         ToolTitle,
         Update,
         UserBlockContent;
 
 import 'fixtures.dart';
+import 'live_view_test.dart' show ScriptedView;
+
+/// What the live view says as an incognito chat's run ends.
+const browserClosed = "The agent's private browser closed as its run ended.";
 
 /// An incognito chat as the client holds it.
 class HeldChat {
@@ -57,6 +66,9 @@ class HeldChat {
   PrivacyLevelView level = PrivacyLevelView.tee;
   ConfirmModelView? confirm;
   final List<Block> blocks = [];
+
+  /// The turn's calls to its browser, which closes as the turn ends.
+  List<Block> browsing = [];
 
   ChatSummary get summary => ChatSummary(
     id: this.id,
@@ -78,7 +90,7 @@ class HeldChat {
     modelQuiet: false,
     pending: false,
     held: false,
-    browser: false,
+    browser: this.browsing.isNotEmpty,
     level: this.level,
     incognito: IncognitoView(
       text: this.text,
@@ -100,9 +112,12 @@ class IncognitoClient {
     this.offer(offered);
   }
 
-  final TestStore t = TestStore();
+  late final TestStore t = TestStore(liveView: this._watch);
 
   final List<HeldChat> held = [];
+
+  /// The live view that the app opened last, which the test tells its frames.
+  ScriptedView? view;
 
   /// The open chat's id.
   String? open;
@@ -163,6 +178,7 @@ class IncognitoClient {
       ..removeWhere((block) => block.key == "reply-${this._turns}")
       ..add(replyBlock("reply-${this._turns}", text, streaming: streaming));
     chat.run = streaming ? RunView.thinking : RunView.idle;
+    if (!streaming) this._closeBrowser(chat);
     this.tell();
     this._tellBlocks(chat);
   }
@@ -189,6 +205,58 @@ class IncognitoClient {
     );
     this.tell();
     this._tellBlocks(chat);
+  }
+
+  /// The turn opened a page in its private browser and reads it.
+  void browse() {
+    final chat = this.chat..run = RunView.tool;
+    chat.browsing = [
+      this._call("browser_open", ToolStatus.done, watch: true),
+      this._call("browser_read", ToolStatus.running, watch: true),
+    ];
+    chat.blocks.addAll(chat.browsing);
+    this.tell();
+    this._tellBlocks(chat);
+  }
+
+  Block _call(String name, ToolStatus status, {required bool watch}) => Block(
+    key: "$name-${this._turns}",
+    at: 2,
+    content: ToolCallBlockContent(
+      node: "$name-${this._turns}",
+      name: name,
+      title: ToolTitle(action: name, detail: "shop.example"),
+      input: "{}",
+      status: status,
+      output: const [],
+      effects: const [],
+      watch: watch,
+    ),
+  );
+
+  /// The turn of `chat` ended, and its browser with it.
+  void _closeBrowser(HeldChat chat) {
+    if (chat.browsing.isEmpty) return;
+    chat.blocks
+      ..removeWhere(chat.browsing.contains)
+      ..addAll([
+        this._call("browser_open", ToolStatus.done, watch: false),
+        this._call("browser_read", ToolStatus.failed, watch: false),
+      ]);
+    chat.browsing = [];
+    this.view?.tell(const ClosedLiveViewEvent(why: browserClosed));
+  }
+
+  ScriptedView _watch(String id, int maxWidth) {
+    if (this._held(id)?.browsing.isEmpty ?? true) {
+      throw const FailedCallException(
+        error: ErrorView(
+          kind: ErrorKind.other,
+          message: "The agent's private browser isn't open.",
+        ),
+      );
+    }
+    return this.view = ScriptedView();
   }
 
   /// The home refuses the message sent before it answers, for `why`: the
@@ -254,6 +322,7 @@ class IncognitoClient {
           return this._tellBlocks(held);
         }
       case EndIncognitoIntent(:final chat):
+        if (this._held(chat) case final held?) this._closeBrowser(held);
         this.held.removeWhere((held) => held.id == chat);
         if (this.open == chat) this.open = null;
       case SetIncognitoDraftIntent(:final chat, :final text):
@@ -266,16 +335,21 @@ class IncognitoClient {
           ..level = PrivacyLevelView.unchecked;
       case SendIncognitoIntent(:final chat):
         return this._send(this._held(chat)!);
-      case StopIntent(:final chat) || ApproveIntent(:final chat):
-        this._held(chat)?.run = intent is StopIntent
-            ? RunView.idle
-            : RunView.tool;
-      case LockIntent():
+      case StopIntent(:final chat):
+        final stopped = this._held(chat)!..run = RunView.idle;
+        this._closeBrowser(stopped);
+        this._tellBlocks(stopped);
+      case ApproveIntent(:final chat):
+        this._held(chat)?.run = RunView.tool;
+      case LockIntent() || SignOutIntent():
+        this.held.forEach(this._closeBrowser);
         this.held.clear();
         this.open = null;
         return this._say(
-          const SessionUpdate(
-            session: LockedSessionView(account: "1234 5678 9012 3456"),
+          SessionUpdate(
+            session: intent is LockIntent
+                ? const LockedSessionView(account: "1234 5678 9012 3456")
+                : const SignedOutSessionView(signUpUnfinished: false),
           ),
         );
       default:
