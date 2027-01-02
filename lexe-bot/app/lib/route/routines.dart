@@ -988,7 +988,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
   /// The home's chats, as the form offers them.
   List<({String id, String label})> get chats => chatChoices([
     for (final chat in this.widget.store.chats.value)
-      if (chat.home == this.home) chat,
+      if (chat.home == this.home && !chat.incognito) chat,
   ]);
 
   /// The routine the form edits, as it is now, which a run may change.

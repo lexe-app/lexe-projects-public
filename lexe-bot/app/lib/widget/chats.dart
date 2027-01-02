@@ -1,6 +1,8 @@
 // The list of chats, with the homes and the credit: the sidebar on a wide
 // screen, and the first page on a phone.
 
+import 'dart:async' show unawaited;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -32,6 +34,13 @@ import 'package:lexe_bot/widget/components.dart'
         phoneIconTarget;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart' show HomeLine, haltOf;
+import 'package:lexe_bot/widget/incognito.dart'
+    show
+        IncognitoMask,
+        MoreNewChats,
+        endIncognito,
+        endIncognitoChat,
+        incognitoChat;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted, inFirstSync;
 
 /// Opens chat `chat`, at block `at` if given, as a search hit opens its
@@ -47,6 +56,7 @@ class ChatsList extends StatelessWidget {
     required this.onOpen,
     required this.onHome,
     this.onNewChat,
+    this.onNewIncognito,
     this.selected,
     this.plan,
     this.padding = EdgeInsets.zero,
@@ -63,6 +73,10 @@ class ChatsList extends StatelessWidget {
   /// Starts a new chat, from a row above the chats. None on a phone, whose
   /// button for it is at the bottom of the page.
   final VoidCallback? onNewChat;
+
+  /// Starts an incognito chat, from that row's menu, where the home that new
+  /// chats go to offers them.
+  final VoidCallback? onNewIncognito;
 
   /// The open chat, highlighted on a wide screen; none for a new chat.
   final String? selected;
@@ -147,6 +161,9 @@ class ChatsList extends StatelessWidget {
                   child: NewChatTile(
                     selected: this.selected == null,
                     onTap: onNewChat,
+                    onIncognito: store.offersIncognito
+                        ? this.onNewIncognito
+                        : null,
                   ),
                 ),
               if (chats.isNotEmpty)
@@ -163,6 +180,8 @@ class ChatsList extends StatelessWidget {
                     exportChat: store.exportChat,
                     sendFeedback: store.sendFeedback,
                     erases: erases,
+                    onEnd: () =>
+                        unawaited(endIncognito(context, store, chats[i].id)),
                   ),
                 ),
               // A first sync lists only the chats made here until it ends.
@@ -447,11 +466,20 @@ enum ChatMarker {
 
 /// "New chat", as the first of the chats.
 class NewChatTile extends StatelessWidget {
-  const NewChatTile({super.key, required this.selected, required this.onTap});
+  const NewChatTile({
+    super.key,
+    required this.selected,
+    required this.onTap,
+    this.onIncognito,
+  });
 
   /// A new chat is what is open.
   final bool selected;
   final VoidCallback onTap;
+
+  /// Starts an incognito chat, from a menu at the row's end. None where the
+  /// home offers none.
+  final VoidCallback? onIncognito;
 
   @override
   Widget build(BuildContext context) {
@@ -470,6 +498,10 @@ class NewChatTile extends StatelessWidget {
       onTap: this.onTap,
       leading: const Icon(LxIcons.newChat, size: 18),
       title: const Text("New chat"),
+      trailing: switch (this.onIncognito) {
+        null => null,
+        final onIncognito => MoreNewChats(onIncognito: onIncognito),
+      },
     );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Space.s200),
@@ -490,7 +522,8 @@ class NewChatTile extends StatelessWidget {
 /// A chat in the list: its title, when it last changed, and whether its
 /// agent is working, its turn waits for the user, or its request waits. Its
 /// menu renames, exports and deletes it, and shares feedback offering it
-/// where the client can send it.
+/// where the client can send it. An incognito chat has a mask, and its menu
+/// only ends it.
 class ChatTile extends StatelessWidget {
   const ChatTile({
     super.key,
@@ -503,6 +536,7 @@ class ChatTile extends StatelessWidget {
     required this.exportChat,
     required this.sendFeedback,
     required this.erases,
+    required this.onEnd,
   });
 
   final ChatSummary chat;
@@ -527,6 +561,9 @@ class ChatTile extends StatelessWidget {
   /// Deleting it erases it, as its dialog then says.
   final bool erases;
 
+  /// Asks whether to end it, for an incognito chat.
+  final VoidCallback onEnd;
+
   Future<void> showMenuAt(BuildContext context, Offset position) async {
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
@@ -537,17 +574,24 @@ class ChatTile extends StatelessWidget {
         Offset.zero & overlay.size,
       ),
       items: [
-        const PopupMenuItem(value: "rename", child: Text("Rename")),
-        // Export reads the log, which holds a new chat once its home writes it.
-        if (this.chat.held)
-          const PopupMenuItem(value: "export", child: Text("Export")),
-        if (this.sendFeedback != null)
-          PopupMenuItem(value: "feedback", child: Text(feedback.action)),
-        const PopupMenuItem(value: "delete", child: Text("Delete")),
+        if (this.chat.incognito)
+          const PopupMenuItem(value: "end", child: Text(endIncognitoChat))
+        else ...[
+          const PopupMenuItem(value: "rename", child: Text("Rename")),
+          // Export reads the log, which holds a new chat once its home writes
+          // it.
+          if (this.chat.held)
+            const PopupMenuItem(value: "export", child: Text("Export")),
+          if (this.sendFeedback != null)
+            PopupMenuItem(value: "feedback", child: Text(feedback.action)),
+          const PopupMenuItem(value: "delete", child: Text("Delete")),
+        ],
       ],
     );
     if (!context.mounted) return;
     switch (choice) {
+      case "end":
+        this.onEnd();
       case "rename":
         await renameChat(context, this.dispatch, this.chat.id, this.chat.title);
       case "export":
@@ -619,7 +663,23 @@ class ChatTile extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               spacing: 5 + density.vertical * 2,
               children: [
-                Text(chat.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                Row(
+                  spacing: Space.s200,
+                  children: [
+                    if (chat.incognito)
+                      const IncognitoMask(
+                        size: 16,
+                        semanticLabel: incognitoChat,
+                      ),
+                    Flexible(
+                      child: Text(
+                        chat.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
                 // Styled as the tile styles a dense subtitle.
                 AnimatedDefaultTextStyle(
                   style: theme.listTileTheme.subtitleTextStyle!.copyWith(

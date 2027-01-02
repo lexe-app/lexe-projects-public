@@ -1063,17 +1063,23 @@ void main() {
 
   group("where a routine posts", () {
     /// A chat on `home` titled `title`, last active at `at`.
-    ChatSummary chat(String id, String title, DateTime at, {String? home}) =>
-        ChatSummary(
-          id: id,
-          home: home ?? "cloud",
-          title: title,
-          updatedAt: at.millisecondsSinceEpoch,
-          run: RunView.idle,
-          pending: false,
-          held: true,
-          unread: false,
-        );
+    ChatSummary chat(
+      String id,
+      String title,
+      DateTime at, {
+      String? home,
+      bool incognito = false,
+    }) => ChatSummary(
+      id: id,
+      home: home ?? "cloud",
+      title: title,
+      updatedAt: at.millisecondsSinceEpoch,
+      run: RunView.idle,
+      pending: false,
+      held: true,
+      unread: false,
+      incognito: incognito,
+    );
 
     /// The routines page over `routines`, with `chats`.
     Future<TestStore> show(
@@ -1191,6 +1197,19 @@ void main() {
       await tester.tap(find.text("Trip to Lisbon").last);
       await tester.pumpAndSettle();
       expect((await save(t, tester)).posts, inChat("b"));
+    });
+
+    testWidgets("no incognito chat is offered", (tester) async {
+      final now = DateTime.now();
+      await open(tester, [], [
+        chat("a", "Look at my notes", now),
+        chat("i", "A private matter", now, incognito: true),
+      ]);
+      await tester.ensureVisible(posting);
+      await tester.tap(posting);
+      await tester.pumpAndSettle();
+      expect(find.text("Look at my notes"), findsWidgets);
+      expect(find.text("A private matter"), findsNothing);
     });
 
     testWidgets("another home's chats are offered on that home alone", (

@@ -32,6 +32,7 @@ void main() {
           store: t.store,
           commands: HomeCommands(
             newChat: none,
+            newIncognito: none,
             settings: none,
             routines: none,
             files: none,

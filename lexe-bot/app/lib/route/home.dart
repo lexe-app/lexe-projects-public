@@ -25,6 +25,7 @@ import 'package:lexe_bot/widget/chats.dart' show ChatsList, CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, Spinner, isApple, isDesktop;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
+import 'package:lexe_bot/widget/incognito.dart' show MoreNewChats;
 import 'package:lexe_bot/widget/notices.dart' show NoticeFloorScaffold;
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
@@ -65,16 +66,51 @@ class _HomeShellState extends State<HomeShell> {
   /// The pane beside the chats, which takes the focus to its message box.
   final GlobalKey<ChatPaneState> pane = GlobalKey();
 
+  /// The incognito chats there were as another was asked for, until that one
+  /// opens, or its user opens another chat instead.
+  Set<String>? starting;
+
+  /// The incognito chat open, if any.
+  String? incognito;
+
   @override
   void initState() {
     super.initState();
+    this.store.chat.addListener(this.chatChanged);
     this.lifecycle = AppLifecycleListener(onResume: this.back);
   }
 
   @override
   void dispose() {
+    this.store.chat.removeListener(this.chatChanged);
     this.lifecycle.dispose();
     super.dispose();
+  }
+
+  /// Shows an incognito chat that was asked for once it opens. On a desktop
+  /// the message box has the focus then, and again once the chat closes, as
+  /// the button that ended it is gone.
+  void chatChanged() {
+    final chat = this.store.chat.value;
+    final open = chat?.incognito == null ? null : chat!.id;
+    final was = this.incognito;
+    if (open == was) return;
+    this.incognito = open;
+
+    final form = panelForm(this.context);
+    final started = open != null && this.starting?.contains(open) == false;
+    if (started) {
+      this.starting = null;
+      if (form == PanelForm.page) return this.pushChat(open);
+    }
+    if (!isDesktop || form == PanelForm.page) return;
+    if (!started && chat != null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!this.mounted) return;
+      if (ModalRoute.of(this.context)?.isCurrent ?? true) {
+        this.pane.currentState?.focusComposer();
+      }
+    });
   }
 
   /// Coming back, as from Stripe's page or a wallet, checks what may have
@@ -93,12 +129,26 @@ class _HomeShellState extends State<HomeShell> {
         chat != null &&
         chat == this.store.chat.value?.id &&
         panelForm(this.context) == PanelForm.beside;
-    if (stays || !editsInPanel(this.store)) {
-      return this.showChat(chat, at: at);
-    }
+    this.leave(() => this.showChat(chat, at: at), stays: stays);
+  }
+
+  /// Starts an incognito chat on the home that new chats go to, once such an
+  /// edit may go.
+  void startIncognito() => this.leave(() {
+    this.starting = {
+      for (final chat in this.store.chats.value)
+        if (chat.incognito) chat.id,
+    };
+    this.store.dispatch(const rs.StartIncognitoIntent());
+  });
+
+  /// Does `open`, which opens another chat unless it `stays`, once an edit of
+  /// a file in the panel may go.
+  void leave(VoidCallback open, {bool stays = false}) {
+    if (stays || !editsInPanel(this.store)) return open();
     unawaited(
       editsOf(this.store).mayLeave().then((leaves) {
-        if (leaves && this.mounted) this.showChat(chat, at: at);
+        if (leaves && this.mounted) open();
       }),
     );
   }
@@ -106,6 +156,7 @@ class _HomeShellState extends State<HomeShell> {
   /// Settings can outlive either layout. Decide whether to push a chat
   /// when the user chooses it, from the shell that survives a resize.
   void showChat(String? chat, {String? at}) {
+    this.starting = null;
     this.store.openChat(chat, at: at);
     switch (panelForm(this.context)) {
       case PanelForm.page:
@@ -165,10 +216,15 @@ class _HomeShellState extends State<HomeShell> {
               ? _WideHome(
                   store: this.store,
                   openChat: this.openChat,
+                  startIncognito: this.startIncognito,
                   pane: this.pane,
                   sidebar: roomy,
                 )
-              : _NarrowHome(store: this.store, openChat: this.openChat);
+              : _NarrowHome(
+                  store: this.store,
+                  openChat: this.openChat,
+                  startIncognito: this.startIncognito,
+                );
         },
       ),
     );
@@ -179,12 +235,14 @@ class _WideHome extends StatelessWidget {
   const _WideHome({
     required this.store,
     required this.openChat,
+    required this.startIncognito,
     required this.pane,
     required this.sidebar,
   });
 
   final ClientStore store;
   final _OpenChat openChat;
+  final VoidCallback startIncognito;
   final GlobalKey<ChatPaneState> pane;
 
   /// Whether the chats show, as where they have the room.
@@ -197,6 +255,7 @@ class _WideHome extends StatelessWidget {
     final openChat = this.openChat;
     final commands = HomeCommands(
       newChat: () => openChat(null),
+      newIncognito: this.startIncognito,
       settings: () => openSettings(context, store, onChat: openChat),
       routines: () => openRoutines(context, store, onChat: openChat),
       files: () => _openFiles(context, store),
@@ -228,6 +287,7 @@ class _WideHome extends StatelessWidget {
                             padding: const EdgeInsets.only(bottom: Space.s400),
                             onOpen: openChat,
                             onNewChat: commands.newChat,
+                            onNewIncognito: commands.newIncognito,
                             onHome: (home) => openSettings(
                               context,
                               store,
@@ -343,7 +403,7 @@ class _SidebarFooter extends StatelessWidget {
 }
 
 /// "Share feedback", muted as the credit below it, which offers the open
-/// chat.
+/// chat unless it is incognito.
 class _FeedbackRow extends StatelessWidget {
   const _FeedbackRow({required this.store, required this.send});
 
@@ -355,7 +415,7 @@ class _FeedbackRow extends StatelessWidget {
     return shareFeedback(
       context,
       this.send,
-      chat: chat == null
+      chat: chat == null || chat.incognito != null
           ? null
           : (id: chat.id, title: chat.title, held: chat.held),
     );
@@ -394,10 +454,15 @@ class _FeedbackRow extends StatelessWidget {
 
 /// A phone: the chats, from which a chat is pushed.
 class _NarrowHome extends StatelessWidget {
-  const _NarrowHome({required this.store, required this.openChat});
+  const _NarrowHome({
+    required this.store,
+    required this.openChat,
+    required this.startIncognito,
+  });
 
   final ClientStore store;
   final _OpenChat openChat;
+  final VoidCallback startIncognito;
 
   @override
   Widget build(BuildContext context) {
@@ -406,6 +471,7 @@ class _NarrowHome extends StatelessWidget {
     final openChat = this.openChat;
     final commands = HomeCommands(
       newChat: () => openChat(null),
+      newIncognito: this.startIncognito,
       settings: () => openSettings(context, store, onChat: openChat),
       routines: () => openRoutines(context, store, onChat: openChat),
       files: () => _openFiles(context, store),
@@ -491,18 +557,34 @@ class _NarrowHome extends StatelessWidget {
                       onTap: commands.credits,
                     ),
                     SyncNote(session: store.session),
-                    FilledButton.icon(
-                      onPressed: commands.newChat,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 48),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: Space.s500,
-                          vertical: Space.s400,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ValueListenableBuilder(
+                          valueListenable: store.homes,
+                          builder: (context, _, _) => store.offersIncognito
+                              ? MoreNewChats(onIncognito: commands.newIncognito)
+                              : const SizedBox.shrink(),
                         ),
-                        shape: const StadiumBorder(),
-                      ),
-                      icon: const Icon(LxIcons.newChat, size: Fonts.size300),
-                      label: const Text("New chat"),
+                        Flexible(
+                          child: FilledButton.icon(
+                            onPressed: commands.newChat,
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 48),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: Space.s500,
+                                vertical: Space.s400,
+                              ),
+                              shape: const StadiumBorder(),
+                            ),
+                            icon: const Icon(
+                              LxIcons.newChat,
+                              size: Fonts.size300,
+                            ),
+                            label: const Text("New chat"),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -517,6 +599,7 @@ class _NarrowHome extends StatelessWidget {
 
 /// A phone's chat page. Until the chat it was opened for arrives, it shows
 /// that chat loading rather than the one open before; going back closes it.
+/// It closes by itself once the incognito chat it shows ends.
 class _ChatPage extends StatefulWidget {
   const _ChatPage({
     required this.store,
@@ -537,6 +620,32 @@ class _ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<_ChatPage> {
   late String? waitingFor = this.widget.requested;
+
+  /// The incognito chat it shows, if any.
+  String? incognito;
+
+  @override
+  void initState() {
+    super.initState();
+    this.widget.store.chats.addListener(this.chatsChanged);
+  }
+
+  @override
+  void dispose() {
+    this.widget.store.chats.removeListener(this.chatsChanged);
+    super.dispose();
+  }
+
+  void chatsChanged() {
+    final chat = this.incognito;
+    final chats = this.widget.store.chats.value;
+    if (chat == null || chats.any((listed) => listed.id == chat)) return;
+    this.incognito = null;
+    final route = ModalRoute.of(this.context)!;
+    final navigator = Navigator.of(this.context);
+    if (route.isCurrent) return navigator.pop();
+    if (route.isActive) navigator.removeRoute(route);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -583,6 +692,7 @@ class _ChatPageState extends State<_ChatPage> {
                 );
               }
               this.waitingFor = null;
+              this.incognito = chat?.incognito == null ? null : chat!.id;
               return ChatPane(
                 store: store,
                 leading: back,
