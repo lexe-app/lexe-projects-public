@@ -12,9 +12,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AssistantBlockContent,
         BlockContent,
+        HomeKind,
         PendingSendBlockContent,
         RunView,
-        UserBlockContent;
+        UserBlockContent,
+        WakingHomeState,
+        WorkingSessionView;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
@@ -124,6 +127,14 @@ class Tour {
       _ => false,
     },
   );
+
+  /// Whether the open chat's reply is still being written.
+  bool get replying => this.anyBlock(
+    (content) => content is AssistantBlockContent && content.streaming,
+  );
+
+  /// Whether the client works on signing up, in or out, or on unlocking.
+  bool get working => this.h.store.session.value is WorkingSessionView;
 
   /// Scrolls the chat to its first block.
   Future<void> scrollToTop() async {
@@ -422,10 +433,16 @@ class Tour {
     await h.until(find.text("Strong password"));
     await h.shoot("04-sign-up-strong");
 
-    await this.press(find.text("Continue"));
-    await h.until(find.text("Creating your account"));
-    await h.until(find.text("Checking your password"));
-    await h.shoot("05-working");
+    await h.holdAt(
+      "the sign-up at work",
+      () => this.working,
+      act: () => this.press(find.text("Continue")),
+      then: () async {
+        await h.until(find.text("Creating your account"));
+        await h.until(find.text("Checking your password"));
+        await h.shoot("05-working");
+      },
+    );
     await h.until(find.text("Check your email"));
     await h.shoot("05-check-email");
     await this.type(this.field("Code"), "1234-5678");
@@ -447,11 +464,25 @@ class Tour {
     await h.until(find.textContaining("Nice to meet you."));
     await h.shoot("08-new-chat");
 
-    await this.send("Look at my notes");
-    await h.until(this.text("Sending"), timeout: const Duration(seconds: 5));
-    await h.shoot("09-pending");
-    await h.until(find.byType(StreamingDot));
-    await h.shoot("10-streaming");
+    await h.holdAt(
+      "the message on its way",
+      () =>
+          h.home(HomeKind.cloud)?.state is! WakingHomeState &&
+          this.anyBlock((content) => content is PendingSendBlockContent),
+      act: () => this.send("Look at my notes"),
+      then: () async {
+        await h.until(this.text("Sending"));
+        await h.shoot("09-pending");
+      },
+    );
+    await h.holdAt(
+      "the reply being written",
+      () => this.replying,
+      then: () async {
+        await h.until(find.byType(StreamingDot));
+        await h.shoot("10-streaming");
+      },
+    );
     await h.until(find.widgetWithText(FilledButton, "Allow"));
     await h.shoot("11-approval");
     await h.tap(find.widgetWithText(FilledButton, "Allow"));
@@ -568,8 +599,12 @@ class Tour {
     await h.until(find.text("Unlock lexe.bot"));
     await h.shoot("21-locked");
     await this.type(find.byType(TextField), "wrong password");
-    await this.press(find.text("Unlock"));
-    await h.until(find.text("Unlocking"));
+    await h.holdAt(
+      "the unlocking at work",
+      () => this.working,
+      act: () => this.press(find.text("Unlock")),
+      then: () => h.until(find.text("Unlocking")),
+    );
     await h.until(this.fieldError());
     await h.shoot("22-unlock-failed");
     await this.type(find.byType(TextField), newPassword);
@@ -595,29 +630,34 @@ class Tour {
     await this.type(this.field("Email or account number"), "1234567894");
     await this.type(this.field("Password"), password);
     await h.shoot("24-sign-in");
-    await this.press(find.widgetWithText(FilledButton, "Sign in"));
-    await this.agree();
-    await h.until(
-      find.text("Weekly report"),
-      timeout: const Duration(seconds: 30),
-    );
-    await h.shoot("25-chats");
+    // The cloud home wakes when the composer takes focus, as on a desktop once
+    // signed in, else the user wakes it.
+    await h.holdAt(
+      "the cloud home waking",
+      () => h.home(HomeKind.cloud)?.state is WakingHomeState,
+      act: () async {
+        await this.press(find.widgetWithText(FilledButton, "Sign in"));
+        await this.agree();
+        await h.until(find.text("Weekly report"));
+        await h.shoot("25-chats");
 
-    // The machine home's line opens Settings at its tile, where it pairs.
-    // The cloud home wakes when the composer takes focus, as on a desktop,
-    // else the user wakes it; its tile shows the wake, which its line
-    // doesn't.
-    await h.tap(find.widgetWithText(ListTile, "Work laptop"));
-    await h.until(this.settingsDetail);
-    await this.backToSettings();
-    await this.openSetting("Cloud");
-    final wake = find.widgetWithText(OutlinedButton, "Wake now");
-    if (wake.evaluate().isNotEmpty) {
-      await this.scrollSettingsTo(wake);
-      await h.tap(wake);
-    }
-    await h.until(this.text("Waking:"));
-    await h.shoot("26-waking");
+        // The machine home's line opens Settings at its tile, where it pairs.
+        // The cloud home's tile shows the wake, which its line doesn't.
+        await h.tap(find.widgetWithText(ListTile, "Work laptop"));
+        await h.until(this.settingsDetail);
+        await this.backToSettings();
+        await this.openSetting("Cloud");
+        final wake = find.widgetWithText(OutlinedButton, "Wake now");
+        if (wake.evaluate().isNotEmpty) {
+          await this.scrollSettingsTo(wake);
+          await h.tap(wake);
+        }
+      },
+      then: () async {
+        await h.until(this.text("Waking:"));
+        await h.shoot("26-waking");
+      },
+    );
 
     // Pair the machine home.
     await this.backToSettings();

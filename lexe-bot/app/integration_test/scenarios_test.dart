@@ -36,18 +36,26 @@ import 'dart:ui' as ui;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ChargingPaymentState,
         ChatView,
         ConnectingHomeState,
         DiskView,
         HomeKind,
-        HomeView,
+        InvoicePaymentState,
         OnlineHomeState,
+        OpenConnectState,
+        PaymentState,
+        PendingSendBlockContent,
+        ReadyPaymentState,
         ReadySessionView,
         RunView,
         SendMode,
         SendView,
+        StartingPaymentState,
         UnreachableHomeState,
-        WakingHomeState;
+        WakeStep,
+        WakingHomeState,
+        WorkingDeletionState;
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart';
@@ -169,9 +177,15 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pressCredits(t, "Zeus");
     await h.until(find.text("Connection string"));
     await shootCreditsFrom(t, "Payment methods", "44-wallet-paste");
-    await pressCredits(t, "Lexe");
-    await h.until(find.text("Continue in Lexe"));
-    await shootCreditsFrom(t, "Payment methods", "44-wallet-open");
+    await h.holdAt(
+      "the wallet's flow open",
+      () => h.store.credits.value?.connect?.state is OpenConnectState,
+      act: () => pressCredits(t, "Lexe"),
+      then: () async {
+        await h.until(find.text("Continue in Lexe"));
+        await shootCreditsFrom(t, "Payment methods", "44-wallet-open");
+      },
+    );
     await h.until(find.text("Disconnect"));
     await shootCreditsFrom(t, "Payment methods", "44-wallet-connected");
 
@@ -200,9 +214,15 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.scrollSettingsTo(find.text("Sign out"));
     await h.tap(find.text("Sign out"));
     await h.until(find.text("Sign out of this device?"));
-    await h.tap(find.widgetWithText(FilledButton, "Sign out"));
-    await h.until(find.text("Clearing this device"));
-    await h.shoot("51-signing-out", settle: Duration.zero);
+    await h.holdAt(
+      "the sign-out at work",
+      () => t.working,
+      act: () => h.tap(find.widgetWithText(FilledButton, "Sign out")),
+      then: () async {
+        await h.until(find.text("Clearing this device"));
+        await h.shoot("51-signing-out");
+      },
+    );
     await h.until(find.text("Create an account"));
   },
   "invite_required": (t) async {
@@ -258,9 +278,15 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.text("Check your email"));
     await h.shoot("39-code-sign-in");
     // The screen stays up while the client checks the code.
-    await enterCode(t, "Sign in");
-    await h.until(find.text("Contacting lexe.bot"));
-    await h.shoot("39-code-checking", settle: Duration.zero);
+    await h.holdAt(
+      "the code being checked",
+      () => t.working,
+      act: () => enterCode(t, "Sign in"),
+      then: () async {
+        await h.until(find.text("Contacting lexe.bot"));
+        await h.shoot("39-code-checking");
+      },
+    );
     // Signed in on a new device, the step before its first use there.
     await t.agree(shot: "39-model-consent");
     await ready(t);
@@ -350,13 +376,13 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // A phone says why under its chats, which the new chat hides.
     await shootNewChat(t, "56-sync-offline");
     await ready(t);
-    await sendNew(t);
+    await t.send("Look at my notes");
     await t.h.shoot("57-sync-offline-sent");
   },
   "sync_refused": (t) async {
     await ready(t);
     await t.h.shoot("58-sync-refused");
-    await sendNew(t);
+    await t.send("Look at my notes");
     await t.h.shoot("59-sync-refused-sent");
 
     // Its way to start over: signing out, which asks first.
@@ -371,20 +397,25 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.h.until(t.text("new server failed to start"));
     await t.h.shoot("60-cloud-start-failed");
     await ready(t);
-    await sendNew(t);
-    await t.h.settle(const Duration(seconds: 2));
-    await t.h.shoot("61-cloud-start-failed-sent");
+    await t.h.holdAt(
+      "the message waiting for the new server",
+      () =>
+          switch (t.h.home(HomeKind.cloud)?.state) {
+            WakingHomeState(:final step) => step == WakeStep.booting,
+            _ => false,
+          } &&
+          t.anyBlock((content) => content is PendingSendBlockContent),
+      act: () => t.send("Look at my notes"),
+      then: () => t.h.shoot("61-cloud-start-failed-sent"),
+    );
   },
   "home_halted": (t) async {
     final h = t.h;
-    HomeView? cloud() => h.store.homes.value
-        .where((home) => home.kind == HomeKind.cloud)
-        .firstOrNull;
     Finder inPane(Finder finder) =>
         find.descendant(of: find.byType(ChatPane), matching: finder);
     await ready(t);
-    await h.untilThat("the halt", () => haltOf(cloud()) != null);
-    final halt = haltOf(cloud())!;
+    await h.untilThat("the halt", () => haltOf(h.home(HomeKind.cloud)) != null);
+    final halt = haltOf(h.home(HomeKind.cloud))!;
 
     // A new chat on it has the notice in the composer's place.
     await h.until(inPane(find.byType(HaltNotice)));
@@ -402,17 +433,21 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(inPane(find.text(halt.action)));
     await h.until(find.text(halt.confirm));
     await h.shoot("99-home-halted-confirm");
-    await h.shootPassing(
-      "99-home-halted-starting-over",
-      act: () async {
-        await h.tap(find.widgetWithText(FilledButton, halt.action));
+    await h.holdAt(
+      "the home connecting",
+      () => h.home(HomeKind.cloud)?.state is ConnectingHomeState,
+      act: () => h.tap(find.widgetWithText(FilledButton, halt.action)),
+      then: () async {
         await h.untilGone(find.byType(AlertDialog));
+        await h.shoot("99-home-halted-starting-over");
       },
-      at: () => cloud()?.state is ConnectingHomeState,
     );
 
     // Online, the send that waited runs, and the composer is back.
-    await h.untilThat("online", () => cloud()?.state is OnlineHomeState);
+    await h.untilThat(
+      "online",
+      () => h.home(HomeKind.cloud)?.state is OnlineHomeState,
+    );
     await h.untilThat(
       "the reply",
       () =>
@@ -441,9 +476,15 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // A message waits on it, with why over the composer, until the home
     // takes it from the log, as it does without this device's session.
     await ready(t);
-    await t.send("Look at my notes");
-    await h.until(find.byType(UnreachableNotice));
-    await h.shoot("106-home-unreachable-sent", settle: Duration.zero);
+    await h.holdAt(
+      "the message waiting",
+      () => t.anyBlock((content) => content is PendingSendBlockContent),
+      act: () => t.send("Look at my notes"),
+      then: () async {
+        await h.until(find.byType(UnreachableNotice));
+        await h.shoot("106-home-unreachable-sent");
+      },
+    );
 
     await t.back();
     await t.openSettings();
@@ -472,19 +513,35 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     ChatView? chat() => h.store.chat.value;
     await ready(t);
-    await t.send("A quick one");
-    // After 5 s, the header adds how long the wait has run.
-    await h.until(within<ChatHeader>(find.textContaining("Thinking")));
-    await h.shoot("105-model-quiet-thinking", settle: Duration.zero);
+    await h.holdAt(
+      "the model thinking",
+      () => chat()?.run == RunView.thinking && t.holds("A quick one"),
+      act: () => t.send("A quick one"),
+      then: () async {
+        await h.until(within<ChatHeader>(find.textContaining("Thinking")));
+        await h.shoot("105-model-quiet-thinking");
+      },
+    );
 
     // Quiet for 20 s, it says it still waits for the model, until the answer
     // streams and the turn ends as usual.
-    await h.until(
-      within<ChatHeader>(find.textContaining("Still waiting for the model")),
+    await h.holdAt(
+      "the model quiet",
+      () => chat()?.modelQuiet ?? false,
+      then: () async {
+        await h.until(
+          within<ChatHeader>(
+            find.textContaining("Still waiting for the model"),
+          ),
+        );
+        await h.shoot("105-model-quiet");
+      },
     );
-    await h.shoot("105-model-quiet", settle: Duration.zero);
-    await h.untilThat("the answer", () => chat()?.modelQuiet == false);
-    await h.shoot("105-model-quiet-answering", settle: Duration.zero);
+    await h.holdAt(
+      "the answer",
+      () => !chat()!.modelQuiet && t.replying,
+      then: () => h.shoot("105-model-quiet-answering"),
+    );
     await h.untilThat("the end", () => chat()?.run == RunView.idle);
     await h.shoot("105-model-quiet-answered");
   },
@@ -679,8 +736,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pressCredits(t, "Start plan");
     await shootCreditsFrom(t, "How do you want to pay?", "76-plan-none-choose");
     await pressCredits(t, "Continue to Stripe");
-    await showCredits(t, find.text("Waiting for Stripe…"));
-    await h.shoot("76-plan-none-waiting", settle: Duration.zero);
+    await shootCreditsFrom(t, "Waiting for Stripe…", "76-plan-none-waiting");
     await pressCredits(t, "Cancel");
     await pick(t, "Connect a wallet");
     await shootCreditsFrom(t, "Lexe", "76-plan-none-wallets");
@@ -733,9 +789,15 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("92-remove-home");
     await confirmRemoval(t, remove: false);
     await h.shoot("93-remove-home-matched");
-    await h.tap(find.widgetWithText(FilledButton, "Remove"));
-    await h.until(find.text("Removing…"));
-    await h.shoot("94-remove-home-working", settle: Duration.zero);
+    await h.holdAt(
+      "the removal at work",
+      () => h.home(HomeKind.machine)?.deletion?.state is WorkingDeletionState,
+      act: () => h.tap(find.widgetWithText(FilledButton, "Remove")),
+      then: () async {
+        await h.until(find.text("Removing…"));
+        await h.shoot("94-remove-home-working");
+      },
+    );
     await h.until(within<AlertDialog>(find.byType(ErrorLine)));
     await h.shoot("95-remove-home-failed");
   },
@@ -798,8 +860,11 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "plan_comped": (t) => shootCredits(t, "80-plan-comped"),
   "checkout_paid": (t) async {
     final h = t.h;
-    await checkout(t, starting: "81-checkout-starting");
-    await h.shoot("81-checkout-ready");
+    await checkout(
+      t,
+      starting: "81-checkout-starting",
+      ready: "81-checkout-ready",
+    );
     await h.untilSaid("Paid. The plan is paid until");
     await showCredits(t, t.text("Renews on"));
     await h.shoot("82-checkout-paid");
@@ -810,10 +875,16 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.hideKeyboard();
     await showCredits(t, t.field("Amount"));
     await h.shoot("86-extra-form");
-    await pressCredits(t, "Continue to Stripe");
-    await h.until(find.text("Continue on Stripe"));
-    expect(h.launcher.opened.last, startsWith("https://checkout.invalid/pay/"));
-    await shootCreditsFrom(t, "Continue on Stripe", "87-extra-ready");
+    await h.holdAt(
+      "Stripe's page",
+      paymentIs<ReadyPaymentState>(t),
+      act: () => pressCredits(t, "Continue to Stripe"),
+      then: () async {
+        await shootCreditsFrom(t, "Continue on Stripe", "87-extra-ready");
+        final page = h.launcher.opened.last;
+        expect(page, startsWith("https://checkout.invalid/pay/"));
+      },
+    );
     await h.untilSaid("Paid. 40,000 credits were added.");
     await shootCreditsFrom(t, "Buy extra credits", "88-extra-paid");
   },
@@ -916,16 +987,16 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await seePlanFromChat(t);
     await pressCredits(t, "Start plan");
     await shootCreditsFrom(t, "How do you want to pay?", "47-wallet-plan");
-    await pressCredits(t, r"Pay $25 with Lexe");
-    await showCredits(t, find.text("Charging your wallet…"));
-    await h.shoot("47-wallet-charging", settle: Duration.zero);
-    await closeCredits(t);
-    await h.until(find.text("What should we do?"));
-    await h.untilThat(
+    await shootCharging(t, r"Pay $25 with Lexe", "47-wallet-charging");
+    await h.holdAt(
       "the home waking",
-      () => h.store.homes.value.any((home) => home.state is WakingHomeState),
+      () => h.home(HomeKind.cloud)?.state is WakingHomeState,
+      act: () => closeCredits(t),
+      then: () async {
+        await h.until(find.text("What should we do?"));
+        await h.shoot("47-wallet-paid-new-chat");
+      },
     );
-    await h.shoot("47-wallet-paid-new-chat");
 
     // The credit page shows it paid.
     await t.back();
@@ -945,8 +1016,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   },
   "invoice_paid": (t) async {
     final h = t.h;
-    await payInvoice(t);
-    await h.shoot("48-invoice", settle: Duration.zero);
+    await payInvoice(t, shot: "48-invoice");
     await h.untilSaid("Paid. 25,000 credits were added.");
     await shootCreditsFrom(t, "Buy extra credits", "48-invoice-paid");
   },
@@ -1044,9 +1114,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.untilGone(find.byType(AlertDialog));
 
     // Tried again now, and paid.
-    await pressCredits(t, "Retry now");
-    await showCredits(t, find.text("Charging your wallet…"));
-    await h.shoot("115-plan-due-charging", settle: Duration.zero);
+    await shootCharging(t, "Retry now", "115-plan-due-charging");
     await h.untilSaid("Paid. The plan is paid until");
     await showCredits(t, t.text("Renews on"));
     await h.shoot("115-plan-due-paid");
@@ -1135,20 +1203,23 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   },
   "update_ready": (t) async {
     final h = t.h;
-    HomeView? laptop() => h.store.homes.value
-        .where((home) => home.kind == HomeKind.machine)
-        .firstOrNull;
     await shootUpdate(t, "103-update-ready");
 
     // Restarting says so, for only a moment, then the laptop connects and
     // comes back with no update.
-    await t.tester.tap(find.text("Restart to update"));
-    await h.until(find.text("Restarting"));
-    await h.shoot("103-update-restarting", settle: Duration.zero);
-    await h.untilThat(
-      "back online",
-      () => laptop()?.state is OnlineHomeState && laptop()?.update == null,
+    await h.holdAt(
+      "the laptop restarting",
+      () => h.home(HomeKind.machine)?.update?.restarting ?? false,
+      act: () => h.tap(find.text("Restart to update")),
+      then: () async {
+        await h.until(find.text("Restarting"));
+        await h.shoot("103-update-restarting");
+      },
     );
+    await h.untilThat("back online", () {
+      final laptop = h.home(HomeKind.machine);
+      return laptop?.state is OnlineHomeState && laptop?.update == null;
+    });
     await h.shoot("103-update-restarted");
   },
   "update_refused": (t) async {
@@ -1200,11 +1271,17 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("76-connections-none-card-step");
     // Nothing opens before the user agrees.
     expect(h.launcher.opened.isEmpty, isTrue);
-    await t.tapInChat(find.text("Agree and continue"));
-    await h.until(find.text("Finish signing in at Google."));
-    await h.shoot("76-connections-none-open", settle: Duration.zero);
-    // The sign-in opened itself, once: a fake's, which isn't printed.
-    expect(h.launcher.opened.length, 1);
+    await h.holdAt(
+      "the sign-in open",
+      () => h.home(HomeKind.cloud)?.connect.flow?.state is OpenConnectState,
+      act: () => t.tapInChat(find.text("Agree and continue")),
+      then: () async {
+        await h.until(find.text("Finish signing in at Google."));
+        await h.shoot("76-connections-none-open");
+        // The sign-in opened itself, once: a fake's, which isn't printed.
+        expect(h.launcher.opened.length, 1);
+      },
+    );
     await h.until(find.text("Connected user@example.com"));
     await h.shoot("76-connections-none-connected");
     await shootConnections(t, "76-connections-none-settings-connected");
@@ -1966,24 +2043,45 @@ Future<void> pick(Tour t, String name) async {
   await t.h.tap(within<CreditsPage>(row));
 }
 
-/// Starts the plan by card from the credit page: "Opening Stripe…", shot as
-/// `starting` if given, then Stripe's page, which opens itself.
-Future<void> checkout(Tour t, {String? starting}) async {
+/// Whether the credit page's payment is at the state `S`, for
+/// [Harness.holdAt].
+bool Function() paymentIs<S extends PaymentState>(Tour t) =>
+    () => t.h.store.credits.value?.payment?.state is S;
+
+/// Starts the plan by card from the credit page: "Opening Stripe…", then
+/// Stripe's page, which opens itself, shot as `starting` and `ready` if given.
+Future<void> checkout(Tour t, {String? starting, String? ready}) async {
   final h = t.h;
   await openCredits(t);
   await pressCredits(t, "Start plan");
-  // Pressed without settling, so as to find the page still opening.
-  final pay = find.ancestor(
-    of: find.text("Continue to Stripe"),
-    matching: find.bySubtype<ButtonStyleButton>(),
+  await h.holdAt(
+    "the payment starting",
+    paymentIs<StartingPaymentState>(t),
+    act: () => pressCredits(t, "Continue to Stripe"),
+    then: () async {
+      await h.until(find.text("Opening Stripe…"));
+      if (starting != null) await h.shoot(starting);
+    },
   );
-  await showCredits(t, pay);
-  await t.tester.tap(within<CreditsPage>(pay).first);
-  await h.until(find.text("Opening Stripe…"));
-  if (starting != null) await h.shoot(starting, settle: Duration.zero);
-  await showCredits(t, find.text("Continue on Stripe"));
-  expect(h.launcher.opened, [startsWith("https://checkout.invalid/pay/")]);
+  await h.holdAt(
+    "Stripe's page",
+    paymentIs<ReadyPaymentState>(t),
+    then: () async {
+      await showCredits(t, find.text("Continue on Stripe"));
+      if (ready != null) await h.shoot(ready);
+      expect(h.launcher.opened, [startsWith("https://checkout.invalid/pay/")]);
+    },
+  );
 }
+
+/// Presses the credit page's button labelled `label`, which charges a wallet,
+/// and shoots the charge under way as `name`.
+Future<void> shootCharging(Tour t, String label, String name) => t.h.holdAt(
+  "the wallet being charged",
+  paymentIs<ChargingPaymentState>(t),
+  act: () => pressCredits(t, label),
+  then: () => shootCreditsFrom(t, "Charging your wallet…", name),
+);
 
 /// Opens Settings at "While you're away", with the lines under it.
 Future<void> whileAway(Tour t) async {
@@ -2022,10 +2120,7 @@ Future<void> shootComputer(Tour t, String name, String line) async {
 /// home's disk is measured, and returns it.
 Future<DiskView> shootDisk(Tour t, String name) async {
   final h = t.h;
-  DiskView? disk() => h.store.homes.value
-      .where((home) => home.kind == HomeKind.cloud)
-      .firstOrNull
-      ?.disk;
+  DiskView? disk() => h.home(HomeKind.cloud)?.disk;
   await ready(t);
   await h.untilThat("the disk", () => disk() != null);
   await h.shoot("$name-chat");
@@ -2069,16 +2164,23 @@ Future<void> shootConnect(Tour t, String name, String line) async {
 }
 
 /// Asks for a Lightning invoice for the suggested extra credits, and shows
-/// it.
-Future<void> payInvoice(Tour t) async {
+/// it, shot as `shot` if given.
+Future<void> payInvoice(Tour t, {String? shot}) async {
   await openCredits(t);
   await pressCredits(t, "Buy extra credits");
   await pick(t, "Pay an invoice");
-  await pressCredits(t, "Show the invoice");
-  await t.h.until(find.text("Copy invoice"));
-  await showCredits(
-    t,
-    find.text("Pay this invoice from any Lightning wallet."),
+  await t.h.holdAt(
+    "the invoice",
+    paymentIs<InvoicePaymentState>(t),
+    act: () => pressCredits(t, "Show the invoice"),
+    then: () async {
+      await t.h.until(find.text("Copy invoice"));
+      await showCredits(
+        t,
+        find.text("Pay this invoice from any Lightning wallet."),
+      );
+      if (shot != null) await t.h.shoot(shot);
+    },
   );
 }
 
@@ -2211,10 +2313,4 @@ Future<void> openEmail(Tour t) async {
   await t.back();
   await t.openSettings();
   await t.openSetting("Email");
-}
-
-/// Sends a message in a new chat.
-Future<void> sendNew(Tour t) async {
-  await t.send("Look at my notes");
-  await t.h.settle(const Duration(seconds: 1));
 }

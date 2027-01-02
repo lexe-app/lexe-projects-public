@@ -6,7 +6,8 @@ import 'dart:io' show Directory, File, Platform;
 import 'dart:ui' as ui;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
-import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays, Update;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show HomeKind, HomeView, Pays, Update;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -83,6 +84,8 @@ class FakeClient extends AppClient {
     if (this._waiting.isEmpty) this._waiting.addAll(await super.nextUpdates());
     while (this._hold?.at() ?? false) {
       await this._hold!.released.future;
+      // Lets a test hold the next state before the app can pass it.
+      await Future<void>(() {});
     }
     final count = this._hold == null ? this._waiting.length : 1;
     final next = this._waiting.take(count).toList();
@@ -132,6 +135,10 @@ class Harness {
   bool get wide =>
       this.tester.view.physicalSize.width / this.tester.view.devicePixelRatio >=
       LxBreakpoints.wide;
+
+  /// The first home of `kind`, if the app has one yet.
+  HomeView? home(HomeKind kind) =>
+      this.store.homes.value.where((home) => home.kind == kind).firstOrNull;
 
   Future<void> start() async {
     UrlLauncherPlatform.instance = this.launcher;
@@ -277,18 +284,23 @@ class Harness {
     await this.capture(File("${screenshotDir.path}/$path"));
   }
 
-  /// Shoots, as `name`, a state that the fake leaves by itself: does `act`, and
-  /// holds the app in the first state from then on where `at` is true.
-  Future<void> shootPassing(
-    String name, {
-    required Future<void> Function() act,
-    required bool Function() at,
+  /// Does `then` in a state that the fake leaves by itself, `what`: the first
+  /// from now on where `at` is true. Does `act` first, if given, which may
+  /// itself wait for what that state shows.
+  ///
+  /// `at` reads the store, whose updates come one by one. So it names all that
+  /// the steps need of the state.
+  Future<void> holdAt(
+    String what,
+    bool Function() at, {
+    Future<void> Function()? act,
+    required Future<void> Function() then,
   }) async {
     final fake = this._fake!..holdAt(at);
     try {
-      await act();
-      await this.untilThat('the state of "$name"', at);
-      await this.shoot(name);
+      await act?.call();
+      await this.untilThat(what, at);
+      await then();
     } finally {
       fake.release();
     }
