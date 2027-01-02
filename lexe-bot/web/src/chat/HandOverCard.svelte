@@ -15,7 +15,6 @@ let {
   content,
   running,
   sends = true,
-  onanswer,
 }: {
   chat: string;
   content: Extract<BlockContent, { kind: "hand_over" }>;
@@ -23,8 +22,6 @@ let {
   running: boolean;
   /** A message may be sent, which an answer is. */
   sends?: boolean;
-  /** As `QuestionCard` takes it. */
-  onanswer?: (text: string) => void;
 } = $props();
 
 const home = $derived(views.chat?.home);
@@ -37,7 +34,6 @@ const home = $derived(views.chat?.home);
   status={content.state}
   {running}
   {sends}
-  {onanswer}
 >
   {#if content.state.kind !== "answered" && home}
     {@const at = home}

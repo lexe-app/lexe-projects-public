@@ -102,7 +102,7 @@ let {
   sends?: boolean;
   /** The chat is incognito, which no action goes back in, forks or reports. */
   incognito?: boolean;
-  /** Takes a card's answer, in place of a message sent as it is. */
+  /** Takes a question's answer, in place of a message sent as it is. */
   onanswer?: (text: string) => void;
 } = $props();
 
@@ -235,7 +235,7 @@ function goOn() {
       {onanswer}
     />
   {:else if content.kind === "hand_over"}
-    <HandOverCard {chat} {content} {running} {sends} {onanswer} />
+    <HandOverCard {chat} {content} {running} {sends} />
   {:else if content.kind === "pictures"}
     <PicturesCard {content} />
   {:else if content.kind === "products"}
