@@ -142,8 +142,12 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
   /// The error was shown for an earlier attempt, and the user has moved on.
   ErrorView? dismissed;
 
-  // The places under a form's first fields that show an error. Each keeps its
-  // key with an error or without, as a field whose key changes loses its focus.
+  // The places in the forms that show an error. Each field keeps its key with
+  // an error or without, as a field whose key changes loses its focus.
+  final GlobalKey noticePlace = GlobalKey();
+  final GlobalKey emailPlace = GlobalKey();
+  final GlobalKey namePlace = GlobalKey();
+  final GlobalKey recoveryCodePlace = GlobalKey();
   final GlobalKey newPasswordPlace = GlobalKey();
   final GlobalKey invitePlace = GlobalKey();
   final GlobalKey otherErrorPlace = GlobalKey();
@@ -220,21 +224,34 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
     if (old != null && isNew) {
       this.resent = false;
       announce(this.context, error.message);
-      // The form opens at its top, and a small phone may not show the error
-      // there.
+      // A small phone shows a part of the form at a time, which may not be
+      // the error's.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (this.placeOf(error.kind)?.currentContext case final place?) {
+        if (this.placeOf(error.kind).currentContext case final place?) {
           unawaited(Scrollable.ensureVisible(place, alignment: 0.5));
+          // A place taller than the view shows its end, where a field has its
+          // error, but a notice shows its start.
+          unawaited(
+            Scrollable.ensureVisible(
+              place,
+              alignmentPolicy: _signInNotices.contains(error.kind)
+                  ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+                  : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+            ),
+          );
         }
       });
     }
   }
 
-  /// Where a form shows an error of `kind`, or null if at its top.
-  GlobalKey? placeOf(ErrorKind kind) => switch (kind) {
+  /// Where a form shows an error of `kind`.
+  GlobalKey placeOf(ErrorKind kind) => switch (kind) {
+    _ when _signInNotices.contains(kind) => this.noticePlace,
+    ErrorKind.email => this.emailPlace,
+    ErrorKind.accountNumber => this.namePlace,
+    ErrorKind.recoveryCode => this.recoveryCodePlace,
     ErrorKind.password => this.newPasswordPlace,
     ErrorKind.invite => this.invitePlace,
-    _ when _topErrors.contains(kind) => null,
     _ => this.otherErrorPlace,
   };
 
@@ -347,8 +364,8 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
           null => null,
         }, key: this.otherErrorPlace);
 
-    // A phone's keyboard would cover an error further down.
-    final focusFirst = isDesktop || otherError(_topErrors) == null;
+    // A phone's keyboard could cover the error.
+    final focusFirst = isDesktop || error == null;
 
     final passwordError = errorOf(ErrorKind.password);
     final mismatch = this.checked && this.confirm.text != this.password.text
@@ -427,6 +444,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
             const SizedBox(height: Space.s600),
             if (withEmail) ...[
               TextField(
+                key: this.emailPlace,
                 controller: this.email,
                 autofocus: focusFirst,
                 keyboardType: TextInputType.emailAddress,
@@ -514,10 +532,11 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
                     errorOf(ErrorKind.passwordChanged)
                 case final notice?) ...[
               const SizedBox(height: Space.s300),
-              _Notice(notice),
+              _Notice(notice, key: this.noticePlace),
             ],
             const SizedBox(height: Space.s500),
             _NameField(
+              key: this.namePlace,
               controller: this.name,
               autofocus: focusFirst,
               errorText: errorOf(ErrorKind.accountNumber),
@@ -556,6 +575,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
             ),
             const SizedBox(height: Space.s600),
             TextField(
+              key: this.recoveryCodePlace,
               controller: this.recoveryCode,
               autofocus: focusFirst,
               autocorrect: false,
@@ -567,6 +587,8 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
               decoration: InputDecoration(
                 labelText: "Recovery code",
                 errorText: errorOf(ErrorKind.recoveryCode),
+                // An old code's reason takes the most.
+                errorMaxLines: 4,
               ),
             ),
             const SizedBox(height: Space.s400),
@@ -620,14 +642,6 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
 /// The notices that the account is still the person's, under a new password,
 /// which the sign-in form shows.
 const _signInNotices = {ErrorKind.accountReset, ErrorKind.passwordChanged};
-
-/// The errors that a form shows at its top, by its first field or over it.
-const _topErrors = {
-  ErrorKind.accountNumber,
-  ErrorKind.email,
-  ErrorKind.recoveryCode,
-  ..._signInNotices,
-};
 
 /// Why the last attempt failed, as `session` says. With kind
 /// `accountDeleted`, `accountReset` or `passwordChanged`, it says instead
@@ -1032,7 +1046,7 @@ TextStyle _secondaryStyle(BuildContext context) =>
 /// News, such as that the account was deleted or reset, which isn't a
 /// failure, so it shows plainly.
 class _Notice extends StatelessWidget {
-  const _Notice(this.text);
+  const _Notice(this.text, {super.key});
 
   final String text;
 
@@ -1226,6 +1240,7 @@ class _UnfinishedSignUp extends StatelessWidget {
 /// saves it.
 class _NameField extends StatelessWidget {
   const _NameField({
+    super.key,
     required this.controller,
     required this.autofocus,
     required this.errorText,

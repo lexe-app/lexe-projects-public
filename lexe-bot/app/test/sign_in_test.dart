@@ -43,7 +43,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 import 'account_number_test.dart' show recordCopies;
 import 'fake.dart';
 import 'fixtures.dart';
-import 'phone_width_test.dart' show phone;
+import 'phone_width_test.dart' show paragraph, phone;
 
 const strong = "a long and unusual passphrase";
 const signedOut = SignedOutSessionView(signUpUnfinished: false);
@@ -841,6 +841,18 @@ void main() {
       "Couldn't recover the account",
     ),
     ("Sign in", ErrorKind.other, "Couldn't sign in"),
+    ("Create an account", ErrorKind.email, "That isn't an email address"),
+    ("Sign in", ErrorKind.accountNumber, "That isn't an account number"),
+    (
+      "Recover with a recovery code",
+      ErrorKind.recoveryCode,
+      "That isn't a recovery code",
+    ),
+    (
+      "Sign in",
+      ErrorKind.passwordChanged,
+      "Your password was changed. Sign in with the new password.",
+    ),
   ]) {
     for (final scale in [1.0, 3.12]) {
       testWidgets('shows "$reason" on a small phone, text scale $scale', (
@@ -877,11 +889,115 @@ void main() {
         await frames(tester);
 
         final shown = tester.getRect(find.text(reason).last);
+        final top = tester.getRect(find.byType(AppBar)).bottom;
+        final bottom = 568 - keyboard;
+        expect(shown.top, greaterThanOrEqualTo(top));
+        // The notice in the largest text is taller than the screen.
+        if (shown.height <= bottom - top) {
+          expect(shown.bottom, lessThan(bottom));
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final (reason, scale) in const [
+    ("That isn't a recovery code", 3.12),
+    (
+      "This is an old recovery code. Sign in with your password and make a new "
+          "recovery code in Settings, or reset by email.",
+      1.0,
+    ),
+  ]) {
+    testWidgets('shows all of "$reason" on a small phone, text scale $scale', (
+      tester,
+    ) async {
+      await phone(tester);
+      final t = await pumpSession(tester, signedOut);
+      await openForm(tester, "Recover with a recovery code");
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      addTearDown(tester.view.reset);
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await show(
+        t,
+        tester,
+        SignedOutSessionView(
+          signUpUnfinished: false,
+          error: ErrorView(kind: ErrorKind.recoveryCode, message: reason),
+        ),
+      );
+      expect(paragraph(tester, reason).didExceedMaxLines, isFalse);
+    });
+  }
+
+  // The client refuses what it can check itself before its first step, so the
+  // form stays as it was, scrolled down and with the keyboard up.
+  for (final (open, typed, kind, reason) in const [
+    (
+      "Create an account",
+      "Confirm password",
+      ErrorKind.email,
+      "That isn't an email address",
+    ),
+    (
+      "Create an account",
+      "Confirm password",
+      ErrorKind.password,
+      "Password must not start or end with a space",
+    ),
+    (
+      "Sign in",
+      "Password",
+      ErrorKind.accountNumber,
+      "That isn't an account number",
+    ),
+    (
+      "Recover with a recovery code",
+      "Confirm password",
+      ErrorKind.recoveryCode,
+      "That isn't a recovery code",
+    ),
+  ]) {
+    for (final scale in [1.0, 3.12]) {
+      testWidgets('scrolls to "$reason" above a small phone\'s keyboard, '
+          "text scale $scale", (tester) async {
+        // Loads the app's font before anything is laid out in it.
+        await phone(tester);
+        final t = await pumpSession(tester, signedOut);
+        await openForm(tester, open);
+        await tester.showKeyboard(field(typed));
+
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 568);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        addTearDown(tester.view.reset);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await frames(tester);
+        final page = tester.state<ScrollableState>(
+          find.byType(Scrollable).first,
+        );
+        page.position.jumpTo(page.position.maxScrollExtent);
+        await frames(tester);
+
+        await show(
+          t,
+          tester,
+          SignedOutSessionView(
+            signUpUnfinished: false,
+            error: ErrorView(kind: kind, message: reason),
+          ),
+        );
+        final shown = tester.getRect(
+          find.text(reason, skipOffstage: false).last,
+        );
         expect(
           shown.top,
           greaterThan(tester.getRect(find.byType(AppBar)).bottom),
         );
-        expect(shown.bottom, lessThan(568 - keyboard));
+        expect(shown.bottom, lessThanOrEqualTo(568 - 260));
         expect(tester.takeException(), isNull);
       });
     }
