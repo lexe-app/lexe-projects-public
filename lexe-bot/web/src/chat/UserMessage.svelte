@@ -78,6 +78,13 @@ $effect(() => {
   showForm();
 });
 
+// As a phone's keyboard opens under the edit.
+$effect(() => {
+  if (!editing) return;
+  addEventListener("resize", showForm);
+  return () => removeEventListener("resize", showForm);
+});
+
 /** Brings the whole edit into view, where the browser may show its box alone. */
 function showForm() {
   form?.scrollIntoView({ block: "nearest" });
@@ -134,9 +141,6 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
   pasteRefused = true;
 }
 </script>
-
-<!-- As a phone's keyboard opens under the edit. -->
-<svelte:window onresize={showForm} />
 
 <!-- A tap is a touch screen's hover; a key reaches each action itself. -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
