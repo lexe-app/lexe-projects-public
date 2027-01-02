@@ -3,7 +3,8 @@
 // Deletes <out> and everything in it before taking screenshots. Use a
 // dedicated directory. Omit names to capture all fake client scenarios
 // and pages under Vite's dev server.
-// Runs Chromium and WebKit at desktop and phone sizes in light and dark mode.
+// Runs Chromium and WebKit at desktop and phone sizes in light and dark mode,
+// then checks the screens of SMALL at the smallest phone's size, in light.
 // Images go to <out>/<browser>/<size>-<theme>/<name>-<number>-<step>.png.
 // <out>/report.txt lists the focused element for each image and flags
 // pages that scroll horizontally.
@@ -21,6 +22,22 @@ const SIZES = {
     deviceScaleFactor: 3,
     hasTouch: true,
     isMobile: true,
+  },
+};
+/**
+ * The smallest phone's window, whole, and with about the room that its
+ * keyboard leaves.
+ */
+const SMALL_SIZES = {
+  small: {
+    ...SIZES.phone,
+    viewport: { width: 320, height: 568 },
+    deviceScaleFactor: 2,
+  },
+  keyboard: {
+    ...SIZES.phone,
+    viewport: { width: 320, height: 300 },
+    deviceScaleFactor: 2,
   },
 };
 const THEMES = ["light", "dark"];
@@ -849,6 +866,303 @@ const PAGES = {
   },
   debug: { scenario: "signed_in", path: "/settings", show: debug },
 };
+
+/**
+ * Screens at SMALL_SIZES, each failing where a person couldn't see or reach
+ * what it is about.
+ */
+const SMALL = {
+  small_signing_up: {
+    scenario: "signed_out",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await signUp(page, PASSWORD);
+      await inView(page.locator(".progress .now"));
+      await inView(page.locator(".progress li").last());
+      await shot("steps");
+    },
+  },
+  small_invite_refused: {
+    scenario: "invite_required",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await page.getByRole("button", { name: "I have an invite code" }).click();
+      await signUp(page, PASSWORD);
+      await inView(page.getByText(/needs .*invite/));
+      await shot("refused");
+    },
+  },
+  small_sign_up_refused: {
+    scenario: "signed_out",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await signUp(page, "password");
+      await inView(page.getByText("Password must be at least"));
+      await shot("weak");
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await page.getByRole("button", { name: "Create account" }).click();
+      await inView(page.getByText("The passwords don't match."));
+      await shot("mismatch");
+    },
+  },
+  small_sign_in_refused: {
+    scenario: "signed_out",
+    path: "/sign-in",
+    show: async ({ page, shot }) => {
+      await page.getByLabel("Email or account number").fill("1234");
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      const submit = page.getByRole("button", { name: "Sign in" });
+      await submit.click();
+      const reason = page.getByText("Not a 10-digit account number");
+      await inView(reason);
+      await shot("refused");
+      // The same again.
+      await submit.click();
+      await inView(reason);
+    },
+  },
+  small_recover_refused: {
+    scenario: "signed_out",
+    path: "/recover",
+    show: async ({ page, shot }) => {
+      await page.getByLabel("Recovery code").fill("nope");
+      for (const name of ["New password", "Confirm password"]) {
+        await page.getByLabel(name, { exact: true }).fill(PASSWORD);
+      }
+      await page.getByRole("button", { name: "Recover account" }).click();
+      await inView(page.getByText("That isn't a recovery code"));
+      await shot("refused");
+    },
+  },
+  small_unlock_refused: {
+    scenario: "signed_in",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await openList(page);
+      await page.getByRole("button", { name: "Account" }).click();
+      await page.getByRole("menuitem", { name: "Lock" }).click();
+      await page.getByLabel("Password", { exact: true }).fill("wrong password");
+      await page.getByRole("button", { name: "Unlock" }).click();
+      await inView(page.getByText("Wrong password"));
+      await shot("refused");
+    },
+  },
+  small_password_refused: {
+    scenario: "signed_in",
+    path: "/settings?detail=password",
+    show: async ({ page, shot }) => {
+      const change = page
+        .getByRole("main")
+        .getByRole("button", { name: "Change password" });
+      const type = (label, password) =>
+        page.getByLabel(label, { exact: true }).fill(password);
+      await change.click();
+      await type("Current password", "wrong password");
+      await type("New password", PASSWORD);
+      await type("Confirm new password", "another");
+      await change.click();
+      await inView(page.getByText("The passwords don't match."));
+      await shot("mismatch");
+      await type("Confirm new password", PASSWORD);
+      await change.click();
+      await inView(page.getByText("Wrong password"));
+      await shot("wrong");
+    },
+  },
+  small_name: {
+    scenario: "signed_in",
+    path: "/settings?detail=name",
+    show: async ({ page, shot }) => {
+      const field = page.getByPlaceholder("What should your agent call you?");
+      await field.waitFor();
+      const end = await field.evaluate((e) => getComputedStyle(e).textOverflow);
+      if (end !== "ellipsis") throw new Error("The field's words are cut");
+      await shot("field");
+    },
+  },
+  small_edit: {
+    scenario: "signed_in",
+    path: "/",
+    show: async ({ page, shot }) => {
+      // The keyboard opens as the edit takes the focus.
+      const { width, height } = page.viewportSize();
+      await page.setViewportSize({ width, height: 568 });
+      await openChat(page, "Three days in Lisbon");
+      const message = page
+        .getByRole("region", { name: "Messages" })
+        .locator(".user")
+        .last();
+      await message.click();
+      await message.getByRole("button", { name: "Edit message" }).click();
+      const box = page.getByLabel("Edit message");
+      await box.waitFor();
+      await page.setViewportSize({ width, height });
+      const form = page.locator("form.edit");
+      await inView(form.getByRole("button", { name: "Send" }));
+      await shot("opened");
+      await box.fill("Plan three days in Lisbon in March.\n".repeat(20));
+      await inView(form.getByRole("button", { name: "Cancel" }));
+      await inView(form.getByRole("button", { name: "Send" }));
+      await shot("long");
+    },
+  },
+  small_compose: {
+    scenario: "signed_in",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await openChat(page, "Three days in Lisbon");
+      for (const name of ["Chats and homes", "Rename chat"]) {
+        const button = page.getByRole("button", { name });
+        const { width, height } = await button.boundingBox();
+        if (width < height) throw new Error(`"${name}" is narrowed`);
+      }
+      const text = "Plan three days in Lisbon in March, please.\n".repeat(20);
+      await page.locator("#composer-text").fill(text);
+      await inView(page.getByRole("button", { name: "Send" }));
+      await shot("long");
+      await page.getByRole("button", { name: /^Reasoning effort:/ }).click();
+      await everyItem(page);
+      // The page hasn't moved sideways for it.
+      const moved = await page.evaluate(() => visualViewport.offsetLeft);
+      if (moved) throw new Error(`The page moved by ${moved}px`);
+      await shot("effort");
+    },
+  },
+  small_sync_refused: {
+    scenario: "sync_refused",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await send(page, "Look at my notes");
+      const messages = page.getByRole("region", { name: "Messages" });
+      await inView(messages.getByText("This device has stopped syncing"));
+      await inView(page.getByRole("button", { name: "Chat actions" }));
+      await shot("sent");
+    },
+  },
+  small_chat_menus: {
+    scenario: "chat_snapshots",
+    path: "/",
+    show: async ({ page, shot }) => {
+      const title = "Saturday river walk";
+      await openChat(page, title);
+      await page.getByRole("button", { name: "Chat actions" }).click();
+      await everyItem(page);
+      await shot("chat");
+      await page.keyboard.press("Escape");
+      await openList(page);
+      await page.getByRole("button", { name: `More for ${title}` }).click();
+      await everyItem(page);
+      await shot("row");
+    },
+  },
+  small_drawer: {
+    scenario: "home_halted",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await openList(page);
+      const drawer = page.locator(".drawer");
+      for (const name of ["Routines", "Files", "Credits"]) {
+        const row = drawer.getByRole("link", { name, exact: true });
+        const { height } = await row.boundingBox();
+        if (height < 36) throw new Error(`"${name}" is ${height}px tall`);
+      }
+      const halted = drawer.getByText("Cloud stopped to keep your chats safe");
+      await halted.scrollIntoViewIfNeeded();
+      await inView(halted);
+      await inView(drawer.getByRole("button", { name: /desktop/i }));
+      await shot("halted");
+    },
+  },
+  small_order: {
+    scenario: "signed_in",
+    path: "/",
+    show: async ({ page, shot }) => {
+      await send(page, "Where is my order?");
+      const step = page.locator(".order .steps li").last();
+      await step.waitFor();
+      const lines = await step.evaluate((e) => {
+        const range = document.createRange();
+        range.selectNodeContents(e.lastChild);
+        return new Set([...range.getClientRects()].map(({ top }) => top)).size;
+      });
+      if (lines > 1) throw new Error('"Delivered" is broken in two');
+      await step.scrollIntoViewIfNeeded();
+      await shot("steps");
+    },
+  },
+  // With the text at twice its size, what a person types still goes, and a
+  // dialog's buttons are all there.
+  small_double: {
+    scenario: "signed_in",
+    path: "/",
+    sizes: ["small"],
+    show: async ({ page, shot }) => {
+      await page.addStyleTag({ content: "html { font-size: 200% }" });
+      await page.locator("#composer-text").fill("Look at my notes");
+      await page
+        .getByRole("button", { name: "Send" })
+        .click({ trial: true, timeout: 10_000 });
+      await shot("composer");
+      await openList(page);
+      await page.getByRole("button", { name: "Account" }).click();
+      await page.getByRole("menuitem", { name: "Sign out" }).click();
+      const dialog = page.getByRole("dialog");
+      for (const name of ["Cancel", "Sign out"]) {
+        const button = dialog.getByRole("button", { name });
+        await button.scrollIntoViewIfNeeded();
+        await inView(button);
+      }
+      await shot("dialog");
+    },
+  },
+};
+
+/**
+ * Waits until `target` is whole in the window as it stands, with nothing over
+ * it.
+ */
+async function inView(target) {
+  await target.waitFor();
+  const seen = (e) => {
+    const { left, right, top, bottom } = e.getBoundingClientRect();
+    const [x, y] = [(left + right) / 2, (top + bottom) / 2];
+    return [
+      [x, top + 1],
+      [x, bottom - 1],
+      [left + 1, y],
+      [right - 1, y],
+    ].every(([x, y]) => e.contains(document.elementFromPoint(x, y)));
+  };
+  const element = await target.elementHandle();
+  try {
+    await target.page().waitForFunction(seen, element, { timeout: 10_000 });
+  } catch {
+    const box = JSON.stringify(await target.boundingBox());
+    throw new Error(`Not whole in view: ${target}, at ${box}`);
+  }
+}
+
+/** Waits for the open menu, and for each of its items as it scrolls to it. */
+async function everyItem(page) {
+  await page.getByRole("menu").waitFor();
+  for (const item of await page.locator("[role^=menuitem]").all()) {
+    await item.scrollIntoViewIfNeeded();
+    await inView(item);
+  }
+}
+
+/** Opens the drawer on a phone. */
+async function openList(page) {
+  await page.getByRole("button", { name: "Chats and homes" }).click();
+  await page.getByRole("link", { name: "New chat" }).waitFor();
+}
+
+/** Opens the chat named `title` from the drawer on a phone. */
+async function openChat(page, title) {
+  await openList(page);
+  await page.getByRole("link", { name: title }).click();
+  await page.getByRole("button", { name: "Chat actions" }).waitFor();
+}
 
 /**
  * Settings' foot, whose version line's five clicks open the Debug page, and
@@ -2420,6 +2734,7 @@ if (names.length === 1 && names[0] === "settings-overview") {
 }
 await rm(out, { recursive: true, force: true });
 
+const asked = ({ name }) => !names.length || names.includes(name);
 /** First capture the scenarios, then the additional pages. */
 const SHOTS = [
   ...Object.entries(SCENARIOS).map(([name, show]) => ({
@@ -2429,7 +2744,10 @@ const SHOTS = [
     show,
   })),
   ...Object.entries(PAGES).map(([name, page]) => ({ name, ...page })),
-].filter(({ name }) => !names.length || names.includes(name));
+].filter(asked);
+const SMALL_SHOTS = Object.entries(SMALL)
+  .map(([name, page]) => ({ name, ...page }))
+  .filter(asked);
 
 const server = await createServer({ logLevel: "warn" });
 await server.listen();
@@ -2491,6 +2809,15 @@ try {
         for (const shown of SHOTS) {
           await shoot({ browser, dir, size, options, theme, shown });
         }
+      }
+    }
+    for (const [window, options] of Object.entries(SMALL_SIZES)) {
+      const dir = `${out}/${name}/${window}-light`;
+      await mkdir(dir, { recursive: true });
+      for (const shown of SMALL_SHOTS) {
+        if (shown.sizes && !shown.sizes.includes(window)) continue;
+        const layout = { size: "phone", theme: "light", options };
+        await shoot({ browser, dir, ...layout, shown });
       }
     }
     await browser.close();
