@@ -3,6 +3,7 @@
 use super::*;
 use crate::{
     intent::ModelChoiceWarning,
+    live_view::LiveViewEvent,
     view::{ApprovalState, ChatSummary, IncognitoView},
 };
 
@@ -226,6 +227,61 @@ async fn stops() {
     assert!(matches!(chat.refused().1, TurnOutcome::Stopped));
     chat.ask("quick").await;
     assert!(has(&chat.ui.mirror, |b| finished_with(b, "quick answer")));
+}
+
+/// A turn that browses offers its tab's live view while it goes, and the view
+/// closes with it, whether it is done, stopped or its chat ends.
+#[tokio::test(start_paused = true)]
+async fn shows_its_browser() {
+    let offers = |m: &Mirror| {
+        let header = m.chat.as_ref().is_some_and(|chat| chat.browser);
+        let calls = |b: &BlockContent| match b {
+            BlockContent::ToolCall { watch, .. } => *watch,
+            _ => false,
+        };
+        (header, has(m, calls))
+    };
+    for end in ["done", "stop", "end"] {
+        let mut chat = Chat::start().await;
+        let Chat { client, id, .. } = &chat;
+        let (client, id) = (client.clone(), id.clone());
+        let refused = client.live_view(&id, 640).err().expect("No run");
+        assert!(refused.message.contains("isn't open"), "{refused:?}");
+
+        chat.send("Browse the shop");
+        chat.ui
+            .until("the offer", |m| offers(m) == (true, true))
+            .await;
+        let view = client.live_view(&id, 640).expect("A run's browser");
+        let LiveViewEvent::Frame { view: tab, .. } = view.next().await else {
+            panic!("A frame");
+        };
+        assert_eq!(tab.host.as_deref(), Some("shop.example"));
+
+        match end {
+            "stop" => client.dispatch(Intent::Stop { chat: id.clone() }),
+            "end" => client.dispatch(Intent::EndIncognito { chat: id.clone() }),
+            _ => (),
+        }
+        let closed = async {
+            loop {
+                if let LiveViewEvent::Closed { why } = view.next().await {
+                    break why;
+                }
+            }
+        };
+        let why = timeout(Duration::from_secs(600), closed).await;
+        assert!(why.expect("Closed").contains("as its run ended"));
+        if end == "end" {
+            chat.ui.until("no chat", |m| m.chat.is_none()).await;
+            continue;
+        }
+        chat.ended().await;
+        assert_eq!(offers(&chat.ui.mirror), (false, false));
+        let replied =
+            |b: &BlockContent| finished_with(b, script::BROWSED_REPLY);
+        assert_eq!(has(&chat.ui.mirror, replied), end == "done");
+    }
 }
 
 /// A model outside a TEE is confirmed before a message goes to it.

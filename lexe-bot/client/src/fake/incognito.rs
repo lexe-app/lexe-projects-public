@@ -170,6 +170,10 @@ impl Ctx {
 }
 
 impl Turn {
+    /// How long a turn that browses reads the page, unless it is stopped: long
+    /// enough to open the live view and look.
+    const BROWSES: Duration = Duration::from_secs(60);
+
     /// Runs the turn of `path`, or goes on with it after `answer`, and says
     /// how it ended.
     async fn play(mut self, path: IncognitoPath, answer: Option<Payload>) {
@@ -178,6 +182,10 @@ impl Turn {
             Some(answer) => self.go_on(&path, answer).await,
             None => self.reply(&words).await,
         };
+        // The run's private browser closes with it.
+        let mut world = self.ctx.lock();
+        world.home(self.home).tabs.remove(&self.run.chat);
+        drop(world);
         let outcome = match played {
             Ok(outcome) => outcome,
             Err(Ended::Stopped) => IncognitoOutcome::Stopped,
@@ -236,10 +244,36 @@ impl Turn {
             let input = script::question();
             let (_, call) = self.call(Question::TOOL, &input, None).await?;
             self.result(&call, script::ASKED, [], false).await?;
+        } else if words.contains("browse") {
+            self.browse().await?;
         } else {
             return self.look_at_notes().await;
         }
         Ok(IncognitoOutcome::Done)
+    }
+
+    /// Opens a shop's page in a tab of the run's own, which the live view shows
+    /// until the run ends, and reads it for a while.
+    async fn browse(&mut self) -> Result<(), Ended> {
+        self.say(None, script::BROWSE_REPLY).await?;
+        let (home, chat) = (self.home, self.run.chat);
+        let tab = browser::Tab::new();
+        self.ctx.lock().home(home).tabs.insert(chat, tab);
+        let input = script::shop();
+        let (_, call) = self.call("browser_open", &input, None).await?;
+        self.result(&call, script::SHOP_OPENED, [], false).await?;
+
+        let (_, call) = self.call("browser_read", "{}", None).await?;
+        let mut left = Self::BROWSES;
+        while !left.is_zero() {
+            if self.stopped() {
+                return Err(Ended::Stopped);
+            }
+            self.ctx.platform.sleep(Ctx::DELTA_INTERVAL).await;
+            left = left.saturating_sub(Ctx::DELTA_INTERVAL);
+        }
+        self.result(&call, script::SHOP_READ, [], false).await?;
+        self.say(None, script::BROWSED_REPLY).await
     }
 
     /// Lists the notes, then asks to write a summary of them.
@@ -518,6 +552,8 @@ fn title(words: &str) -> &'static str {
         "Three enamel mugs"
     } else if words.contains("places") {
         "Tennis courts nearby"
+    } else if words.contains("browse") {
+        "The shop's front page"
     } else {
         "Going through the notes"
     }

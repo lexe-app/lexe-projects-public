@@ -130,7 +130,9 @@
 //!   link. A used link is dead too, until the client starts again.
 //! - An incognito chat, which only [`Scenario::Incognito`] offers, answers the
 //!   words "quick", "long", "picture", "places", "choose" and "fail" as above,
-//!   and any other message as a saved chat does. Its home refuses a message
+//!   and any other message as a saved chat does, but for "browse": its turn
+//!   opens the shop's page in a browser of its own and reads it for a minute,
+//!   which the live view shows until the turn ends. Its home refuses a message
 //!   with "too large", "unsupported" or "no credit" in it, and loses its
 //!   session partway through a reply to "disconnect".
 //! - Feedback is shrunk and sealed to dev's key as the remote does it, a while
@@ -10983,6 +10985,13 @@ The log and the proposal are in [the Acme folder](~/companies/acme/) too.";
     }
 
     pub(super) const SHOP_OPENED: &str = "Opened shop.example: Sign in · Shop";
+
+    /// What an incognito chat's turn says before it browses, what it reads, and
+    /// what it says after.
+    pub(super) const BROWSE_REPLY: &str = "I'll look at the shop's page.";
+    pub(super) const SHOP_READ: &str = "shop.example: Sign in · Shop";
+    pub(super) const BROWSED_REPLY: &str =
+        "The shop shows nothing until you sign in.";
 
     pub(super) const SIGN_IN_ASK: &str = "Sign in to the shop for me";
 
