@@ -1,10 +1,20 @@
 import { tick, untrack } from "svelte";
 
 /**
+ * Focuses what a refused form's error is about, its first field marked
+ * invalid, else its alert, and scrolls the field's reason into view with it.
+ */
+export function focusError(form: HTMLFormElement | undefined) {
+  const error = '[aria-invalid="true"], [role="alert"]';
+  const found = form?.querySelector<HTMLElement>(error);
+  found?.focus();
+  found?.closest(".field")?.scrollIntoView({ block: "nearest" });
+}
+
+/**
  * For a form that hides while the core works on what it sent, which takes
- * focus with it: once the work ends, focuses what the core's error is about,
- * the form's first field marked invalid, else its alert. Call as a component
- * starts.
+ * focus with it: once the work ends, goes to the core's error, if any. Call
+ * as a component starts.
  */
 export function refocusAfterWork(
   working: () => boolean,
@@ -16,8 +26,7 @@ export function refocusAfterWork(
       worked = true;
     } else if (worked) {
       worked = false;
-      const error = '[aria-invalid="true"], [role="alert"]';
-      form()?.querySelector<HTMLElement>(error)?.focus();
+      focusError(form());
     }
   });
 }
