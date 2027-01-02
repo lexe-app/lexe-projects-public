@@ -396,6 +396,18 @@ function back() {
     min-height: 0;
   }
 
+  /* Over a small phone's keyboard the banner would leave the page no room, so
+     they scroll together. */
+  @media (max-height: 25rem) {
+    .content:has(> :global(.sync-banner)) {
+      overflow-y: auto;
+    }
+
+    .content:has(> :global(.sync-banner)) > .page {
+      min-height: 100%;
+    }
+  }
+
   .not-found {
     display: flex;
     flex-direction: column;
