@@ -133,8 +133,9 @@ struct Uses {
 }
 
 impl Outside {
-    /// How long a request waits for the home to read and check its log.
-    const LOG_WAIT: Duration = Duration::from_secs(60);
+    /// How long a request waits, in all its tries, for the home to read and
+    /// check its log.
+    pub const LOG_WAIT: Duration = Duration::from_secs(60);
     /// How long a call of the key's route may take.
     const KEY_TIMEOUT: Duration = Duration::from_secs(10);
     const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -172,18 +173,16 @@ impl Outside {
         Arc::new(OpenAi::new(url, Some(key)))
     }
 
-    /// Leave to send a request of `need`, once the log's checks pass. Asks
-    /// for a key if the home holds none for the model, or holds the one that
-    /// the provider `refused` at its cap.
+    /// Leave to send a request of `need`, once the log's checks pass, for
+    /// which it waits until `log_deadline`. Asks for a key if the home holds
+    /// none for the model, or holds the one that the provider `refused`.
     pub async fn lease(
         &self,
         need: &Need,
         refused: Option<u64>,
+        log_deadline: Instant,
     ) -> Result<Lease, Refused> {
-        self.lock
-            .admit(Self::LOG_WAIT)
-            .await
-            .map_err(Refused::Lock)?;
+        self.lock.admit(log_deadline).await.map_err(Refused::Lock)?;
 
         let mut held = self.key.lock().await;
         let usable = held.as_ref().filter(|key| {
@@ -564,7 +563,16 @@ mod test {
         }
 
         async fn lease(&self) -> Result<Lease, Refused> {
-            within(self.outside.lease(&need(), None)).await
+            self.lease_for(&need(), None).await
+        }
+
+        async fn lease_for(
+            &self,
+            need: &Need,
+            refused: Option<u64>,
+        ) -> Result<Lease, Refused> {
+            let deadline = Instant::now() + Outside::LOG_WAIT;
+            within(self.outside.lease(need, refused, deadline)).await
         }
     }
 
@@ -623,11 +631,10 @@ mod test {
     async fn a_key_that_cant_pay_is_asked_for_again() {
         let route = Route::open().await;
         let refused = route.lease().await.unwrap().key_id;
-        let asked_again =
-            within(route.outside.lease(&need(), Some(refused))).await;
+        let asked_again = route.lease_for(&need(), Some(refused)).await;
         let key_id = asked_again.unwrap().key_id;
         assert_ne!(key_id, refused);
-        let late = within(route.outside.lease(&need(), Some(refused))).await;
+        let late = route.lease_for(&need(), Some(refused)).await;
         assert_eq!(late.unwrap().key_id, key_id);
         let calls = [ask(&need()), ask(&need())];
         assert_eq!(route.world.fake.outside_calls(), calls);
@@ -636,7 +643,7 @@ mod test {
             model: ModelId::from("other"),
             ..need()
         };
-        let unoffered = within(route.outside.lease(&other, None)).await;
+        let unoffered = route.lease_for(&other, None).await;
         assert_eq!(unoffered.err(), Some(Refused::NotOffered));
         assert_eq!(route.world.fake.outside_calls()[2..], [ask(&other)]);
     }
@@ -693,6 +700,23 @@ mod test {
         route.world.fake.set_outside(Ok(answer));
         assert!(route.lease().await.is_ok());
         assert_eq!(route.secrets.scrub(&taken), Secrets::MARKER);
+    }
+
+    /// The tries of a request share one deadline, past which a lease waits
+    /// for nothing and is given only if every check passes.
+    #[tokio::test]
+    async fn a_lease_past_its_deadline_waits_for_nothing() {
+        let route = Route::open().await;
+        let (need, past) = (need(), Instant::now());
+        let lease = || within(route.outside.lease(&need, None, past));
+        assert!(lease().await.is_ok());
+
+        route.world.fake.stop_listening().await;
+        route.world.fake.restart();
+        let refusal = within(route.world.lock.revoked()).await;
+        assert_eq!(refusal, Refusal::NotFollowing);
+        let refused = lease().await.err();
+        assert_eq!(refused, Some(Refused::Lock(Refusal::NotFollowing)));
     }
 
     #[tokio::test]

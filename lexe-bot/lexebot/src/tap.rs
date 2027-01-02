@@ -974,8 +974,9 @@ impl Tap {
         let mut sent_memory = None;
         let mut retries = Retries::new();
         let mut attempt = 0;
+        let log_deadline = Instant::now() + Outside::LOG_WAIT;
         let (inner, used, clock) = loop {
-            let lease = outside.lease(&need, refused_key).await?;
+            let lease = outside.lease(&need, refused_key, log_deadline).await?;
             let allows_memory = self
                 .authorize_outside(model)
                 .map_err(privacy::provider_failure)?;
@@ -1006,7 +1007,7 @@ impl Tap {
                 }
                 Ok(Err(error)) =>
                     retries.after(need.refusal(error), false).await?,
-                // The next lease waits for what may pass.
+                // The next lease waits for what may pass, if time is left.
                 Err(Refused::Lock(refusal))
                     if refusal.may_pass() && retries.take() => {}
                 Err(refused) => return Err(refused.into()),

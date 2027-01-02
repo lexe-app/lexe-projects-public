@@ -4,13 +4,14 @@
 //! home follows a log that it checked, and that shows no sign of a record
 //! withheld.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use lexe_bot_core::{
     ids::HomeId,
     log::model::{Model, Skip},
 };
 use lexe_byte_array::ByteArray;
+use tokio::time::{self, Instant};
 
 use super::HomeLog;
 use crate::{
@@ -79,14 +80,14 @@ impl Lock {
         refusals.find_map(|(refuses, why)| refuses.then_some(why))
     }
 
-    /// Waits up to `wait` for the log to be read and checked, and fails with
-    /// what still refuses then, or at once with what no wait mends.
-    pub async fn admit(&self, wait: Duration) -> Result<(), Refusal> {
+    /// Waits until `deadline` for the log to be read and checked, and fails
+    /// with what still refuses then, or at once with what no wait mends.
+    pub async fn admit(&self, deadline: Instant) -> Result<(), Refusal> {
         let settled = self.until(|refusal| match refusal {
             None => Some(Ok(())),
             Some(refusal) => (!refusal.may_pass()).then_some(Err(refusal)),
         });
-        match tokio::time::timeout(wait, settled).await {
+        match time::timeout_at(deadline, settled).await {
             Ok(settled) => settled,
             Err(_) => self.refusal().map_or(Ok(()), Err),
         }
@@ -182,6 +183,8 @@ impl Refusal {
 
 #[cfg(test)]
 pub mod test {
+    use std::time::Duration;
+
     use lexe_bot_core::{
         api::BotErrorKind,
         ids::ChatId,
@@ -218,7 +221,8 @@ pub mod test {
             world.follow();
             world.log.check(None);
             world.log.take_kept_relocks(Some(Vec::new()));
-            let admitted = world.lock.admit(Duration::from_secs(10)).await;
+            let soon = Instant::now() + Duration::from_secs(10);
+            let admitted = world.lock.admit(soon).await;
             assert_eq!(admitted, Ok(()));
             world
         }
@@ -396,12 +400,13 @@ pub mod test {
         world.fake.stop_listening().await;
         world.fake.restart();
         assert_eq!(within(world.lock.revoked()).await, Refusal::NotFollowing);
-        let waited = world.lock.admit(Duration::from_millis(10)).await;
+        let waited = world.lock.admit(Instant::now()).await;
         assert_eq!(waited, Err(Refusal::NotFollowing));
 
         world.set_tee_only(true);
         world.fake.listen_again().await;
-        let waited = world.lock.admit(Duration::from_secs(10)).await;
+        let soon = Instant::now() + Duration::from_secs(10);
+        let waited = world.lock.admit(soon).await;
         assert_eq!(waited, Err(Refusal::Locked));
     }
 
@@ -453,8 +458,8 @@ pub mod test {
         let mut world = World::unchecked().await;
         world.set_tee_only(true);
         world.log.catch_up().await.unwrap();
-        let hour = Duration::from_secs(3600);
-        let refused = within(world.lock.admit(hour)).await;
+        let late = Instant::now() + Duration::from_secs(3600);
+        let refused = within(world.lock.admit(late)).await;
         assert_eq!(refused, Err(Refusal::Locked));
     }
 }
