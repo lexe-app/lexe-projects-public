@@ -24,7 +24,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OnlineHomeState,
         OpeningNewChatView,
         PlainNewChatView,
-        PrivacyLevelView,
         RefusedSyncState,
         RunView,
         SyncState,
@@ -54,7 +53,7 @@ import 'package:lexe_bot/route/live_view.dart' show openLiveView;
 import 'package:lexe_bot/route/settings.dart'
     show openSettings, openVerification;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
-import 'package:lexe_bot/route/tabs.dart' show TabsButton, openTab;
+import 'package:lexe_bot/route/tabs.dart' show TabsButton, openTab, showTabs;
 import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
@@ -101,6 +100,14 @@ import 'package:lexe_bot/widget/homes.dart'
         unreachableWords,
         waitedFor,
         wakeNote;
+import 'package:lexe_bot/widget/incognito.dart'
+    show
+        IncognitoMask,
+        IncognitoWelcome,
+        endIncognito,
+        endIncognitoChat,
+        explainIncognito,
+        incognitoChat;
 import 'package:lexe_bot/widget/level.dart' show levelIcon, showWhoCanRead;
 import 'package:lexe_bot/widget/notices.dart' show NoticeFloorScaffold;
 import 'package:lexe_bot/widget/opening.dart'
@@ -240,7 +247,7 @@ class ChatPaneState extends State<ChatPane> {
           children: [
             child,
             if (dragging && this.composer.currentState != null)
-              const _DropNote(),
+              _DropNote(images: chat?.incognito != null),
           ],
         ),
         child: CustomMultiChildLayout(
@@ -277,84 +284,101 @@ class ChatPaneState extends State<ChatPane> {
                         store.settings,
                         store.credits,
                         store.session,
+                        if (chat.incognito != null) store.blocks,
                       ]),
-                      builder: (context, _) => BlockListView(
-                        key: this.list,
-                        blocks: store.blocks,
-                        editing: this.editing,
-                        jump: store.jump,
-                        head: _HostFailedHead(store: store, home: chat.home),
-                        actions: BlockActions(
-                          dispatch: store.dispatch,
-                          onFork: (fork) => unawaited(_fork(store, fork)),
-                          connections: store,
-                          sendHeld: () =>
-                              store.chat.value?.id != chat.id ||
-                              store.sendHold(chat.id) != null,
-                          send: (text) {
-                            store.dispatch(
-                              rs.SendIntent(chat: chat.id, text: text),
-                            );
-                            this.list.currentState?.toBottom();
-                          },
-                          goOn: () {
-                            store.dispatch(rs.ContinueIntent(chat: chat.id));
-                            this.list.currentState?.toBottom();
-                          },
-                          picture: store.picture,
-                          attached: store.attached,
-                          report: store.reportReply,
-                          blocks: store.blocks,
-                          models: store.models,
-                          homes: store.homes,
-                          settings: store.settings,
-                          shares: sharedLinks(store.session.value),
-                          sharesSnapshots:
-                              store.home(chat.home)?.sharesSnapshots == true,
-                          modelName: store.modelName,
-                          chat: chat.id,
-                          chatModel: chat.model,
-                          run: chat.run,
-                          sending: sendWait(
-                            chat,
-                            store.home(chat.home),
-                            store.readCredit,
-                            syncOf(store.session.value)?.state,
-                          ),
-                          onEdit: this.onEdit,
-                          onCredits: () => openCredits(context, store),
-                          onMemory: () => openSettings(
-                            context,
-                            store,
-                            onChat: this.widget.onChat ?? store.openChat,
-                            memoryOf: chat.home,
-                          ),
-                          onAbout: () => openSettings(
-                            context,
-                            store,
-                            onChat: this.widget.onChat ?? store.openChat,
-                            about: true,
-                          ),
-                          onFile: (path, {folder = false}) => openTab(
-                            context,
-                            store,
-                            chat: chat.id,
-                            place: (
-                              home: chat.home,
-                              folder: folder ? path : parentPath(path),
-                              file: folder ? null : path,
-                              trash: false,
+                      builder: (context, _) =>
+                          chat.incognito != null && store.blocks.length == 0
+                          ? const IncognitoWelcome()
+                          : BlockListView(
+                              key: this.list,
+                              blocks: store.blocks,
+                              editing: this.editing,
+                              jump: store.jump,
+                              head: _HostFailedHead(
+                                store: store,
+                                home: chat.home,
+                              ),
+                              actions: BlockActions(
+                                dispatch: store.dispatch,
+                                onFork: (fork) => unawaited(_fork(store, fork)),
+                                connections: store,
+                                sendHeld: () =>
+                                    store.chat.value?.id != chat.id ||
+                                    store.sendHold(chat.id) != null,
+                                send: (text) {
+                                  if (chat.incognito != null) {
+                                    final composer = this.composer.currentState;
+                                    unawaited(composer?.answer(text));
+                                    return;
+                                  }
+                                  store.dispatch(
+                                    rs.SendIntent(chat: chat.id, text: text),
+                                  );
+                                  this.list.currentState?.toBottom();
+                                },
+                                goOn: () {
+                                  store.dispatch(
+                                    rs.ContinueIntent(chat: chat.id),
+                                  );
+                                  this.list.currentState?.toBottom();
+                                },
+                                picture: store.picture,
+                                attached: store.attached,
+                                report: store.reportReply,
+                                blocks: store.blocks,
+                                models: store.models,
+                                homes: store.homes,
+                                settings: store.settings,
+                                shares: sharedLinks(store.session.value),
+                                sharesSnapshots:
+                                    chat.incognito == null &&
+                                    store.home(chat.home)?.sharesSnapshots ==
+                                        true,
+                                modelName: store.modelName,
+                                chat: chat.id,
+                                incognito: chat.incognito != null,
+                                chatModel: chat.model,
+                                run: chat.run,
+                                sending: sendWait(
+                                  chat,
+                                  store.home(chat.home),
+                                  store.readCredit,
+                                  syncOf(store.session.value)?.state,
+                                ),
+                                onEdit: this.onEdit,
+                                onCredits: () => openCredits(context, store),
+                                onMemory: () => openSettings(
+                                  context,
+                                  store,
+                                  onChat: this.widget.onChat ?? store.openChat,
+                                  memoryOf: chat.home,
+                                ),
+                                onAbout: () => openSettings(
+                                  context,
+                                  store,
+                                  onChat: this.widget.onChat ?? store.openChat,
+                                  about: true,
+                                ),
+                                onFile: (path, {folder = false}) => openTab(
+                                  context,
+                                  store,
+                                  chat: chat.id,
+                                  place: (
+                                    home: chat.home,
+                                    folder: folder ? path : parentPath(path),
+                                    file: folder ? null : path,
+                                    trash: false,
+                                  ),
+                                ),
+                                onBrowser: ({required control}) => openLiveView(
+                                  context,
+                                  store,
+                                  chat: chat.id,
+                                  home: chat.home,
+                                  control: control,
+                                ),
+                              ),
                             ),
-                          ),
-                          onBrowser: ({required control}) => openLiveView(
-                            context,
-                            store,
-                            chat: chat.id,
-                            home: chat.home,
-                            control: control,
-                          ),
-                        ),
-                      ),
                     ),
             ),
             LayoutId(
@@ -696,7 +720,10 @@ class _HostFailedHead extends StatelessWidget {
 
 /// Over the chat while files are dragged over it.
 class _DropNote extends StatelessWidget {
-  const _DropNote();
+  const _DropNote({required this.images});
+
+  /// Whether the message takes images alone.
+  final bool images;
 
   @override
   Widget build(BuildContext context) {
@@ -721,7 +748,8 @@ class _DropNote extends StatelessWidget {
                   Icon(LxIcons.attach, size: 28, color: p.foreground),
                   const SizedBox(height: Space.s200),
                   Text(
-                    "Drop files to attach to your message",
+                    "Drop ${this.images ? "images" : "files"} to attach to "
+                    "your message",
                     style: Fonts.fontUI.copyWith(
                       color: p.foreground,
                       fontVariations: [Fonts.weightMedium],
@@ -888,7 +916,8 @@ Future<void> _fork(ClientStore store, rs.ForkIntent fork) async {
 }
 
 /// The open chat's title, what its agent is doing, its browser, its menu,
-/// and while its panel is hidden, the button that shows its tabs.
+/// and while its panel is hidden, the button that shows its tabs. An
+/// incognito chat has its mask and "End incognito chat" too.
 class ChatHeader extends StatelessWidget {
   const ChatHeader({
     super.key,
@@ -906,7 +935,8 @@ class ChatHeader extends StatelessWidget {
   static const double labelled = 560;
 
   /// The room under which Desktop is in the menu, as on a small phone, where
-  /// the title would else have too little.
+  /// the title would else have too little. So are an incognito chat's tabs,
+  /// whose place its End takes.
   static const double tight = 390;
 
   @override
@@ -950,6 +980,7 @@ class ChatHeader extends StatelessWidget {
         // A run that waits for its halted home to start over has no
         // spinner, nor has a request this device can't send.
         final waits = unsynced?.stuck ?? chat?.run == RunView.halted;
+        final incognito = chat?.incognito != null;
         final desktop = chat != null && home?.kind == HomeKind.cloud
             ? () => openDesktopView(context, store, home: chat.home)
             : null;
@@ -969,7 +1000,7 @@ class ChatHeader extends StatelessWidget {
                 // Keep the lock's full tap target inside the column.
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(
-                    minHeight: _LevelButton.reach,
+                    minHeight: _TitleButton.reach,
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -978,13 +1009,16 @@ class ChatHeader extends StatelessWidget {
                     children: [
                       // On a phone the lock takes taps past the line's edges.
                       _Overhang(
-                        min: Size(0, isDesktop ? 0 : _LevelButton.reach),
+                        min: Size(0, isDesktop ? 0 : _TitleButton.reach),
                         child: Row(
                           children: [
                             Flexible(child: _Title(chat?.title ?? "New chat")),
                             if (chat?.level case final level?) ...[
-                              _LevelButton(
-                                level: level,
+                              _TitleButton(
+                                icon: Icon(levelIcon(level)),
+                                tooltip:
+                                    "Who can read this chat: "
+                                    "${readers(level)}",
                                 onPressed: () => showWhoCanRead(
                                   context,
                                   store,
@@ -992,12 +1026,22 @@ class ChatHeader extends StatelessWidget {
                                   level,
                                 ),
                               ),
-                              // The pencil, which takes taps first, starts
-                              // past the lock's.
+                              // The mask's taps, or the pencil, which takes
+                              // taps first, start past the lock's.
                               if (!isDesktop)
-                                const SizedBox(width: _LevelButton.overhang),
+                                SizedBox(
+                                  width:
+                                      _TitleButton.overhang *
+                                      (incognito ? 2 : 1),
+                                ),
                             ],
-                            if (chat != null)
+                            if (incognito)
+                              _TitleButton(
+                                icon: const IncognitoMask(),
+                                tooltip: incognitoChat,
+                                onPressed: () => explainIncognito(context),
+                              )
+                            else if (chat != null)
                               _RenameButton(
                                 onPressed: () => renameChat(
                                   context,
@@ -1054,7 +1098,28 @@ class ChatHeader extends StatelessWidget {
                 ),
               if (desktop != null && !tight)
                 _DesktopButton(labelled: labelled, onPressed: desktop),
-              if (chat != null)
+              if (chat != null && incognito) ...[
+                _HeaderButton(
+                  icon: LxIcons.close,
+                  label: endIncognitoChat,
+                  labelled: labelled,
+                  onPressed: () =>
+                      unawaited(endIncognito(context, store, chat.id)),
+                ),
+                _IncognitoMenu(
+                  home: home?.name,
+                  onDesktop: tight ? desktop : null,
+                  onTabs: tight
+                      ? () => showTabs(
+                          context,
+                          store,
+                          chat: chat.id,
+                          home: chat.home,
+                        )
+                      : null,
+                  onEnd: () => unawaited(endIncognito(context, store, chat.id)),
+                ),
+              ] else if (chat != null)
                 _ChatMenu(
                   chat: chat,
                   dispatch: store.dispatch,
@@ -1072,7 +1137,7 @@ class ChatHeader extends StatelessWidget {
                       ? () => unawaited(openChatLinks(context, store, chat.id))
                       : null,
                 ),
-              if (chat != null)
+              if (chat != null && !(incognito && tight))
                 TabsButton(store: store, chat: chat.id, home: chat.home),
             ],
           ),
@@ -1135,25 +1200,31 @@ class _Title extends StatelessWidget {
   }
 }
 
-/// Opens "Who can read this chat" beside the title. On a phone its
-/// [reach]-point tap target extends past the title line via [_Overhang].
-class _LevelButton extends StatelessWidget {
-  const _LevelButton({required this.level, required this.onPressed});
+/// An icon beside the title that explains the chat: its lock or its mask. On
+/// a phone its [reach]-point tap target extends past the title line via
+/// [_Overhang].
+class _TitleButton extends StatelessWidget {
+  const _TitleButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
 
-  final PrivacyLevelView level;
+  final Widget icon;
+  final String tooltip;
   final VoidCallback onPressed;
 
   /// The least size of a tap target on a phone.
   static const double reach = 44;
 
-  /// How far the lock's taps run past each side of its box on a phone:
+  /// How far its taps run past each side of its box on a phone:
   /// compact density draws the box 24 px wide, 8 px under its constraints.
   static const double overhang = (reach - 24) / 2;
 
   @override
   Widget build(BuildContext context) {
     final button = IconButton(
-      tooltip: "Who can read this chat: ${readers(this.level)}",
+      tooltip: this.tooltip,
       onPressed: this.onPressed,
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
@@ -1163,7 +1234,7 @@ class _LevelButton extends StatelessWidget {
       ),
       iconSize: Fonts.size300,
       color: LxPalette.of(context).foreground,
-      icon: Icon(levelIcon(this.level)),
+      icon: this.icon,
     );
     return isDesktop
         ? button
@@ -1407,6 +1478,43 @@ class _ChatMenu extends StatelessWidget {
       if (this.sendFeedback != null)
         PopupMenuItem(value: "feedback", child: Text(feedback.action)),
       const PopupMenuItem(value: "delete", child: Text("Delete")),
+    ],
+  );
+}
+
+/// An incognito chat's menu: the home it runs on, and its end.
+class _IncognitoMenu extends StatelessWidget {
+  const _IncognitoMenu({
+    required this.home,
+    required this.onDesktop,
+    required this.onTabs,
+    required this.onEnd,
+  });
+
+  final String? home;
+
+  /// Opens the home's desktop, where the header has no button for it.
+  final VoidCallback? onDesktop;
+
+  /// Shows the chat's tabs, where the header has no button for them.
+  final VoidCallback? onTabs;
+  final VoidCallback onEnd;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<VoidCallback>(
+    tooltip: "Chat actions",
+    style: isDesktop ? null : phoneIconTarget,
+    icon: const Icon(LxIcons.more),
+    position: PopupMenuPosition.under,
+    onSelected: (choice) => choice(),
+    itemBuilder: (context) => [
+      if (this.home case final home?)
+        PopupMenuItem(enabled: false, child: Text("On $home")),
+      if (this.onDesktop case final onDesktop?)
+        PopupMenuItem(value: onDesktop, child: const Text("Desktop")),
+      if (this.onTabs case final onTabs?)
+        PopupMenuItem(value: onTabs, child: const Text("Show tabs")),
+      PopupMenuItem(value: this.onEnd, child: const Text(endIncognitoChat)),
     ],
   );
 }

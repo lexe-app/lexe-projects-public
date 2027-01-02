@@ -94,6 +94,22 @@ Future<void> _hide(ClientStore store, ChatTabs tabs) async {
   if (await editsOf(store).mayLeave()) tabs.hide();
 }
 
+/// Shows chat `chat`'s tabs, or opens one on its home, `home`, if it has none.
+void showTabs(
+  BuildContext context,
+  ClientStore store, {
+  required String chat,
+  required String home,
+}) {
+  final tabs = tabPanelsOf(store).of(chat);
+  if (tabs.tabs.isEmpty) {
+    unawaited(openTab(context, store, chat: chat, place: _top(home)));
+    return;
+  }
+  tabs.show();
+  if (panelForm(context) == PanelForm.page) pushTabsPage(context, store, chat);
+}
+
 /// Shows and hides the panel of chat `chat`, whose home is `home`, with how
 /// many tabs it keeps; with none, it opens a file browser there. It is the
 /// window's top right control: at the end of the chat's header while the
@@ -130,20 +146,7 @@ class TabsButton extends StatelessWidget {
 
       void onPressed() {
         if (this.inPanel) return unawaited(_hide(this.store, tabs));
-        if (count == 0) {
-          return unawaited(
-            openTab(
-              context,
-              this.store,
-              chat: this.chat,
-              place: _top(this.home),
-            ),
-          );
-        }
-        tabs.show();
-        if (panelForm(context) == PanelForm.page) {
-          pushTabsPage(context, this.store, this.chat);
-        }
+        showTabs(context, this.store, chat: this.chat, home: this.home);
       }
 
       if (count == 0) {

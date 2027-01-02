@@ -162,6 +162,7 @@ class BlockActions {
     this.sharesSnapshots = false,
     required this.modelName,
     required this.chat,
+    this.incognito = false,
     this.chatModel,
     required this.run,
     this.sending = onItsWay,
@@ -238,6 +239,14 @@ class BlockActions {
 
   /// The open chat's id.
   final String chat;
+
+  /// Whether the open chat is incognito, which no action that writes or reads
+  /// the account's log takes: an edit, a rewind, a regeneration, a fork, a
+  /// report, or going on from a turn.
+  final bool incognito;
+
+  /// Whether the open chat's messages and replies may be run again.
+  bool get reruns => !this.incognito && !this.held;
 
   /// The model the open chat is set to, which a reply names only if it came
   /// from another.
@@ -474,7 +483,10 @@ class BlockView extends StatelessWidget {
       summary: summary,
       actions: this.actions,
     ),
-    final EffectBlockContent effect => _Effect(effect: effect),
+    final EffectBlockContent effect => _Effect(
+      effect: effect,
+      rewinds: !this.actions.incognito,
+    ),
     final OfferBlockContent offer => ValueListenableBuilder(
       valueListenable: this.actions.homes,
       builder: (context, homes, _) => ValueListenableBuilder(
@@ -533,7 +545,7 @@ class BlockView extends StatelessWidget {
           outcome: outcome,
           request: this.request,
           onCredits: this.actions.onCredits,
-          onContinue: !this.last || this.actions.held
+          onContinue: !this.last || !this.actions.reruns
               ? null
               : () {
                   if (this.actions.held) return;
@@ -553,7 +565,7 @@ class BlockView extends StatelessWidget {
   /// Runs the turn that ended at block `key` again from its message, as a
   /// new branch; null if its message isn't shown.
   ValueChanged<BuildContext>? tryAgain(String key) {
-    if (this.actions.held) return null;
+    if (!this.actions.reruns) return null;
     final blocks = this.actions.blocks;
     final turn = blocks.turnOf(key);
     if (turn == null) return null;
@@ -1136,7 +1148,7 @@ class UserMessage extends StatelessWidget {
         icon: LxIcons.copy,
         onPressed: () => copyText(context, this.user.text, what: "Message"),
       ),
-    if (!this.actions.held)
+    if (this.actions.reruns)
       MessageAction(
         label: "Edit message",
         icon: LxIcons.edit,
@@ -1146,7 +1158,7 @@ class UserMessage extends StatelessWidget {
 
   /// Go back and Share snapshot.
   List<MessageAction> rareActions(BuildContext context) => [
-    if (!this.actions.held)
+    if (this.actions.reruns)
       MessageAction(
         label: "Go back to before this message",
         icon: LxIcons.rewind,
@@ -1740,7 +1752,7 @@ class AssistantMessage extends StatelessWidget {
       onPressed: () =>
           copyText(context, markdownText(this.reply.markdown), what: "Reply"),
     ),
-    if (!this.actions.held)
+    if (this.actions.reruns)
       MessageAction(
         label: "Regenerate reply",
         icon: LxIcons.regenerate,
@@ -1810,7 +1822,8 @@ class AssistantMessage extends StatelessWidget {
         this.actions.sharesSnapshots &&
         this.reply.markdown.isNotEmpty;
     final rare = [
-      if (!streaming && endsTurn) ...this.rareActions(context),
+      if (!streaming && endsTurn && !this.actions.incognito)
+        ...this.rareActions(context),
       if (shareable) this.actions.snapshotAction(this.reply.node),
     ];
     final branches = this.reply.branches;
@@ -2859,7 +2872,10 @@ class ToolCallCard extends StatelessWidget {
               ],
               for (final effect in call.effects) ...[
                 const SizedBox(height: Space.s300),
-                _EffectLine(what: effect.what),
+                _EffectLine(
+                  what: effect.what,
+                  rewinds: !this.actions.incognito,
+                ),
                 const SizedBox(height: Space.s200),
                 _MonoPanel(label: "Details", text: _prettyJson(effect.detail)),
               ],
@@ -4539,7 +4555,8 @@ class _AskCardState extends State<_AskCard> {
 
   void pick(String option) {
     if (this.sent || this.widget.actions.held) return;
-    this.setState(() => this.sent = true);
+    // An incognito chat's message can be refused, and the option tried again.
+    if (!this.widget.actions.incognito) this.setState(() => this.sent = true);
     this.widget.actions.send(option);
   }
 
@@ -4642,9 +4659,12 @@ class _AskCardState extends State<_AskCard> {
 
 /// Something the agent did that a rewind doesn't take back.
 class _Effect extends StatelessWidget {
-  const _Effect({required this.effect});
+  const _Effect({required this.effect, required this.rewinds});
 
   final EffectBlockContent effect;
+
+  /// As [_EffectLine.rewinds] says.
+  final bool rewinds;
 
   @override
   Widget build(BuildContext context) {
@@ -4659,7 +4679,7 @@ class _Effect extends StatelessWidget {
         vertical: Space.s200,
       ),
       child: _Disclosure(
-        header: _EffectLine(what: this.effect.what),
+        header: _EffectLine(what: this.effect.what, rewinds: this.rewinds),
         child: Padding(
           padding: const EdgeInsets.only(top: Space.s200),
           child: _MonoPanel(
@@ -4673,11 +4693,14 @@ class _Effect extends StatelessWidget {
 }
 
 /// What the agent did that can't be taken back, and that going back won't
-/// undo it.
+/// undo it, where the chat can go back.
 class _EffectLine extends StatelessWidget {
-  const _EffectLine({required this.what});
+  const _EffectLine({required this.what, required this.rewinds});
 
   final String what;
+
+  /// Whether the chat can go back to before a message.
+  final bool rewinds;
 
   @override
   Widget build(BuildContext context) {
@@ -4698,14 +4721,15 @@ class _EffectLine extends StatelessWidget {
             TextSpan(
               text: this.what,
               children: [
-                TextSpan(
-                  text: "  Going back won't undo this action",
-                  style: Fonts.fontUI.copyWith(
-                    color: p.fgSecondary,
-                    fontSize: Fonts.size100,
-                    fontVariations: const [],
+                if (this.rewinds)
+                  TextSpan(
+                    text: "  Going back won't undo this action",
+                    style: Fonts.fontUI.copyWith(
+                      color: p.fgSecondary,
+                      fontSize: Fonts.size100,
+                      fontVariations: const [],
+                    ),
                   ),
-                ),
               ],
             ),
             // As quiet as a call's action.

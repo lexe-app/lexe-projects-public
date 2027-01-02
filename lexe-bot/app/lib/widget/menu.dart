@@ -3,17 +3,25 @@
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, Space;
 
-/// What a [MoreMenu] does: `label`, by `icon`, in the error color if it's
-/// `destructive`.
+/// What a [MoreMenu] does: `label`, by `icon` or by what is `drawn` for one,
+/// in the error color if it's `destructive`.
 class MoreMenuItem {
   const MoreMenuItem(
-    this.icon,
+    IconData this.icon,
     this.label,
     this.onSelected, {
     this.destructive = false,
-  });
+  }) : this.drawn = null;
 
-  final IconData icon;
+  const MoreMenuItem.drawn(
+    Widget this.drawn,
+    this.label,
+    this.onSelected, {
+    this.destructive = false,
+  }) : this.icon = null;
+
+  final IconData? icon;
+  final Widget? drawn;
   final String label;
   final VoidCallback? onSelected;
   final bool destructive;
@@ -26,6 +34,7 @@ class MoreMenu extends StatelessWidget {
     super.key,
     required this.tooltip,
     required this.items,
+    this.icon = LxIcons.more,
     this.color,
     this.iconSize,
     this.visualDensity,
@@ -37,6 +46,7 @@ class MoreMenu extends StatelessWidget {
 
   final String tooltip;
   final List<MoreMenuItem> items;
+  final IconData icon;
   final Color? color;
   final double? iconSize;
   final VisualDensity? visualDensity;
@@ -69,7 +79,7 @@ class MoreMenu extends StatelessWidget {
     final p = LxPalette.of(context);
     return PopupMenuButton<VoidCallback>(
       tooltip: this.tooltip,
-      icon: Icon(LxIcons.more, color: this.color),
+      icon: Icon(this.icon, color: this.color),
       iconSize: this.iconSize,
       style:
           this.style ?? IconButton.styleFrom(visualDensity: this.visualDensity),
@@ -87,14 +97,16 @@ class MoreMenu extends StatelessWidget {
             enabled: item.onSelected != null,
             child: Row(
               children: [
-                Icon(
-                  item.icon,
-                  size: 18,
-                  color: item.onSelected == null
-                      ? p.fgTertiary
-                      : item.destructive
-                      ? p.error
-                      : p.fgSecondary,
+                IconTheme.merge(
+                  data: IconThemeData(
+                    size: 18,
+                    color: item.onSelected == null
+                        ? p.fgTertiary
+                        : item.destructive
+                        ? p.error
+                        : p.fgSecondary,
+                  ),
+                  child: item.drawn ?? Icon(item.icon),
                 ),
                 const SizedBox(width: Space.s300),
                 Flexible(
