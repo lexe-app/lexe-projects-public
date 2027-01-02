@@ -936,24 +936,32 @@ class ChatHeader extends StatelessWidget {
 
   /// The room under which Desktop is in the menu, as on a small phone, where
   /// the title would else have too little. So are an incognito chat's tabs,
-  /// whose place its End takes.
+  /// whose place its End takes. In such a chat Browser takes Desktop's
+  /// place before the title's.
   static const double tight = 390;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, room) => this.header(
-      context,
-      labelled:
-          room.maxWidth >= ChatHeader.labelled &&
-          MediaQuery.sizeOf(context).width >= LxBreakpoints.wide,
-      tight: room.maxWidth < ChatHeader.tight,
-    ),
+    builder: (context, room) {
+      final browses = this.chat?.incognito != null && this.chat!.browser;
+      return this.header(
+        context,
+        labelled:
+            room.maxWidth >= ChatHeader.labelled &&
+            MediaQuery.sizeOf(context).width >= LxBreakpoints.wide,
+        tight: room.maxWidth < ChatHeader.tight,
+        desktopFits:
+            room.maxWidth >=
+            ChatHeader.tight + (browses ? _TitleButton.reach : 0),
+      );
+    },
   );
 
   Widget header(
     BuildContext context, {
     required bool labelled,
     required bool tight,
+    required bool desktopFits,
   }) {
     final store = this.store;
     final p = LxPalette.of(context);
@@ -1010,6 +1018,7 @@ class ChatHeader extends StatelessWidget {
                       // On a phone the lock takes taps past the line's edges.
                       _Overhang(
                         min: Size(0, isDesktop ? 0 : _TitleButton.reach),
+                        below: isDesktop ? 0 : _TitleButton.below,
                         child: Row(
                           children: [
                             Flexible(child: _Title(chat?.title ?? "New chat")),
@@ -1035,13 +1044,16 @@ class ChatHeader extends StatelessWidget {
                                       (incognito ? 2 : 1),
                                 ),
                             ],
-                            if (incognito)
+                            if (incognito) ...[
                               _TitleButton(
                                 icon: const IncognitoMask(),
                                 tooltip: incognitoChat,
                                 onPressed: () => explainIncognito(context),
-                              )
-                            else if (chat != null)
+                              ),
+                              // Its taps end before the next button's.
+                              if (!isDesktop)
+                                const SizedBox(width: _TitleButton.overhang),
+                            ] else if (chat != null)
                               _RenameButton(
                                 onPressed: () => renameChat(
                                   context,
@@ -1054,31 +1066,35 @@ class ChatHeader extends StatelessWidget {
                         ),
                       ),
                       if (status != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 3),
-                          child: Row(
-                            children: [
-                              if (!waits)
-                                const Padding(
-                                  padding: EdgeInsets.only(right: 6),
-                                  child: Spinner(size: 10),
-                                ),
-                              Flexible(
-                                child: Waited(
-                                  label: status,
-                                  since: since,
-                                  builder: (text) => Text(
-                                    text,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Fonts.fontUI.copyWith(
-                                      color: waits ? p.warning : p.fgSecondary,
-                                      fontSize: Fonts.size100,
+                        IgnorePointer(
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Row(
+                              children: [
+                                if (!waits)
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 6),
+                                    child: Spinner(size: 10),
+                                  ),
+                                Flexible(
+                                  child: Waited(
+                                    label: status,
+                                    since: since,
+                                    builder: (text) => Text(
+                                      text,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Fonts.fontUI.copyWith(
+                                        color: waits
+                                            ? p.warning
+                                            : p.fgSecondary,
+                                        fontSize: Fonts.size100,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                     ],
@@ -1096,7 +1112,7 @@ class ChatHeader extends StatelessWidget {
                     control: false,
                   ),
                 ),
-              if (desktop != null && !tight)
+              if (desktop != null && desktopFits)
                 _DesktopButton(labelled: labelled, onPressed: desktop),
               if (chat != null && incognito) ...[
                 _HeaderButton(
@@ -1108,7 +1124,7 @@ class ChatHeader extends StatelessWidget {
                 ),
                 _IncognitoMenu(
                   home: home?.name,
-                  onDesktop: tight ? desktop : null,
+                  onDesktop: desktopFits ? null : desktop,
                   onTabs: tight
                       ? () => showTabs(
                           context,
@@ -1127,7 +1143,7 @@ class ChatHeader extends StatelessWidget {
                   exportChat: store.exportChat,
                   sendFeedback: store.sendFeedback,
                   erases: erasesDeleted(store.session.value),
-                  onDesktop: tight ? desktop : null,
+                  onDesktop: desktopFits ? null : desktop,
                   onSharedLinks:
                       home?.sharesSnapshots == true ||
                           (sharedLinks(store.session.value)?.any(
@@ -1221,6 +1237,9 @@ class _TitleButton extends StatelessWidget {
   /// compact density draws the box 24 px wide, 8 px under its constraints.
   static const double overhang = (reach - 24) / 2;
 
+  /// How far its taps run past each side of a title of one line, 20 px tall.
+  static const double below = (reach - 20) / 2;
+
   @override
   Widget build(BuildContext context) {
     final button = IconButton(
@@ -1244,23 +1263,33 @@ class _TitleButton extends StatelessWidget {
 
 /// Takes the size its child takes at the incoming constraints, but lays the
 /// child out at least `min` and centres it there, where the child draws and
-/// takes taps, past this box's edges too.
+/// takes taps, past this box's edges too. It takes them `below` its child
+/// as well, in place of those that the box above cuts off.
 class _Overhang extends SingleChildRenderObjectWidget {
-  const _Overhang({required this.min, required Widget super.child});
+  const _Overhang({
+    required this.min,
+    this.below = 0,
+    required Widget super.child,
+  });
 
   final Size min;
+  final double below;
 
   @override
   _RenderOverhang createRenderObject(BuildContext context) =>
-      _RenderOverhang(this.min);
+      _RenderOverhang(this.min, this.below);
 
   @override
   void updateRenderObject(BuildContext context, _RenderOverhang overhang) =>
-      overhang.min = this.min;
+      overhang
+        ..min = this.min
+        ..below = this.below;
 }
 
 class _RenderOverhang extends RenderShiftedBox {
-  _RenderOverhang(this._min) : super(null);
+  _RenderOverhang(this._min, this.below) : super(null);
+
+  double below;
 
   Size _min;
   set min(Size min) {
@@ -1302,7 +1331,8 @@ class _RenderOverhang extends RenderShiftedBox {
   // child does.
   @override
   bool hitTest(BoxHitTestResult result, {required Offset position}) =>
-      this.hitTestChildren(result, position: position);
+      this.hitTestChildren(result, position: position) ||
+      this.hitTestChildren(result, position: position - Offset(0, this.below));
 }
 
 /// The pencil beside a chat's title, which renames it. Short enough to keep

@@ -11,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         LiveControl,
         LiveInput,
         LockIntent,
+        PrivacyLevelView,
         SignOutIntent,
         StateLiveViewEvent,
         StopIntent,
@@ -27,8 +28,18 @@ import 'package:lexe_bot/widget/live_stage.dart' show LiveStage;
 import 'composer_test.dart' show png;
 import 'incognito_client.dart';
 import 'incognito_test.dart'
-    show desktop, largePhone, pumpApp, send, start, type;
+    show
+        desktop,
+        headerMask,
+        largePhone,
+        onPhone,
+        pumpApp,
+        send,
+        smallPhone,
+        start,
+        type;
 import 'live_view_test.dart' show doing, page, tabState;
+import 'readable_text.dart' show expectReadableText;
 
 const everywhere = TargetPlatformVariant({
   TargetPlatform.macOS,
@@ -102,6 +113,29 @@ Future<ui.Image> open(
   expect(find.text("Sign in · Shop"), findsOne);
   expect(find.text("shop.example"), findsOne);
   return tester.widget<RawImage>(shownPage).image!;
+}
+
+/// The room around the middle of `finder`'s box in which a tap reaches it.
+Rect taps(WidgetTester tester, Finder finder) {
+  final target = tester.renderObject(finder);
+  final middle = tester.getCenter(finder);
+  double reach(Offset way) {
+    var far = 0.0;
+    while (tester
+        .hitTestOnBinding(middle + way * (far + 0.5))
+        .path
+        .any((entry) => entry.target == target)) {
+      far++;
+    }
+    return far;
+  }
+
+  return Rect.fromLTRB(
+    middle.dx - reach(const Offset(-1, 0)),
+    middle.dy - reach(const Offset(0, -1)),
+    middle.dx + reach(const Offset(1, 0)),
+    middle.dy + reach(const Offset(0, 1)),
+  );
 }
 
 /// Nothing of the page is drawn or held, `drawn` its last picture.
@@ -264,5 +298,75 @@ void main() {
       expect(store.drafts, isEmpty);
       expect("${client.t.dispatched}", isNot(contains("hunter2")));
     }, variant: everywhere);
+  });
+
+  group("the header with its browser", () {
+    for (final size in [smallPhone, largePhone]) {
+      for (final scale in [1.0, 3.12]) {
+        for (final level in [
+          PrivacyLevelView.tee,
+          PrivacyLevelView.unchecked,
+        ]) {
+          testWidgets("fits ${size.width} by ${size.height} at $scale, "
+              "${level.name}", (tester) async {
+            tester.platformDispatcher.textScaleFactorTestValue = scale;
+            addTearDown(tester.platformDispatcher.clearAllTestValues);
+            final client = await browsing(tester, size: size);
+            client.chat.level = level;
+            // On two lines, and a word too long for its line.
+            for (final title in ["The shop's front page", "Mugsandsaucers"]) {
+              client.chat.title = title;
+              client.tell();
+              await turnPage(tester);
+              expect(tester.takeException(), isNull);
+              expectReadableText(tester);
+              expect(
+                tester.getSize(inHeader(find.text(title))).width,
+                greaterThanOrEqualTo(size == smallPhone ? 54 : 80),
+              );
+
+              // Each button takes taps over 44 points of its own.
+              var end = 0.0;
+              for (final button in [
+                find.byTooltip("Chats"),
+                find.byTooltip(RegExp("^Who can read this chat")),
+                headerMask,
+                browserButton,
+                find.byTooltip("End incognito chat"),
+                find.byTooltip("Chat actions"),
+              ]) {
+                final target = taps(tester, inHeader(button));
+                final why = "$title: $button: $target";
+                expect(target.width, greaterThanOrEqualTo(44), reason: why);
+                expect(target.height, greaterThanOrEqualTo(44), reason: why);
+                expect(target.left, greaterThanOrEqualTo(end), reason: why);
+                end = target.right;
+              }
+              expect(end, lessThanOrEqualTo(size.width));
+            }
+          }, variant: onPhone);
+        }
+      }
+    }
+
+    testWidgets(
+      "gives it Desktop's place on a phone, and Desktop the menu",
+      (tester) async {
+        final client = await browsing(tester, size: largePhone);
+        final inRow = inHeader(find.byTooltip("Desktop"));
+        expect(inRow, findsNothing);
+        await tester.tap(find.byTooltip("Chat actions"));
+        await turnPage(tester);
+        expect(find.text("Desktop").hitTestable(), findsOne);
+        await tester.tapAt(const Offset(10, 700));
+        await turnPage(tester);
+
+        client.reply("The shop sells mugs.");
+        await tester.pumpAndSettle();
+        expect(inRow, findsOne);
+        expect(inHeader(browserButton), findsNothing);
+      },
+      variant: onPhone,
+    );
   });
 }
