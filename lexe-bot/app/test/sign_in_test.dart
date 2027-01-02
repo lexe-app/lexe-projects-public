@@ -30,7 +30,8 @@ import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/connections.dart' show privacyPolicy, terms;
-import 'package:lexe_bot/route/signed_out.dart' show RecoveryCodePage;
+import 'package:lexe_bot/route/signed_out.dart'
+    show RecoveryCodePage, WorkingPage;
 import 'package:lexe_bot/store.dart'
     show ClientStore, FakeServer, RemoteServer, Server;
 import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme;
@@ -740,6 +741,37 @@ void main() {
       t.dispatched.last,
       const RecoverIntent(code: "ABCD EFGH", password: strong),
     );
+  });
+
+  testWidgets("the steps under way can all be read in the largest text", (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.reset);
+    tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: const WorkingPage(
+          working: WorkingSessionView(
+            task: SessionTask.signIn,
+            step: SessionStep.stretching,
+            steps: [
+              SessionStep.contacting,
+              SessionStep.stretching,
+              SessionStep.syncing,
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    final last = find.text("Loading your chats");
+    await tester.ensureVisible(last);
+    await frames(tester);
+    expect(tester.getRect(last).bottom, lessThanOrEqualTo(568));
   });
 
   group("resetting by email", () {

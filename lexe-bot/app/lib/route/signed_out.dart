@@ -1287,10 +1287,11 @@ class WorkingPage extends StatelessWidget {
     return Scaffold(
       body: SafeArea(
         child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Padding(
-              padding: const EdgeInsets.all(Space.s500),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s500),
+            child: ConstrainedBox(
+              // The padding is outside this box, so it comes off the 420.
+              constraints: const BoxConstraints(maxWidth: 420 - 2 * Space.s500),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
