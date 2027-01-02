@@ -251,6 +251,8 @@ void main() {
 
       final field = tester.widget<TextField>(keys);
       expect(field.controller!.text, keysSentinel);
+      expect(field.enableIMEPersonalizedLearning, isFalse);
+      expect(field.autofillHints, isNull);
       // An undo brings back none of it, which would type it once more.
       // Android asks for none.
       if (defaultTargetPlatform != TargetPlatform.android) {

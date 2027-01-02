@@ -547,6 +547,9 @@ class _LiveStageState extends State<LiveStage> {
                         onTapOutside: (_) {},
                         autocorrect: false,
                         enableSuggestions: false,
+                        // What the person types may be a secret of the page.
+                        enableIMEPersonalizedLearning: false,
+                        autofillHints: null,
                         enableInteractiveSelection: false,
                         showCursor: false,
                         keyboardType: TextInputType.multiline,
