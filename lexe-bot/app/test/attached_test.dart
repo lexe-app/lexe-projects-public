@@ -950,7 +950,8 @@ void main() {
       final row = tester.element(messages);
       tester.view.devicePixelRatio = tester.view.devicePixelRatio == 2 ? 3 : 2;
       addTearDown(tester.view.resetDevicePixelRatio);
-      await drawUntil(tester, () => reads == 2, what: "the retry");
+      // The row can ask twice within one frame.
+      await drawUntil(tester, () => reads >= 2, what: "the retry");
       await tester.pump();
       expect(find.text("2 of 2"), findsNothing);
       TransformationController? zoom;
