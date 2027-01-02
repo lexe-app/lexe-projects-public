@@ -833,7 +833,8 @@ class AnchoredScrollPhysics extends ScrollPhysics {
       isScrolling: isScrolling,
       velocity: velocity,
     );
-    final atBottom = oldPosition.pixels <= 0.5;
+    // Where the list is now: it may have jumped since it was last laid out.
+    final atBottom = newPosition.pixels <= 0.5;
     // What the keyboard took of a scrolled-up view, or gave back. At the
     // bottom, the list moves with the keyboard.
     final keyboardMoved = this.anchor.takeKeyboardMoved();

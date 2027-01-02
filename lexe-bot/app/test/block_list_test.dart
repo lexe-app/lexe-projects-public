@@ -405,6 +405,32 @@ void main() {
     });
   }
 
+  testWidgets("follows a message whose row comes in the frame that takes the "
+      "list to its end", (tester) async {
+    final t = await pumpChat(tester, RunView.idle);
+    await scrollUp(tester, 300);
+    expect(position(tester).pixels, greaterThan(200.0));
+
+    await tester.enterText(find.byType(TextField), "Over here");
+    await tester.pump();
+    await tester.tap(find.byTooltip("Send"));
+    void show(List<Block> blocks) => t.apply(
+      BlocksUpdate(
+        chat: "a",
+        keys: [...t.store.blocks.keys, for (final block in blocks) block.key],
+        blocks: blocks,
+      ),
+    );
+    show([userBlock("sent", "Over here")]);
+    await settle(tester);
+    expect(position(tester).pixels, 0.0);
+
+    // So does the reply, which would else stream below the screen.
+    show([reply("answer", 4)]);
+    await settle(tester);
+    expect(position(tester).pixels, 0.0);
+  });
+
   testWidgets("holds still in its page as the user types and a reply "
       "streams in", (tester) async {
     final t = await pumpChat(tester, RunView.thinking);
