@@ -545,6 +545,102 @@ fn an_approval_sends_the_path_and_the_receipt() {
     }
 }
 
+/// A chat on a cloud home has a browser once its run called it, for as long
+/// as that run goes, and only that run's calls offer its view. A hand-over
+/// shows as a plain call.
+#[test]
+fn a_run_has_a_browser_of_its_own() {
+    /// Call `call` of the browser's `name`, and its result.
+    fn browser(call: &str, name: &str) -> [Payload; 2] {
+        let made = Payload::ToolCall {
+            call: call.to_owned(),
+            name: name.to_owned(),
+            input: r#"{"task":"Sign in"}"#.to_owned(),
+            gate: None,
+            reason: None,
+            preview: None,
+        };
+        let result = Payload::ToolResult {
+            call: call.to_owned(),
+            output: Vec::new(),
+            is_error: false,
+        };
+        [made, result]
+    }
+
+    for cloud in [true, false] {
+        let mut device = match cloud {
+            true => Device::new(true),
+            false => Device::direct(),
+        };
+        let watches = |device: &mut Device| {
+            let blocks = device.blocks().into_iter();
+            let calls = blocks.filter_map(|block| match block {
+                BlockContent::ToolCall { watch, .. } => Some(watch),
+                _ => None,
+            });
+            (device.view().browser, calls.collect::<Vec<_>>())
+        };
+        // A computer that calls its models itself has no route in a TEE.
+        let allows = Body::Privacy(Privacy::V1 {
+            after: None,
+            change: PrivacyChange::TeeOnly(false),
+        });
+        device.log.write(other_device(), allows);
+        let chat = device.start();
+        if let Some(asked) = device.composer().confirm {
+            let confirm = Intent::ChooseModel {
+                chat: chat.clone(),
+                model: asked.model,
+                seen: asked.seen,
+                warning: ModelChoiceWarning::Confirmed,
+            };
+            device.act(confirm).unwrap();
+        }
+        device.send(&chat, "Look it up").unwrap();
+        assert_eq!(watches(&mut device), (false, vec![]));
+
+        let (_, run) = device.take_run();
+        let [open, opened] = browser("c1", "browser_open");
+        device.commit(&run, id(1), run.turn, open);
+        device.commit(&run, id(2), id(1), opened);
+        assert_eq!(watches(&mut device), (cloud, vec![cloud]));
+        let [hand_over, done] = browser("c2", "browser_hand_over");
+        device.commit(&run, id(3), id(2), hand_over);
+        device.commit(&run, id(4), id(3), done);
+        assert_eq!(watches(&mut device), (cloud, vec![cloud, cloud]));
+
+        // It closes as a question ends the run, and the answer's run starts
+        // with none.
+        let (call, receipt) = (id(5), id(9));
+        device.commit(&run, call, id(4), tool_call("c3", true));
+        device.finish(&run, IncognitoOutcome::Approval { call, receipt });
+        assert_eq!(watches(&mut device), (false, vec![false; 3]));
+        let approve = Intent::Approve {
+            chat,
+            call: call.to_string(),
+            allow: true,
+        };
+        device.act(approve).unwrap();
+        device.take_path();
+        let approval = Payload::Approval {
+            call,
+            allow: true,
+            sig: None,
+        };
+        device.commit(&run, id(6), call, approval);
+        assert_eq!(watches(&mut device), (false, vec![false; 3]));
+        let [_, result] = browser("c3", "shell");
+        device.commit(&run, id(7), id(6), result);
+        let [again, _] = browser("c4", "browser_open");
+        device.commit(&run, id(8), id(7), again);
+        let watched = vec![false, false, false, cloud];
+        assert_eq!(watches(&mut device), (cloud, watched));
+        device.finish(&run, IncognitoOutcome::Done);
+        assert_eq!(watches(&mut device), (false, vec![false; 4]));
+    }
+}
+
 /// An answer to a call whose gate asks for the account's signature carries
 /// one, for the answer given and that call alone.
 #[test]

@@ -31,11 +31,16 @@
 //!
 //! No frame or event outlives its use: none is kept, stored, logged or
 //! shown in a `Debug` output.
+//!
+//! An incognito chat has no browser but its run's, which closes with the
+//! run. So the run holds a `Watcher` of each view, which closes the view as
+//! the run ends, however it ends, and the view then holds nothing of the
+//! tab.
 
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt, iter,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
 
@@ -224,8 +229,16 @@ struct View {
     client: Arc<Inner>,
     home: HomeId,
     chat: ChatId,
-    shared: Mutex<Shared>,
+    shared: Arc<Mutex<Shared>>,
 }
+
+/// An incognito chat's run's hold of a view of its browser: the view closes
+/// as this drops.
+///
+/// It may drop under the client's lock. A view's calls never wait for the
+/// client's lock while they hold the view's, so the drop may take the view's.
+/// The home closes the browser by itself, so the drop sends it nothing.
+pub(crate) struct Watcher(Weak<Mutex<Shared>>);
 
 /// What a view's calls share.
 struct Shared {
@@ -307,40 +320,27 @@ impl LiveView {
         name.starts_with("browser_")
     }
 
-    /// Opens a view of `chat`'s tab on cloud home `home`, and wakes the
-    /// home if it sleeps.
+    /// Opens a view of `chat`'s tab in its cloud home's browser, and wakes
+    /// the home if it sleeps.
     pub(crate) fn open(
-        client: Arc<Inner>,
-        home: HomeId,
-        chat: ChatId,
+        client: &Arc<Inner>,
+        chat: &str,
         max_width: u32,
-    ) -> Self {
-        let shared = Shared {
-            max_width: BrowserFrameOutcome::clamp_width(max_width),
-            seq: None,
-            asking: None,
-            view: None,
-            control: LiveControl::None,
-            take: None,
-            told: None,
-            failed: 0,
-            hidden: false,
-            paused: Paused::No,
-            closed: None,
-            active_at_ms: client.platform.now_ms(),
-            pending: VecDeque::new(),
-            sent_at_ms: None,
-            flushing: false,
-            kick: None,
-        };
-        let view = View {
-            client,
-            home,
-            chat,
-            shared: Mutex::new(shared),
-        };
-        view.wake();
-        Self(Arc::new(view))
+    ) -> Result<Self, ErrorView> {
+        // An incognito chat's run can't end between its check and its hold
+        // of the view.
+        let opened = client.update_unseen(|account| {
+            let state = &mut account.state;
+            let (chat, home) = state.browser_chat(chat)?;
+            let view = View::new(client.clone(), home, chat, max_width);
+            if let Some(chat) = state.incognito.chat_mut(&chat) {
+                chat.watch(Watcher(Arc::downgrade(&view.shared)));
+            }
+            Ok::<_, ErrorView>(Self(Arc::new(view)))
+        });
+        let view = opened.ok_or_else(ErrorView::locked)??;
+        view.0.wake();
+        Ok(view)
     }
 
     /// What the view shows next: a newer frame, a change of the tab, or
@@ -488,13 +488,44 @@ impl LiveView {
 }
 
 impl View {
+    fn new(
+        client: Arc<Inner>,
+        home: HomeId,
+        chat: ChatId,
+        max_width: u32,
+    ) -> Self {
+        let shared = Shared {
+            max_width: BrowserFrameOutcome::clamp_width(max_width),
+            seq: None,
+            asking: None,
+            view: None,
+            control: LiveControl::None,
+            take: None,
+            told: None,
+            failed: 0,
+            hidden: false,
+            paused: Paused::No,
+            closed: None,
+            active_at_ms: client.platform.now_ms(),
+            pending: VecDeque::new(),
+            sent_at_ms: None,
+            flushing: false,
+            kick: None,
+        };
+        Self {
+            client,
+            home,
+            chat,
+            shared: Arc::new(Mutex::new(shared)),
+        }
+    }
+
     fn now(&self) -> u64 {
         self.client.platform.now_ms()
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared> {
-        // A panic while locked leaves no half-made change worth refusing.
-        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+        helpers::lock(&self.shared)
     }
 
     /// What `next` does now: tells what changed, waits, or asks.
@@ -617,7 +648,13 @@ impl View {
     /// Takes or gives back control, as `take` says.
     async fn control(&self, take: bool) -> Result<(), ErrorView> {
         let now = self.now();
-        self.lock().active_at_ms = now;
+        {
+            let mut shared = self.lock();
+            if let Some(why) = &shared.closed {
+                return Err(helpers::other(why));
+            }
+            shared.active_at_ms = now;
+        }
         let online = self.client.read(|state| {
             let account = state.session.account()?;
             let shown = account.state.home_states.get(&self.home);
@@ -814,8 +851,7 @@ impl View {
                 let why = closed.clone();
                 return LiveViewEvent::Closed { why };
             }
-            shared.closed = Some(why.to_owned());
-            shared.let_go()
+            shared.close(why)
         };
         self.unask();
         if give_back {
@@ -838,7 +874,42 @@ impl Drop for View {
     }
 }
 
+impl Watcher {
+    /// Whether its view's UI still holds the view.
+    pub fn is_held(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        let mut shared = helpers::lock(&shared);
+        if shared.closed.is_some() {
+            return;
+        }
+        shared.close(words::RUN_ENDED);
+        // An answer on its way is dropped.
+        shared.asking = None;
+        if let Some(kick) = shared.kick.take() {
+            let _ = kick.send(());
+        }
+    }
+}
+
 impl Shared {
+    /// Closes the view, as `why` says, and forgets the tab: whether a take
+    /// was in force, so that the home is to be told.
+    fn close(&mut self, why: &str) -> bool {
+        self.closed = Some(why.to_owned());
+        let held = self.let_go();
+        self.view = None;
+        self.told = None;
+        held
+    }
+
     /// A new kick, which wakes the `next` that waits on it.
     fn kick(&mut self) -> oneshot::Receiver<()> {
         let (kick, kicked) = oneshot::channel();
@@ -1121,12 +1192,20 @@ mod words {
         "The connection to this computer broke. Try again.";
     pub(super) const LATE: &str =
         "This computer didn't answer in time. Try again.";
+    /// Why a view of an incognito chat's browser closed.
+    pub(super) const RUN_ENDED: &str =
+        "The agent's private browser closed as its run ended.";
     /// What a view says once the UI closed it.
     pub(super) const CLOSED: &str = "Closed.";
 }
 
 mod helpers {
     use super::*;
+
+    pub(super) fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+        // A panic while locked leaves no half-made change worth refusing.
+        shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     pub(super) fn other(why: &str) -> ErrorView {
         ErrorView::new(ErrorKind::Other, why)

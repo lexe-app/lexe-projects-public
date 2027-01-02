@@ -1637,7 +1637,8 @@ pub struct ChatView {
     /// its home has written it, which may be after its first answer.
     pub held: bool,
     /// The chat runs on a cloud home and its agent has called the browser,
-    /// so the live view has its tab to show.
+    /// so the live view has its tab to show. An incognito chat has one only
+    /// while the run that called it goes.
     pub browser: bool,
     /// The chat is a bot; `None` for a chat.
     pub bot: Option<BotView>,
@@ -1978,7 +1979,8 @@ pub enum BlockContent {
         /// What it did that can't be taken back, in order.
         effects: Vec<EffectView>,
         /// Whether a UI offers to watch the call's tab in the live view: a
-        /// browser call's, once written, in a cloud home's chat.
+        /// browser call's, once written, in a cloud home's chat, and in an
+        /// incognito one only while its run goes.
         watch: bool,
         branches: Option<Branches>,
     },

@@ -375,7 +375,8 @@ output: Array<OutputPart>,
 effects: Array<EffectView>, 
 /**
  * Whether a UI offers to watch the call's tab in the live view: a
- * browser call's, once written, in a cloud home's chat.
+ * browser call's, once written, in a cloud home's chat, and in an
+ * incognito one only while its run goes.
  */
 watch: boolean, branches: Branches | null, } | { "kind": "approval", 
 /**
@@ -787,7 +788,8 @@ pending: boolean,
 held: boolean, 
 /**
  * The chat runs on a cloud home and its agent has called the browser,
- * so the live view has its tab to show.
+ * so the live view has its tab to show. An incognito chat has one only
+ * while the run that called it goes.
  */
 browser: boolean, 
 /**

@@ -2675,6 +2675,9 @@ impl AccountState {
     /// Whether `chat`'s run goes on, as its home's open session reports
     /// it: it thinks, runs a tool, or wakes the computer for one.
     pub fn run_going(&self, chat: &ChatId) -> bool {
+        if let Some(chat) = self.incognito.chat(chat) {
+            return chat.runs();
+        }
         matches!(
             self.runs.get(chat),
             Some(RunState::Thinking | RunState::Tool | RunState::Waking)
@@ -2813,6 +2816,24 @@ impl AccountState {
         match self.chat_home(&id) {
             Some(home) => Ok((id, home)),
             None => Err(self.no_chat(&id)),
+        }
+    }
+
+    /// `chat`, saved or incognito, and its home, whose browser has its tab.
+    pub(crate) fn browser_chat(
+        &self,
+        chat: &str,
+    ) -> Result<(ChatId, HomeId), ErrorView> {
+        let other = |why| Err(ErrorView::new(ErrorKind::Other, why));
+        let (id, home) = match self.incognito_chat(chat) {
+            Ok(chat) if !chat.browses() =>
+                return other("The agent's private browser isn't open."),
+            Ok(chat) => (chat.id, chat.home),
+            Err(_) => self.known_chat_home(chat)?,
+        };
+        match self.is_cloud(&home) {
+            true => Ok((id, home)),
+            false => other("Only Cloud's agent has a browser."),
         }
     }
 

@@ -770,7 +770,7 @@ impl AccountState {
             cost: None,
             pending: false,
             held: false,
-            browser: false,
+            browser: self.is_cloud(&chat.home) && chat.browses(),
             bot: None,
             level: self.incognito_level(chat),
             snapshot: None,

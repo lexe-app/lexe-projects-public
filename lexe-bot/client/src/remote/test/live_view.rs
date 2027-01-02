@@ -22,7 +22,7 @@ use crate::live_view::{
 
 /// A JPEG's header alone, of a picture `side` pixels square: all that the
 /// pictures' check reads.
-fn jpeg(side: u16) -> Vec<u8> {
+pub(super) fn jpeg(side: u16) -> Vec<u8> {
     let [s1, s0] = side.to_be_bytes();
     let frame = [8, s1, s0, s1, s0, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0];
     [&[0xFF, 0xD8, 0xFF, 0xC0, 0, 17][..], &frame].concat()

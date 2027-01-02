@@ -850,25 +850,14 @@ impl Client {
 
     /// Opens the live view of chat `chat`'s tab in its home's browser, with
     /// pictures at most `max_width` pixels wide, and wakes the home if it
-    /// sleeps. Only a cloud home has a browser.
+    /// sleeps. Only a cloud home has a browser, and an incognito chat only
+    /// while its run has called it.
     pub fn live_view(
         &self,
         chat: &str,
         max_width: u32,
     ) -> Result<LiveView, ErrorView> {
-        let (chat, home) = self.inner.read(|state| {
-            let account =
-                state.session.account().ok_or_else(ErrorView::locked)?;
-            let (chat, home) = account.state.known_chat_home(chat)?;
-            match account.state.is_cloud(&home) {
-                true => Ok((chat, home)),
-                false => Err(ErrorView::new(
-                    ErrorKind::Other,
-                    "Only Cloud's agent has a browser.",
-                )),
-            }
-        })?;
-        Ok(LiveView::open(self.inner.clone(), home, chat, max_width))
+        LiveView::open(&self.inner, chat, max_width)
     }
 
     // --- Desktop view --- //

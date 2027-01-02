@@ -52,7 +52,7 @@ impl AccountState {
         let mut parsed = std::mem::take(&mut self.markdown);
         let mut markdown = HashMap::new();
         let mut titles = std::mem::take(&mut self.titles);
-        let cloud = self.chat_home(&chat).is_some_and(|h| self.is_cloud(&h));
+        let cloud = self.shown_home(&chat).is_some_and(|h| self.is_cloud(&h));
         let mut blocks = Renderer {
             state: self,
             parsed: &mut parsed,
@@ -339,6 +339,15 @@ impl Renderer<'_> {
         self.blocks
     }
 
+    /// Whether the live view has the tab of `node`, a call of `name`.
+    fn watches(&self, node: &Node, name: &str) -> bool {
+        let open = match self.incognito() {
+            Some(chat) => chat.browser_calls().any(|call| call == node.id),
+            None => LiveView::shows_tool(name),
+        };
+        self.cloud && open
+    }
+
     /// The chat, if it is an incognito one.
     fn incognito(&self) -> Option<&IncognitoChat> {
         self.state.incognito.chat(&self.chat)
@@ -554,7 +563,9 @@ impl Renderer<'_> {
         {
             return self.push(node.id.to_string(), Some(node.at), question);
         }
+        // An incognito chat's browser is never handed over.
         if name == HandOver::TOOL
+            && self.incognito().is_none()
             && let Some((_, false)) = result
             && let Some(hand_over) = self.hand_over(node, input, rest)
         {
@@ -641,7 +652,7 @@ impl Renderer<'_> {
                 working_since: None,
                 output,
                 effects,
-                watch: self.cloud && LiveView::shows_tool(name),
+                watch: self.watches(node, name),
                 branches,
             },
         );

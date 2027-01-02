@@ -1,20 +1,23 @@
 //! Incognito chats through the real client, its stores and a fake home: what
 //! the home gets, and that nothing of a chat reaches anything else.
 
+use futures_util::future;
 use lexe_bot_core::{
     enclave::{EnclaveCheck, Enclaves},
     log::{BlobRef, Part},
     session::{
-        IncognitoEvent, IncognitoOutcome, IncognitoPath, IncognitoRequest,
-        IncognitoRun,
+        BrowserControlOutcome, BrowserControlState, BrowserFrameOutcome,
+        BrowserInput, BrowserViewState, IncognitoEvent, IncognitoOutcome,
+        IncognitoPath, IncognitoRequest, IncognitoRun,
     },
 };
 use rusqlite::types::Value as Sql;
 
-use super::*;
+use super::{live_view::jpeg, *};
 use crate::{
     incognito::{INTERRUPTED, Image},
     intent::ModelChoiceWarning,
+    live_view::{LiveInput, LiveView, LiveViewEvent},
     view::{AttachmentView, ExportParts, SearchView},
 };
 
@@ -27,6 +30,9 @@ const OUTPUT: &str = "output-private-words";
 const REPLY: &str = "reply-private-words";
 const TITLE: &str = "title-private-words";
 const PICTURE: &str = "picture-private-bytes";
+const HOST: &str = "host-private.example";
+const PAGE: &str = "page-private-words";
+const FRAME: &str = "frame-private-bytes";
 
 /// Rows of the platform's databases, each with its table's name.
 type Rows = Vec<(String, Vec<Sql>)>;
@@ -218,6 +224,65 @@ impl Device {
         });
     }
 
+    /// Has `run` call its browser after `parent`, and waits until the open
+    /// chat shows that it has one.
+    async fn browse(&mut self, run: &IncognitoRun, parent: NodeId) -> NodeId {
+        let call = Payload::ToolCall {
+            call: "b1".to_owned(),
+            name: "browser_open".to_owned(),
+            input: json!({ "url": format!("https://{HOST}/") }).to_string(),
+            gate: None,
+            reason: None,
+            preview: None,
+        };
+        let call = self.commit(run, parent, call);
+        self.watch
+            .until("the browser", |w| offers_view(w) == [true; 2])
+            .await;
+        call
+    }
+
+    /// The live view's requests received, each with the chat it names.
+    fn view_requests(&self) -> Vec<(u64, ChatId)> {
+        let received = self.received.lock().unwrap();
+        let requests = received.iter().filter_map(|message| match message {
+            ToHome::BrowserFrame { request, chat, .. }
+            | ToHome::BrowserControl { request, chat, .. } =>
+                Some((*request, *chat)),
+            _ => None,
+        });
+        requests.collect()
+    }
+
+    /// Waits for the live view's request `n`, from 0, and returns its number.
+    async fn view_request(&self, n: usize) -> u64 {
+        let asked = async || self.view_requests().len() > n;
+        poll_until("a live view's request", asked).await;
+        self.view_requests()[n].0
+    }
+
+    fn answer_frame(&self, request: u64, outcome: BrowserFrameOutcome) {
+        let answer = ToClient::BrowserFrame { request, outcome };
+        self.sends.lock().unwrap().push(answer);
+    }
+
+    /// Has the home answer the live view's request `n` with [`page`], which
+    /// `view` shows.
+    async fn draws(&self, view: &LiveView, n: usize) {
+        let answer = async {
+            let request = self.view_request(n).await;
+            self.answer_frame(request, page(n as u64));
+        };
+        let shown = tokio::time::timeout(WAIT, view.next());
+        let (shown, ()) = future::join(shown, answer).await;
+        let Ok(LiveViewEvent::Frame { data, view, .. }) = shown else {
+            panic!("A frame: {shown:?}");
+        };
+        assert!(holds(&data, FRAME));
+        assert_eq!(view.host.as_deref(), Some(HOST));
+        assert_eq!(view.title, PAGE);
+    }
+
     /// Waits until the open chat's turn is at `run`, as the client has it: the
     /// last view sent may be from before the turn began.
     async fn until_run(&mut self, run: RunView) {
@@ -268,7 +333,10 @@ impl Device {
     /// Checks that nothing of a chat with `ids` is in any row, in any value
     /// ever stored, or in what the servers and the home's other messages got.
     async fn holds_nothing(&self, ids: &[String]) {
-        let words = [DRAFT, TEXT, IMAGE, INPUT, OUTPUT, REPLY, TITLE, PICTURE];
+        let words = [
+            DRAFT, TEXT, IMAGE, INPUT, OUTPUT, REPLY, TITLE, PICTURE, HOST,
+            PAGE, FRAME,
+        ];
         let secrets = words
             .into_iter()
             .chain(ids.iter().map(String::as_str))
@@ -291,10 +359,16 @@ impl Device {
             clear("a stored value", value);
         }
         for message in &*self.received.lock().unwrap() {
-            if !matches!(message, ToHome::Incognito { .. }) {
-                let json = serde_json::to_vec(message).unwrap();
-                clear("a message of a saved chat's", &json);
+            let mut message = message.clone();
+            match &mut message {
+                ToHome::Incognito { .. } => continue,
+                // An ask names its chat, and nothing else of it.
+                ToHome::BrowserFrame { chat, .. } =>
+                    *chat = ChatId::from_rng(&mut SysRng::new()),
+                _ => (),
             }
+            let json = serde_json::to_vec(&message).unwrap();
+            clear("another message", &json);
         }
         let servers = self.platform.servers();
         for url in &servers.urls {
@@ -325,6 +399,30 @@ fn takes_piece(message: &ToHome) -> Option<ToClient> {
         taken: offset + data.len(),
     };
     Some(ToClient::Incognito { event })
+}
+
+/// Frame `seq` of a page of the agent's.
+fn page(seq: u64) -> BrowserFrameOutcome {
+    let control = BrowserControlState::None;
+    BrowserFrameOutcome::Frame {
+        seq,
+        data: [&jpeg(640)[..], FRAME.as_bytes()].concat(),
+        width: 1280,
+        height: 800,
+        view: BrowserViewState::new(Some(HOST), PAGE, control, false),
+    }
+}
+
+/// Whether the open chat, if any, offers the view of its browser, on its
+/// header and on a call.
+fn offers_view(w: &Watch) -> [bool; 2] {
+    let Some(chat) = &w.chat else {
+        return [false; 2];
+    };
+    let watched = w.blocks.iter().any(|block| {
+        matches!(block.content, BlockContent::ToolCall { watch: true, .. })
+    });
+    [chat.browser, watched]
 }
 
 fn is_outbox(row: &[Sql]) -> bool {
@@ -383,8 +481,8 @@ fn says_interrupted(w: &Watch) -> bool {
 }
 
 /// A chat's whole life leaves every store as it was, and reaches only its
-/// home: a draft, an image, a stream, a gated call with its approval, a stop
-/// and the end.
+/// home: a draft, an image, a stream, a gated call with its approval, the
+/// view of its browser, a stop and the end.
 #[tokio::test(start_paused = true)]
 async fn nothing_of_a_chat_is_kept() {
     let mut device = Device::open(true).await;
@@ -479,6 +577,10 @@ async fn nothing_of_a_chat_is_kept() {
     });
     let result = device.commit(&run, approval, result);
     device.until_run(RunView::Thinking).await;
+    let browsed = device.browse(&run, result).await;
+    let view = device.client.live_view(&chat, 800).unwrap();
+    device.draws(&view, 0).await;
+    device.draws(&view, 1).await;
     device.client.dispatch(Intent::Stop { chat: chat.clone() });
     assert!(matches!(
         device.request(2).await,
@@ -486,6 +588,7 @@ async fn nothing_of_a_chat_is_kept() {
     ));
     device.finish(&run, IncognitoOutcome::Stopped);
     device.until_run(RunView::Idle).await;
+    assert!(matches!(view.next().await, LiveViewEvent::Closed { .. }));
     let paths = paths(&device.requests());
     assert_eq!(paths.len(), 2);
     assert!(holds(&paths[0].images[0].data, IMAGE));
@@ -514,11 +617,211 @@ async fn nothing_of_a_chat_is_kept() {
     assert!(tap.next().now_or_never().is_none());
 
     device.pass().await;
-    let nodes = [run.turn, said, call, receipt, approval, result];
+    let nodes = [run.turn, said, call, receipt, approval, result, browsed];
     let mut ids = nodes.map(|id| id.to_string()).to_vec();
     ids.extend([chat, image.hash]);
     ids.extend([picture.hash.to_string(), sig.to_string()]);
     device.holds_nothing(&ids).await;
+}
+
+/// The view of a run's browser closes as the run ends, however it ends. It
+/// shows no frame that comes later, and the client asks for none, offers no
+/// view and opens none.
+#[tokio::test(start_paused = true)]
+async fn a_runs_browser_closes_with_it() {
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    enum Ending {
+        Done,
+        Approval,
+        End,
+        LostSession,
+        Lock,
+        SignOut,
+    }
+    let endings = [
+        Ending::Done,
+        Ending::Approval,
+        Ending::End,
+        Ending::LostSession,
+        Ending::Lock,
+        Ending::SignOut,
+    ];
+    for ending in endings {
+        let mut device = Device::open(true).await;
+        let chat = device.start().await;
+        device.send(&chat, TEXT);
+        let run = device.run(0).await;
+        assert!(device.client.live_view(&chat, 800).is_err());
+        let call = device.browse(&run, run.turn).await;
+        let view = device.client.live_view(&chat, 800).unwrap();
+        device.draws(&view, 0).await;
+
+        // The run ends with an ask in flight.
+        let asking = view.clone();
+        let next = tokio::spawn(async move { asking.next().await });
+        let asked = device.view_request(1).await;
+        match ending {
+            Ending::Done => device.finish(&run, IncognitoOutcome::Done),
+            Ending::Approval => {
+                let result = Payload::ToolResult {
+                    call: "b1".to_owned(),
+                    output: Vec::new(),
+                    is_error: false,
+                };
+                let result = device.commit(&run, call, result);
+                let gated = Payload::ToolCall {
+                    call: "c1".to_owned(),
+                    name: "shell".to_owned(),
+                    input: json!({ "command": INPUT }).to_string(),
+                    gate: Some(Gate::Approval),
+                    reason: None,
+                    preview: None,
+                };
+                let call = device.commit(&run, result, gated);
+                let receipt = NodeId::from_rng(&mut SysRng::new());
+                let outcome = IncognitoOutcome::Approval { call, receipt };
+                device.finish(&run, outcome);
+            }
+            Ending::End => {
+                let chat = chat.clone();
+                device.client.dispatch(Intent::EndIncognito { chat });
+            }
+            Ending::LostSession => device.home_down().await,
+            Ending::Lock => device.client.dispatch(Intent::Lock),
+            Ending::SignOut => device.client.dispatch(Intent::SignOut),
+        }
+        let closed = tokio::time::timeout(WAIT, next).await.unwrap().unwrap();
+        let LiveViewEvent::Closed { why } = &closed else {
+            panic!("{ending:?}: {closed:?}");
+        };
+        assert!(why.contains("run ended"), "{ending:?}: {why}");
+
+        // A late frame changes nothing.
+        if matches!(ending, Ending::Done | Ending::Approval | Ending::End) {
+            device.answer_frame(asked, page(8));
+        }
+        assert_eq!(view.next().await, closed);
+        assert!(view.take_control().await.is_err());
+        assert!(device.client.live_view(&chat, 800).is_err());
+        let offers_none = |w: &Watch| offers_view(w) == [false; 2];
+        let what = format!("end of the view: {ending:?}");
+        device.watch.until(&what, offers_none).await;
+
+        let asks = match ending {
+            Ending::LostSession => {
+                device.home_up(true, true).await;
+                0
+            }
+            Ending::Lock => {
+                let locked = |w: &Watch| {
+                    matches!(w.session, Some(SessionView::Locked { .. }))
+                };
+                device.watch.until("locked", locked).await;
+                unlock(&device.client);
+                device.watch.until("unlocked", Watch::ready).await;
+                2
+            }
+            Ending::SignOut => {
+                device.watch.until("signed out", signed_out(true)).await;
+                assert_eq!(device.view_requests().len(), 2);
+                continue;
+            }
+            Ending::Done | Ending::Approval | Ending::End => 2,
+        };
+        device.pass().await;
+        assert!(device.client.live_view(&chat, 800).is_err());
+        assert_eq!(device.view_requests().len(), asks, "{ending:?}");
+        let ids = [chat, run.turn.to_string(), call.to_string()];
+        device.holds_nothing(&ids).await;
+    }
+}
+
+/// The person may take a run's browser, whose home hears their input. The
+/// run's end drops what they typed since, and needs no give-back.
+#[tokio::test(start_paused = true)]
+async fn the_person_takes_a_runs_browser() {
+    let mut device = Device::open(true).await;
+    let chat = device.start().await;
+    device.send(&chat, TEXT);
+    let run = device.run(0).await;
+    device.browse(&run, run.turn).await;
+    let view = device.client.live_view(&chat, 800).unwrap();
+    let answer = async {
+        let request = device.view_request(0).await;
+        let outcome = BrowserControlOutcome::Done;
+        let answer = ToClient::BrowserControl { request, outcome };
+        device.sends.lock().unwrap().push(answer);
+    };
+    let (taken, ()) = future::join(view.take_control(), answer).await;
+    assert_eq!(taken, Ok(()));
+
+    let type_in = |text: &str| {
+        view.input(vec![LiveInput::Text {
+            text: text.to_owned(),
+        }]);
+    };
+    let typed = || {
+        let received = device.received.lock().unwrap();
+        let typed = received.iter().filter_map(|message| match message {
+            ToHome::BrowserInput { chat, events } => {
+                assert_eq!(*chat, run.chat);
+                Some(events.clone())
+            }
+            _ => None,
+        });
+        typed.flatten().collect::<Vec<_>>()
+    };
+    type_in("tides");
+    poll_until("the input", async || !typed().is_empty()).await;
+    device.finish(&run, IncognitoOutcome::Done);
+    let closed = tokio::time::timeout(WAIT, async {
+        while !matches!(view.next().await, LiveViewEvent::Closed { .. }) {}
+    });
+    closed.await.expect("The view closes");
+
+    let requests = device.view_requests().len();
+    type_in("later");
+    assert!(view.take_control().await.is_err());
+    drop(view);
+    let sent = [BrowserInput::Text {
+        text: "tides".to_owned(),
+    }];
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(typed(), sent);
+    assert_eq!(device.view_requests().len(), requests);
+}
+
+/// The view of a run's browser opens on the chat's own device alone.
+#[tokio::test(start_paused = true)]
+async fn another_device_sees_no_browser() {
+    let mut device = Device::open(true).await;
+    let chat = device.start().await;
+    device.send(&chat, TEXT);
+    let run = device.run(0).await;
+    device.browse(&run, run.turn).await;
+    let view = device.client.live_view(&chat, 800).unwrap();
+    device.draws(&view, 0).await;
+
+    let account = Writer::of(&device.client).account;
+    let (other, mut watch) = sign_in_elsewhere(&device.platform, account).await;
+    let saved = device.saved.to_string();
+    watch
+        .until("the saved chat", |w| w.chats.iter().any(|c| c.id == saved))
+        .await;
+    let home = device.home;
+    watch.until("the home", online(home)).await;
+    assert!(other.live_view(&chat, 800).is_err());
+    other.dispatch(Intent::OpenChat {
+        chat: Some(chat.clone()),
+    });
+    other.dispatch(Intent::OpenChat { chat: Some(saved) });
+    watch
+        .until("the saved chat open", |w| w.chat.is_some())
+        .await;
+    assert_eq!(offers_view(&watch), [false; 2]);
+    assert!(watch.chats.iter().all(|c| !c.incognito));
+    assert_eq!(device.view_requests().len(), 1);
+    assert_eq!(device.view_requests()[0].1, run.chat);
 }
 
 /// What reads, exports, shares or reports saved chats refuses an incognito

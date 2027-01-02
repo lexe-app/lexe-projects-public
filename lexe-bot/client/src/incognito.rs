@@ -9,6 +9,10 @@
 //! What a chat sends waits in the owner too, for its home's open session to
 //! take. A session that ends clears what it didn't take, so nothing private
 //! goes to the next one by itself.
+//!
+//! A run that calls the browser gets a private one from its home, which
+//! closes as the run ends. The owner holds no picture, address or title of
+//! the browser's: a live view has them, and closes with the run.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -32,7 +36,10 @@ use lexe_crypto::{
     rng::{RngExt, SysRng},
 };
 
-use crate::view::{AttachmentView, RunView};
+use crate::{
+    live_view::{LiveView, Watcher},
+    view::{AttachmentView, RunView},
+};
 
 /// What a turn says that ended with its home's last word of it unheard.
 pub(crate) const INTERRUPTED: &str = "Turn interrupted. An action the agent \
@@ -137,6 +144,10 @@ enum Turn {
         run: IncognitoRun,
         answer: Option<Answer>,
         stopping: bool,
+        /// How many nodes its path had as it began.
+        began: usize,
+        /// The views of its browser, which close with it.
+        watchers: Vec<Watcher>,
     },
     /// The run paused at gated call `call`.
     Waiting {
@@ -429,6 +440,8 @@ impl Incognito {
             run,
             answer,
             stopping: false,
+            began: chat.nodes.len(),
+            watchers: Vec::new(),
         };
         self.push(home, id, request);
         Ok(())
@@ -568,6 +581,41 @@ impl IncognitoChat {
 
     pub fn idle(&self) -> bool {
         matches!(self.turn, Turn::Idle)
+    }
+
+    /// Whether its home has a run of it that goes on.
+    pub fn runs(&self) -> bool {
+        matches!(self.turn, Turn::Running { .. })
+    }
+
+    /// Whether its run has called its private browser.
+    pub fn browses(&self) -> bool {
+        self.browser_calls().next().is_some()
+    }
+
+    /// The browser calls of its run, if one goes: an earlier run's browser is
+    /// closed.
+    pub fn browser_calls(&self) -> impl Iterator<Item = NodeId> {
+        let began = match self.turn {
+            Turn::Running { began, .. } => began,
+            _ => self.nodes.len(),
+        };
+        let nodes = self.nodes.iter().skip(began);
+        nodes
+            .filter(|node| match &node.payload {
+                Payload::ToolCall { name, .. } => LiveView::shows_tool(name),
+                _ => false,
+            })
+            .map(|node| node.id)
+    }
+
+    /// Has the view that `watcher` holds close with its run, or at once if
+    /// none goes.
+    pub fn watch(&mut self, watcher: Watcher) {
+        if let Turn::Running { watchers, .. } = &mut self.turn {
+            watchers.retain(Watcher::is_held);
+            watchers.push(watcher);
+        }
     }
 
     /// The paused run that its queued turn resumes.
