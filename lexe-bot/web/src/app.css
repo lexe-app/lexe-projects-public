@@ -984,6 +984,11 @@ dialog {
   color: var(--text);
 }
 
+/* Buttons that one line can't hold, as with the text enlarged, take more. */
+dialog .buttons {
+  flex-wrap: wrap;
+}
+
 dialog::backdrop {
   background: var(--scrim);
 }
