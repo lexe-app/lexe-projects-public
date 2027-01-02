@@ -728,6 +728,10 @@ select {
   font: inherit;
 }
 
+input:placeholder-shown {
+  text-overflow: ellipsis;
+}
+
 /* Drawn by the page, as WebKit's own select ignores its box's size: the
  * chevron is two triangles, in the theme's colour. */
 select {
