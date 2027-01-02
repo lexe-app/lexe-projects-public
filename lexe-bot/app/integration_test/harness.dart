@@ -169,7 +169,15 @@ class Harness {
     this.said.removeWhere(matches);
   }
 
+  /// Taps the first of `finder`, once it takes a tap: a menu that is still
+  /// opening does not.
   Future<void> tap(Finder finder) async {
+    await this.untilThat(
+      "${finder.describeMatch(Plurality.many)} to take a tap",
+      () =>
+          finder.evaluate().isNotEmpty &&
+          finder.first.hitTestable().evaluate().isNotEmpty,
+    );
     await this.tester.tap(finder.first);
     await this.settle(const Duration(milliseconds: 250));
   }
