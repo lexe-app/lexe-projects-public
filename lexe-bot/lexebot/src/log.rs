@@ -109,14 +109,19 @@ use tokio::{
 };
 use tokio_tungstenite::tungstenite::Message;
 
+use self::lock::Lock;
 use crate::{
     backend::{Backend, BackendError, Backoff, Pings, Unreachable},
     pairing::Pairing,
-    relocks::Relocks,
+    relocks::{Kept as KeptRelocks, Relocks},
     start::Limits,
     tap::Tap,
     time,
 };
+
+// TODO(ai): Remove once the outside route asks it.
+#[allow(dead_code)]
+pub mod lock;
 
 /// The log, as one home sees it.
 pub struct HomeLog {
@@ -182,6 +187,9 @@ pub struct HomeLog {
     /// Changes as the home reads a `privacy` record or takes a relock, if it
     /// takes them.
     privacy: watch::Sender<()>,
+    /// Whether a home that takes relocks follows the live log, having read
+    /// all that the log held once the socket opened.
+    following: watch::Sender<bool>,
     /// Set once the home stops, which ends every wait for the log.
     closed: watch::Sender<bool>,
     /// Why the log is unavailable now, if it is.
@@ -893,6 +901,7 @@ impl HomeLog {
             max_replica_bytes,
             halted: watch::channel(None).0,
             privacy: watch::channel(()).0,
+            following: watch::channel(false).0,
             closed: watch::channel(false).0,
             unavailable: watch::channel(Unavailable::default()).0,
         };
@@ -1525,11 +1534,19 @@ impl HomeLog {
 
     /// Has a cloud home take relocks ([`Relocks`]), which a home that doesn't
     /// enforce the account's lock ignores. Called before the home reads any
-    /// record, as each `privacy` record may settle one.
-    pub fn take_relocks(&self) {
+    /// record, as each `privacy` record may settle one. Gives the [`Lock`],
+    /// unless the home has no computer, and so no mark to check.
+    pub fn take_relocks(self: &Arc<Self>) -> Option<Lock> {
         let mut seen = self.seen.write().unwrap();
-        debug_assert!(seen.last.is_none() && seen.chain.is_some());
+        debug_assert!(seen.last.is_none());
+        let gate = seen.chain.as_ref().map(|chain| chain.gate);
+        debug_assert!(gate.is_some());
         seen.relocks = Some(Relocks::default());
+        (gate == Some(Gate::Disk)).then(|| Lock::new(self.clone()))
+    }
+
+    fn takes_relocks(&self) -> bool {
+        self.seen.read().unwrap().relocks.is_some()
     }
 
     /// Takes a device's `relock`, if the home takes them.
@@ -1539,8 +1556,9 @@ impl HomeLog {
         });
     }
 
-    /// Takes the relocks that the home `kept` on its computer.
-    pub fn take_kept_relocks(&self, kept: Vec<Relock>) {
+    /// Takes the relocks that the home `kept` on its computer; `None` if
+    /// they don't read.
+    pub fn take_kept_relocks(&self, kept: Option<Vec<Relock>>) {
         self.change_relocks(|relocks, model| {
             relocks.take_kept(kept, &self.account_pk, model);
             true
@@ -1557,6 +1575,14 @@ impl HomeLog {
         if change(relocks, model) {
             self.privacy.send_replace(());
         }
+    }
+
+    /// Whether the home may replace the relocks that its computer keeps,
+    /// which it may not while it acts as locked for want of them.
+    pub fn replaces_kept_relocks(&self) -> bool {
+        let seen = self.seen.read().unwrap();
+        let relocks = seen.relocks.as_ref();
+        relocks.is_some_and(|relocks| relocks.kept() == KeptRelocks::Read)
     }
 
     /// The relocks that wait, and the privacy edit the home acts on: the
@@ -2564,7 +2590,9 @@ impl HomeLog {
         let mut backoff = Backoff::new();
         let mut unreachable = Unreachable::new("the live log", &self.backend);
         while self.halted().is_none() {
-            match self.follow_once(&mut unreachable).await {
+            let followed = self.follow_once(&mut unreachable).await;
+            self.following.send_replace(false);
+            match followed {
                 Ok(()) => tracing::info!("The live log closed; reconnecting"),
                 Err(error) => unreachable.failed(&error),
             }
@@ -2612,6 +2640,12 @@ impl HomeLog {
                 LiveMessage::Epoch(LiveEpoch { epoch: said, .. }) => {
                     self.check_epoch(said)?;
                     epoch_said = true;
+                    // The log may have grown between the catch-up above and
+                    // the socket's opening.
+                    if self.takes_relocks() {
+                        self.catch_up().await?;
+                        self.following.send_replace(true);
+                    }
                     continue;
                 }
                 LiveMessage::Keepalive | LiveMessage::Unknown => continue,
@@ -4064,10 +4098,22 @@ mod test {
         account: &Account,
         gate: Gate,
     ) -> Arc<HomeLog> {
+        let log = unread_cloud_log(fake, account, gate);
+        log.catch_up().await.unwrap();
+        log
+    }
+
+    /// The log of `account`'s cloud home on `fake`, behind `gate`, before
+    /// it reads anything.
+    pub(super) fn unread_cloud_log(
+        fake: &FakeBackend,
+        account: &Account,
+        gate: Gate,
+    ) -> Arc<HomeLog> {
         let agent = account.agent_secret().derive_agent_key_pair();
         let backend = Backend::new(&fake.url, agent);
         let home = HomeId::from_array([0x99; 16]);
-        let log = HomeLog::new(
+        HomeLog::new(
             WriterId::from(home),
             account.home_key(&home, HomeKind::Cloud),
             account.log_key(),
@@ -4075,9 +4121,7 @@ mod test {
             Arc::new(backend),
             Reader::Cloud(gate),
             Limits::default(),
-        );
-        log.catch_up().await.unwrap();
-        log
+        )
     }
 
     /// Writes `records` records to `fake`'s log, as `device`.

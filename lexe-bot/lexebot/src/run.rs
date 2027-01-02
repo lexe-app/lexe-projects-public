@@ -778,7 +778,7 @@ impl Running {
         let takes_relocks =
             gates.enforce_tee_only && matches!(place, Place::Cloud { .. });
         if takes_relocks {
-            log.take_relocks();
+            let _ = log.take_relocks();
         }
         let caught_up = async {
             // A read that fails for now reads on from the last record read.
@@ -1923,7 +1923,7 @@ mod helpers {
         let mut changed = home.log.subscribe_privacy();
         let mut kept = match &home.relock_files {
             Some(files) => files.read().await,
-            None => Vec::new(),
+            None => Some(Vec::new()),
         };
         home.log.take_kept_relocks(kept.clone());
 
@@ -1932,14 +1932,15 @@ mod helpers {
             changed.borrow_and_update();
             let (waiting, edit) = home.log.relocks();
             if let Some(files) = &home.relock_files
-                && waiting != kept
+                && home.log.replaces_kept_relocks()
+                && Some(&waiting) != kept.as_ref()
             {
                 if let Err(error) = files.write(&waiting).await {
                     tracing::warn!("Failed to keep the relocks: {error}");
                     backoff.wait().await;
                     continue;
                 }
-                kept = waiting;
+                kept = Some(waiting);
             }
             home.hub.set_privacy_edit(edit);
             if changed.changed().await.is_err() {

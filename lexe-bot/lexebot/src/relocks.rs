@@ -20,10 +20,22 @@ use crate::mark;
 /// The relocks that wait, by what the home read of the log.
 #[derive(Default)]
 pub struct Relocks {
+    kept: Kept,
     /// At most one of each device, its latest, in the order they arrived.
     waiting: Vec<(RecordRef, Relock)>,
     /// The `n` through which each device's relocks wait no more.
     settled: BTreeMap<WriterId, u64>,
+}
+
+/// What the home knows of the relocks it kept before it started.
+#[derive(Copy, Clone, Default, Eq, PartialEq)]
+pub enum Kept {
+    #[default]
+    Unread,
+    Read,
+    /// None of their files reads, so one that waits may be lost. The home
+    /// acts as locked until the log turns the lock on again.
+    Lost,
 }
 
 impl Relocks {
@@ -48,13 +60,18 @@ impl Relocks {
     }
 
     /// Takes the relocks `kept` on the computer, which arrived before those
-    /// that wait already.
+    /// that wait already; `None` if their files don't read.
     pub fn take_kept(
         &mut self,
-        kept: Vec<Relock>,
+        kept: Option<Vec<Relock>>,
         account_pk: &ed25519::PublicKey,
         model: &Model,
     ) {
+        let Some(kept) = kept else {
+            self.kept = Kept::Lost;
+            return;
+        };
+        self.kept = Kept::Read;
         let arrived = std::mem::take(&mut self.waiting);
         let arrived = arrived.into_iter().map(|(_, relock)| relock);
         for relock in kept.into_iter().chain(arrived) {
@@ -70,12 +87,21 @@ impl Relocks {
         // lost. Only an edit that locks may, as the lock must then be on by
         // the log.
         if let Privacy::V1 {
-            after: Some(after),
+            after,
             change: PrivacyChange::TeeOnly(true),
         } = edit
         {
-            self.settle_through(after.record);
+            if let Some(after) = after {
+                self.settle_through(after.record);
+            }
+            if self.kept == Kept::Lost {
+                self.kept = Kept::Read;
+            }
         }
+    }
+
+    pub fn kept(&self) -> Kept {
+        self.kept
     }
 
     /// The relocks that wait, in the order they arrived.
@@ -134,8 +160,9 @@ impl RelockFiles {
     }
 
     /// The relocks kept, once the computer answers: those of the first file
-    /// that reads, which is the newer if they differ.
-    pub async fn read(&self) -> Vec<Relock> {
+    /// that reads, which is the newer if they differ. `None` if there are
+    /// files and none reads.
+    pub async fn read(&self) -> Option<Vec<Relock>> {
         mark::until_read("the relocks", || self.read_files()).await
     }
 
@@ -149,8 +176,9 @@ impl RelockFiles {
         Ok(())
     }
 
-    async fn read_files(&self) -> Result<Vec<Relock>, ComputerError> {
+    async fn read_files(&self) -> Result<Option<Vec<Relock>>, ComputerError> {
         self.0.ready().await?;
+        let mut none_kept = true;
         for file in Self::FILES {
             let json = match self.0.read(Path::new(file), None).await {
                 Ok(read) => read.data,
@@ -158,10 +186,11 @@ impl RelockFiles {
                 Err(error) => return Err(error),
             };
             match serde_json::from_slice(&json) {
-                Ok(relocks) => return Ok(relocks),
+                Ok(relocks) => return Ok(Some(relocks)),
                 Err(_) => tracing::warn!("The relocks at {file} don't read"),
             }
+            none_kept = false;
         }
-        Ok(Vec::new())
+        Ok(none_kept.then(Vec::new))
     }
 }
