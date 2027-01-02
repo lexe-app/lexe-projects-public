@@ -1123,8 +1123,10 @@ $effect.pre(() => {
     color: inherit;
   }
 
+  /* With the page's menu button, which comes first. */
   .mask,
-  .end {
+  .end,
+  .chat-head:has(> .mask) > :global(button:first-child) {
     flex: none;
   }
 
@@ -1193,13 +1195,22 @@ $effect.pre(() => {
   }
 
   /* An incognito chat's exposure leaves its title no room on a small phone,
-     so only a screen reader gets the title there. */
+     so only a screen reader gets the title there. The words alone say the
+     exposure, and End is narrower, so that the agent's browser fits. */
   @container chat-head (width < 22rem) {
     .mask + .title:has(+ .exposed) {
       position: absolute;
       width: 1px;
       height: 1px;
       clip-path: inset(50%);
+    }
+
+    .mask ~ .exposed > :global(svg) {
+      display: none;
+    }
+
+    button.end {
+      padding-inline: var(--space-2);
     }
   }
 
