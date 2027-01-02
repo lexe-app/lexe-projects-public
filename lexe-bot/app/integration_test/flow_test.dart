@@ -669,16 +669,18 @@ class Tour {
     await h.shoot("32-report");
 
     if (isDesktop) {
-      // A message's context menu.
+      // A message's context menu, from a click on its words: the line goes
+      // on past them, where a click opens none.
       final reply = this.inChat(this.text("Sent to")).first;
+      final words = this.tester.getTopLeft(reply) + const Offset(20, 10);
       final mouse = await this.tester.createGesture(
         kind: PointerDeviceKind.mouse,
         buttons: kSecondaryMouseButton,
       );
-      await mouse.addPointer(location: this.tester.getCenter(reply));
-      await mouse.down(this.tester.getCenter(reply));
+      await mouse.addPointer(location: words);
+      await mouse.down(words);
       await mouse.up();
-      await h.settle();
+      await h.until(find.byType(AdaptiveTextSelectionToolbar));
       await h.shoot("33-context-menu");
       await this.tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await mouse.removePointer();
