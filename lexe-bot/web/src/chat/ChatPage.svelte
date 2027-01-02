@@ -1123,10 +1123,9 @@ $effect.pre(() => {
     color: inherit;
   }
 
-  /* With the page's menu button, which comes first. */
-  .mask,
+  /* The title alone gives way, cut short, and the buttons keep their size. */
   .end,
-  .chat-head:has(> .mask) > :global(button:first-child) {
+  .chat-head > :global(button) {
     flex: none;
   }
 
