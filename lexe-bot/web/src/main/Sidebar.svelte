@@ -1346,6 +1346,16 @@ with a mark for what the open sidebar says of Settings and the sync. -->
     flex: 1 1 auto;
   }
 
+  /* Words too long for the row go on another line, and leave the button
+     beside them its place. */
+  .line .pill {
+    height: auto;
+    min-height: 1.375rem;
+    border-radius: 0.6875rem;
+    line-height: 1.3;
+    white-space: normal;
+  }
+
   .home-detail {
     color: var(--text-muted);
     font-size: var(--fs-xs);
