@@ -2,7 +2,7 @@
 // password does, and the new one typed twice, as the web asks for it.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show ChangePasswordIntent, PasswordChangedUpdate;
+    show ChangePasswordIntent, ErrorKind, ErrorView, PasswordChangedUpdate;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/settings.dart' show ChangePasswordForm;
@@ -10,6 +10,7 @@ import 'package:lexe_bot/style.dart' show LxTheme;
 
 import 'fake.dart' show untilShown;
 import 'fixtures.dart' show TestStore;
+import 'phone_width_test.dart' show phone;
 
 Finder field(String label) => find.widgetWithText(TextField, label);
 
@@ -114,4 +115,51 @@ void main() {
     // The emptied field's verdict waits on its pause.
     await tester.pump(const Duration(milliseconds: 300));
   });
+
+  for (final scale in [1.0, 3.12]) {
+    testWidgets("keeps its buttons and a refusal inside a small phone, text "
+        "scale $scale", (tester) async {
+      await phone(tester, size: const Size(320, 568));
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final t = TestStore()..signIn();
+      const side = 32.0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(side),
+              child: ChangePasswordForm(store: t.store, changing: false),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.widgetWithText(OutlinedButton, "Change password"));
+      await tester.pump();
+      t.apply(
+        const PasswordChangedUpdate(
+          error: ErrorView(kind: ErrorKind.badLogin, message: "Wrong password"),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      for (final shown in [
+        find.text("Couldn't change the password"),
+        find.text("Wrong password"),
+        find.widgetWithText(TextButton, "Cancel"),
+        find.widgetWithText(FilledButton, "Change password"),
+      ]) {
+        await tester.ensureVisible(shown);
+        await tester.pump();
+        final rect = tester.getRect(shown);
+        expect(rect.left, greaterThanOrEqualTo(side));
+        expect(rect.right, lessThanOrEqualTo(320 - side));
+        expect(shown.hitTestable(), findsOneWidget);
+      }
+      // The emptied field's verdict waits on its pause.
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+  }
 }

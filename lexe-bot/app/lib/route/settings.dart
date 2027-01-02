@@ -1768,21 +1768,22 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
             ),
           ),
           const SizedBox(height: Space.s400),
-          Row(
-            children: [
-              Expanded(
-                child: switch (this.outcome) {
-                  _ when changing => const SizedBox.shrink(),
-                  PasswordChangedUpdate(:final error?) => ErrorMessageSection(
-                    ErrorMessage(
-                      title: "Couldn't change the password",
-                      message: error.message,
-                    ),
-                  ),
-                  _ => const SizedBox.shrink(),
-                },
+          if (this.outcome case PasswordChangedUpdate(
+            :final error?,
+          ) when !changing) ...[
+            ErrorMessageSection(
+              ErrorMessage(
+                title: "Couldn't change the password",
+                message: error.message,
               ),
-              const SizedBox(width: Space.s300),
+            ),
+            const SizedBox(height: Space.s300),
+          ],
+          OverflowBar(
+            alignment: MainAxisAlignment.end,
+            overflowAlignment: OverflowBarAlignment.end,
+            spacing: Space.s200,
+            children: [
               TextButton(
                 onPressed: changing
                     ? null
@@ -1792,7 +1793,6 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
                       }),
                 child: const Text("Cancel"),
               ),
-              const SizedBox(width: Space.s200),
               FilledButton(
                 onPressed: this.passwordOk && !changing ? this.submit : null,
                 style: FilledButton.styleFrom(minimumSize: const Size(160, 44)),
