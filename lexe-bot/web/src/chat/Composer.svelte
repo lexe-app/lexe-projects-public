@@ -1004,4 +1004,11 @@ $effect(() => {
       max-height: calc(6lh);
     }
   }
+
+  /* Over a small phone's keyboard, Send stays in view under a long text. */
+  @media (max-height: 25rem) {
+    .box :global(.cm-editor) {
+      max-height: calc(3lh);
+    }
+  }
 </style>
