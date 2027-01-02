@@ -119,8 +119,6 @@ use crate::{
     time,
 };
 
-// TODO(ai): Remove once the outside route asks it.
-#[allow(dead_code)]
 pub mod lock;
 
 /// The log, as one home sees it.

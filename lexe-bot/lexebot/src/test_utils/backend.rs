@@ -1,9 +1,9 @@
 //! A fake of lexe.bot's backend, in memory and in process, with the routes
 //! a home uses: auth, the log and its blobs, `home/start`, the
-//! alarm, usage, the start's timings, the relay's two ends, the connect
-//! flows and the vault; the providers' return route; a device's purge; and
-//! those `lexebot login` uses: the password's two steps, `PUT /v1/homes`
-//! and the attach mailbox. It keeps one account.
+//! alarm, usage, the start's timings, the outside route's key, the relay's
+//! two ends, the connect flows and the vault; the providers' return route; a
+//! device's purge; and those `lexebot login` uses: the password's two steps,
+//! `PUT /v1/homes` and the attach mailbox. It keeps one account.
 //!
 //! It checks signatures and tokens, and the scope of a token for a route
 //! that names a home. A machine home's key, once registered, signs in for
@@ -48,15 +48,17 @@ use lexe_bot_core::{
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
-        Offer, Provider, PurgeRequest, PurgeResponse, PutHomeRequest,
-        PutVaultRequest, ReadQuery, ReadResponse, RelayEvent, RelayMessage,
-        SealedHusk, SealedRecord, SignedPayload, SignedRequest, SlowRequest,
-        StartTimings, TokenMessage, UsageReport, VaultResponse,
+        Offer, OutsideKeyRequest, OutsideKeyResponse, Provider, PurgeRequest,
+        PurgeResponse, PutHomeRequest, PutVaultRequest, ReadQuery,
+        ReadResponse, RelayEvent, RelayMessage, SealedHusk, SealedRecord,
+        SignedPayload, SignedRequest, SlowRequest, StartTimings, TokenMessage,
+        UsageReport, VaultResponse,
     },
     attach::{AttachFlow, AttachMessage},
     ids::{AccountNumber, BlobHash, HomeId, ModelId},
     keys::{KdfParams, SealedSeed},
     log::HomeKind,
+    outside::{OutsideModel, OutsideProvider},
     seal, version,
 };
 use lexe_byte_array::ByteArray;
@@ -91,6 +93,13 @@ pub enum Route {
     Read,
     Live,
     Relay,
+}
+
+/// A call of the outside route's key.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OutsideCall {
+    Ask(OutsideKeyRequest),
+    GiveBack,
 }
 
 /// The log's epoch as each way to it says: 0 for all at first.
@@ -178,6 +187,12 @@ struct Fake {
     hold_reports: Mutex<Duration>,
     /// What `home/start` gives.
     provider: Mutex<Provider>,
+    /// What `home/outside` gives, or how it refuses.
+    outside: Mutex<Result<OutsideKeyResponse, (StatusCode, BotErrorKind)>>,
+    /// The calls of `home/outside`, in order, answered or not.
+    outside_calls: watch::Sender<Vec<OutsideCall>>,
+    /// How many gives-back of the key to refuse.
+    refuse_gives_back: AtomicUsize,
     /// Whether `home/start` answers 409 `NoCredit`, as for an account with
     /// no credit left.
     no_credit: AtomicBool,
@@ -369,6 +384,14 @@ impl FakeBackend {
             levels: BTreeMap::new(),
             efforts: BTreeMap::new(),
         };
+        let outside = OutsideKeyResponse {
+            key: "fake-outside-key".to_owned(),
+            models: OutsideModel::ALL
+                .iter()
+                .map(|model| ModelId::from(model.id))
+                .collect(),
+            provider: Some(OutsideProvider::TrustedRouter),
+        };
         let state = Arc::new(Fake {
             inner: Mutex::new(Inner::default()),
             routes: Mutex::new(BTreeMap::new()),
@@ -402,6 +425,9 @@ impl FakeBackend {
             lack_slow: AtomicBool::new(false),
             hold_reports: Mutex::new(Duration::ZERO),
             provider: Mutex::new(provider),
+            outside: Mutex::new(Ok(outside)),
+            outside_calls: watch::channel(Vec::new()).0,
+            refuse_gives_back: AtomicUsize::new(0),
             no_credit: AtomicBool::new(false),
             outdated: watch::channel(false).0,
             refused_starts: watch::channel(0).0,
@@ -454,6 +480,10 @@ impl FakeBackend {
             .route("/v1/log/live", get(live))
             .route("/v1/log/purge", post(purge))
             .route("/v1/home/start", post(home_start))
+            .route(
+                "/v1/home/outside",
+                post(outside_key).delete(give_back_outside_key),
+            )
             .route("/v1/home/alarm", put(alarm))
             .route("/v1/home/usage", post(usage))
             .route("/v1/home/busy", put(busy))
@@ -599,6 +629,37 @@ impl FakeBackend {
     /// Gives `provider` from `home/start`, as for a real model.
     pub fn set_provider(&self, provider: Provider) {
         *self.state.provider.lock().unwrap() = provider;
+    }
+
+    /// Gives `outside` from `home/outside`, or refuses each ask so.
+    pub fn set_outside(
+        &self,
+        outside: Result<OutsideKeyResponse, (StatusCode, BotErrorKind)>,
+    ) {
+        *self.state.outside.lock().unwrap() = outside;
+    }
+
+    /// What `home/outside` gives.
+    pub fn outside(&self) -> OutsideKeyResponse {
+        self.state.outside.lock().unwrap().clone().expect("Gives")
+    }
+
+    /// Refuses the next `times` gives-back of the outside route's key, as a
+    /// failing server would.
+    pub fn refuse_gives_back(&self, times: usize) {
+        self.state.refuse_gives_back.store(times, Ordering::SeqCst);
+    }
+
+    /// The calls of `home/outside` so far, in order.
+    pub fn outside_calls(&self) -> Vec<OutsideCall> {
+        self.state.outside_calls.borrow().clone()
+    }
+
+    /// Waits until `home/outside` was called `calls` times.
+    pub async fn wait_outside_calls(&self, calls: usize) -> Vec<OutsideCall> {
+        let mut made = self.state.outside_calls.subscribe();
+        let made = made.wait_for(|made| made.len() >= calls).await;
+        made.expect("The fake holds the sender").clone()
     }
 
     /// Answers each `home/start` with 409 `NoCredit` while `no_credit`, as
@@ -2187,6 +2248,38 @@ async fn home_start(
         bots: fake.bots.load(Ordering::SeqCst),
     };
     Json(response).into_response()
+}
+
+async fn outside_key(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Json(request): Json<OutsideKeyRequest>,
+) -> Response {
+    if let Some(refusal) = fake.scoped(&headers, &request.home) {
+        return refusal;
+    }
+    let ask = OutsideCall::Ask(request);
+    fake.outside_calls.send_modify(|calls| calls.push(ask));
+    match fake.outside.lock().unwrap().clone() {
+        Ok(given) => Json(given).into_response(),
+        Err((status, kind)) => error(status, kind),
+    }
+}
+
+async fn give_back_outside_key(
+    State(fake): State<Arc<Fake>>,
+    headers: HeaderMap,
+    Query(HomeQuery { home }): Query<HomeQuery>,
+) -> Response {
+    if let Some(refusal) = fake.scoped(&headers, &home) {
+        return refusal;
+    }
+    fake.outside_calls
+        .send_modify(|calls| calls.push(OutsideCall::GiveBack));
+    if take(&fake.refuse_gives_back) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, BotErrorKind::Server);
+    }
+    Json(Empty {}).into_response()
 }
 
 async fn alarm(

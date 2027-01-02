@@ -41,6 +41,7 @@ use tokio::{net::TcpListener, sync::watch};
 use crate::{
     connections::{self, OAuthProvider},
     folders::request::RequestFolder,
+    outside::{self, Outside},
     sandbox::{Machine, Walls},
     skills,
     tap::{Connect, Tap},
@@ -54,6 +55,12 @@ pub trait Wiring: Send + Sync {
     /// Makes clients of the provider at `url`, from what `home/start` gives
     /// for it.
     fn connect(&self, url: &str) -> Connect;
+
+    /// Makes clients of the outside route's providers, whose addresses only
+    /// a test replaces.
+    fn connect_outside(&self) -> outside::Connect {
+        Arc::new(Outside::client)
+    }
 
     /// The walls of a machine home whose state is in `state_dir`, and whose
     /// turns go through the `tinfoil-proxy` at `proxy`, if any.

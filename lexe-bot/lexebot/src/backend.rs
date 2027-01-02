@@ -24,9 +24,9 @@ use lexe_bot_core::{
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
         LoginFinishResponse, LoginStartRequest, LoginStartResponse,
-        PutHomeRequest, PutVaultRequest, ReadQuery, ReadResponse, SealedRecord,
-        SignedPayload, SignedRequest, SlowRequest, StartTimings, TokenMessage,
-        UsageReport, VaultResponse,
+        OutsideKeyRequest, OutsideKeyResponse, PutHomeRequest, PutVaultRequest,
+        ReadQuery, ReadResponse, SealedRecord, SignedPayload, SignedRequest,
+        SlowRequest, StartTimings, TokenMessage, UsageReport, VaultResponse,
     },
     attach::{AttachFlow, AttachMessage},
     ids::{BlobHash, HomeId},
@@ -42,7 +42,10 @@ use reqwest::{
     Method, StatusCode,
     header::{self, HeaderMap, HeaderValue},
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{
+    Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use tokio::{
     net::TcpStream,
     sync::{Mutex, watch},
@@ -390,6 +393,8 @@ impl Backend {
     pub(crate) const TIMEOUT: Duration = Duration::from_secs(30);
     /// The route shared by the startup probe and guarded writes.
     const APPEND_IF: &str = "/v1/log/append-if";
+    /// The route of the outside route's key.
+    const OUTSIDE: &str = "/v1/home/outside";
     /// How long a home waits to discover conditional append on startup.
     const APPEND_IF_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     /// The longest a response may pause, which cuts a stalled blob before
@@ -598,12 +603,7 @@ impl Backend {
         let path = format!("/v1/homes/{home}");
         let none: &[(&str, &str)] = &[];
         let deleted = self
-            .call::<_, serde::de::IgnoredAny>(
-                Method::DELETE,
-                &path,
-                &none,
-                Self::MAX_BODY,
-            )
+            .call::<_, IgnoredAny>(Method::DELETE, &path, &none, Self::MAX_BODY)
             .await;
         match deleted {
             // A success, whatever its body says, if anything.
@@ -826,6 +826,34 @@ impl Backend {
             BackendError::Http(e) => BackendError::Http(e.without_url()),
             e => e,
         })
+    }
+
+    /// Asks for the home's key for the outside route, to pay for a request
+    /// of the size that `request` gives.
+    pub async fn outside_key(
+        &self,
+        request: &OutsideKeyRequest,
+    ) -> Result<OutsideKeyResponse, BackendError> {
+        let max = Self::MAX_BODY;
+        self.call(Method::POST, Self::OUTSIDE, request, max).await
+    }
+
+    /// Gives back the share of the account's credit that the home's key for
+    /// the outside route holds.
+    pub async fn give_back_outside_key(
+        &self,
+        home: HomeId,
+    ) -> Result<(), BackendError> {
+        let query = HomeQuery { home };
+        let max = Self::MAX_BODY;
+        let given_back = self
+            .call::<_, IgnoredAny>(Method::DELETE, Self::OUTSIDE, &query, max)
+            .await;
+        match given_back {
+            // A success, whatever its body says, if anything.
+            Ok(_) | Err(BackendError::Malformed(_)) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// The home's vault, as last written.

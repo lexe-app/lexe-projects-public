@@ -59,6 +59,7 @@ use crate::{
     log::{Gate, HomeLog, Reader, Replica},
     login::{self, Locked},
     mark::Marks,
+    outside::Outside,
     pairing::Pairing,
     pictures::{self, Keeper},
     proxy::{Proxied, Proxy},
@@ -777,9 +778,7 @@ impl Running {
         // Only a cloud home has a route that a relock closes.
         let takes_relocks =
             gates.enforce_tee_only && matches!(place, Place::Cloud { .. });
-        if takes_relocks {
-            let _ = log.take_relocks();
-        }
+        let account_lock = takes_relocks.then(|| log.take_relocks()).flatten();
         let caught_up = async {
             // A read that fails for now reads on from the last record read.
             let cant = failing("the log can't be read");
@@ -923,6 +922,15 @@ impl Running {
         let slow = matches!(place, Place::Cloud { .. }).then(|| {
             let send = helpers::send_slow(backend.clone());
             SlowReports::new(id, Self::SLOW_MS, send)
+        });
+        let outside = account_lock.map(|lock| {
+            Arc::new(Outside::new(
+                lock,
+                backend.clone(),
+                wiring.connect_outside(),
+                id,
+                secrets.clone(),
+            ))
         });
         let source = connections.clone() as Arc<dyn ConnectionSource>;
         let connection_tools = connections::tools::registered(source.clone());
@@ -1219,6 +1227,10 @@ impl Running {
         ];
         if matches!(home.place, Place::Cloud { .. }) {
             finishing.push(tasks.spawn(helpers::report_timings(home.clone())));
+        }
+        if let Some(outside) = outside {
+            let tending = helpers::tend_outside(home.clone(), outside);
+            finishing.push(tasks.spawn(tending));
         }
         Ok(Self {
             home,
@@ -1769,6 +1781,20 @@ mod helpers {
             if stopping {
                 return;
             }
+        }
+    }
+
+    /// Gives the outside route's key back whenever the home can't or doesn't
+    /// use it, and as the home stops, which has [`Running::REPORT_GRACE`].
+    pub(super) async fn tend_outside(home: Arc<Home>, outside: Arc<Outside>) {
+        tokio::select! {
+            never = outside.tend_key() => match never {},
+            () = home.stopped() => (),
+        }
+        let stopped = outside.stop();
+        let in_time = tokio::time::timeout(Running::REPORT_GRACE, stopped);
+        if in_time.await.is_err() {
+            tracing::warn!("The stop left the outside route's key held");
         }
     }
 
