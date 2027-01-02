@@ -9,7 +9,12 @@
 // `just flow <platform>` runs it and copies the screenshots out.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show PendingSendBlockContent, UserBlockContent;
+    show
+        AssistantBlockContent,
+        BlockContent,
+        PendingSendBlockContent,
+        RunView,
+        UserBlockContent;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/material.dart';
@@ -105,6 +110,21 @@ class Tour {
     return of == null ? error : find.descendant(of: of, matching: error);
   }
 
+  /// Whether a block of the open chat is as `test` says.
+  bool anyBlock(bool Function(BlockContent content) test) {
+    final blocks = this.h.store.blocks;
+    return blocks.keys.any((key) => test(blocks[key].value.content));
+  }
+
+  /// Whether the open chat holds `message`, sent or on its way.
+  bool holds(String message) => this.anyBlock(
+    (content) => switch (content) {
+      UserBlockContent(:final text) ||
+      PendingSendBlockContent(:final text) => text.contains(message),
+      _ => false,
+    },
+  );
+
   /// Scrolls the chat to its first block.
   Future<void> scrollToTop() async {
     final list = find
@@ -179,10 +199,14 @@ class Tour {
     if (isDesktop) return;
     FocusManager.instance.primaryFocus?.unfocus();
     await this.h.settle(const Duration(milliseconds: 600));
+    await this.h.untilThat(
+      "the keyboard to close",
+      () => this.tester.view.viewInsets.bottom == 0,
+    );
   }
 
-  /// Sends `message`, once the composer holds it, and waits for it to show
-  /// in the chat.
+  /// Sends `message`, once the composer holds it, and waits for the chat to
+  /// hold it. It may not show, as the reply can push it out of view.
   Future<void> send(String message) async {
     await this.type(this.composerField, message);
     await this.h.until(
@@ -191,25 +215,11 @@ class Tour {
     await this.h.tap(this.button("Send"));
     final chat = find.byType(BlockListView);
     await this.h.until(chat);
-    if (this.tester.getSize(chat).height >= 100) {
-      await this.h.until(this.inChat(this.text(message)));
-      return;
-    }
-
-    // The smallest phone's keyboard leaves the chat no room. Without the
-    // keyboard the chat has a little, but the reply can push the message out
-    // of it. So look for the message in the store.
-    await this.hideKeyboard();
-    final blocks = this.h.store.blocks;
+    // The smallest phone's keyboard leaves the chat no room.
+    if (this.tester.getSize(chat).height < 100) await this.hideKeyboard();
     await this.h.untilThat(
       "the chat to hold the message",
-      () => blocks.keys.any(
-        (key) => switch (blocks[key].value.content) {
-          UserBlockContent(:final text) ||
-          PendingSendBlockContent(:final text) => text.contains(message),
-          _ => false,
-        },
-      ),
+      () => this.holds(message),
     );
   }
 
@@ -237,8 +247,14 @@ class Tour {
   }
 
   /// Opens the newest turn's steps, folded under a line such as "2 steps",
-  /// unless `block`, one of them, shows already.
+  /// unless `block`, one of them, shows already. They fold as the turn ends,
+  /// so it waits for a frame drawn since.
   Future<void> openSteps(Finder block) async {
+    await this.h.untilThat(
+      "the turn's end",
+      () => this.h.store.chat.value?.run == RunView.idle,
+    );
+    await this.h.pump();
     if (block.evaluate().isNotEmpty) return;
     final steps = this.inChat(find.textContaining(RegExp(r"^\d+ steps?\b")));
     await this.reveal(steps);
@@ -366,6 +382,13 @@ class Tour {
   /// Opens the chat titled `title`, from the sidebar or the list of chats.
   Future<void> openChat(String title) async {
     await this.h.tap(find.widgetWithText(ListTile, title));
+    // Beside the list of chats, the last chat shows until this one does.
+    await this.h.untilThat(
+      'the chat "$title"',
+      () =>
+          this.h.store.chat.value?.title == title &&
+          this.h.store.blocks.keys.isNotEmpty,
+    );
     await this.h.until(find.byType(BlockListView));
     await this.h.settle(const Duration(milliseconds: 800));
   }
@@ -450,8 +473,15 @@ class Tour {
 
     // Stop a long reply.
     await this.send("Write me a long report");
-    await h.until(find.byType(StreamingDot));
-    await h.settle(const Duration(seconds: 2));
+    await h.untilThat(
+      "some of the report",
+      () => this.anyBlock(
+        (content) =>
+            content is AssistantBlockContent &&
+            content.streaming &&
+            content.markdown.length > 5,
+      ),
+    );
     await h.tap(this.button("Stop"));
     await h.until(find.text("Stopped"));
     await h.shoot("13-stopped");
@@ -503,8 +533,13 @@ class Tour {
     await h.shoot("17-regenerated");
 
     // Fork from the reply: a new chat with the history so far.
+    final forked = h.store.chat.value!.id;
     await this.messageAction(this.text("Saved to"), "New chat from here");
-    await h.settle(const Duration(seconds: 1));
+    await h.untilThat("the new chat", () {
+      final chat = h.store.chat.value?.id;
+      return chat != null && chat != forked;
+    });
+    await h.until(this.inChat(this.text("Saved to")));
     await h.shoot("18-forked");
     await this.back();
 

@@ -153,12 +153,14 @@ class Harness {
   /// Draws a frame.
   Future<void> pump() => this.tester.pump();
 
-  /// Lets the client's updates and the app's animations land.
+  /// Lets the client's updates and the app's animations land. It draws four
+  /// frames at least: where a frame takes longer than `time`, the first may
+  /// start an animation, which only the later ones move.
   Future<void> settle([
     Duration time = const Duration(milliseconds: 400),
   ]) async {
     final watch = Stopwatch()..start();
-    while (watch.elapsed < time) {
+    for (var frames = 0; frames < 4 || watch.elapsed < time; frames++) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
       await this.pump();
     }
@@ -183,6 +185,18 @@ class Harness {
     }
   }
 
+  /// Whether `finder` finds something. One that picks from what it finds, as
+  /// `.last` does, throws while there is nothing to pick from.
+  static bool finds(Finder finder) {
+    try {
+      return finder.evaluate().isNotEmpty;
+    } on StateError {
+      return false;
+    } on RangeError {
+      return false;
+    }
+  }
+
   /// Pumps until `finder` finds something.
   Future<void> until(
     Finder finder, {
@@ -191,7 +205,7 @@ class Harness {
     // What it looks for: "$finder" also prints what it last found, and throws
     // if that has left the tree.
     finder.describeMatch(Plurality.many),
-    () => finder.evaluate().isNotEmpty,
+    () => finds(finder),
     timeout: timeout,
   );
 
@@ -201,7 +215,7 @@ class Harness {
     Duration timeout = const Duration(seconds: 40),
   }) => this.untilThat(
     "${finder.describeMatch(Plurality.many)} to go",
-    () => finder.evaluate().isEmpty,
+    () => !finds(finder),
     timeout: timeout,
   );
 
@@ -218,9 +232,7 @@ class Harness {
   Future<void> tap(Finder finder) async {
     await this.untilThat(
       "${finder.describeMatch(Plurality.many)} to take a tap",
-      () =>
-          finder.evaluate().isNotEmpty &&
-          finder.first.hitTestable().evaluate().isNotEmpty,
+      () => finds(finder) && finder.first.hitTestable().evaluate().isNotEmpty,
     );
     await this.tester.tap(finder.first);
     await this.settle(const Duration(milliseconds: 250));

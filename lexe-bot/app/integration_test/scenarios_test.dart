@@ -2154,6 +2154,7 @@ Finder within<T>(Finder finder) =>
 /// Adds a routine on the selected home, from the routines.
 Future<void> addRoutine(Tour t) async {
   final add = find.text("New routine").last;
+  await t.h.until(add);
   await t.scrollSettingsTo(add);
   await t.h.tap(add);
   await t.type(
