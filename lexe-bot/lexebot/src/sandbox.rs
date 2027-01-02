@@ -905,11 +905,16 @@ mod bubblewrap {
             // memory, semaphores and message queues of the user's programs.
             "--unshare-ipc".to_owned(),
         ];
+        // Each mount over a private command's base, in order, and whether it
+        // shows what the computer has there: the last one over a socket says
+        // whether the command finds it.
+        let mut covers = vec![(Path::new("/dev"), false)];
         match &session.scratch {
             Some(scratch) => {
                 args.extend(PRIVATE_BASE.map(str::to_owned));
                 for dir in &scratch.folders {
                     args.extend(["--tmpfs".to_owned(), helpers::utf8(dir)?]);
+                    covers.push((dir, false));
                 }
             }
             None => args
@@ -973,6 +978,7 @@ mod bubblewrap {
                 emptied.push(shown.clone());
             }
             args.extend(mount.into_iter().map(str::to_owned));
+            covers.push((path, reach(path) > Reach::None));
         }
         // Each of the user's runtime directories that commands reach,
         // replaced with their own, which outlives a command, and in it what
@@ -1039,10 +1045,16 @@ mod bubblewrap {
                 (Access::Read, _) => vec!["--ro-bind", &path, &path],
             };
             args.extend(mount.into_iter().map(str::to_owned));
+            covers.push((&place.path, matches!(place.access, Access::Read)));
         }
+        let shown = |socket: &Path| {
+            let mut covers = covers.iter().rev();
+            let last = covers.find(|(path, _)| socket.starts_with(path));
+            last.is_none_or(|(_, shows)| *shows)
+        };
         let scratch = session.scratch.iter();
         for socket in scratch.flat_map(|scratch| &scratch.sockets) {
-            if outer(socket) > Reach::None && !hidden(socket) {
+            if shown(socket) {
                 let socket = helpers::utf8(socket)?;
                 let hide = ["--ro-bind", "/dev/null", &socket];
                 args.extend(hide.map(str::to_owned));
@@ -1927,8 +1939,10 @@ mod test {
         for dir in [&docs, &state, &shared, &kept] {
             fs::create_dir_all(dir).unwrap();
         }
-        // The last is in a folder that an empty one covers.
-        let sockets = [&docs, &state, &kept].map(|dir| dir.join("s"));
+        // Commands find those in folders they read, and the one that is
+        // itself shared, but not those that an empty folder covers.
+        let sockets =
+            [&home, &docs, &shared, &state, &kept].map(|dir| dir.join("s"));
         let listens = sockets.each_ref().map(|path| {
             UnixListener::bind(path).unwrap();
             format!("0: 2 0 10000 1 1 9 {}\n", path.display())
@@ -1939,7 +1953,7 @@ mod test {
             listens.concat()
         );
         let found = Scratch::sockets(&listed);
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), sockets.len());
         let place = |path: &PathBuf, kind| Place {
             path: path.clone(),
             kind,
@@ -1950,6 +1964,7 @@ mod test {
                 place(&tmp, PlaceKind::Tool(Reach::Change)),
                 place(&shared, PlaceKind::Shared(Reach::Change)),
                 place(&docs, PlaceKind::Shared(Reach::Change)),
+                place(&sockets[0], PlaceKind::Shared(Reach::Change)),
             ],
         };
         let protected = [Protected {
@@ -1984,8 +1999,9 @@ mod test {
                 .map(|path| path.display());
         let expected = format!(
             "--tmpfs {home} --ro-bind {docs} {docs} \
-             --ro-bind {shared} {shared} --tmpfs {state} \
-             --ro-bind /dev/null {docs}/s --ro-bind /dev/null {state}/s \
+             --ro-bind {home}/s {home}/s --ro-bind {shared} {shared} \
+             --tmpfs {state} --ro-bind /dev/null {docs}/s \
+             --ro-bind /dev/null {home}/s --ro-bind /dev/null {shared}/s \
              --remount-ro {home}"
         );
         let args = args.join(" ");
