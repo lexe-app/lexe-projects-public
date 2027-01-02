@@ -4,11 +4,12 @@
 
 use std::{path::PathBuf, sync::Mutex};
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use lexe_bot_agent::computer::{
     self, Computer, ExecEvent, ExecStream, ExitStatus,
 };
 use lexe_cloud_browser::driver::Words;
-use lexe_crypto::rng::SysRng;
+use lexe_crypto::rng::{RngExt, SysRng};
 use tokio::{sync::OnceCell, time};
 
 use super::*;
@@ -286,19 +287,28 @@ impl Folders {
             return 1
         }
     "#;
-    /// Removes each folder whose path starts with `$1` and not with `$2`.
+    /// Removes each folder whose path starts with `$1` and not with `$2`,
+    /// unless its process still runs: then so does a [`Scratch::KEEPER`] or
+    /// [`Scratch::WATCH`], with what the process's paths start with as a
+    /// whole argument, and the folder goes by itself.
     const REMOVE_LEFT: &str = r#"
         for dir in "$1"*; do
             case $dir in "$2"*) continue ;; esac
-            [ ! -d "$dir" ] || remove "$dir" 2>/dev/null || exit
+            [ -d "$dir" ] || continue
+            printf %s "${dir%-*}-" |
+                grep -qszxF -f - /proc/[0-9]*/cmdline && continue
+            remove "$dir" 2>/dev/null || exit
         done
     "#;
 
-    /// The folders of `home`'s process that starts now.
+    /// The folders of `home`'s process that starts now. Their paths are
+    /// short, with the whole id in base64, as Chromium keeps a socket two
+    /// levels down and doesn't start if that path is over 107 bytes.
     pub(crate) fn of(home: HomeId) -> Self {
-        let home = format!("/dev/shm/lexebot-incognito-{home}-");
-        let process = NodeId::from_rng(&mut SysRng::new());
-        let process = format!("{home}{process}-");
+        let home = URL_SAFE_NO_PAD.encode(home.as_slice());
+        let home = format!("/dev/shm/lexebot-{home}-");
+        let process = SysRng::new().gen_bytes::<6>();
+        let process = format!("{home}{}-", URL_SAFE_NO_PAD.encode(process));
         Self { home, process }
     }
 
@@ -339,6 +349,24 @@ impl Folders {
     /// The command that removes what was left, as a shell takes it.
     fn script() -> String {
         format!("{}{}", Self::REMOVE, Self::REMOVE_LEFT)
+    }
+
+    /// What the path of each folder of this process's starts with.
+    #[cfg(test)]
+    pub(crate) fn prefix(&self) -> &str {
+        &self.process
+    }
+
+    /// Makes a folder on `computer`, as a browser's first call does, which
+    /// goes once the command is dropped.
+    #[cfg(test)]
+    pub(crate) async fn make(
+        &self,
+        computer: &dyn Computer,
+    ) -> (PathBuf, ExecStream) {
+        let made = Scratch::make(computer, &self.process).await;
+        let (folder, _, keeper) = made.unwrap();
+        (folder, keeper)
     }
 
     /// Whether `exec` is that command.

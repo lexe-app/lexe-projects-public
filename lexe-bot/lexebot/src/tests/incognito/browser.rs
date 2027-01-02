@@ -16,7 +16,7 @@ use super::{
     *,
 };
 use crate::{
-    browser::private::PrivateBrowser,
+    browser::private::{Folders, PrivateBrowser},
     test_utils::{Lines, search::FakeSearch},
 };
 
@@ -538,17 +538,8 @@ async fn a_home_runs_until_killed() {
 async fn a_start_removes_folders_left_in_memory() {
     let mut world = World::new(HomeKind::Cloud).await;
     let rig = Rig::new().await;
-    let folder = |home: HomeId| {
-        let prefix = format!("lexebot-incognito-{home}-earlier-");
-        let folder = tempfile::Builder::new()
-            .prefix(&prefix)
-            .tempdir_in("/dev/shm")
-            .unwrap();
-        fs::write(folder.path().join("quokka-file"), "quokka").unwrap();
-        folder
-    };
-    let left = folder(world.home);
-    let others = folder(HomeId::from_array([0xee; 16]));
+    let left = left_folder(&Folders::of(world.home));
+    let others = left_folder(&Folders::of(HomeId::from_array([0xee; 16])));
     let mut browser = tokio::process::Command::new("sleep")
         .arg("600")
         .current_dir(left.path())
@@ -574,6 +565,68 @@ async fn a_start_removes_folders_left_in_memory() {
         .await;
     assert!(others.path().join("quokka-file").exists());
     running.stop().await;
+}
+
+/// A process removes no folder of one that still runs, nor of a home whose id
+/// is its own but for the last byte, and does remove what a killed one left,
+/// though a browser that it left there still names the folder.
+#[tokio::test]
+async fn only_folders_of_a_homes_dead_processes_go() {
+    let rig = Rig::new().await;
+    let computer = &*rig.computer;
+    let home = HomeId::from_array([7; 16]);
+    let mut alike = [7; 16];
+    alike[15] = 8;
+    let alike = HomeId::from_array(alike);
+
+    let (running, keeper) = Folders::of(home).make(computer).await;
+    let (others_running, _keeper) = Folders::of(alike).make(computer).await;
+    let others_left = left_folder(&Folders::of(alike));
+    let left = left_folder(&Folders::of(home));
+    let mut browser = tokio::process::Command::new("sh")
+        .args(["-c", "sleep 600; :", "sh"])
+        .arg(format!("--user-data-dir={}/profile", left.path().display()))
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let starts = Folders::of(home);
+    let (own, _own_keeper) = starts.make(computer).await;
+    starts.remove_left(computer).await;
+    assert!(!left.path().exists());
+    assert!(!browser.wait().await.unwrap().success());
+    for kept in [&running, &others_running, others_left.path(), &own] {
+        assert!(kept.exists(), "{kept:?}");
+    }
+
+    // The running process's folder goes as its browser ends.
+    drop(keeper);
+    poll("the folder to go", || (!running.exists()).then_some(())).await;
+}
+
+/// Chromium keeps a socket in its temporary folder, and doesn't start if the
+/// socket's path is longer than the system takes.
+#[tokio::test]
+async fn a_folders_path_leaves_room_for_chromiums_socket() {
+    const MAX: usize = 107;
+    let rig = Rig::new().await;
+    let folders = Folders::of(HomeId::from_array([0xff; 16]));
+    let (folder, _keeper) = folders.make(&*rig.computer).await;
+    let socket = folder.join("org.chromium.Chromium.XXXXXX/SingletonSocket");
+    let len = socket.as_os_str().len();
+    assert!(len <= MAX, "{socket:?} has {len} bytes");
+}
+
+/// A folder in memory that a killed process, whose folders are `folders`,
+/// left behind.
+fn left_folder(folders: &Folders) -> tempfile::TempDir {
+    let prefix = folders.prefix().strip_prefix("/dev/shm/").unwrap();
+    let folder = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in("/dev/shm")
+        .unwrap();
+    fs::write(folder.path().join("quokka-file"), "quokka").unwrap();
+    folder
 }
 
 /// What `look` finds, once it does.
