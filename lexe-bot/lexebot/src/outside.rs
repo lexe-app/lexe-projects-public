@@ -162,15 +162,19 @@ impl Outside {
         }
     }
 
-    /// The client that a home calls the provider with. Whoever gives the
-    /// address of a provider can read every prompt, so it is fixed here.
+    /// The client that a home calls the provider with.
     pub fn client(provider: OutsideProvider, key: &str) -> Arc<dyn Provider> {
-        let url = match provider {
+        let key = SecretString::new(key.to_owned());
+        Arc::new(OpenAi::new(Self::address(provider), Some(key)))
+    }
+
+    /// Whoever gives the address of a provider can read every prompt, so it
+    /// is fixed here.
+    const fn address(provider: OutsideProvider) -> &'static str {
+        match provider {
             OutsideProvider::TrustedRouter =>
                 "https://api.trustedrouter.com/v1",
-        };
-        let key = SecretString::new(key.to_owned());
-        Arc::new(OpenAi::new(url, Some(key)))
+        }
     }
 
     /// Leave to send a request of `need`, once the log's checks pass, for
@@ -717,6 +721,16 @@ mod test {
         assert_eq!(refusal, Refusal::NotFollowing);
         let refused = lease().await.err();
         assert_eq!(refused, Some(Refused::Lock(Refusal::NotFollowing)));
+    }
+
+    /// The prompts go to this host alone, and [`OpenAi`]'s own test holds
+    /// that it follows no redirect from there.
+    #[test]
+    fn the_providers_address_is_fixed() {
+        assert_eq!(
+            Outside::address(OutsideProvider::TrustedRouter),
+            "https://api.trustedrouter.com/v1"
+        );
     }
 
     #[tokio::test]

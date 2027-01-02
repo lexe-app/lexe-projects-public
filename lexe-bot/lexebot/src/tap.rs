@@ -1334,7 +1334,11 @@ mod test {
         provider::{Message, Response, Stop, openai::OpenAi},
         test_utils::endpoint::{Reply, ScriptedEndpoint},
     };
-    use lexe_bot_core::keys::AgentSecret;
+    use lexe_bot_core::{
+        api::SealedRecord,
+        keys::AgentSecret,
+        log::{Body, Privacy, PrivacyChange},
+    };
     use secrecy::Secret;
 
     use super::*;
@@ -2416,11 +2420,21 @@ mod test {
         }
     }
 
-    /// Sends a turn on an outside model from a home whose checks pass, and
-    /// whose provider meets its tries with `steps`. Returns how it failed, if
-    /// it did, how often it was sent, and how often a key was asked for.
+    /// Sends `turn` as [`send_turn_outside`] does, with a message alone.
     async fn send_outside(
         world: &World,
+        steps: Vec<Step>,
+    ) -> (Option<ProviderError>, usize, usize) {
+        let turn = request(OutsideModel::ALL[0].id, None);
+        send_turn_outside(world, turn, steps).await
+    }
+
+    /// Sends `turn`, on an outside model, from a home whose checks pass, and
+    /// whose provider meets its tries with `steps`. Returns how it failed, if
+    /// it did, how often it was sent, and how often a key was asked for.
+    async fn send_turn_outside(
+        world: &World,
+        turn: Request,
         steps: Vec<Step>,
     ) -> (Option<ProviderError>, usize, usize) {
         let outsider = Arc::new(Outsider {
@@ -2443,7 +2457,7 @@ mod test {
             .with_privacy(Some(world.log.clone()))
             .with_outside(Some(OutsideWay::Open(Arc::new(outside))), &provider);
 
-        let sent = within(tap.test_turn(OutsideModel::ALL[0].id)).await;
+        let sent = within(tap.stream(turn)).await;
         assert_eq!(first.sent(), 0);
         let asks = world.fake.outside_calls();
         let asks = asks.iter().filter(|call| **call != OutsideCall::GiveBack);
@@ -2471,6 +2485,45 @@ mod test {
         let sent = send_outside(&world, vec![relocks]).await;
         let locked = privacy::provider_failure(privacy::TEE_ONLY);
         assert_eq!(sent, (Some(locked), 1, 1));
+    }
+
+    /// A try that held shared memory isn't sent again once the account
+    /// withdraws it, as one without any is.
+    #[tokio::test]
+    async fn shared_memory_withdrawn_between_two_tries_stops_the_second() {
+        for (system, failed, sends) in [
+            (
+                "Help.\n\n<memory>\nLikes tea\n</memory>",
+                Some(privacy::provider_failure(privacy::MEMORY_OFF)),
+                1,
+            ),
+            ("Help.", None, 2),
+        ] {
+            let mut world = World::open().await;
+            let after = world.log.read(|account| account.privacy().revision);
+            let mut shares = |on| {
+                let change = PrivacyChange::NonTeeMemory(on);
+                let edit = Privacy::V1 { after, change };
+                world.device.seal(Body::Privacy(edit)).1
+            };
+            let [shared, withdrawn] = [true, false].map(&mut shares);
+            let log = world.log.clone();
+            let apply = move |sealed: &SealedRecord| {
+                log.apply_live(log.read(Model::seq) + 1, sealed);
+                log.read(Model::non_tee_memory_allowed)
+            };
+            assert!(apply(&shared));
+
+            let withdraws: Step = Box::new(move || {
+                assert!(!apply(&withdrawn));
+                status(503, "Busy")
+            });
+            let mut turn = request(OutsideModel::ALL[0].id, None);
+            let text = system.to_owned();
+            turn.messages.insert(0, Message::System { text });
+            let sent = send_turn_outside(&world, turn, vec![withdraws]).await;
+            assert_eq!(sent, (failed, sends, 1));
+        }
     }
 
     /// Nothing that only the first route may take goes to an outside model

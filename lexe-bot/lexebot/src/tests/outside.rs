@@ -582,6 +582,48 @@ async fn a_routines_new_chat_stays_in_tees() {
     assert_eq!(home.first.requests()[0]["model"], TEE);
 }
 
+/// A routine goes outside in a chat that its person took there, while the
+/// lock is off.
+#[tokio::test]
+async fn a_routine_in_an_outside_chat_goes_there_until_the_lock() {
+    let replies = [Reply::text("Hello"), Reply::text("Watered")];
+    let mut home = TwoRoutes::unlocked(replies).await;
+    let running = home.start().await;
+    let chat = chat_id();
+    let asked = home.new_outside_chat(chat);
+    home.done(asked).await;
+    let schedule = routines::daily_far_off();
+    let mut routine = routines::routine(home.world.home, schedule, "Water");
+    routine.chat = Some(chat);
+    let save = Request::Routine(routine.clone());
+    let saved = home.world.request(None, save);
+    home.world.answered(saved).await;
+
+    let run = routines::run_by_hand(&mut home.world, &routine).await;
+    home.done(run.re).await;
+    let path = [
+        "user: hi",
+        "assistant: Hello",
+        "user: Water",
+        "assistant: Watered",
+    ];
+    home.world.path_is(chat, &path).await;
+    let requests = home.outside.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1]["model"], OUTSIDE);
+
+    home.edit(PrivacyChange::TeeOnly(true));
+    home.world.read_by(&running).await;
+    let run = Request::RunRoutine {
+        routine: routine.id,
+    };
+    let asked = home.world.request(None, run);
+    home.refused(asked, privacy::TEE_ONLY).await;
+    running.stop().await;
+    assert_eq!(home.outside.requests().len(), 2);
+    home.assert_nothing_first();
+}
+
 /// A server whose default is an outside model starts no chat on it.
 #[tokio::test]
 async fn the_servers_outside_default_starts_no_chat() {

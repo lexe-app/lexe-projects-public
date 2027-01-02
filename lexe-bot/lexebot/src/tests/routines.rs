@@ -2147,9 +2147,9 @@ async fn save(
 }
 
 /// A run of a routine, as the log has it.
-struct Ran {
+pub(super) struct Ran {
     /// Its request.
-    re: RecordRef,
+    pub re: RecordRef,
     /// The occurrence it runs.
     at: u64,
     /// The chat it posts to, or creates.
@@ -2157,7 +2157,7 @@ struct Ran {
 }
 
 /// Has a device run `routine` by hand: the run.
-async fn run_by_hand(world: &mut World, routine: &Routine) -> Ran {
+pub(super) async fn run_by_hand(world: &mut World, routine: &Routine) -> Ran {
     let run_now = Request::RunRoutine {
         routine: routine.id,
     };
