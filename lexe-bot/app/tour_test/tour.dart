@@ -26,9 +26,16 @@ import '../test/fake.dart' show TestSaver;
 /// phone's keyboard takes of it, over the bottom bar.
 enum TourWindow {
   android(TargetPlatform.android, Size(411, 914), keyboard: 305),
+  smallAndroid(TargetPlatform.android, Size(320, 568), keyboard: 260),
   mac(TargetPlatform.macOS, Size(1280, 820));
 
   const TourWindow(this.platform, this.size, {this.keyboard = 0});
+
+  /// The window of the phone's tests. With
+  /// `--dart-define=LEXE_BOT_TOUR_SMALL=true`, it is the smallest phone's.
+  static const TourWindow phone = bool.fromEnvironment("LEXE_BOT_TOUR_SMALL")
+      ? smallAndroid
+      : android;
 
   final TargetPlatform platform;
   final Size size;
@@ -113,10 +120,15 @@ class _TestHarness extends Harness {
 
   @override
   Future<void> pump() {
-    final typing = this.tester.testTextInput.isVisible;
-    this.tester.view.viewInsets = FakeViewPadding(
-      bottom: typing ? this.window.keyboard : 0,
-    );
+    if (!isDesktop) {
+      final typing = this.tester.testTextInput.isVisible;
+      final view = this.tester.view;
+      view.viewInsets = FakeViewPadding(
+        bottom: typing ? this.window.keyboard : 0,
+      );
+      // The keyboard covers the bottom bar, so only one of them takes room.
+      view.padding = FakeViewPadding(top: _bars, bottom: typing ? 0 : _bars);
+    }
     return super.pump();
   }
 

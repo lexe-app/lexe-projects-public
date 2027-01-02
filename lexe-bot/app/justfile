@@ -109,6 +109,13 @@ test *args:
 tour-test *args:
     "{{ flutter_bin }}" test --concurrency=6 "$@" tour_test
 
+# Each window adds minutes to a run, so the checks leave this one out.
+
+[doc("Run the picture tour's steps in the smallest phone's window, 320 by 568")]
+tour-test-small *args:
+    "{{ flutter_bin }}" test --concurrency=3 \
+        --dart-define=LEXE_BOT_TOUR_SMALL=true "$@" tour_test/android_*_test.dart
+
 # Dart's AOT compiler can crash even if the tests pass. Compile the Dart
 # app as an Android release build does, without building ../app-rs.
 
