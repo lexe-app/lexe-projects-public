@@ -29,7 +29,7 @@ import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/code_link.dart' show CodeLinks, CodeLinksScope;
 import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/places.dart' show placesOf;
-import 'package:lexe_bot/quit.dart' show onQuitAsked;
+import 'package:lexe_bot/quit.dart' show onQuitAsked, quitQuestionOf;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
     show
@@ -47,6 +47,8 @@ import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
 import 'package:lexe_bot/updater.dart' show UpdateReady, Updater;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, asksModelConsent, isDesktop;
+import 'package:lexe_bot/widget/incognito.dart'
+    show confirmIncognitoQuit, incognitoLoss;
 import 'package:lexe_bot/widget/mailed_code.dart' show showMailedCode;
 import 'package:lexe_bot/widget/notices.dart' show AppNotices, noticeSender;
 
@@ -200,6 +202,9 @@ class _SessionGateState extends State<SessionGate> {
 
   late final AppLifecycleListener lifecycle;
 
+  /// Stops the pictures drawn going with the chats the store forgets.
+  late final VoidCallback stopForgetting;
+
   @override
   void initState() {
     super.initState();
@@ -212,12 +217,23 @@ class _SessionGateState extends State<SessionGate> {
     this.tellZone();
     this.lifecycle = AppLifecycleListener(
       onResume: this.tellZone,
-      onExitRequested: () => onQuitAsked(this.store),
+      onExitRequested: () => onQuitAsked(
+        this.store,
+        mayLoseIncognito: () => confirmIncognitoQuit(this.context, this.store),
+      ),
     );
+    this.stopForgetting = this.store.onForget((_) => _dropDrawn());
   }
+
+  /// Drops every picture Flutter keeps drawn, some of which may be of a chat
+  /// that is gone.
+  static void _dropDrawn() => PaintingBinding.instance.imageCache
+    ..clear()
+    ..clearLiveImages();
 
   @override
   void dispose() {
+    this.stopForgetting();
     this.lifecycle.dispose();
     this.codeLinks?.removeListener(this.showCode);
     this.store.session.removeListener(this.onSession);
@@ -340,8 +356,10 @@ class _SessionGateState extends State<SessionGate> {
 /// no key or pointer input for [quietTime], no chat's turn runs, and no edit
 /// of a file has text that isn't saved or a save under way, so that it
 /// interrupts neither the user's typing nor a turn they follow, and its
-/// restart loses no edit. Once shown, the page stays until "Later" hides it
-/// for a day. The must-update page has its own restart.
+/// restart loses no edit. It says that the restart loses an incognito chat.
+/// Once shown, the page stays until "Later" hides it for a day, or a
+/// question about a quit takes its place. The must-update page has its own
+/// restart.
 class UpdateGate extends StatefulWidget {
   const UpdateGate({
     super.key,
@@ -368,6 +386,7 @@ class _UpdateGateState extends State<UpdateGate> {
     this.widget.store.session,
     this.widget.store.chats,
     editsOf(this.widget.store),
+    quitQuestionOf(this.widget.store),
   ]);
   bool showing = false;
 
@@ -413,7 +432,15 @@ class _UpdateGateState extends State<UpdateGate> {
     super.dispose();
   }
 
+  /// Installs the update, which restarts the app. The incognito chats end
+  /// first, as the page said they do, so the quit asks nothing of them.
+  Future<void> restart() async {
+    await this.widget.store.endIncognito();
+    await this.widget.updater.install(this.widget.store.draftsToCarry);
+  }
+
   bool shows() =>
+      !quitQuestionOf(this.widget.store).value &&
       this.widget.updater.state.value is UpdateReady &&
       this.later == null &&
       this.widget.store.session.value is! UpdateRequiredSessionView &&
@@ -426,7 +453,8 @@ class _UpdateGateState extends State<UpdateGate> {
 
   void onChange() {
     final shows = this.shows();
-    if (shows != this.showing) this.setState(() => this.showing = shows);
+    // While it shows, what the restart loses may change too.
+    if (shows || this.showing) this.setState(() => this.showing = shows);
   }
 
   bool onKey(KeyEvent _) {
@@ -464,8 +492,10 @@ class _UpdateGateState extends State<UpdateGate> {
       ) when this.showing)
         UpdateReadyPage(
           version: version,
-          onRestart: () =>
-              this.widget.updater.install(this.widget.store.draftsToCarry),
+          loses: this.widget.store.hasIncognito
+              ? incognitoLoss(this.widget.store)
+              : null,
+          onRestart: () => unawaited(this.restart()),
           onLater: this.hideForADay,
         ),
     ],

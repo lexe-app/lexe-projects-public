@@ -2124,11 +2124,15 @@ class UpdateReadyPage extends StatelessWidget {
   const UpdateReadyPage({
     super.key,
     required this.version,
+    this.loses,
     required this.onRestart,
     required this.onLater,
   });
 
   final String version;
+
+  /// What the restart loses, if anything.
+  final String? loses;
   final VoidCallback onRestart;
   final VoidCallback onLater;
 
@@ -2136,7 +2140,10 @@ class UpdateReadyPage extends StatelessWidget {
   Widget build(BuildContext context) => _NoticePage(
     icon: LxIcons.update,
     title: "Update ready",
-    body: "Restart to finish the update. Restarting takes a few seconds.",
+    body: [
+      "Restart to finish the update. Restarting takes a few seconds.",
+      ?this.loses,
+    ].join(" "),
     status: _UpdateProgress(done: true, label: "lexe.bot ${this.version}"),
     buttons: [
       LxFilledButton(

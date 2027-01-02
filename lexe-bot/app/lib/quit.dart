@@ -1,41 +1,65 @@
 // Quitting the app on a desktop. The system asks the app before it quits,
-// and the app holds the quit while an edit of a file has something to lose.
+// and the app holds the quit while it would lose an incognito chat, or text
+// in an edit of a file.
 
 import 'dart:async' show unawaited;
 import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, ValueNotifier, defaultTargetPlatform;
 import 'package:flutter/services.dart' show MethodChannel, ServicesBinding;
-import 'package:lexe_bot/file_edit.dart' show FileEdits, editsOf;
+import 'package:lexe_bot/file_edit.dart' show editsOf;
 import 'package:lexe_bot/store.dart' show ClientStore;
 
 /// The Mac app's window, as `macos/Runner/MainFlutterWindow.swift` has it.
 const MethodChannel _window = MethodChannel("lexe.bot/window");
 
+/// Whether a store's app asks about a quit, for the page of an update, which
+/// would hide the question.
+ValueNotifier<bool> quitQuestionOf(ClientStore store) =>
+    _questions[store] ??= ValueNotifier(false);
+
+final Expando<ValueNotifier<bool>> _questions = Expando();
+
 /// Answers the system's request to quit `store`'s app, which comes of Quit in
-/// the menu or the Dock, and of the window's close button. With no edit of a
-/// file at stake, the app quits as asked. Else the quit is called off, the
-/// window comes forward, and the edit asks its own question over whatever is
-/// in front: the answer that lets the edit go quits the app, by `quit`.
+/// the menu or the Dock, and of the window's close button. With no incognito
+/// chat and no edit of a file at stake, the app quits as asked. Else the quit
+/// is called off, the window comes forward, and over whatever is in front,
+/// `mayLoseIncognito` asks about the chats, then the edit asks its own
+/// question: the answers that let them go quit the app, by `quit`.
 ///
 /// The quit is called off at once, and not held until the answer: the Mac
 /// takes a second request, while a first waits, as leave to quit unasked.
 Future<AppExitResponse> onQuitAsked(
   ClientStore store, {
+  required Future<bool> Function() mayLoseIncognito,
   void Function() quit = _quit,
 }) async {
-  final edits = editsOf(store);
-  if (!edits.atStake) return AppExitResponse.exit;
-  unawaited(_askToQuit(edits, quit));
+  if (!store.hasIncognito && !editsOf(store).atStake) {
+    return AppExitResponse.exit;
+  }
+  unawaited(_askToQuit(store, mayLoseIncognito, quit));
   return AppExitResponse.cancel;
 }
 
-/// Asks `edits`' question where its user sees it, and quits the app unless
-/// the answer keeps an edit.
-Future<void> _askToQuit(FileEdits edits, void Function() quit) async {
+/// Asks the questions where their user sees them, and quits the app unless an
+/// answer keeps a chat or an edit. While they wait for an answer, another
+/// request only brings them forward.
+Future<void> _askToQuit(
+  ClientStore store,
+  Future<bool> Function() mayLoseIncognito,
+  void Function() quit,
+) async {
   unawaited(_showWindow());
-  if (await edits.mayLeave()) quit();
+  final asking = quitQuestionOf(store);
+  if (asking.value) return;
+  asking.value = true;
+  try {
+    if (store.hasIncognito && !await mayLoseIncognito()) return;
+    if (await editsOf(store).mayLeave()) quit();
+  } finally {
+    asking.value = false;
+  }
 }
 
 /// Quits the app with no more asked, as the question is answered.
