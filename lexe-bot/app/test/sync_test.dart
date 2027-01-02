@@ -68,6 +68,21 @@ const refusal = RefusedSyncState(
   error: ErrorView(kind: ErrorKind.other, message: refused),
 );
 
+/// The open chat's message waiting for its home.
+ChatUpdate get waiting => ChatUpdate(
+  chat: ChatView(
+    id: "a",
+    home: "cloud",
+    title: "Look at my notes",
+    run: RunView.queued,
+    waitingSince: DateTime.now().millisecondsSinceEpoch,
+    modelQuiet: false,
+    pending: false,
+    held: true,
+    browser: false,
+  ),
+);
+
 /// The offline line's words, as drawn.
 RenderParagraph words(WidgetTester tester, String text) =>
     tester.renderObject<RenderParagraph>(
@@ -231,6 +246,76 @@ void main() {
     }
   }
 
+  for (final scale in [1.0, 3.12]) {
+    for (final (size, keyboard) in const [
+      (Size(411, 914), 0.0),
+      (Size(411, 914), 305.0),
+      (Size(390, 844), 0.0),
+      (Size(390, 844), 336.0),
+      (Size(320, 568), 0.0),
+      (Size(320, 568), 216.0),
+    ]) {
+      testWidgets(
+        "refused sync never cuts through its button in a chat not sent at "
+        "${size.width} x ${size.height}, keyboard $keyboard, text scale $scale",
+        (tester) async {
+          await phone(tester, size: size);
+          const safe = FakeViewPadding(top: 24, bottom: 24);
+          tester.view.padding = safe;
+          tester.view.viewPadding = safe;
+          tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final t = TestStore()..signIn();
+          t.openChat([userBlock("first", "Hello")]);
+          t.apply(waiting);
+          t.apply(syncing(refusal));
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: LxTheme.light(),
+              home: Scaffold(
+                body: SafeArea(bottom: false, child: ChatPane(store: t.store)),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text("Not sent"), findsWidgets);
+
+          final banner = tester.getRect(find.byType(SyncRefusedBanner));
+          final signOut = find.widgetWithText(OutlinedButton, "Sign out");
+          bool whole(Rect button) =>
+              button.top >= banner.top && button.bottom <= banner.bottom;
+
+          // Before any scrolling the button is whole, or all out of sight.
+          final button = tester.getRect(signOut);
+          expect(
+            whole(button) || button.top >= banner.bottom,
+            isTrue,
+            reason: "$button in $banner",
+          );
+          // At the usual text size it needs no scrolling, but for the smallest
+          // phone with its keyboard up.
+          if (scale == 1 && (size.width > 320 || keyboard == 0)) {
+            expect(signOut.hitTestable(), findsOne);
+            expect(whole(button), isTrue, reason: "$button in $banner");
+          }
+
+          // The last words can be read, and the button reached.
+          final words = find.textContaining("is then lost.");
+          await tester.ensureVisible(words);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(words).top, lessThan(banner.bottom));
+          await tester.ensureVisible(signOut);
+          await tester.pumpAndSettle();
+          expect(whole(tester.getRect(signOut)), isTrue);
+          expect(signOut.hitTestable(), findsOne);
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.android),
+      );
+    }
+  }
+
   testWidgets(
     "refused sync shows its heading's first line over Chats with safe areas",
     (tester) async {
@@ -320,21 +405,7 @@ void main() {
       // settles, so the push is pumped for its length.
       await tester.tap(find.widgetWithText(ChatTile, "Look at my notes"));
       t.openChat([]);
-      t.apply(
-        ChatUpdate(
-          chat: ChatView(
-            id: "a",
-            home: "cloud",
-            title: "Look at my notes",
-            run: RunView.queued,
-            waitingSince: DateTime.now().millisecondsSinceEpoch,
-            modelQuiet: false,
-            pending: false,
-            held: true,
-            browser: false,
-          ),
-        ),
-      );
+      t.apply(waiting);
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       Finder header(Finder finder) =>

@@ -254,6 +254,7 @@ class ChatPaneState extends State<ChatPane> {
           delegate: _ChatPaneLayout(
             session: store.session,
             leastWarning: SyncRefusedBanner.leastHeight(context),
+            warningWithButton: SyncRefusedBanner.heightWithButton(context),
             onControls: NoticeFloorScaffold.floorOf(context),
           ),
           children: [
@@ -635,6 +636,7 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
   _ChatPaneLayout({
     required this.session,
     required this.leastWarning,
+    required this.warningWithButton,
     required this.onControls,
   }) : super(relayout: session);
 
@@ -642,6 +644,9 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
 
   /// The room that the sync warning keeps while it shows.
   final double leastWarning;
+
+  /// The room in which the warning shows its button without scrolling.
+  final double warningWithButton;
 
   /// Takes the controls' height, which notices keep clear of.
   final ValueChanged<double>? onControls;
@@ -660,11 +665,18 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
       _ChatPart.controls,
       width.copyWith(maxHeight: min(size.height * 0.75, belowHeader - warning)),
     );
-    // The warning can scroll, leaving room for the chat and its composer.
+    // The warning takes up to half of the room above the controls, or up to
+    // three quarters where that shows its button. Past that, it scrolls.
     final aboveControls = belowHeader - controls.height;
+    final showsButton = this.warningWithButton <= aboveControls * 0.75;
     final banner = this.layoutChild(
       _ChatPart.banner,
-      width.copyWith(maxHeight: max(aboveControls / 2, warning)),
+      width.copyWith(
+        maxHeight: max(
+          aboveControls / 2,
+          showsButton ? this.warningWithButton : warning,
+        ),
+      ),
     );
     this.onControls?.call(controls.height);
     this.layoutChild(
@@ -687,6 +699,7 @@ class _ChatPaneLayout extends MultiChildLayoutDelegate {
   bool shouldRelayout(_ChatPaneLayout oldDelegate) =>
       oldDelegate.session != this.session ||
       oldDelegate.leastWarning != this.leastWarning ||
+      oldDelegate.warningWithButton != this.warningWithButton ||
       oldDelegate.onControls != this.onControls;
 }
 

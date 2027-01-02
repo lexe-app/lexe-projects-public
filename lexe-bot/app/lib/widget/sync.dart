@@ -1,5 +1,7 @@
 // How this device's copy of the account's log stands.
 
+import 'dart:math' show max;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ConnectingSyncState,
@@ -165,10 +167,33 @@ class SyncRefusedBanner extends StatelessWidget {
     height: 1.4,
   );
 
-  /// The height that shows the heading's first line whole. The rest scrolls.
+  /// The height of `lines` lines of its words.
+  static double _lines(BuildContext context, int lines) =>
+      lines *
+      MediaQuery.textScalerOf(context).scale(_text.fontSize!) *
+      _text.height!;
+
+  /// The most that the button takes.
+  static double _button(BuildContext context) {
+    const style = Fonts.fontButton;
+    return max(
+      kMinInteractiveDimension,
+      MediaQuery.textScalerOf(context).scale(style.fontSize!) * style.height!,
+    );
+  }
+
+  /// The height that shows the heading's first line whole, or the button once
+  /// scrolled to.
   static double leastHeight(BuildContext context) =>
-      _padding.top +
-      MediaQuery.textScalerOf(context).scale(_text.fontSize!) * _text.height! +
+      max(_padding.top + _lines(context, 1), _button(context)) + _border;
+
+  /// The height from which the button keeps its place, whole, under words
+  /// that scroll. With less, the button scrolls with them.
+  static double heightWithButton(BuildContext context) =>
+      _padding.vertical +
+      _lines(context, 2) +
+      Space.s200 +
+      _button(context) +
       _border;
 
   @override
@@ -180,6 +205,57 @@ class SyncRefusedBanner extends StatelessWidget {
         final state = syncOf(session)?.state;
         if (state is! RefusedSyncState) return const SizedBox.shrink();
         final text = _text.copyWith(color: p.foreground);
+        final words = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              "This device stopped syncing",
+              style: text.copyWith(fontVariations: [Fonts.weightSemiBold]),
+            ),
+            const SizedBox(height: Space.s100),
+            Text(state.error.message, style: text),
+            const SizedBox(height: Space.s100),
+            Text(
+              "This device keeps its own copy, and sends nothing. To "
+              "use the server's copy, sign out and sign in again. "
+              "Anything that only this device has is then lost.",
+              style: text.copyWith(
+                color: p.fgSecondary,
+                fontSize: Fonts.size100,
+              ),
+            ),
+          ],
+        );
+        final signOut = Padding(
+          padding: const EdgeInsets.only(top: Space.s200),
+          child: OutlinedButton(
+            onPressed: this.onSignOut,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 32),
+              visualDensity: VisualDensity.compact,
+            ),
+            child: const Text("Sign out"),
+          ),
+        );
+        Widget beside(List<Widget> children) => Padding(
+          padding: _padding,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(LxIcons.error, size: 18, color: p.error, fill: 1),
+              const SizedBox(width: Space.s200),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: children,
+                ),
+              ),
+            ],
+          ),
+        );
+
         return Container(
           width: double.infinity,
           decoration: BoxDecoration(
@@ -188,51 +264,29 @@ class SyncRefusedBanner extends StatelessWidget {
               bottom: BorderSide(color: p.error, width: _border),
             ),
           ),
-          child: SingleChildScrollView(
-            primary: false,
-            padding: _padding,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(LxIcons.error, size: 18, color: p.error, fill: 1),
-                const SizedBox(width: Space.s200),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "This device stopped syncing",
-                        style: text.copyWith(
-                          fontVariations: [Fonts.weightSemiBold],
-                        ),
+          child: LayoutBuilder(
+            builder: (context, room) =>
+                room.maxHeight + _border >= heightWithButton(context)
+                ? beside([
+                    Flexible(
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: words,
                       ),
-                      const SizedBox(height: Space.s100),
-                      Text(state.error.message, style: text),
-                      const SizedBox(height: Space.s100),
-                      Text(
-                        "This device keeps its own copy, and sends nothing. To "
-                        "use the server's copy, sign out and sign in again. "
-                        "Anything that only this device has is then lost.",
-                        style: text.copyWith(
-                          color: p.fgSecondary,
-                          fontSize: Fonts.size100,
-                        ),
-                      ),
-                      const SizedBox(height: Space.s200),
-                      OutlinedButton(
-                        onPressed: this.onSignOut,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, 32),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        child: const Text("Sign out"),
-                      ),
-                    ],
+                    ),
+                    signOut,
+                  ])
+                // Two lines end above the button, so its edge never cuts
+                // through the button before the user scrolls.
+                : ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: _padding.top + _lines(context, 2),
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: beside([words, signOut]),
+                    ),
                   ),
-                ),
-              ],
-            ),
           ),
         );
       },
