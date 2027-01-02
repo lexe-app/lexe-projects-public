@@ -459,6 +459,76 @@ describe("an incognito chat's turn", () => {
   });
 });
 
+describe("an incognito chat's browser", () => {
+  /** The live view, open from the header on the shop that a turn browses. */
+  async function browse() {
+    const app = await start();
+    const id = await app.begin();
+    const watch = "See the agent's browser";
+    expect(app.control(watch)).toBeUndefined();
+    app.send("browse");
+    await app.sees(() => {
+      expect(app.control(watch, app.head())).toBeDefined();
+      expect(app.control("Watch", app.target)).toBeDefined();
+    });
+
+    app.press(watch, app.head());
+    const view = () => document.querySelector("dialog.live");
+    await app.sees(() => {
+      expect(view()?.querySelector("img")?.src).toMatch(/^blob:/);
+      expect(words(view())).toContain("Sign in · Shop shop.example");
+    });
+    /** Nothing of the page is drawn or held. */
+    const forgot = () => {
+      expect(document.querySelector("dialog img")).toBeNull();
+      expect([...made]).toEqual([]);
+      expect(words(view()) ?? "").not.toMatch(/Shop|shop\.example/);
+    };
+    return { ...app, id, watch, view, forgot };
+  }
+
+  it("shows live until the run ends", async () => {
+    const app = await browse();
+    const { view, press, control, sees, dispatch, id, target } = app;
+    press("Take control", view()!);
+    await sees(() => expect(control("Give back control")).toBeDefined());
+
+    dispatch({ kind: "stop", chat: id });
+    await sees(() => {
+      expect(words(view())).toContain(
+        "The agent's private browser closed as its run ended.",
+      );
+      app.forgot();
+    });
+    expect(words(view()!.querySelector("[role=status]"))).toBe("Closed");
+    expect(control("Keyboard", view()!)).toBeUndefined();
+    const take = control("Take control", view()!) as HTMLButtonElement;
+    expect(take.disabled).toBe(true);
+
+    press("Close", view()!);
+    await sees(() => expect(view()).toBeNull());
+    await app.idle();
+    expect(control(app.watch)).toBeUndefined();
+    expect(control("Watch", target)).toBeUndefined();
+  });
+
+  for (const how of ["end_incognito", "lock", "sign_out"] as const) {
+    it(`is drawn nowhere after ${how}`, async () => {
+      const { dispatch, id, view, forgot, sees } = await browse();
+      dispatch(
+        how === "end_incognito" ? { kind: how, chat: id } : { kind: how },
+      );
+      await sees(() => {
+        expect(view()).toBeNull();
+        forgot();
+      });
+      expect(document.body.innerHTML).not.toMatch(/shop/i);
+      expect(document.body.innerHTML).not.toContain(id);
+      expect(kept()).not.toMatch(/shop/i);
+    });
+  }
+});
+
 describe("ending an incognito chat", () => {
   it("asks first, with Cancel focused", async () => {
     const app = await start();

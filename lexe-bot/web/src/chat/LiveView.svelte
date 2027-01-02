@@ -6,7 +6,7 @@ import type {
   LiveViewEvent,
   LiveViewState,
 } from "../../wasm/lexe_bot_wasm.js";
-import { connected, views } from "../lib/views.svelte";
+import { connected, onChatGone, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import {
@@ -136,6 +136,9 @@ $effect(() => {
   if (views.session?.kind !== "ready") dialog.close();
 });
 
+// A chat's end, or its deletion, takes its tab away.
+onMount(() => onChatGone((gone) => gone === chat && dialog.close()));
+
 $effect(() => {
   if (!stage) return;
   const box = stage;
@@ -169,7 +172,7 @@ async function run() {
   }
 }
 
-/** Shows `event`; false once the view closed. */
+/** Shows `event`; false once the view closed, which leaves only its words. */
 async function show(event: LiveViewEvent): Promise<boolean> {
   switch (event.kind) {
     case "frame":
@@ -184,6 +187,8 @@ async function show(event: LiveViewEvent): Promise<boolean> {
       return true;
     case "closed":
       closed = event.why;
+      tab = null;
+      dropFrame();
       return false;
   }
 }
@@ -202,9 +207,13 @@ async function draw(
   decoding.src = src;
   await decoding.decode().catch(() => {});
   if (ended) return URL.revokeObjectURL(src);
-  const last = frame?.src;
+  dropFrame();
   frame = { src, width, height };
-  if (last) URL.revokeObjectURL(last);
+}
+
+function dropFrame() {
+  if (frame) URL.revokeObjectURL(frame.src);
+  frame = null;
 }
 
 function told(state: LiveViewState) {
@@ -244,7 +253,7 @@ function end() {
   ended = true;
   view?.close();
   view?.free();
-  if (frame) URL.revokeObjectURL(frame.src);
+  dropFrame();
 }
 
 /** The widest frame worth asking for, in the screen's pixels. */
