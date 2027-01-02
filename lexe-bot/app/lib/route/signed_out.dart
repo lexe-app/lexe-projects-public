@@ -61,6 +61,7 @@ import 'package:lexe_bot/widget/components.dart'
         bareAccountNumber,
         confirmForGood,
         copyText,
+        isDesktop,
         spacedGroups;
 import 'package:lexe_bot/widget/mailed_code.dart'
     show FakeMailNote, MailedCodeField, resentNote;
@@ -89,6 +90,8 @@ class _FormPage extends StatelessWidget {
     ),
     body: AutofillGroup(
       child: ScrollableSinglePageBody(
+        // The page can scroll to an error only if the error is built.
+        lazy: false,
         body: this.body,
         bottom: this.buttons.isEmpty
             ? null
@@ -138,6 +141,12 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
 
   /// The error was shown for an earlier attempt, and the user has moved on.
   ErrorView? dismissed;
+
+  // The places under a form's first fields that show an error. Each keeps its
+  // key with an error or without, as a field whose key changes loses its focus.
+  final GlobalKey newPasswordPlace = GlobalKey();
+  final GlobalKey invitePlace = GlobalKey();
+  final GlobalKey otherErrorPlace = GlobalKey();
 
   /// The code the session awaits, kept through the `working` that checks it.
   AwaitingCodeSessionView? awaiting;
@@ -211,8 +220,23 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
     if (old != null && isNew) {
       this.resent = false;
       announce(this.context, error.message);
+      // The form opens at its top, and a small phone may not show the error
+      // there.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (this.placeOf(error.kind)?.currentContext case final place?) {
+          unawaited(Scrollable.ensureVisible(place, alignment: 0.5));
+        }
+      });
     }
   }
+
+  /// Where a form shows an error of `kind`, or null if at its top.
+  GlobalKey? placeOf(ErrorKind kind) => switch (kind) {
+    ErrorKind.password => this.newPasswordPlace,
+    ErrorKind.invite => this.invitePlace,
+    _ when _topErrors.contains(kind) => null,
+    _ => this.otherErrorPlace,
+  };
 
   void show(_Form form) => this.setState(() {
     this.form = form;
@@ -316,6 +340,16 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
     String? otherError(Set<ErrorKind> fields) =>
         error == null || fields.contains(error.kind) ? null : error.message;
 
+    /// [otherError] under `title`.
+    Widget otherSection(String title, Set<ErrorKind> fields) =>
+        ErrorMessageSection(switch (otherError(fields)) {
+          final message? => ErrorMessage(title: title, message: message),
+          null => null,
+        }, key: this.otherErrorPlace);
+
+    // A phone's keyboard would cover an error further down.
+    final focusFirst = isDesktop || otherError(_topErrors) == null;
+
     final passwordError = errorOf(ErrorKind.password);
     final mismatch = this.checked && this.confirm.text != this.password.text
         ? "The passwords don't match."
@@ -331,6 +365,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
     List<Widget> newPassword({required String label, bool autofocus = false}) =>
         [
           PasswordField(
+            key: this.newPasswordPlace,
             controller: this.password,
             label: label,
             newPassword: true,
@@ -372,11 +407,6 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
       case _Form.signUp || _Form.signUpNoEmail:
         final withEmail = this.form == _Form.signUp;
         final unfinished = this.signUpUnfinished;
-        final other = otherError({
-          ErrorKind.email,
-          ErrorKind.password,
-          ErrorKind.invite,
-        });
         return _FormPage(
           onBack: back,
           body: [
@@ -398,7 +428,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
             if (withEmail) ...[
               TextField(
                 controller: this.email,
-                autofocus: true,
+                autofocus: focusFirst,
                 keyboardType: TextInputType.emailAddress,
                 autofillHints: const [
                   AutofillHints.username,
@@ -419,10 +449,14 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
               const _LosePassword(),
               const SizedBox(height: Space.s200),
             ],
-            ...newPassword(label: "Password", autofocus: !withEmail),
+            ...newPassword(
+              label: "Password",
+              autofocus: !withEmail && focusFirst,
+            ),
             if (asksInvite) ...[
               const SizedBox(height: Space.s400),
               TextField(
+                key: this.invitePlace,
                 controller: this.invite,
                 autocorrect: false,
                 enableSuggestions: false,
@@ -440,14 +474,11 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
               ),
             ],
             const SizedBox(height: Space.s400),
-            ErrorMessageSection(
-              other == null
-                  ? null
-                  : ErrorMessage(
-                      title: "Couldn't create the account",
-                      message: other,
-                    ),
-            ),
+            otherSection("Couldn't create the account", const {
+              ErrorKind.email,
+              ErrorKind.password,
+              ErrorKind.invite,
+            }),
             const SizedBox(height: Space.s600),
           ],
           buttons: [
@@ -488,6 +519,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
             const SizedBox(height: Space.s500),
             _NameField(
               controller: this.name,
+              autofocus: focusFirst,
               errorText: errorOf(ErrorKind.accountNumber),
             ),
             const SizedBox(height: Space.s400),
@@ -498,16 +530,10 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
               onSubmitted: this.submit,
             ),
             const SizedBox(height: Space.s400),
-            ErrorMessageSection(switch (otherError({
+            otherSection("Couldn't sign in", const {
               ErrorKind.accountNumber,
               ErrorKind.password,
               ..._signInNotices,
-            })) {
-              final other? => ErrorMessage(
-                title: "Couldn't sign in",
-                message: other,
-              ),
-              null => null,
             }),
             const SizedBox(height: Space.s600),
           ],
@@ -531,7 +557,7 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
             const SizedBox(height: Space.s600),
             TextField(
               controller: this.recoveryCode,
-              autofocus: true,
+              autofocus: focusFirst,
               autocorrect: false,
               enableSuggestions: false,
               textCapitalization: TextCapitalization.characters,
@@ -546,15 +572,9 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
             const SizedBox(height: Space.s400),
             ...newPassword(label: "New password"),
             const SizedBox(height: Space.s400),
-            ErrorMessageSection(switch (otherError({
+            otherSection("Couldn't recover the account", const {
               ErrorKind.recoveryCode,
               ErrorKind.password,
-            })) {
-              final other? => ErrorMessage(
-                title: "Couldn't recover the account",
-                message: other,
-              ),
-              null => null,
             }),
             const SizedBox(height: Space.s600),
           ],
@@ -600,6 +620,14 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
 /// The notices that the account is still the person's, under a new password,
 /// which the sign-in form shows.
 const _signInNotices = {ErrorKind.accountReset, ErrorKind.passwordChanged};
+
+/// The errors that a form shows at its top, by its first field or over it.
+const _topErrors = {
+  ErrorKind.accountNumber,
+  ErrorKind.email,
+  ErrorKind.recoveryCode,
+  ..._signInNotices,
+};
 
 /// Why the last attempt failed, as `session` says. With kind
 /// `accountDeleted`, `accountReset` or `passwordChanged`, it says instead
@@ -1197,15 +1225,20 @@ class _UnfinishedSignUp extends StatelessWidget {
 /// without its spaces, and kept bare, `1234567894`, as a password manager
 /// saves it.
 class _NameField extends StatelessWidget {
-  const _NameField({required this.controller, required this.errorText});
+  const _NameField({
+    required this.controller,
+    required this.autofocus,
+    required this.errorText,
+  });
 
   final _NameController controller;
+  final bool autofocus;
   final String? errorText;
 
   @override
   Widget build(BuildContext context) => TextField(
     controller: this.controller,
-    autofocus: true,
+    autofocus: this.autofocus,
     keyboardType: TextInputType.emailAddress,
     autofillHints: const [AutofillHints.username],
     autocorrect: false,

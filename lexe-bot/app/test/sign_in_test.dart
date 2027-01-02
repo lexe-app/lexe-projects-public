@@ -365,6 +365,52 @@ void main() {
       expect(invite.decoration!.helperText, "lexe.bot is invite-only for now.");
     });
 
+    testWidgets("keeps an invite's field and focus as the error moves to the "
+        "email", (tester) async {
+      final t = await openSignUp(tester, server: staging);
+      await tester.enterText(field("Email"), "new@example.com");
+      await typePasswords(tester);
+      await show(
+        t,
+        tester,
+        const SignedOutSessionView(
+          signUpUnfinished: false,
+          error: ErrorView(
+            kind: ErrorKind.invite,
+            message: "Sign-up needs a valid invite code",
+          ),
+        ),
+      );
+
+      await tester.enterText(field("Email"), "new@example");
+      final invite = field("Invite code");
+      await tester.enterText(invite, "LEXE");
+      await verdict(tester, "Continue");
+      await tester.tap(find.text("Continue"));
+      expect(t.dispatched.last, isA<SignUpIntent>());
+      final before = tester.element(invite);
+
+      // The client refuses a malformed email before its first step, so the
+      // form stays up.
+      const malformed = "That isn't an email address";
+      await show(
+        t,
+        tester,
+        const SignedOutSessionView(
+          signUpUnfinished: false,
+          error: ErrorView(kind: ErrorKind.email, message: malformed),
+        ),
+      );
+      expect(errorOf(tester, "Email"), malformed);
+      expect(errorOf(tester, "Invite code"), isNull);
+      expect(tester.element(invite), same(before));
+      final text = find.descendant(
+        of: invite,
+        matching: find.byType(EditableText),
+      );
+      expect(tester.widget<EditableText>(text).focusNode.hasFocus, isTrue);
+    });
+
     const stagingHint =
         "Staging only: the invite code keeps people outside Lexe from making "
         "free accounts. Get your code at staging.lexe.bot.";
@@ -773,6 +819,71 @@ void main() {
     await frames(tester);
     expect(tester.getRect(last).bottom, lessThanOrEqualTo(568));
   });
+
+  // The client's steps take the form's place, so it opens again on a refusal.
+  for (final (open, kind, reason) in const [
+    (
+      "Create an account",
+      ErrorKind.invite,
+      "Sign-up needs a valid invite code",
+    ),
+    (
+      "Create an account",
+      ErrorKind.password,
+      "This password is too easy to guess",
+    ),
+    ("Create an account", ErrorKind.other, "Couldn't create the account"),
+    (
+      "Recover with a recovery code",
+      ErrorKind.other,
+      "Couldn't recover the account",
+    ),
+    ("Sign in", ErrorKind.other, "Couldn't sign in"),
+  ]) {
+    for (final scale in [1.0, 3.12]) {
+      testWidgets('shows "$reason" on a small phone, text scale $scale', (
+        tester,
+      ) async {
+        final t = await pumpSession(tester, signedOut);
+        await openForm(tester, open);
+
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 568);
+        tester.view.padding = const FakeViewPadding(top: 20);
+        addTearDown(tester.view.reset);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await show(
+          t,
+          tester,
+          const WorkingSessionView(
+            task: SessionTask.signUp,
+            step: SessionStep.contacting,
+            steps: [SessionStep.contacting],
+          ),
+        );
+        await show(
+          t,
+          tester,
+          SignedOutSessionView(
+            signUpUnfinished: false,
+            error: ErrorView(kind: kind, message: reason),
+          ),
+        );
+        final keyboard = tester.testTextInput.isVisible ? 260.0 : 0.0;
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        await frames(tester);
+
+        final shown = tester.getRect(find.text(reason).last);
+        expect(
+          shown.top,
+          greaterThan(tester.getRect(find.byType(AppBar)).bottom),
+        );
+        expect(shown.bottom, lessThan(568 - keyboard));
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
 
   group("resetting by email", () {
     const mailed =

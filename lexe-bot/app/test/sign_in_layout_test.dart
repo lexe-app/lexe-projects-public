@@ -177,6 +177,7 @@ void main() {
                 200,
                 scrollable: find.byType(Scrollable).first,
               );
+              await tester.pump();
               await tester.tap(find.text(tap));
               await tester.pumpAndSettle();
             }
