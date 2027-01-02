@@ -4,6 +4,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     pin::Pin,
+    process,
     sync::atomic::{AtomicUsize, Ordering},
     task::{Context, Poll, ready},
     time::Instant,
@@ -1631,13 +1632,28 @@ async fn echo(mut socket: TcpStream) {
 }
 
 /// A port nothing listens on, on either loopback, as far as one can tell.
+///
+/// It lies below the ports a kernel gives a socket that names none (from
+/// 32768 on Linux, 49152 on macOS), so that no other socket of these tests
+/// gets it before its own test listens on it. And it is tried by
+/// connecting, never by binding: a bound socket lives on in a child that
+/// another test forks, until the child execs, and holds its port meanwhile.
 fn free_port() -> u16 {
+    const FIRST: u16 = 10_000;
+    const PORTS: usize = 20_000;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    // Each process starts elsewhere, so that two runs at once seldom meet.
+    let start = process::id() as usize * 101;
     loop {
-        let v4 = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
-        let port = v4.unwrap().local_addr().unwrap().port();
-        match std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
-            Err(e) if e.kind() == io::ErrorKind::AddrInUse => continue,
-            _ => return port,
+        let next = start + NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = FIRST + u16::try_from(next % PORTS).unwrap();
+        let listens =
+            |ip: IpAddr| std::net::TcpStream::connect((ip, port)).is_ok();
+        if !listens(Ipv4Addr::LOCALHOST.into())
+            && !listens(Ipv6Addr::LOCALHOST.into())
+        {
+            return port;
         }
     }
 }
@@ -1999,19 +2015,20 @@ async fn steps_answer_while_a_forward_runs() {
 async fn no_log_line_of_a_forward_carries_a_port() {
     let rig = Rig::new();
     let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let port = taken.local_addr().unwrap().port();
+    let taken_port = taken.local_addr().unwrap().port();
     let (mut stream, logged) = connected(&rig);
-    let Reply::Error(error) = ask_forward(&mut stream, &[port]).await else {
+    let Reply::Error(error) = ask_forward(&mut stream, &[taken_port]).await
+    else {
         panic!("expected a refusal");
     };
     // The reply names it, for the CLI.
-    assert!(error.msg.contains(&port.to_string()), "{error}");
+    assert!(error.msg.contains(&taken_port.to_string()), "{error}");
     let refused = logged.await.unwrap().unwrap();
-    drop(taken);
 
+    let free = free_port();
     let echoer = mac_server(echo).await;
-    let forward = Forwarding::start(&rig, &[port], &[(port, echoer)]).await;
-    echoed(&mut page(port).await, b"a").await;
+    let forward = Forwarding::start(&rig, &[free], &[(free, echoer)]).await;
+    echoed(&mut page(free).await, b"a").await;
     forward.cli.abort();
     let ended = forward.service.await.unwrap().unwrap();
 
@@ -2019,6 +2036,7 @@ async fn no_log_line_of_a_forward_carries_a_port() {
     assert_eq!(ended, ("port_forward", "ok"));
     for (kind, outcome) in [refused, ended] {
         let line = format!("{kind}: {outcome}");
-        assert!(!line.contains(&port.to_string()), "{line}");
+        assert!(!line.contains(&taken_port.to_string()), "{line}");
+        assert!(!line.contains(&free.to_string()), "{line}");
     }
 }
