@@ -172,6 +172,33 @@ fn an_offline_restriction_cannot_hide_an_intervening_relock() {
     assert!(!log.model.privacy().tee_only);
 }
 
+/// A lock whose `after` names a record that the log doesn't hold takes
+/// effect, as any stale lock does, and invalidates outstanding grants.
+#[test]
+fn a_lock_may_name_a_relock_that_the_log_lacks() {
+    let mut log = Log::new();
+    update(&mut log, TeeOnly(false));
+    let unlocked = log.model.privacy().revision;
+    let record = RecordRef {
+        writer: WriterId::from_array([0xd2; 16]),
+        n: 7,
+    };
+    let lost = Some(PrivacyRevision { seq: 0, record });
+    let record = log.ok(device(), edit(lost, TeeOnly(true)));
+    let locked = log.model.privacy().clone();
+    assert!(locked.tee_only);
+    let seq = log.model.seq();
+    assert_eq!(locked.revision, Some(PrivacyRevision { seq, record }));
+
+    for after in [unlocked, lost] {
+        log.ok(device(), edit(after, TeeOnly(false)));
+        assert_eq!(*log.model.privacy(), locked);
+    }
+    restart(&mut log);
+    update(&mut log, TeeOnly(false));
+    assert!(!log.model.privacy().tee_only);
+}
+
 #[test]
 fn a_repeated_lock_invalidates_grants_and_only_one_fresh_grant_wins() {
     let mut log = Log::new();
