@@ -978,12 +978,14 @@ $effect(() => {
 
   /* Closer to the paperclip, as its padding stands in for their gap. */
   .attach ~ :global(.picker) {
+    flex-shrink: 1e6;
     margin-left: calc(-1 * var(--space-2));
   }
 
-  /* The effort stays whole where the model's name is cut short. */
+  /* The effort stays whole until the model's name is cut to nothing, as with
+   * the text enlarged on a small phone: then it is cut too, clear of Send. */
   .attach ~ :global(.picker ~ .picker) {
-    flex: none;
+    flex-shrink: 1;
     margin-left: 0;
   }
 
