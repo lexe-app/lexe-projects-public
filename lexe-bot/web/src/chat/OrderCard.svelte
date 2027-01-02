@@ -127,12 +127,14 @@ const tracks = $derived(
 
   .steps {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    /* Each at least as wide as its longest word. */
+    grid-template-columns: repeat(4, minmax(min-content, 1fr));
     gap: var(--space-2);
     margin: 0;
     padding: 0;
     list-style: none;
     color: var(--text-muted);
+    overflow-wrap: normal;
   }
 
   .steps li {
