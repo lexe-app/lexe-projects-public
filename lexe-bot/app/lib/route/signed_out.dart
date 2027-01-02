@@ -1803,14 +1803,19 @@ class _UnlockPageState extends State<UnlockPage> {
           autofocus: true,
           errorText: this.widget.error?.message,
           onSubmitted: this.unlock,
+          // Keeps the error, under the field, above a phone's keyboard.
+          scrollPadding: EdgeInsets.only(
+            bottom: MediaQuery.textScalerOf(context).scale(48),
+          ),
         ),
         const SizedBox(height: Space.s500),
       ],
       buttons: [
         LxFilledButton(label: const Text("Unlock"), onTap: this.unlock),
         const SizedBox(height: Space.s300),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
               "Not you?",

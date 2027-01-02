@@ -13,6 +13,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         EnterCodeIntent,
         ErrorKind,
         ErrorView,
+        LockedSessionView,
         RecoverIntent,
         RecoveryCodeSessionView,
         ResendCodeIntent,
@@ -42,6 +43,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 import 'account_number_test.dart' show recordCopies;
 import 'fake.dart';
 import 'fixtures.dart';
+import 'phone_width_test.dart' show phone;
 
 const strong = "a long and unusual passphrase";
 const signedOut = SignedOutSessionView(signUpUnfinished: false);
@@ -883,6 +885,49 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+  }
+
+  for (final scale in [1.0, 3.12]) {
+    testWidgets("shows why an unlock failed above a small phone's keyboard, "
+        "text scale $scale", (tester) async {
+      // Loads the app's font before anything is laid out in it.
+      await phone(tester);
+      const locked = LockedSessionView(account: "1234 567 894");
+      final t = await pumpSession(tester, locked);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.padding = const FakeViewPadding(top: 24);
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+      const reason = "Wrong password";
+      await show(
+        t,
+        tester,
+        const WorkingSessionView(
+          task: SessionTask.unlock,
+          step: SessionStep.unlocking,
+          steps: [SessionStep.unlocking],
+        ),
+      );
+      await show(
+        t,
+        tester,
+        const LockedSessionView(
+          account: "1234 567 894",
+          error: ErrorView(kind: ErrorKind.badLogin, message: reason),
+        ),
+      );
+
+      expect(tester.testTextInput.isVisible, isTrue);
+      final shown = tester.getRect(find.text(reason));
+      expect(
+        shown.top,
+        greaterThan(tester.getRect(find.byType(AppBar)).bottom),
+      );
+      expect(shown.bottom, lessThanOrEqualTo(568 - 260));
+      expect(tester.takeException(), isNull);
+    });
   }
 
   group("resetting by email", () {
