@@ -34,7 +34,6 @@
 import 'dart:io' show Directory, File;
 import 'dart:ui' as ui;
 
-import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatView,
@@ -43,7 +42,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeKind,
         HomeView,
         OnlineHomeState,
-        Pays,
         ReadySessionView,
         RunView,
         SendMode,
@@ -53,7 +51,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart' show timeDilation;
 import 'package:flutter/services.dart' show MethodCall, StandardMethodCodec;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -64,7 +61,6 @@ import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/live_view.dart' show LiveViewPage;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
 import 'package:lexe_bot/route/viewer.dart' show PictureViewer;
-import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/chats.dart'
     show ChatSearchField, ChatTile, ChatsList, SearchHitTile;
@@ -91,7 +87,6 @@ import 'package:lexe_bot/widget/live_stage.dart' show LiveStage;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 import 'package:lexe_bot/widget/model_switch.dart' show ModelSwitchWarning;
 
-import '../test/fake.dart' show TestSaver;
 import 'files_test.dart' show drag;
 import 'flow_test.dart' show Tour, password;
 import 'harness.dart';
@@ -407,16 +402,14 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(inPane(find.text(halt.action)));
     await h.until(find.text(halt.confirm));
     await h.shoot("99-home-halted-confirm");
-    // The fake connects for only a moment, so the dialog fades out fast.
-    timeDilation = 0.05;
-    await t.tester.tap(find.widgetWithText(FilledButton, halt.action));
-    await h.untilGone(find.byType(AlertDialog));
-    timeDilation = 1;
-    await h.untilThat(
-      "connecting",
-      () => cloud()?.state is ConnectingHomeState,
+    await h.shootPassing(
+      "99-home-halted-starting-over",
+      act: () async {
+        await h.tap(find.widgetWithText(FilledButton, halt.action));
+        await h.untilGone(find.byType(AlertDialog));
+      },
+      at: () => cloud()?.state is ConnectingHomeState,
     );
-    await h.shoot("99-home-halted-starting-over", settle: Duration.zero);
 
     // Online, the send that waited runs, and the composer is back.
     await h.untilThat("online", () => cloud()?.state is OnlineHomeState);
@@ -1500,12 +1493,8 @@ void main() {
           );
           addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         }
-        // The test's saver, in place of a save dialog or the share sheet.
-        final store = ClientStore.client(
-          AppClient.fake(scenario: scenario, pays: Pays.here),
-          saver: TestSaver(),
-        );
-        final h = Harness(tester, themeMode: themeMode, store: store);
+        final fake = FakeClient(scenario: scenario);
+        final h = Harness.fake(tester, themeMode: themeMode, fake: fake);
         await h.start();
         await tour(Tour(h));
       });

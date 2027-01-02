@@ -1,11 +1,12 @@
 // What the integration tests share: the app under a capturable boundary,
 // waiting on the real client, and screenshots.
 
+import 'dart:async' show Completer;
 import 'dart:io' show Directory, File, Platform;
 import 'dart:ui' as ui;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
-import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays, Update;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,8 @@ import 'package:lexe_bot/widget/components.dart' show isDesktop;
 import 'package:url_launcher_platform_interface/link.dart' show LinkDelegate;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show LaunchOptions, UrlLauncherPlatform;
+
+import '../test/fake.dart' show TestSaver;
 
 /// Where a desktop's screenshots go: the app's own temporary directory,
 /// which `just flow` copies out of the app's sandbox. A phone's
@@ -51,23 +54,64 @@ final List<ThemeMode> themeModes = switch (const String.fromEnvironment(
   final theme => [ThemeMode.values.byName(theme)],
 };
 
-/// The app, over the fake or a given store, and with an updater if given,
-/// under a boundary that [Harness.shoot] captures.
+/// The fake, which can hold the app in a state that passes by itself, for as
+/// long as a test needs it. The client queues its updates in order, so the app
+/// misses no state, however slow the machine.
+class FakeClient extends AppClient {
+  FakeClient({required super.scenario}) : super.fake(pays: Pays.here);
+
+  /// The updates taken from the client and not yet given to the app.
+  final List<Update> _waiting = [];
+  ({bool Function() at, Completer<void> released})? _hold;
+
+  /// Holds the app in the first state from now on where `at` is true, until
+  /// [release]. The client itself goes on meanwhile.
+  void holdAt(bool Function() at) {
+    this.release();
+    this._hold = (at: at, released: Completer());
+  }
+
+  void release() {
+    this._hold?.released.complete();
+    this._hold = null;
+  }
+
+  /// The store asks for the next updates once it has applied the last ones, so
+  /// `at` sees each state if they go to it one by one.
+  @override
+  Future<List<Update>> nextUpdates() async {
+    if (this._waiting.isEmpty) this._waiting.addAll(await super.nextUpdates());
+    while (this._hold?.at() ?? false) {
+      await this._hold!.released.future;
+    }
+    final count = this._hold == null ? this._waiting.length : 1;
+    final next = this._waiting.take(count).toList();
+    this._waiting.removeRange(0, next.length);
+    return next;
+  }
+}
+
+/// The app, over a store, and with an updater if given, under a boundary that
+/// [Harness.shoot] captures.
 class Harness {
   Harness(
     this.tester, {
     required this.themeMode,
-    ClientStore? store,
+    required this.store,
     this.updater,
-  }) : store =
-           store ??
-           ClientStore.client(
-             AppClient.fake(scenario: "signed_out", pays: Pays.here),
-           );
+  }) : _fake = null;
+
+  /// The app over `fake`, with a saver in place of a save dialog or the share
+  /// sheet.
+  Harness.fake(this.tester, {required this.themeMode, required FakeClient fake})
+    : _fake = fake,
+      store = ClientStore.client(fake, saver: TestSaver()),
+      updater = null;
 
   final WidgetTester tester;
   final ThemeMode themeMode;
   final ClientStore store;
+  final FakeClient? _fake;
   final Updater? updater;
   final GlobalKey boundary = GlobalKey();
 
@@ -219,6 +263,23 @@ class Harness {
       return;
     }
     await this.capture(File("${screenshotDir.path}/$path"));
+  }
+
+  /// Shoots, as `name`, a state that the fake leaves by itself: does `act`, and
+  /// holds the app in the first state from then on where `at` is true.
+  Future<void> shootPassing(
+    String name, {
+    required Future<void> Function() act,
+    required bool Function() at,
+  }) async {
+    final fake = this._fake!..holdAt(at);
+    try {
+      await act();
+      await this.untilThat('the state of "$name"', at);
+      await this.shoot(name);
+    } finally {
+      fake.release();
+    }
   }
 
   /// Draws the app as it stands to `file`, a PNG.

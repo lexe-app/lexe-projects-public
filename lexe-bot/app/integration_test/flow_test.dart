@@ -41,7 +41,8 @@ void main() {
     Future<Tour> start(WidgetTester tester) async {
       // A desktop window, at a size every run shares.
       sizeWindow(tester);
-      final h = Harness(tester, themeMode: themeMode);
+      final fake = FakeClient(scenario: "signed_out");
+      final h = Harness.fake(tester, themeMode: themeMode, fake: fake);
       await h.start();
       return Tour(h);
     }

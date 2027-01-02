@@ -9,18 +9,14 @@
 import 'dart:convert' show jsonDecode;
 import 'dart:io' show File;
 
-import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
-import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/components.dart' show isDesktop;
 
 import '../integration_test/flow_test.dart' show Tour;
-import '../integration_test/harness.dart' show Harness;
+import '../integration_test/harness.dart' show FakeClient, Harness;
 import '../integration_test/scenarios_test.dart' show scenarios;
-import '../test/fake.dart' show TestSaver;
 
 /// Where the app runs: a platform, its window in logical pixels, and what a
 /// phone's keyboard takes of it, over the bottom bar.
@@ -74,11 +70,8 @@ void testTour(TourWindow window, {required int part, required int parts}) {
         await tester.binding.setSurfaceSize(window.size);
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final store = ClientStore.client(
-          AppClient.fake(scenario: step.scenario, pays: Pays.here),
-          saver: TestSaver(),
-        );
-        final h = _TestHarness(tester, window: window, store: store);
+        final fake = FakeClient(scenario: step.scenario);
+        final h = _TestHarness(tester, window: window, fake: fake);
         await h.start();
         await step.run(Tour(h));
       },
@@ -103,8 +96,8 @@ Future<void> _loadFonts() async {
 /// The harness in `window`, with a phone's system bars and its keyboard, which
 /// shows while a field has the focus.
 class _TestHarness extends Harness {
-  _TestHarness(super.tester, {required this.window, super.store})
-    : super(themeMode: ThemeMode.light);
+  _TestHarness(super.tester, {required this.window, required super.fake})
+    : super.fake(themeMode: ThemeMode.light);
 
   final TourWindow window;
 
