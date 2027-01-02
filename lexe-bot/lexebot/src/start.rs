@@ -7,7 +7,8 @@
 //!   `LEXE_CLOUD_TENANT_ADDR`, unless it starts the home without one, as on a
 //!   plan with no computer. Its host's image names its provider in
 //!   `LEXE_BOT_PROVIDER_URL`, and its search server, if any, in
-//!   `LEXE_BOT_SEARCH_URL`. Its keys derive from `A`.
+//!   `LEXE_BOT_SEARCH_URL`. `LEXE_BOT_OUTSIDE_ROUTE` opens its route to models
+//!   outside a TEE. Its keys derive from `A`.
 //! - The user's own machine (a *machine home*): the state directory that
 //!   `lexebot login` made, which holds the config, which names its provider,
 //!   and keeps the paired devices' keys, the log's replica and the local
@@ -17,7 +18,7 @@
 
 use std::{
     cmp, env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io, mem,
     net::{IpAddr, SocketAddr},
     path::{self, Path, PathBuf},
@@ -71,6 +72,9 @@ pub struct Start {
     pub tinfoil_proxy: Option<Proxy>,
     /// Where its searches go, if it has search.
     pub search: Option<Search>,
+    /// Whether a cloud home enforces the account's privacy lock and takes its
+    /// model choices, and so may send to models outside a TEE.
+    pub outside_route: bool,
     pub place: Place,
     pub limits: Limits,
     /// A machine home's lock, held while it runs.
@@ -222,14 +226,20 @@ impl Start {
                     .filter(|url| !url.is_empty());
                 let port = env::var("LEXE_BOT_TOOL_SERVER_PORT").ok();
                 let port = helpers::tool_server_port(port.as_deref())?;
+                let outside_route = env::var_os("LEXE_BOT_OUTSIDE_ROUTE");
+                let outside_route =
+                    helpers::outside_route(outside_route.as_deref())?;
                 let credentials = Path::new(&credentials);
-                Self::cloud(
-                    credentials,
-                    tenant_addr.as_deref(),
-                    port,
-                    provider_url,
-                    search_url,
-                )?
+                Self {
+                    outside_route,
+                    ..Self::cloud(
+                        credentials,
+                        tenant_addr.as_deref(),
+                        port,
+                        provider_url,
+                        search_url,
+                    )?
+                }
             }
             None => {
                 let state_dir = match state_dir {
@@ -285,6 +295,7 @@ impl Start {
             tinfoil_proxy: None,
             // A cloud home's provider is Tinfoil's, behind its host's proxy.
             search: Some(Search::Host(search_url)),
+            outside_route: false,
             place,
             limits: Limits::default(),
             lock: None,
@@ -330,6 +341,7 @@ impl Start {
             provider_url,
             tinfoil_proxy,
             search,
+            outside_route: false,
             place,
             limits: Limits::default(),
             lock: Some(lock),
@@ -347,6 +359,7 @@ impl Start {
             provider_url: self.provider_url.clone(),
             tinfoil_proxy: self.tinfoil_proxy.clone(),
             search: self.search.clone(),
+            outside_route: self.outside_route,
             place: self.place.clone(),
             limits: self.limits,
             lock: None,
@@ -619,6 +632,17 @@ mod helpers {
         })
     }
 
+    /// Whether `LEXE_BOT_OUTSIDE_ROUTE` opens the outside route.
+    pub(super) fn outside_route(var: Option<&OsStr>) -> anyhow::Result<bool> {
+        match var {
+            None => Ok(false),
+            Some(var) if var == "open" => Ok(true),
+            Some(_) => Err(anyhow!(
+                "LEXE_BOT_OUTSIDE_ROUTE is neither `open` nor unset"
+            )),
+        }
+    }
+
     /// Writes `data` to a new [`tmp_path`] of `path`, which only its owner
     /// may read, and syncs it.
     pub(super) fn write_tmp(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
@@ -714,6 +738,7 @@ mod test {
         assert_eq!(start.tinfoil_proxy, None);
         let search = Search::Host(Some(SEARCH.to_owned()));
         assert_eq!(start.search, Some(search));
+        assert!(!start.outside_route);
         let Credentials::Cloud(secret) = &start.credentials else {
             panic!("Not a cloud home's credentials");
         };
@@ -761,6 +786,16 @@ mod test {
         assert_eq!(tool_server_port(Some("3302")).unwrap(), 3302);
         assert!(tool_server_port(Some("not a port")).is_err());
         assert!(tool_server_port(Some("70000")).is_err());
+    }
+
+    #[test]
+    fn the_outside_route_is_closed_unless_open() {
+        let open = |var: &str| helpers::outside_route(Some(OsStr::new(var)));
+        assert!(!helpers::outside_route(None).unwrap());
+        assert!(open("open").unwrap());
+        for var in ["", " open", "Open", "true", "1", "closed"] {
+            assert!(open(var).is_err(), "{var:?}");
+        }
     }
 
     #[test]

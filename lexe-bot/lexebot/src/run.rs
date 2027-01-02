@@ -526,7 +526,8 @@ impl Running {
         wiring: &dyn Wiring,
     ) -> anyhow::Result<Self> {
         // TODO(ai): Remove once devices write selections.
-        Self::start_with_choices(start, wiring, false).await
+        let accept_choices = start.outside_route;
+        Self::start_with_choices(start, wiring, accept_choices).await
     }
 
     /// Starts a home with the specified release gate for model selection.
@@ -547,7 +548,7 @@ impl Running {
         // TODO(ai): Remove once devices show the privacy lock.
         let gates = ReleaseGates {
             accept_choices,
-            enforce_tee_only: false,
+            enforce_tee_only: start.outside_route,
             // TODO(ai): Remove once clients offer incognito chats.
             #[cfg(not(feature = "test-utils"))]
             incognito: false,
@@ -578,6 +579,8 @@ impl Running {
             lock,
             // For `run`, which tells the service manager how the home runs.
             notify_socket: _,
+            // For `gates`.
+            outside_route: _,
             update,
         } = start;
         // Only a machine's `lexebot` is its user's to update.

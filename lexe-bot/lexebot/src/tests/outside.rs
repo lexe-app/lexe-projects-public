@@ -80,14 +80,18 @@ impl TwoRoutes {
     }
 
     async fn start_from(&self, start: Start) -> Running {
+        let gates = (self.gates)();
+        Running::start_with_gates(start, &self.wiring(), gates, None)
+            .await
+            .unwrap()
+    }
+
+    fn wiring(&self) -> OutsideWiring {
         let tapped = TapWiring {
             computer: self.world.computer(),
             sites: Reach::Public,
         };
-        let wiring = OutsideWiring(tapped, self.outside.url().to_owned());
-        Running::start_with_gates(start, &wiring, (self.gates)(), None)
-            .await
-            .unwrap()
+        OutsideWiring(tapped, self.outside.url().to_owned())
     }
 
     fn edit(&mut self, change: PrivacyChange) {
@@ -267,6 +271,35 @@ async fn a_closed_gate_has_no_outside_route() {
     running.stop().await;
     home.assert_nothing_outside();
     home.assert_nothing_first();
+}
+
+/// A release opens the outside route, and takes a relock, only if its start
+/// says so.
+#[tokio::test]
+async fn a_start_opens_the_outside_route() {
+    for open in [false, true] {
+        let mut home = TwoRoutes::unlocked([Reply::text("Hi")]).await;
+        let mut start = home.world.start_config().await;
+        start.outside_route = open;
+        let running = Running::start(start, &home.wiring()).await.unwrap();
+        assert_eq!(reaches_outside_tee(&running), open);
+
+        let asked = home.new_outside_chat(chat_id());
+        if open {
+            home.done(asked).await;
+            assert_eq!(home.outside.requests().len(), 1);
+        } else {
+            home.refused(asked, models::UNAVAILABLE).await;
+            home.assert_nothing_outside();
+        }
+        home.assert_nothing_first();
+
+        let (_, relock, _) = home.world.device.relock();
+        relocks::send(&running, &relock);
+        let waiting = Vec::from_iter(open.then_some(relock));
+        assert_eq!(running.home.log.relocks().0, waiting);
+        running.stop().await;
+    }
 }
 
 /// Each request of an outside chat reaches the outside provider alone, with

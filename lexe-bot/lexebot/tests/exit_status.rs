@@ -60,6 +60,39 @@ fn a_tenant_service_needs_its_provider() {
     }
 }
 
+/// A tenant service whose `LEXE_BOT_OUTSIDE_ROUTE` is neither `open` nor unset
+/// doesn't start.
+#[test]
+fn a_tenant_service_refuses_an_unknown_outside_route() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let ran = command(temp.path(), &temp.path().join("state"), "run")
+        .env("CREDENTIALS_DIRECTORY", temp.path())
+        .env("LEXE_BOT_PROVIDER_URL", "http://127.0.0.1:7445/v1")
+        .env("LEXE_BOT_OUTSIDE_ROUTE", "true")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(1), "{stderr}");
+    let said = "LEXE_BOT_OUTSIDE_ROUTE is neither `open` nor unset";
+    assert!(stderr.contains(said), "{stderr}");
+}
+
+/// A machine home doesn't read `LEXE_BOT_OUTSIDE_ROUTE`, so that a wrong
+/// value doesn't stop it.
+#[test]
+fn a_machine_home_ignores_the_outside_route() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let state_dir = temp.path().join("state");
+    let ran = command(temp.path(), &state_dir, "run")
+        .env("LEXE_BOT_OUTSIDE_ROUTE", "true")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{stderr}");
+    let none = format!("No home at {}", state_dir.display());
+    assert!(stderr.contains(&none), "{stderr}");
+}
+
 /// A machine home doesn't read `LEXE_BOT_PROVIDER_URL`: without a provider in
 /// its config, it doesn't start, though the variable names one.
 #[test]
@@ -154,6 +187,7 @@ fn command(home: &Path, state_dir: &Path, command: &str) -> Command {
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("CREDENTIALS_DIRECTORY")
         .env_remove("LEXE_CLOUD_TENANT_ADDR")
+        .env_remove("LEXE_BOT_OUTSIDE_ROUTE")
         .env_remove("LEXE_BOT_PROVIDER_URL");
     lexebot
 }
