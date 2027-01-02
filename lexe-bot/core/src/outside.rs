@@ -39,7 +39,8 @@ impl OutsideModel {
     pub const ALL: [Self; 2] = [
         Self {
             id: "anthropic/claude-sonnet-5.5",
-            efforts: &["max", "xhigh", "high", "medium", "low"],
+            // Its one `zdr` host lists no effort.
+            efforts: &[],
             sees_images: true,
         },
         Self {
@@ -77,6 +78,18 @@ mod test {
         for id in ["glm-5.3", "anthropic/claude-opus-5.5", ""] {
             assert_eq!(OutsideModel::find(&ModelId::from(id), &tee), None);
         }
+    }
+
+    /// An effort that the host doesn't list may fail the request.
+    #[test]
+    fn each_model_takes_the_efforts_its_host_lists() {
+        let table = OutsideModel::ALL.map(|model| (model.id, model.efforts));
+        let gpt = ["xhigh", "high", "medium", "low", "none"];
+        let expected = [
+            ("anthropic/claude-sonnet-5.5", &[] as &[&str]),
+            ("openai/gpt-5.2", &gpt),
+        ];
+        assert_eq!(table, expected);
     }
 
     #[test]
