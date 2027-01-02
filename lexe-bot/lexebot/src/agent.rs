@@ -96,6 +96,13 @@ pub trait Wiring: Send + Sync {
     fn sites(&self) -> Reach {
         Reach::Public
     }
+
+    /// Whether the home offers incognito chats, which only a test's may yet.
+    // TODO(ai): Remove once clients offer incognito chats.
+    #[cfg(feature = "test-utils")]
+    fn incognito(&self) -> bool {
+        false
+    }
 }
 
 /// What keeps a home's computer's state current, for the home to run among
@@ -215,9 +222,19 @@ pub trait Agent: Harness {
 pub struct RealWiring {
     /// Where a machine's agent works, and its relative paths resolve.
     pub home: PathBuf,
+    /// Whether the home offers incognito chats, which only a test's may yet.
+    // TODO(ai): Remove once clients offer incognito chats.
+    #[cfg(feature = "test-utils")]
+    pub incognito: bool,
     /// Whether a machine home's commands run in the sandbox: only
     /// `--no-sandbox`, for tests, says not.
     pub sandbox: bool,
+}
+
+#[cfg(feature = "test-utils")]
+impl RealWiring {
+    /// Set, it has a test's `lexebot` offer incognito chats.
+    pub const INCOGNITO_VAR: &str = "LEXE_BOT_TEST_INCOGNITO";
 }
 
 impl Default for RealWiring {
@@ -225,6 +242,8 @@ impl Default for RealWiring {
     fn default() -> Self {
         Self {
             home: helpers::home_dir(),
+            #[cfg(feature = "test-utils")]
+            incognito: env::var_os(Self::INCOGNITO_VAR).is_some(),
             sandbox: true,
         }
     }
@@ -283,6 +302,11 @@ impl Wiring for RealWiring {
 
     fn sites(&self) -> Reach {
         Reach::from_env()
+    }
+
+    #[cfg(feature = "test-utils")]
+    fn incognito(&self) -> bool {
+        self.incognito
     }
 }
 

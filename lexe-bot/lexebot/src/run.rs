@@ -546,7 +546,10 @@ impl Running {
             accept_choices,
             enforce_tee_only: false,
             // TODO(ai): Remove once clients offer incognito chats.
+            #[cfg(not(feature = "test-utils"))]
             incognito: false,
+            #[cfg(feature = "test-utils")]
+            incognito: wiring.incognito(),
             // TODO(ai): Remove once a full round has run with declarations
             // by grant.
             tools_by_grant: true,
