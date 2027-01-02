@@ -97,9 +97,17 @@ fmt-check: (packages "." "../app_rs_dart")
 
 # Flutter's build hook builds ../app-rs for the tests.
 
-[doc("Run the widget tests locally against the fake client")]
+[doc("Run the widget tests locally against the fake client, and the tour's steps if given no arguments")]
 test *args:
     "{{ flutter_bin }}" test "$@"
+    [ $# -gt 0 ] || just tour-test
+
+# The tour's steps mostly wait on the client, so its files all run at once,
+# however few cores there are.
+
+[doc("Run the picture tour's steps as widget tests")]
+tour-test *args:
+    "{{ flutter_bin }}" test --concurrency=6 "$@" tour_test
 
 # Dart's AOT compiler can crash even if the tests pass. Compile the Dart
 # app as an Android release build does, without building ../app-rs.
