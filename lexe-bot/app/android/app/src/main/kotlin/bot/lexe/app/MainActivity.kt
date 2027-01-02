@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
+import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -27,6 +28,26 @@ class MainActivity : FlutterActivity() {
          * when it changes, so a new activity takes it from here.
          */
         private var dartHandlesBack = false
+
+        /**
+         * Whether Recents hides the app's screen, as `lib/app_switcher.dart`
+         * last said. A new activity takes it from here.
+         */
+        private var hidesInRecents = false
+
+        /** Has `hide` take what `lib/app_switcher.dart` says from now on. */
+        private fun onHide(engine: FlutterEngine, hide: (Boolean) -> Unit) {
+            val messenger = engine.dartExecutor.binaryMessenger
+            MethodChannel(messenger, "lexe.bot/app_switcher")
+                .setMethodCallHandler { call, result ->
+                    if (call.method == "hide") {
+                        hide(call.arguments as Boolean)
+                        result.success(null)
+                    } else {
+                        result.notImplemented()
+                    }
+                }
+        }
     }
 
     /** Hands the links that open the app to `lib/code_link.dart`. */
@@ -48,6 +69,7 @@ class MainActivity : FlutterActivity() {
         val handlesBack = dartHandlesBack
         super.onCreate(savedInstanceState)
         setFrameworkHandlesBack(handlesBack)
+        hideInRecents(hidesInRecents)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             rereadInsetsAfterKeyboard()
         }
@@ -81,6 +103,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         codeLink = channel
+        onHide(flutterEngine, ::hideInRecents)
         // Dart takes only the link that started it.
         if (flutterEngine.dartExecutor.isExecutingDart) {
             startLink?.let { channel.invokeMethod("link", it) }
@@ -92,12 +115,29 @@ class MainActivity : FlutterActivity() {
         // Else the engine would keep this activity.
         codeLink?.setMethodCallHandler(null)
         codeLink = null
+        // Dart runs on, and the last incognito chat may end meanwhile.
+        onHide(flutterEngine) { hidesInRecents = it }
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         linkOf(intent)?.let { codeLink?.invokeMethod("link", it) }
+    }
+
+    /**
+     * Blanks the app's picture in Recents, or stops. Before Android 13 only a
+     * secure window does, which blocks screenshots and recordings too.
+     */
+    private fun hideInRecents(hide: Boolean) {
+        hidesInRecents = hide
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(!hide)
+        } else if (hide) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     /** The link that `intent` opens, if it opens one. */

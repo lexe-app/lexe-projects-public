@@ -24,6 +24,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show GestureBinding;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard;
+import 'package:lexe_bot/app_switcher.dart' show SwitcherPrivacy;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/code_link.dart' show CodeLinks, CodeLinksScope;
@@ -202,6 +203,8 @@ class _SessionGateState extends State<SessionGate> {
 
   late final AppLifecycleListener lifecycle;
 
+  late final SwitcherPrivacy switcherPrivacy;
+
   /// Stops the pictures drawn going with the chats the store forgets.
   late final VoidCallback stopForgetting;
 
@@ -222,6 +225,7 @@ class _SessionGateState extends State<SessionGate> {
         mayLoseIncognito: () => confirmIncognitoQuit(this.context, this.store),
       ),
     );
+    this.switcherPrivacy = SwitcherPrivacy(this.store);
     this.stopForgetting = this.store.onForget((_) => _dropDrawn());
   }
 
@@ -234,6 +238,7 @@ class _SessionGateState extends State<SessionGate> {
   @override
   void dispose() {
     this.stopForgetting();
+    this.switcherPrivacy.dispose();
     this.lifecycle.dispose();
     this.codeLinks?.removeListener(this.showCode);
     this.store.session.removeListener(this.onSession);
