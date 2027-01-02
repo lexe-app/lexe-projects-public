@@ -2654,13 +2654,18 @@ impl HomeLog {
                 }
                 LiveMessage::Keepalive | LiveMessage::Unknown => continue,
             };
-            // Read what the socket skipped.
-            if entry.seq > self.seq() + 1 {
+            // Read what the socket skipped, which may be a lock.
+            let skipped = entry.seq > self.seq() + 1;
+            if skipped {
+                self.following.send_replace(false);
                 self.catch_up().await?;
             }
             self.apply(entry.seq, &entry.data.0, true);
             if self.halted().is_some() {
                 return Ok(());
+            }
+            if skipped && self.takes_relocks() {
+                self.following.send_replace(true);
             }
         }
     }

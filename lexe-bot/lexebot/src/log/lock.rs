@@ -428,6 +428,25 @@ pub mod test {
         world.refuses(None).await;
     }
 
+    /// A live log that jumps ahead shows the home that it missed a record,
+    /// perhaps a lock. So nothing goes outside until the home has read it.
+    #[tokio::test]
+    async fn a_home_that_missed_a_record_refuses_until_it_read_it() {
+        let mut world = World::open().await;
+        let records = [(); 2].map(|()| world.device.seal(some_body()).1);
+        // The home's read waits for one more, which never comes.
+        world.fake.hold_reads(2);
+        world.fake.skip_live(1);
+        world.fake.append(records.into());
+        within(world.fake.wait_reads_left(1)).await;
+        assert_eq!(world.lock.refusal(), Some(Refusal::NotFollowing));
+
+        world.fake.hold_reads(0);
+        world.refuses(None).await;
+        let read = world.log.read(Model::seq);
+        assert_eq!(read, world.fake.log().len() as u64);
+    }
+
     /// What no wait mends refuses at once.
     #[tokio::test]
     async fn a_locked_account_is_refused_without_a_wait() {

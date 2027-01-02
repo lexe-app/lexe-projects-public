@@ -160,6 +160,8 @@ struct Fake {
     refuse_appends: AtomicUsize,
     /// How many reads to answer from one record late.
     misread: AtomicUsize,
+    /// How many of the next records the live socket leaves out.
+    skip_live: AtomicUsize,
     /// How many records a read gives at most, as a cap on its bytes would.
     read_page: AtomicUsize,
     /// While set, how it refuses each read whose `after` is at least the
@@ -412,6 +414,7 @@ impl FakeBackend {
             hide: AtomicUsize::new(0),
             refuse_appends: AtomicUsize::new(0),
             misread: AtomicUsize::new(0),
+            skip_live: AtomicUsize::new(0),
             read_page: AtomicUsize::new(usize::MAX),
             refuse_reads: Mutex::new(None),
             refused_reads: watch::channel(0).0,
@@ -848,6 +851,11 @@ impl FakeBackend {
     /// Answers the next `reads` reads from one record later than asked.
     pub fn misread(&self, reads: usize) {
         self.state.misread.store(reads, Ordering::SeqCst);
+    }
+
+    /// Leaves the next `records` records out of the live socket.
+    pub fn skip_live(&self, records: usize) {
+        self.state.skip_live.store(records, Ordering::SeqCst);
     }
 
     /// Gives each read at most `records` records.
@@ -1919,6 +1927,7 @@ async fn live_socket(
                 .log
                 .iter()
                 .skip(sent as usize)
+                .skip_while(|_| take(&fake.skip_live))
                 .cloned()
                 .collect::<Vec<_>>()
         };
