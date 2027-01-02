@@ -553,6 +553,10 @@ struct Memory {
     writes: usize,
     /// How it refuses each write and append, while set.
     refuse_writes: Option<ComputerError>,
+    /// The files it refuses each write to.
+    unwritable: Vec<PathBuf>,
+    /// How many writes it refused for that.
+    refused_writes: usize,
     /// How it refuses to start each command, while set.
     refuse_execs: Option<ComputerError>,
     /// Whether each listing panics.
@@ -599,6 +603,8 @@ impl MemoryComputer {
             dirs: BTreeSet::new(),
             writes: 0,
             refuse_writes: None,
+            unwritable: Vec::new(),
+            refused_writes: 0,
             refuse_execs: None,
             panic_on_list: false,
             panic_on_disk: false,
@@ -683,6 +689,17 @@ impl MemoryComputer {
     /// disk or a protected place does.
     pub fn refuse_writes(&self, error: Option<ComputerError>) {
         self.0.lock().unwrap().refuse_writes = error;
+    }
+
+    /// Refuses each write to one of `files`, in place of those given before.
+    pub fn refuse_writes_to(&self, files: &[&str]) {
+        let files = files.iter().map(PathBuf::from).collect();
+        self.0.lock().unwrap().unwritable = files;
+    }
+
+    /// How many writes it refused for [`Self::refuse_writes_to`].
+    pub fn refused_writes(&self) -> usize {
+        self.0.lock().unwrap().refused_writes
     }
 
     /// Refuses to start each command with `error` while it is set, as a
@@ -840,6 +857,10 @@ impl Computer for MemoryComputer {
         let mut memory = self.0.lock().unwrap();
         if let Some(error) = &memory.refuse_writes {
             return Err(error.clone());
+        }
+        if memory.unwritable.contains(path) {
+            memory.refused_writes += 1;
+            return Err(ComputerError::Other("Refused".to_owned()));
         }
         memory.writes += 1;
         memory.files.insert(path.to_owned(), data.to_vec());

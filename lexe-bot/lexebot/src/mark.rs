@@ -77,14 +77,14 @@ impl Marks {
     }
 
     /// Writes `mark` over the older slot, unless it is no further than the
-    /// mark written last, waiting at most `wait` for the computer. A failed
-    /// write warns, and the home goes on, as a machine home does when its
-    /// replica fails.
-    pub async fn write(&self, mark: Mark, wait: Duration) {
+    /// mark written last, waiting at most `wait` for the computer. Returns
+    /// whether the computer holds a mark that far. A failed write warns, and
+    /// the home goes on, as a machine home does when its replica fails.
+    pub async fn write(&self, mark: Mark, wait: Duration) -> bool {
         let mut written = self.written.lock().await;
         let seq = mark.seq;
         if seq <= written.seq {
-            return;
+            return true;
         }
         let path = Path::new(Self::SLOTS[written.next]);
         let signed = self.key.sign(&mark);
@@ -94,17 +94,20 @@ impl Marks {
         })
         .await;
         match wrote {
-            Ok(Ok(())) =>
+            Ok(Ok(())) => {
                 *written = Written {
                     next: 1 - written.next,
                     seq,
-                },
+                };
+                return true;
+            }
             Ok(Err(error)) =>
                 tracing::warn!("Failed to write the mark at {seq}: {error}"),
             Err(_) => tracing::warn!(
                 "The computer didn't take the mark at {seq} within {wait:?}"
             ),
         }
+        false
     }
 
     /// Writes both slots empty, once the computer answers, so that the next

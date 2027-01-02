@@ -9,10 +9,12 @@ use lexe_bot_core::{
 };
 
 use super::{
-    rollback::{assert_cloud_halts, slots, status},
+    rollback::{assert_cloud_halts, marked, slots, status},
     *,
 };
-use crate::{log::HomeLog, relocks::RelockFiles, run::ReleaseGates};
+use crate::{
+    log::HomeLog, mark::Marks, relocks::RelockFiles, run::ReleaseGates,
+};
 
 async fn start(world: &World, enforce_tee_only: bool) -> Running {
     let gates = ReleaseGates {
@@ -58,6 +60,16 @@ fn kept(world: &World) -> [Option<Vec<Relock>>; 2] {
         let json = world.computer.file(file)?;
         serde_json::from_slice(&json).ok()
     })
+}
+
+/// Waits until the computer keeps no relock.
+async fn none_kept(world: &World) {
+    let none = [Some(Vec::new()), Some(Vec::new())];
+    world
+        .until("the files to empty", |_| {
+            (kept(world) == none).then_some(())
+        })
+        .await;
 }
 
 fn write(
@@ -113,17 +125,60 @@ async fn a_relock_outlasts_the_home_until_the_log_has_it() {
     acts_on(&world, &running, re).await;
     assert_eq!(waiting(&running), slice::from_ref(&relock));
 
-    world.backend.append(vec![sealed]);
-    let none = [Some(Vec::new()), Some(Vec::new())];
-    world
-        .until("the files to empty", |_| {
-            (kept(&world) == none).then_some(())
-        })
-        .await;
+    let settled = world.backend.append(vec![sealed]);
+    none_kept(&world).await;
+    assert!(marked(&world) >= Some(settled));
     acts_on(&world, &running, re).await;
     // The home no longer has to wait for it.
     send(&running, &relock);
     assert_eq!(waiting(&running), []);
+    running.stop().await;
+}
+
+/// A relock that the log settled stays on the computer until a mark covers
+/// the record that settled it. So a home killed before that stays locked on
+/// a log rolled back to before the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settled_relock_is_kept_until_a_mark_covers_it() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let unlock = write(&mut world, None, PrivacyChange::TeeOnly(false));
+    let running = start(&world, true).await;
+    world.prompt_saved(&running).await;
+    acts_on(&world, &running, unlock).await;
+    world
+        .until("the unlock's mark", |_| marked(&world).map(drop))
+        .await;
+    let (re, relock, sealed) = world.device.relock();
+    send(&running, &relock);
+    acts_on(&world, &running, re).await;
+
+    world.computer.refuse_writes_to(&Marks::SLOTS);
+    let settled = world.backend.append(vec![sealed.clone()]);
+    // The home tries the mark again.
+    world
+        .until("two refused marks", |_| {
+            (world.computer.refused_writes() >= 2).then_some(())
+        })
+        .await;
+    assert_eq!(waiting(&running), []);
+    let stored = Some(vec![relock.clone()]);
+    assert_eq!(kept(&world), [stored.clone(), stored]);
+    assert!(marked(&world) < Some(settled));
+    drop(running);
+
+    world.backend.truncate(world.backend.log().len() - 1);
+    assert!(!world.model().privacy().tee_only);
+    let running = start(&world, true).await;
+    acts_on(&world, &running, re).await;
+    assert_eq!(waiting(&running), [relock]);
+    assert!(running.home.log.is_relocked());
+
+    let settled = world.backend.append(vec![sealed]);
+    world.read_by(&running).await;
+    assert!(!kept(&world).contains(&Some(Vec::new())));
+    world.computer.refuse_writes_to(&[]);
+    none_kept(&world).await;
+    assert!(marked(&world) >= Some(settled));
     running.stop().await;
 }
 

@@ -209,10 +209,11 @@ impl Home {
 
     /// Writes a cloud home's mark where its log is now, waiting at most
     /// `wait` for its computer, unless the log isn't checked yet or the
-    /// home halted.
-    pub async fn write_mark(&self, wait: Duration) {
-        if let (Some(marks), Some(mark)) = (&self.marks, self.log.mark()) {
-            marks.write(mark, wait).await;
+    /// home halted. Returns whether the computer holds a mark that far.
+    pub async fn write_mark(&self, wait: Duration) -> bool {
+        match (&self.marks, self.log.mark()) {
+            (Some(marks), Some(mark)) => marks.write(mark, wait).await,
+            _ => false,
         }
     }
 

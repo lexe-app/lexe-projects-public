@@ -1154,8 +1154,7 @@ impl Running {
             serving.push(tasks.spawn(helpers::time_vouched(home.clone())));
         }
         if takes_relocks {
-            serving.push(tasks.spawn(helpers::keep_relocks(home.clone())));
-            serving.push(tasks.spawn(helpers::mark_privacy(home.clone())));
+            serving.push(tasks.spawn(helpers::keep_lock(home.clone())));
         }
         // Only a cloud home has a browser, whose tabs a deleted chat leaves,
         // and which a press that pays keeps open.
@@ -1948,56 +1947,83 @@ mod helpers {
             .set_computer(computer_shown(&home.log, &*home.computer));
     }
 
-    /// Keeps the relocks that wait on the home's computer, with those kept
-    /// before, and then tells the clients the privacy edit the home acts on.
-    /// So a relock that a status names outlasts the home.
-    pub(super) async fn keep_relocks(home: Arc<Home>) {
+    /// Keeps what a later start needs to know of the account's lock on the
+    /// home's computer, then tells the clients the privacy edit the home acts
+    /// on, so that a relock that a status names outlasts the home. That is
+    /// the relocks that wait, and a mark past each privacy edit that takes
+    /// effect. A home without a computer only tells the clients.
+    pub(super) async fn keep_lock(home: Arc<Home>) {
         let mut changed = home.log.subscribe_privacy();
-        let mut kept = match &home.relock_files {
-            Some(files) => files.read().await,
-            None => Some(Vec::new()),
+        let Some(files) = &home.relock_files else {
+            home.log.take_kept_relocks(Some(Vec::new()));
+            loop {
+                changed.borrow_and_update();
+                home.hub.set_privacy_edit(home.log.relocks().1);
+                if changed.changed().await.is_err() {
+                    return;
+                }
+            }
         };
+        let mut kept = files.read().await;
         home.log.take_kept_relocks(kept.clone());
 
+        let mut marked = None;
         let mut backoff = Backoff::new();
         loop {
             changed.borrow_and_update();
+            let replaces = home.log.replaces_kept_relocks();
             let (waiting, edit) = home.log.relocks();
-            if let Some(files) = &home.relock_files
-                && home.log.replaces_kept_relocks()
-                && Some(&waiting) != kept.as_ref()
-            {
-                if let Err(error) = files.write(&waiting).await {
-                    tracing::warn!("Failed to keep the relocks: {error}");
-                    backoff.wait().await;
-                    continue;
-                }
-                kept = Some(waiting);
-            }
-            home.hub.set_privacy_edit(edit);
-            if changed.changed().await.is_err() {
-                return;
-            }
-        }
-    }
-
-    /// Writes a cloud home's mark at each privacy edit that takes effect, so
-    /// that no later start takes a log without it.
-    pub(super) async fn mark_privacy(home: Arc<Home>) {
-        if home.log.checked().await.is_err() {
-            return;
-        }
-        let mut changed = home.log.subscribe_privacy();
-        let mut marked = None;
-        loop {
-            changed.borrow_and_update();
             let revision = home.log.read(|model| model.privacy().revision);
-            if marked != revision {
-                home.write_mark(Marks::AT_TOOL).await;
-                marked = revision;
+            let mut failed = false;
+
+            // Add the new ones to those kept.
+            if let Some(kept) = &mut kept
+                && !kept.ends_with(&waiting)
+            {
+                let mut all = kept.clone();
+                all.retain(|relock| !waiting.contains(relock));
+                all.extend_from_slice(&waiting);
+                match files.write(&all).await {
+                    Ok(()) => *kept = all,
+                    Err(error) => {
+                        tracing::warn!("Failed to keep the relocks: {error}");
+                        failed = true;
+                    }
+                }
             }
-            if changed.changed().await.is_err() {
-                return;
+            if !failed {
+                home.hub.set_privacy_edit(edit);
+            }
+
+            // Only a mark past the record that settled a relock may take its
+            // place: with neither, a later start would accept a log cut off
+            // before that record.
+            let settled = replaces && kept.as_ref() != Some(&waiting);
+            if settled || marked != revision {
+                if home.write_mark(Marks::AT_TOOL).await {
+                    marked = revision;
+                    if settled {
+                        match files.write(&waiting).await {
+                            Ok(()) => kept = Some(waiting),
+                            Err(error) => {
+                                tracing::warn!(
+                                    "Failed to drop settled relocks: {error}"
+                                );
+                                failed = true;
+                            }
+                        }
+                    }
+                } else {
+                    failed = true;
+                }
+            }
+
+            tokio::select! {
+                changed = changed.changed() => if changed.is_err() {
+                    return;
+                },
+                () = backoff.wait(), if failed => (),
+                Ok(()) = home.log.checked(), if !home.log.is_checked() => (),
             }
         }
     }
