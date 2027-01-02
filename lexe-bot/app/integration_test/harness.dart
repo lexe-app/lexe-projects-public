@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/appearance.dart' show Appearance;
+import 'package:lexe_bot/places.dart' show placesOf;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxBreakpoints;
 import 'package:lexe_bot/updater.dart' show Updater;
@@ -74,6 +75,10 @@ class Harness {
   /// opens for real.
   final RecordingLauncher launcher = RecordingLauncher();
 
+  /// What the app said of payments, in notices that may be gone again before
+  /// a slow screenshot is done.
+  final List<String> said = [];
+
   /// Whether the Android app draws to an image yet, as it must to be
   /// captured: once a test, for every harness in it.
   static bool surfaceConverted = false;
@@ -86,6 +91,8 @@ class Harness {
 
   Future<void> start() async {
     UrlLauncherPlatform.instance = this.launcher;
+    final said = placesOf(this.store).said.listen(this.said.add);
+    addTearDown(said.cancel);
     await this.tester.pumpWidget(
       RepaintBoundary(
         key: this.boundary,
@@ -99,31 +106,36 @@ class Harness {
     await this.settle();
   }
 
+  /// Draws a frame.
+  Future<void> pump() => this.tester.pump();
+
   /// Lets the client's updates and the app's animations land.
   Future<void> settle([
     Duration time = const Duration(milliseconds: 400),
   ]) async {
-    final end = DateTime.now().add(time);
-    while (DateTime.now().isBefore(end)) {
+    final watch = Stopwatch()..start();
+    while (watch.elapsed < time) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      await this.tester.pump();
+      await this.pump();
     }
   }
 
-  /// Pumps until `done`, as the client works at its pace.
+  /// Pumps until `done`, as the client works at its pace. Its deadline goes by
+  /// the clock that the client's own waits go by: a device's date can jump
+  /// ahead, as after its host slept.
   Future<void> untilThat(
     String what,
     bool Function() done, {
     Duration timeout = const Duration(seconds: 40),
   }) async {
-    final end = DateTime.now().add(timeout);
+    final watch = Stopwatch()..start();
     while (!done()) {
-      if (DateTime.now().isAfter(end)) {
+      if (watch.elapsed > timeout) {
         await this.shoot("failed");
         throw TestFailure("Timed out waiting for $what");
       }
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      await this.tester.pump();
+      await this.pump();
     }
   }
 
@@ -149,9 +161,32 @@ class Harness {
     timeout: timeout,
   );
 
+  /// Pumps until the app has said something with `words` in it, since the last
+  /// wait for the same.
+  Future<void> untilSaid(String words) async {
+    bool matches(String said) => said.contains(words);
+    await this.untilThat('the notice "$words"', () => this.said.any(matches));
+    this.said.removeWhere(matches);
+  }
+
   Future<void> tap(Finder finder) async {
     await this.tester.tap(finder.first);
     await this.settle(const Duration(milliseconds: 250));
+  }
+
+  /// Long-presses `finder`, which opens a menu under the finger. The navigator
+  /// then cancels the touch, as it does on a device, but a live test drops
+  /// that cancel unless told to pass it on, and what was pressed would take no
+  /// later tap.
+  Future<void> longPress(Finder finder) async {
+    final binding = this.tester.binding;
+    binding.shouldPropagateDevicePointerEvents = true;
+    try {
+      await this.tester.longPress(finder.first);
+      await this.settle();
+    } finally {
+      binding.shouldPropagateDevicePointerEvents = false;
+    }
   }
 
   /// Captures the app as `<platform>/<theme>/<name>.png`: the whole screen
@@ -175,6 +210,11 @@ class Harness {
       await binding.takeScreenshot(path);
       return;
     }
+    await this.capture(File("${screenshotDir.path}/$path"));
+  }
+
+  /// Draws the app as it stands to `file`, a PNG.
+  Future<void> capture(File file) async {
     final render =
         this.boundary.currentContext!.findRenderObject()!
             as RenderRepaintBoundary;
@@ -183,7 +223,6 @@ class Harness {
     );
     final png = await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();
-    final file = File("${screenshotDir.path}/$path");
     await file.parent.create(recursive: true);
     await file.writeAsBytes(png!.buffer.asUint8List());
     // ignore: avoid_print

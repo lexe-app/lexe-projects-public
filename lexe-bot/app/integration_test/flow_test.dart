@@ -221,8 +221,7 @@ class Tour {
       matching: find.byType(HoverActions),
     );
     if (row.evaluate().isEmpty) {
-      await this.tester.longPress(message.first);
-      await this.h.settle();
+      await this.h.longPress(message);
       await this.h.tap(find.text(action));
       return;
     }

@@ -21,6 +21,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorView,
         ExportParts,
         ForkIntent,
+        OpenChatIntent,
         RunView;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -174,6 +175,18 @@ void main() {
     expect(t.exported, [(chat: "a", parts: none)]);
     expect(saver.suggested, [name]);
     expect(File(saver.handedOver.single).readAsBytesSync(), markdown);
+  });
+
+  testWidgets("one tap opens the chat whose row a long press exported", (
+    tester,
+  ) async {
+    const phone = Size(390, 844);
+    final t = await pumpApp(tester, TestSaver(chooses: false), size: phone);
+    await export(tester, rowMenu);
+    t.dispatched.clear();
+    await tester.tap(find.widgetWithText(ChatTile, title));
+    await tester.pumpAndSettle();
+    expect(t.dispatched, [const OpenChatIntent(chat: "a")]);
   });
 
   testWidgets("a save dialog closed with no place shows nothing", (
