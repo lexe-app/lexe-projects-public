@@ -254,6 +254,7 @@ fn new_chat(home: HomeId) -> Body {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     Body::Request {
         home,
@@ -926,6 +927,7 @@ async fn a_record_that_cant_be_husked_is_set_aside() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let asked = Body::Request {
             home,

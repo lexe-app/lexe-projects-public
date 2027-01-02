@@ -1812,6 +1812,7 @@ pub(crate) mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let re = log.write(device(), asks(None, request));
         log.write(
@@ -2251,6 +2252,7 @@ pub(crate) mod test {
                 names_effort: false,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             };
             let body = Body::Request {
                 home: home(),
@@ -3610,6 +3612,7 @@ pub(crate) mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let body = asks(None, request);
         let record = log.state.write(0, body, &keys()).unwrap();
@@ -3714,6 +3717,7 @@ pub(crate) mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let new_chat = asks(None, request);
         let new_chat = log.state.write(0, new_chat, &keys()).unwrap();
@@ -3854,6 +3858,7 @@ pub(crate) mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let at = 1_700_000_000_000;
         let body = asks(None, request);
@@ -5098,6 +5103,7 @@ pub(crate) mod test {
                 names_effort: false,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             },
             run: None,
             trial: None,
@@ -5595,6 +5601,8 @@ pub(crate) mod test {
             enforces_tee_only: false,
             incognito: false,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: None,
         };
         log.delta(id(3), DeltaField::Text, "Cut");

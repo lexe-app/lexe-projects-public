@@ -496,6 +496,7 @@ async fn a_notes_days_are_in_the_users_time_zone() {
         names_effort: false,
         tz: Some("Pacific/Kiritimati".to_owned()),
         opening: None,
+        outside_confirmed: false,
     };
     let re = world.request(None, new_chat);
     world.answered(re).await;

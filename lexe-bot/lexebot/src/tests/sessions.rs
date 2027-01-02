@@ -500,6 +500,7 @@ async fn the_local_socket() {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let submit = LocalRequest::Submit {
         chat: None,
@@ -582,6 +583,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
         run: None,
         trial: None,
@@ -636,6 +638,7 @@ async fn the_cli_sends_to_a_chat_being_made() {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let send = Request::Send {
         text: "two".to_owned(),

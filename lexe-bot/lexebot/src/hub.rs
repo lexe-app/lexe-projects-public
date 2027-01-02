@@ -578,6 +578,8 @@ impl HubState {
             enforces_tee_only: self.enforces_tee_only,
             incognito: false,
             no_computer: self.kind == HubKind::ChatOnly,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: Some(self.enclaves.clone()),
         }
     }
@@ -728,6 +730,8 @@ mod test {
             enforces_tee_only: false,
             incognito: false,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: Some(DIRECT),
         };
         let connections = ToClient::Connections {

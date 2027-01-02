@@ -184,6 +184,7 @@ async fn a_first_turn_cut_short_gets_no_title() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
     );
     world.answered(new).await;
@@ -1151,6 +1152,7 @@ fn new_chat_on(
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     world.request(None, request);
     chat

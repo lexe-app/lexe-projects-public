@@ -101,6 +101,7 @@ impl World {
             names_effort,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let new = self.request(None, request);
         self.answered(new).await;

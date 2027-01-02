@@ -36,6 +36,8 @@ fn status(why: Option<&str>) -> ToClient {
         enforces_tee_only: false,
         incognito: false,
         no_computer: false,
+        privacy_edit: None,
+        reaches_outside_tee: false,
         enclaves: None,
     }
 }

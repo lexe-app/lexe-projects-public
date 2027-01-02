@@ -314,6 +314,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         log.write(other_device(), asks(None, request));
         assert!(!opening(&log));
@@ -351,6 +352,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         log.write(other_device(), asks(None, request));
         let _ = log.state.set_sync(SyncState::Live);

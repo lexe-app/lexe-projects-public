@@ -35,6 +35,8 @@ fn status(disk: Option<DiskUse>, halted: Option<&str>) -> ToClient {
         enforces_tee_only: false,
         incognito: false,
         no_computer: false,
+        privacy_edit: None,
+        reaches_outside_tee: false,
         enclaves: None,
     }
 }
@@ -115,6 +117,8 @@ async fn shows_no_disk_for_a_machine_home() {
         enforces_tee_only: false,
         incognito: false,
         no_computer: false,
+        privacy_edit: None,
+        reaches_outside_tee: false,
         enclaves: None,
     });
     let sandboxed = |w: &Watch| {

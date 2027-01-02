@@ -68,6 +68,10 @@
 //!   [`HomeStatus`].
 //! - `POST /v1/home/start`, agent or home: [`HomeStartRequest`] →
 //!   [`HomeStartResponse`].
+//! - `POST /v1/home/outside`, agent alone: [`OutsideKeyRequest`] →
+//!   [`OutsideKeyResponse`].
+//! - `DELETE /v1/home/outside?home=<id>` ([`HomeQuery`]), agent alone: →
+//!   [`Empty`].
 //! - `PUT /v1/home/alarm`, agent or home: [`AlarmRequest`] → [`Empty`].
 //! - `PUT /v1/home/busy`, agent or home: [`BusyRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent or home: [`UsageReport`] → [`Empty`].
@@ -196,7 +200,7 @@ use lexe_crypto::{ed25519, rng::Crng};
 use lexe_serde::base64_or_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use serde_with::{DisplayFromStr, serde_as};
+use serde_with::{DefaultOnError, DisplayFromStr, serde_as};
 
 use crate::{
     attach::{AttachFlow, AttachMessage},
@@ -206,6 +210,7 @@ use crate::{
         AuthSecret, BotSeed, KdfParams, RecoveryCode, RecoveryId, SealedSeed,
     },
     log::{ConnectionProvider, HomeKind, Usage},
+    outside::{OutsideModel, OutsideProvider},
     version::Software,
 };
 
@@ -2277,13 +2282,49 @@ pub struct Provider {
     pub efforts: BTreeMap<ModelId, Vec<Effort>>,
 }
 
+/// `POST /v1/home/outside`: a cloud home asks for its key for the outside
+/// route ([`outside`](crate::outside)), once its account's lock is off and
+/// its checks of the log passed. The other fields size the home's next request
+/// there, which the key must be able to pay for. `DELETE` gives back the key's
+/// share of the account's credit, and a later ask may give the same key.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OutsideKeyRequest {
+    pub home: HomeId,
+    pub input_tokens: u64,
+    pub max_output_tokens: u64,
+    pub model: ModelId,
+}
+
+/// What the server gives a cloud home to call the outside route's provider.
+#[serde_as]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OutsideKeyResponse {
+    /// The home's own capped key there. Secret.
+    pub key: String,
+    /// The models the server offers there, of which the home takes only those
+    /// that [`OutsideModel::find`] does.
+    pub models: Vec<ModelId>,
+    /// `None` for a provider this version doesn't know, which leaves the
+    /// home no outside route.
+    #[serde_as(as = "DefaultOnError")]
+    #[serde(default)]
+    pub provider: Option<OutsideProvider>,
+}
+
 /// `GET /v1/models`: the models a user may choose, from the provider that
 /// homes are given.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ModelsResponse {
     pub models: Vec<ModelInfo>,
-    /// The model a chat uses unless it or the settings name another.
+    /// The model a chat uses unless it or the settings name another: one of
+    /// `models`.
     pub default: ModelId,
+    /// The models that the server offers outside a TEE, apart from `models`.
+    /// Read them through [`Self::outside_models`].
+    // compat: Servers before the outside route send none, and older clients
+    // ignore it, so they never offer one of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outside: Vec<OutsideModelInfo>,
 }
 
 /// A model a user may choose.
@@ -2321,6 +2362,33 @@ pub struct ModelInfo {
     // ran in an enclave.
     #[serde(default = "ModelInfo::listed_before_levels")]
     pub level: PrivacyLevel,
+}
+
+/// A model outside a TEE that a user may choose for a cloud home while the
+/// account's lock is off. What else a UI shows of it is from the clients' own
+/// table ([`OutsideModel`]).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OutsideModelInfo {
+    pub id: ModelId,
+    /// What a UI shows for it, e.g. `Claude Sonnet 5.5`.
+    pub name: String,
+    /// What its provider lists it at.
+    pub list_price: ModelPrice,
+    /// What a turn on it is charged, each part rounded up to a whole credit.
+    pub price: ModelPrice,
+}
+
+impl ModelsResponse {
+    /// Those of `outside` that take the outside route by the client's own
+    /// table, whatever the server sent.
+    pub fn outside_models(
+        &self,
+    ) -> impl Iterator<Item = (&OutsideModelInfo, &'static OutsideModel)> {
+        self.outside.iter().filter_map(|info| {
+            let tee_models = self.models.iter().map(|tee| &tee.id);
+            Some((info, OutsideModel::find(&info.id, tee_models)?))
+        })
+    }
 }
 
 impl Provider {
@@ -4357,6 +4425,16 @@ impl fmt::Debug for Provider {
     }
 }
 
+/// Redacts the key.
+impl fmt::Debug for OutsideKeyResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutsideKeyResponse")
+            .field("models", &self.models)
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod test {
     use lexe_byte_array::ByteArray;
@@ -5117,6 +5195,113 @@ mod test {
             working: None,
         };
         assert_round_trips(&older, json!({ "home": "01".repeat(16) }));
+    }
+
+    /// A client from before the outside route reads a server's models as it
+    /// did, without those outside a TEE, and a client now reads none from a
+    /// server before it. An outside model that the server also lists as in
+    /// an enclave counts as in one, and one the table lacks isn't offered.
+    #[test]
+    fn outside_models_meet_older_software() {
+        /// [`ModelsResponse`] as clients before the outside route read it.
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Before {
+            models: Vec<ModelInfo>,
+            default: ModelId,
+        }
+        let price = json!({
+            "input_micro": 2_321_000,
+            "output_micro": 11_605_000,
+            "cached_input_micro": null,
+        });
+        let outside = |id: &str| {
+            json!({
+                "id": id,
+                "name": "A model",
+                "list_price": price,
+                "price": price,
+            })
+        };
+        let tee = json!([
+            { "id": "glm-5.3", "name": "GLM 5.3" },
+            { "id": "openai/gpt-5.2", "name": "In an enclave" },
+        ]);
+        let older = json!({ "models": tee, "default": "glm-5.3" });
+        let mut newer = older.clone();
+        newer["outside"] = json!([
+            outside("anthropic/claude-sonnet-5.5"),
+            outside("openai/gpt-5.2"),
+            outside("unknown/model"),
+        ]);
+
+        let read = serde_json::from_value::<ModelsResponse>(newer.clone());
+        let read = read.unwrap();
+        let offered = read.outside_models().map(|(info, _)| &info.id);
+        let sonnet = ModelId::from("anthropic/claude-sonnet-5.5");
+        assert_eq!(offered.collect::<Vec<_>>(), [&sonnet]);
+
+        let before = serde_json::from_value::<Before>(newer).unwrap();
+        assert_eq!(
+            before,
+            serde_json::from_value::<Before>(older.clone()).unwrap()
+        );
+
+        let read = serde_json::from_value::<ModelsResponse>(older).unwrap();
+        assert_eq!(read.outside, []);
+        let json = serde_json::to_value(&read).unwrap();
+        assert!(json.get("outside").is_none());
+    }
+
+    /// The outside route's key, which its `Debug` redacts. A provider that
+    /// this version doesn't know reads as none, as does none at all.
+    #[test]
+    fn outside_key_json_snapshots() {
+        assert_round_trips(
+            &OutsideKeyRequest {
+                home: HomeId::from_array([1; 16]),
+                input_tokens: 96_000,
+                max_output_tokens: 32_768,
+                model: ModelId::from("openai/gpt-5.2"),
+            },
+            json!({
+                "home": "01".repeat(16),
+                "input_tokens": 96_000,
+                "max_output_tokens": 32_768,
+                "model": "openai/gpt-5.2",
+            }),
+        );
+        let given = OutsideKeyResponse {
+            key: "sk-secret".to_owned(),
+            models: vec![ModelId::from("openai/gpt-5.2")],
+            provider: Some(OutsideProvider::TrustedRouter),
+        };
+        assert!(!format!("{given:?}").contains("sk-secret"));
+        let json = json!({
+            "key": "sk-secret",
+            "models": ["openai/gpt-5.2"],
+            "provider": "trustedrouter",
+        });
+        assert_round_trips(&given, json.clone());
+
+        let unknown = OutsideKeyResponse {
+            provider: None,
+            ..given
+        };
+        for provider in [
+            json!("another"),
+            json!("https://example.com"),
+            json!({ "url": "https://example.com" }),
+            json!(null),
+        ] {
+            let mut json = json.clone();
+            json["provider"] = provider;
+            let read = serde_json::from_value::<OutsideKeyResponse>(json);
+            assert_eq!(read.unwrap(), unknown);
+        }
+        let mut absent = json;
+        absent.as_object_mut().unwrap().remove("provider");
+        let read = serde_json::from_value::<OutsideKeyResponse>(absent);
+        assert_eq!(read.unwrap(), unknown);
     }
 
     /// A client from before list prices reads models that carry them, and a
@@ -6144,6 +6329,7 @@ mod test {
                     level: PrivacyLevel::Tee,
                 }],
                 default: ModelId::from("glm-5.3"),
+                outside: Vec::new(),
             },
             json!({
                 "models": [{

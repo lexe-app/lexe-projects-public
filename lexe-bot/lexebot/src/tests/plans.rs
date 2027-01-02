@@ -83,6 +83,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
     );
     assert_eq!(check(&world, &reader, d).await, ["chat", "user"]);

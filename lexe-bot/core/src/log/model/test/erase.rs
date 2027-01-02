@@ -477,6 +477,7 @@ fn husks_keep_efforts() {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let (opened, opener, result) =
         log.write(device(), request_to(home(), None, new_chat));
@@ -831,6 +832,7 @@ fn a_replay_is_erased_with_its_chat() {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let mut log = Log::new();
     let (asked, re, _) =
@@ -925,6 +927,7 @@ fn what_a_log_owes() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         request_to(home(), None, new_chat)
     };

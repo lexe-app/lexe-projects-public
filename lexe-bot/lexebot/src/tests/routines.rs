@@ -333,6 +333,7 @@ async fn a_routine_takes_the_users_zone() {
             names_effort: false,
             tz: Some("Europe/Berlin".to_owned()),
             opening: None,
+            outside_confirmed: false,
         },
     );
     let shown = world
@@ -1152,6 +1153,7 @@ async fn a_home_stopped_before_it_kept_a_runs_chat() {
                 names_effort: false,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             },
             run: Some(RoutineRun {
                 routine: daily.id,

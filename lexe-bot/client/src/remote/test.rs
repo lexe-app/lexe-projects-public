@@ -644,6 +644,8 @@ impl FakeLexebot {
             enforces_tee_only: false,
             incognito: false,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: None,
         }]
     }
@@ -3805,6 +3807,7 @@ impl Writer {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let body = Body::Request {
             home,
@@ -9553,6 +9556,7 @@ async fn an_answered_chat(
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let body = Body::Request {
         home,
@@ -14266,6 +14270,7 @@ async fn reads_on_from_what_the_model_read() {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let body = Body::Request {
         home,

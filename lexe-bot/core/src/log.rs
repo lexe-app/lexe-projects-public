@@ -940,6 +940,15 @@ pub enum Request {
         // compat: Requests from before first chats lack it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         opening: Option<String>,
+        /// The chat's words may go to a model outside a TEE
+        /// ([`outside`](crate::outside)): the person confirmed it, or has
+        /// turned the warning off. A cloud home refuses a new chat that would
+        /// go there without it. Only a device sets it, so a chat that a
+        /// routine makes never starts outside.
+        // compat: Requests from before the outside route lack it. A home
+        // from before it ignores the field, and has no outside route.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        outside_confirmed: bool,
     },
     /// A message, and a turn. One sent while a turn runs steers it or
     /// follows it, as the harness allows.
@@ -1674,6 +1683,20 @@ impl SignedRecord {
     pub fn device(&self) -> Option<ed25519::PublicKey> {
         let (json, device) = DeviceSig::take(&self.json)?;
         device.holds(&json).then_some(device.pk)
+    }
+
+    /// Its epoch and name, if it turns the account's lock on, as the record
+    /// that a [`Relock`](crate::session::Relock) carries does.
+    pub(crate) fn as_relock(&self) -> Option<(u32, RecordRef)> {
+        let Record { v, epoch, body, .. } = &self.record;
+        let locks = matches!(
+            body,
+            Body::Privacy(Privacy::V1 {
+                change: PrivacyChange::TeeOnly(true),
+                ..
+            })
+        );
+        (*v == Record::VERSION && locks).then(|| (*epoch, self.record.as_ref()))
     }
 
     /// The signature, then the JSON, as a record is sealed.
@@ -4421,6 +4444,7 @@ mod test {
             names_effort: false,
             tz,
             opening: None,
+            outside_confirmed: false,
         };
         let older = Older::NewChat {
             chat: chat(),
@@ -4500,6 +4524,7 @@ mod test {
             names_effort: false,
             tz: tz.clone(),
             opening: opening.map(str::to_owned),
+            outside_confirmed: false,
         };
         let older = Older::NewChat {
             chat: chat(),
@@ -4549,6 +4574,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let older = Older::NewChat {
             chat: chat(),
@@ -4610,6 +4636,7 @@ mod test {
                 names_effort,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             };
             let json = serde_json::to_string(&new_chat).unwrap();
             assert_eq!(json, expected);
@@ -4646,8 +4673,62 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         assert_eq!(read, expected);
+    }
+
+    /// A new chat's request without the person's confirmation is, byte for
+    /// byte, the one a device from before the outside route writes, and a
+    /// confirmed one's is that with a field more, which a reader from before
+    /// it skips.
+    #[test]
+    fn an_older_reader_skips_a_new_chats_outside_confirmed() {
+        /// [`Request`] before `outside_confirmed`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            NewChat {
+                chat: ChatId,
+                text: String,
+                attachments: Vec<BlobRef>,
+                model: Option<ModelId>,
+            },
+        }
+        let id = "02".repeat(16);
+        let start = format!(
+            r#"{{"kind":"new_chat","chat":"{id}","text":"Hi","attachments":[],"model":"openai/gpt-5.2""#
+        );
+        let mark = r#","outside_confirmed":true"#;
+        for (outside_confirmed, expected) in [
+            (false, format!("{start}}}")),
+            (true, format!("{start}{mark}}}")),
+        ] {
+            let model = Some(ModelId::from("openai/gpt-5.2"));
+            let new_chat = Request::NewChat {
+                chat: chat(),
+                text: "Hi".to_owned(),
+                attachments: vec![],
+                model: model.clone(),
+                effort: None,
+                names_effort: false,
+                tz: None,
+                opening: None,
+                outside_confirmed,
+            };
+            let json = serde_json::to_string(&new_chat).unwrap();
+            assert_eq!(json, expected);
+            let read = serde_json::from_str::<Request>(&json).unwrap();
+            assert_eq!(read, new_chat);
+            let read = serde_json::from_str::<Older>(&json).unwrap();
+            let plain = Older::NewChat {
+                chat: chat(),
+                text: "Hi".to_owned(),
+                attachments: vec![],
+                model,
+            };
+            assert_eq!(read, plain);
+        }
     }
 
     /// A try's routine passes both ways between readers from before it and
@@ -4712,6 +4793,7 @@ mod test {
                     names_effort: false,
                     tz: None,
                     opening: None,
+                    outside_confirmed: false,
                 },
                 json!({
                     "kind": "new_chat",

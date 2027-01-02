@@ -57,6 +57,8 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
         enforces_tee_only: false,
         incognito: false,
         no_computer: false,
+        privacy_edit: None,
+        reaches_outside_tee: false,
         enclaves: None,
     };
     lexebot_greets(&platform, &client, home, vec![status]);

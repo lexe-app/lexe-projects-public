@@ -513,6 +513,7 @@ fn new_chat_with(chat: ChatId, attachments: Vec<BlobRef>) -> Request {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     }
 }
 

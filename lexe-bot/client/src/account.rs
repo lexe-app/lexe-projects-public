@@ -1681,6 +1681,8 @@ impl AccountState {
                 enclaves,
                 enforces_tee_only,
                 incognito,
+                privacy_edit: _,
+                reaches_outside_tee: _,
             } => {
                 self.incognito.status(home, incognito);
                 // The session keeps a cloud home's report, which Settings
@@ -7033,6 +7035,7 @@ mod test {
                 names_effort,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             };
             log.write(other_device(), asks(None, new_chat));
             let view = log.state.chat_view().unwrap();
@@ -7063,6 +7066,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         log.write(other_device(), asks(None, new_chat));
         assert_eq!(shown(&log), (false, Some("low".to_owned())));
@@ -7099,6 +7103,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         log.write(other_device(), asks(None, new_chat));
         let title = log.state.chat_view().unwrap().title;
@@ -7433,6 +7438,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let view = |effort: Option<&str>| {
             let effort = effort.map(str::to_owned);
@@ -7530,6 +7536,8 @@ mod test {
             enforces_tee_only: false,
             incognito: false,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: None,
         };
 
@@ -7585,6 +7593,7 @@ mod test {
         log.state.set_models(ModelsResponse {
             models: vec![model("glm-5.3", true), model("kimi-k3", false)],
             default: ModelId::from("glm-5.3"),
+            outside: Vec::new(),
         });
         let kimi = || Some(ModelId::from("kimi-k3"));
         let settings = log.state.settings_with(&[SettingChange::Model(kimi())]);
@@ -7608,6 +7617,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         log.write(other_device(), asks(None, new_chat));
         let fork = Request::Fork {
@@ -7647,6 +7657,7 @@ mod test {
         log.state.set_models(ModelsResponse {
             models: vec![model("glm-5.3", false), model("kimi-k3", false)],
             default: ModelId::from("glm-5.3"),
+            outside: Vec::new(),
         });
         let (chat, new_chat, _, with_plan) = shown(&log);
         assert_eq!((chat, new_chat), picks("kimi-k3"));
@@ -7715,6 +7726,8 @@ mod test {
             enforces_tee_only: false,
             incognito: false,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: models.map(|models| Enclaves {
                 models,
                 search: None,

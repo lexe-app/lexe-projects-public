@@ -906,6 +906,8 @@ pub(super) async fn serving(
         enforces_tee_only: false,
         incognito: false,
         no_computer,
+        privacy_edit: None,
+        reaches_outside_tee: false,
         enclaves: None,
     };
     lexebot_greets(platform, client, cloud, vec![status]);

@@ -20,6 +20,7 @@
 //! - [`mark`]: how far a cloud home read the log, signed for its computer.
 //! - [`message`]: the quotes and lists of a message that a person typed.
 //! - [`offer`]: why the agent offers to connect, as its card shows it.
+//! - [`outside`]: the models outside a TEE that a cloud home may call.
 //! - [`question`]: a question the agent asks the user with answers to choose
 //!   from.
 //! - [`release`]: which release of `lexebot` a build is, and the signed
@@ -54,6 +55,7 @@ pub mod mark;
 pub mod message;
 pub mod offer;
 pub mod order;
+pub mod outside;
 pub mod pictures;
 pub mod places;
 pub mod products;

@@ -55,6 +55,7 @@ use crate::{
     keys::SessionPsk,
     log::{
         ConnectionProvider, Grant, Node, PrivacyRevision, RecordRef, SecretUse,
+        SignedRecord,
     },
     release::Release,
     secret::Refusal,
@@ -374,6 +375,13 @@ pub enum ToHome {
     ShareFile { request: NodeId, path: String },
     /// A request on a session whose status advertises incognito.
     Incognito { request: IncognitoRequest },
+    /// The device turned the account's lock on. It sends the signed record to
+    /// a cloud home as it writes it, and again as each session opens until it
+    /// has read the record in the log, so that a server that withholds the
+    /// record can't keep the home's outside route open. Unanswered but for a
+    /// new status ([`ToClient::Status`]'s `privacy_edit`). A machine home,
+    /// and one older than the message, ignore it.
+    Relock { record: Relock },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -484,6 +492,17 @@ pub enum ToClient {
         /// This home can run incognito turns on this session.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         incognito: bool,
+        /// The privacy edit the home acts on: the last [`ToHome::Relock`]
+        /// whose record it hasn't read in the log, or else the last effective
+        /// edit it read there. Absent before the first, and from a home older
+        /// than the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        privacy_edit: Option<RecordRef>,
+        /// A cloud home that enforces the account's lock and has the outside
+        /// route ([`outside`](crate::outside)), whether the lock is on or off
+        /// and whatever models the server offers. Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reaches_outside_tee: bool,
     },
     /// A reply or turn event for the incognito chat's owning session.
     Incognito { event: IncognitoEvent },
@@ -1276,6 +1295,36 @@ pub struct TrashEntry {
     pub folder: bool,
 }
 
+/// A device's signed `privacy` record that turns the account's lock on, as
+/// the device seals it for the log: the signature, then the JSON it covers.
+/// Serialized as base64.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Relock(#[serde(with = "base64_or_bytes")] Vec<u8>);
+
+impl Relock {
+    /// `signed`, if it turns the lock on.
+    pub fn new(signed: &SignedRecord) -> Option<Self> {
+        signed.as_relock().map(|_| Self(signed.to_bytes()))
+    }
+
+    /// The record's name, if the account key `account_pk` signed it for the
+    /// log of `epoch`, and it turns the lock on. Only devices hold that key,
+    /// so no server or home can make one. Whether its writer is a device, and
+    /// not a home's id, is for the reader of the log to check.
+    pub fn open(
+        &self,
+        account_pk: &ed25519::PublicKey,
+        epoch: u32,
+    ) -> Option<RecordRef> {
+        let (sig, json) =
+            self.0.split_first_chunk::<{ ed25519::Signature::LEN }>()?;
+        let sig = ed25519::Signature::new(*sig);
+        let signed = SignedRecord::parse(sig, json.to_vec()).ok()?;
+        let (its_epoch, name) = signed.as_relock()?;
+        (its_epoch == epoch && signed.is_signed_by(account_pk)).then_some(name)
+    }
+}
+
 /// How far a device has read the log: through record `seq` of `epoch`,
 /// whose chained hash ([`Mark::chain`]) is `hash`.
 ///
@@ -1726,6 +1775,7 @@ impl ClientSession {
             | ToHome::ShareReceiver
             | ToHome::ShareFile { .. }
             | ToHome::Incognito { .. }
+            | ToHome::Relock { .. }
             | ToHome::Seen { .. } => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
@@ -2617,6 +2667,7 @@ mod test {
         enclave::EnclaveCheck,
         ids::WriterId,
         keys::{AgentSecret, BotSeed},
+        log::{Body, Privacy, PrivacyChange, Record},
         release::Commit,
         secret::SecretField,
     };
@@ -2820,6 +2871,8 @@ mod test {
             selects_model: true,
             shares_files: true,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
                 search: Some(EnclaveCheck::Failed),
@@ -3580,6 +3633,8 @@ mod test {
                     selects_model: false,
                     shares_files: false,
                     no_computer: false,
+                    privacy_edit: None,
+                    reaches_outside_tee: false,
                     enclaves: None,
                     enforces_tee_only: false,
                     incognito: false,
@@ -3659,6 +3714,8 @@ mod test {
             enforces_tee_only: false,
             incognito: false,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
@@ -4747,6 +4804,8 @@ mod test {
                     enforces_tee_only: false,
                     incognito: false,
                     no_computer: false,
+                    privacy_edit: None,
+                    reaches_outside_tee: false,
                     enclaves: None,
                 },
                 json!({
@@ -4781,6 +4840,8 @@ mod test {
                     enforces_tee_only: false,
                     incognito: false,
                     no_computer: false,
+                    privacy_edit: None,
+                    reaches_outside_tee: false,
                     enclaves: None,
                 },
                 json!({
@@ -5768,6 +5829,128 @@ mod test {
             let older = serde_json::from_value::<Older>(json).unwrap();
             assert_eq!(older, Older::Unknown);
         }
+    }
+
+    /// A device's edit of the account's lock, in the log of epoch 3, signed
+    /// by the account key that `seed` gives.
+    fn lock_edit(seed: u8, tee_only: bool) -> SignedRecord {
+        let change = PrivacyChange::TeeOnly(tee_only);
+        let record = Record {
+            v: Record::VERSION,
+            epoch: 3,
+            writer: WriterId::from_array([9; 16]),
+            n: 7,
+            at: NOW,
+            body: Body::Privacy(Privacy::V1 {
+                after: None,
+                change,
+            }),
+            device: None,
+        };
+        SignedRecord::sign(&account_key(seed), record)
+    }
+
+    /// A relock reaches the home as the device signed it, and a home older
+    /// than the message skips it. It opens to the record's name.
+    #[test]
+    fn a_relock_reaches_the_home() {
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Watch {
+                chat: Option<ChatId>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let (mut client, mut home) = open(&mut FastRng::from_u64(1), None, 1);
+        let record = Relock::new(&lock_edit(0, true)).unwrap();
+        let relock = ToHome::Relock { record };
+        client.send(&relock).unwrap();
+        let (_, events) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(events, [HomeEvent::Message(relock.clone())]);
+
+        let json = serde_json::to_value(&relock).unwrap();
+        let older = serde_json::from_value::<Older>(json.clone()).unwrap();
+        assert_eq!(older, Older::Unknown);
+
+        let read = serde_json::from_value::<ToHome>(json).unwrap();
+        assert_eq!(read, relock);
+        let ToHome::Relock { record } = read else {
+            panic!("Not a relock");
+        };
+        let name = RecordRef {
+            writer: WriterId::from_array([9; 16]),
+            n: 7,
+        };
+        assert_eq!(record.open(account_key(0).public_key(), 3), Some(name));
+    }
+
+    /// Only the account key's record, of the log's epoch, that turns the lock
+    /// on is a relock.
+    #[test]
+    fn a_relock_is_only_the_accounts_own_lock() {
+        let pk = *account_key(0).public_key();
+        let signed = lock_edit(0, true);
+        let Relock(bytes) = Relock::new(&signed).unwrap();
+        assert_eq!(Relock(bytes.clone()).open(&pk, 2), None);
+        let forged = Relock::new(&lock_edit(1, true)).unwrap();
+        assert_eq!(forged.open(&pk, 3), None);
+
+        let unlock = lock_edit(0, false);
+        assert_eq!(Relock::new(&unlock), None);
+        assert_eq!(Relock(unlock.to_bytes()).open(&pk, 3), None);
+
+        let mut changed = bytes.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        let short = bytes[..10].to_vec();
+        let sig_alone = bytes[..64].to_vec();
+        for bytes in [changed, short, sig_alone, Vec::new()] {
+            assert_eq!(Relock(bytes).open(&pk, 3), None);
+        }
+    }
+
+    /// A status with the privacy edit it acts on and the outside route reads
+    /// in a device from before both as it did without them.
+    #[test]
+    fn an_older_device_skips_the_outside_route() {
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Status {
+                computer: ComputerState,
+                runs: Vec<Run>,
+            },
+        }
+        let mut status = status();
+        let ToClient::Status {
+            privacy_edit,
+            reaches_outside_tee,
+            ..
+        } = &mut status
+        else {
+            panic!("Not a status");
+        };
+        *privacy_edit = Some(RecordRef {
+            writer: WriterId::from_array([9; 16]),
+            n: 7,
+        });
+        *reaches_outside_tee = true;
+
+        let mut json = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            json["privacy_edit"],
+            json!({ "writer": "09".repeat(16), "n": 7 })
+        );
+        assert_eq!(json["reaches_outside_tee"], true);
+        let read = serde_json::from_value::<ToClient>(json.clone()).unwrap();
+        assert_eq!(read, status);
+
+        let newer = serde_json::from_value::<Older>(json.clone()).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        fields.remove("privacy_edit");
+        fields.remove("reaches_outside_tee");
+        assert_eq!(serde_json::from_value::<Older>(json).unwrap(), newer);
     }
 
     /// The largest frame, with the longest host and title, and the largest

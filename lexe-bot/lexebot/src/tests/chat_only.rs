@@ -129,6 +129,7 @@ async fn the_device_that_saw_more_halts_the_home() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
     );
     let new = phone_device.write(&world.backend, new);

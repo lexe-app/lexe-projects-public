@@ -1058,6 +1058,7 @@ async fn a_stop_named_before_its_request_stops_the_turn() {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let body = world.asks(None, request);
     let (new, sealed) = world.device.seal(body);
@@ -1706,6 +1707,7 @@ async fn a_message_keeps_a_zone_the_home_knows() {
                 names_effort: false,
                 tz: sent.map(str::to_owned),
                 opening: None,
+                outside_confirmed: false,
             },
             _ => Request::Send {
                 text,

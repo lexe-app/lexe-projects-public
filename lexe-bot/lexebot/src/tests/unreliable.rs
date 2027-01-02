@@ -109,6 +109,7 @@ async fn withheld_and_reordered_records() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
         run: None,
         trial: None,

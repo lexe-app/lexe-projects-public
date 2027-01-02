@@ -618,6 +618,7 @@ impl Home {
             | ToHome::Incognito { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
+            | ToHome::Relock { .. }
             | ToHome::ShareReceiver
             | ToHome::Unknown => (),
         }

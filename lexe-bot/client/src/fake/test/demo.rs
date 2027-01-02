@@ -94,6 +94,7 @@ fn story(slug: &str, files: &mut BTreeMap<String, Vec<u8>>) -> Story {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let first = Event::Body(TapedBody {
         role: Role::Device,

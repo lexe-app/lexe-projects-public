@@ -857,6 +857,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let re = log.write(device(), asks(None, request));
         log.state.models = vec![ModelView {

@@ -125,6 +125,7 @@ fn answered_run(
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     writer.write(servers, home.into(), Body::Routine { routine, re: None });
     let run = Some(RoutineRun {

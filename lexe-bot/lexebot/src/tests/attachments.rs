@@ -41,6 +41,7 @@ async fn attachments_are_placed_where_the_model_reads() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
     );
     world.answered(new).await;
@@ -95,6 +96,7 @@ async fn a_chat_of_files_alone_is_titled_by_its_first() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
     );
     world.answered(new).await;
@@ -232,6 +234,7 @@ async fn an_attachment_without_a_computer_is_refused_with_words() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
     );
     world.answered(new).await;
@@ -298,6 +301,7 @@ async fn a_message_of_too_many_files_is_refused() {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         },
     );
     world.answered(new).await;

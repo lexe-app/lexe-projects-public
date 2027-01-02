@@ -312,6 +312,8 @@ fn status(incognito: bool) -> ToClient {
         enforces_tee_only: false,
         incognito,
         no_computer: false,
+        privacy_edit: None,
+        reaches_outside_tee: false,
         enclaves: None,
     }
 }

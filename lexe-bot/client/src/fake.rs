@@ -3414,6 +3414,7 @@ impl Ctx {
                 names_effort: false,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             };
             let body = Body::Request {
                 home,
@@ -5226,6 +5227,7 @@ impl Ctx {
                         names_effort: false,
                         tz: None,
                         opening: None,
+                        outside_confirmed: false,
                     },
                 };
                 let at = self.platform.now_ms();
@@ -9555,7 +9557,9 @@ impl World {
         home: HomeId,
         named: Option<ModelId>,
     ) -> ModelInfo {
-        let ModelsResponse { models, default } = self.catalog();
+        let ModelsResponse {
+            models, default, ..
+        } = self.catalog();
         let free = self.free_status().is_some();
         let settings = self.home(home).model.settings();
         let setting = settings.and_then(|s| s.model.clone());
@@ -9828,7 +9832,9 @@ impl FakeHome {
             Request::NewChat { model, .. } => model.as_ref(),
             _ => self.model.chat(&chat).and_then(|c| c.model.as_ref()),
         };
-        let ModelsResponse { models, default } = script::models(true);
+        let ModelsResponse {
+            models, default, ..
+        } = script::models(true);
         let id = chosen
             .or_else(|| self.model.settings()?.model.as_ref())
             .unwrap_or(&default);
@@ -10006,6 +10012,8 @@ impl FakeHome {
             enforces_tee_only: self.enforces_tee_only,
             incognito: self.incognito.is_some(),
             no_computer,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             // The laptop calls its provider directly. The cloud home's report
             // is the one `Verification::fake` keeps, as a session keeps it.
             enclaves: (self.kind != HomeKind::Cloud).then_some(Enclaves {
@@ -10107,6 +10115,7 @@ impl<'a> Seeder<'a> {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let re = self.request(writer, None, request);
         self.open_chat(re, text, title);
@@ -10125,6 +10134,7 @@ impl<'a> Seeder<'a> {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         let body = Body::Request {
             home: self.home,
@@ -12343,6 +12353,7 @@ I'll email this to the team.";
         ModelsResponse {
             models,
             default: ModelId::from(MODEL),
+            outside: Vec::new(),
         }
     }
 

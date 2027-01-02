@@ -83,6 +83,7 @@ fn sent(text: &str, tz: Option<&str>, new: Option<ChatId>) -> Request {
             names_effort: false,
             tz,
             opening: None,
+            outside_confirmed: false,
         },
         None => Request::Send {
             text,

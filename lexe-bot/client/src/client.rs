@@ -1889,6 +1889,7 @@ impl Account {
                     names_effort,
                     tz: tz.map(str::to_owned),
                     opening,
+                    outside_confirmed: false,
                 };
                 (home, None, request)
             }
@@ -3780,6 +3781,7 @@ mod test {
                 names_effort: false,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             };
             log.write(other_device(), asks(None, request));
             let body = Body::Chat {

@@ -17,7 +17,7 @@
 //! - H3. It stands for a `chat`, `node`, `request`, `ack`, `memory` or
 //!   `memory_entry`.
 //! - H4. Emptying what it stands for changes nothing. This release checks a
-//!   husk of any list against the one it writes, list 12 ([`HUSK_VERSION`]). A
+//!   husk of any list against the one it writes, list 13 ([`HUSK_VERSION`]). A
 //!   husk of that list or an earlier one must also hold nothing it doesn't
 //!   know, as a record it erases must, and no `device` field, which no release
 //!   writes in a husk and the first releases of lists 1 to 4 don't know; one of
@@ -64,7 +64,7 @@ use crate::{
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`: list 12. List 2 empties what list 1 does and a tool
+/// names as its `v`: list 13. List 2 empties what list 1 does and a tool
 /// call's `preview`, and list 3 the same: it began with a request's `trial`,
 /// which a husk keeps, as the reducer reads it. List 4 began with the
 /// `set_bot` request, and empties its `name` too, but not its ghost, which
@@ -78,8 +78,10 @@ use crate::{
 /// empties the same: it began with a new chat's `names_effort`, which a husk
 /// keeps. List 11 began with the `memory_entry` record, the sixth kind a
 /// husk stands for, and empties what list 10 does and an `add`'s and a
-/// `change`'s `text`. List 12 adds `stop_share`, which holds no text.
-pub const HUSK_VERSION: u8 = 12;
+/// `change`'s `text`. List 12 adds `stop_share`, which holds no text. List 13
+/// empties the same: it began with a new chat's `outside_confirmed`, which a
+/// husk keeps.
+pub const HUSK_VERSION: u8 = 13;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -768,6 +770,7 @@ mod test {
                     names_effort: false,
                     tz: tz(),
                     opening: Some("Hi, I'm your agent.".to_owned()),
+                    outside_confirmed: false,
                 }),
                 request(Request::NewChat {
                     chat,
@@ -778,6 +781,7 @@ mod test {
                     names_effort: false,
                     tz: None,
                     opening: None,
+                    outside_confirmed: false,
                 }),
             ),
             (
@@ -1397,6 +1401,7 @@ mod test {
                 names_effort: false,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             })
         };
         let held_hash = [0xab; 32];
@@ -1533,6 +1538,7 @@ mod test {
                 names_effort,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             })
         };
         let held = sign(Record {
@@ -1550,6 +1556,58 @@ mod test {
             panic!("Not a husk");
         };
         assert!(*v > 9);
+        assert_eq!(**was, new_chat("", true));
+        assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
+
+        let dropped = sign(Record {
+            body: Body::Purged {
+                v: *v,
+                seq: 7,
+                hash: held_hash,
+                was: Box::new(new_chat("", false)),
+            },
+            ..good.clone()
+        });
+        assert!(!replaces(&pk, 7, &dropped, &held, held_hash));
+    }
+
+    /// The husk of a new chat's request keeps its `outside_confirmed`, which
+    /// a reader of list 12, from before it, doesn't know. So it names a later
+    /// list, which that reader checks by its kind alone. A husk that drops the
+    /// mark doesn't take the request's place.
+    #[test]
+    fn a_husk_keeps_a_new_chats_outside_confirmed() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let pk = *account.public_key();
+        let sign = |record: Record| SignedRecord::sign(&account, record);
+        let new_chat = |text: &str, outside_confirmed| {
+            request(Request::NewChat {
+                chat: ChatId::from_array([2; 16]),
+                text: text.to_owned(),
+                attachments: vec![],
+                model: None,
+                effort: None,
+                names_effort: false,
+                tz: None,
+                opening: None,
+                outside_confirmed,
+            })
+        };
+        let held = sign(Record {
+            v: Record::VERSION,
+            epoch: 0,
+            writer: WriterId::from_array([1; 16]),
+            n: 4,
+            at: 5,
+            body: new_chat("Hi", true),
+            device: None,
+        });
+        let held_hash = [0xab; 32];
+        let good = husk(&held, 7, held_hash).unwrap();
+        let Body::Purged { v, was, .. } = &good.body else {
+            panic!("Not a husk");
+        };
+        assert!(*v > 12);
         assert_eq!(**was, new_chat("", true));
         assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
 
@@ -1636,6 +1694,7 @@ mod test {
                 names_effort: false,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             },
             run: None,
             trial: Some(RoutineId::from_array([8; 16])),
@@ -1717,6 +1776,7 @@ mod test {
                 names_effort: false,
                 tz: None,
                 opening: opening.map(str::to_owned),
+                outside_confirmed: false,
             })
         };
         let opening = "Hi Sam, I'm your agent. Nice to meet you.";

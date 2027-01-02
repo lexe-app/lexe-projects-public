@@ -2971,6 +2971,7 @@ mod test {
             names_effort: false,
             tz: None,
             opening: None,
+            outside_confirmed: false,
         };
         request_to(home, None, new_chat)
     }
@@ -5870,6 +5871,7 @@ mod test {
                         names_effort: false,
                         tz: None,
                         opening: None,
+                        outside_confirmed: false,
                     },
                     1 => Request::Send {
                         text: String::new(),
@@ -6226,6 +6228,7 @@ mod test {
                         names_effort: false,
                         tz,
                         opening: None,
+                        outside_confirmed: false,
                     };
                     request_to(home(), None, new_chat)
                 }
@@ -6367,6 +6370,7 @@ mod test {
                                 names_effort: false,
                                 tz,
                                 opening: None,
+                                outside_confirmed: false,
                             };
                             request_to(home(), None, new_chat)
                         }

@@ -426,6 +426,7 @@ fn chats() -> Log {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let asked = log.write(
         d1(),
@@ -637,6 +638,7 @@ fn chats() -> Log {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let later = log.write(
         d2(),
@@ -2230,6 +2232,7 @@ fn erasing() -> Log {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let asked = log.write(
         d1(),
@@ -3666,6 +3669,7 @@ fn efforts() -> Log {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let asked = log.write(
         d1(),
@@ -4399,6 +4403,7 @@ fn new_chat(chat: ChatId, text: &str) -> Request {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     }
 }
 

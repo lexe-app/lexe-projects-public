@@ -99,6 +99,8 @@ impl NewChat {
             enforces_tee_only: false,
             incognito: false,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: None,
         };
         let delta = ToClient::Delta {
@@ -141,6 +143,8 @@ impl NewChat {
             enforces_tee_only: false,
             incognito: false,
             no_computer: false,
+            privacy_edit: None,
+            reaches_outside_tee: false,
             enclaves: None,
         };
         let sends = [ToClient::Run(run), status];

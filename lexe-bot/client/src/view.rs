@@ -567,7 +567,9 @@ impl ModelView {
     /// The models `response` lists, each with its cost against the
     /// cheapest's: the one place a client works that out.
     pub(crate) fn list(response: ModelsResponse) -> Vec<Self> {
-        let ModelsResponse { models, default } = response;
+        let ModelsResponse {
+            models, default, ..
+        } = response;
         let turns = models
             .iter()
             .map(|model| model.list_price.as_ref().map(Self::turn))
@@ -4784,7 +4786,11 @@ mod test {
 
     fn costs(models: Vec<ModelInfo>) -> Vec<Option<f64>> {
         let default = models[0].id.clone();
-        let response = ModelsResponse { models, default };
+        let response = ModelsResponse {
+            models,
+            default,
+            outside: Vec::new(),
+        };
         let views = ModelView::list(response).into_iter();
         views.map(|view| view.relative_cost).collect()
     }
@@ -4841,6 +4847,7 @@ mod test {
                 model("qwen", None),
             ],
             default: ModelId::from("glm"),
+            outside: Vec::new(),
         };
         let prices = ModelView::list(response)
             .into_iter()

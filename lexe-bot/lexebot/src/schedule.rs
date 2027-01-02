@@ -1237,6 +1237,7 @@ mod helpers {
                 names_effort: false,
                 tz,
                 opening: None,
+                outside_confirmed: false,
             },
         }
     }

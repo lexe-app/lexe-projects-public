@@ -348,6 +348,8 @@ fn cloud_status(state: &mut AccountState, watches_files: bool) {
         enforces_tee_only: false,
         incognito: false,
         no_computer: false,
+        privacy_edit: None,
+        reaches_outside_tee: false,
         enclaves: None,
     };
     state.on_message(home(), status, 1);
@@ -561,6 +563,7 @@ fn switching_chats_discards_a_pending_page_read() {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let re = log.write(other_device(), asks(None, request));
     log.write(

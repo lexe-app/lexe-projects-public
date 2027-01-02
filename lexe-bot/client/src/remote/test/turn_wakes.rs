@@ -828,6 +828,7 @@ async fn a_held_stop_of_a_refused_request_is_let_go() {
         names_effort: false,
         tz: None,
         opening: None,
+        outside_confirmed: false,
     };
     let hers = Body::Request {
         home,

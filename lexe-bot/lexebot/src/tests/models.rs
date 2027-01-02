@@ -467,6 +467,7 @@ async fn a_new_chat_never_substitutes_a_model() {
                 names_effort: false,
                 tz: None,
                 opening: None,
+                outside_confirmed: false,
             },
         );
         world.answered(new).await;
