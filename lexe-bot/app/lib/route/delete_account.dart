@@ -23,9 +23,9 @@ import 'package:lexe_bot/apple.dart' show manageAtApple;
 import 'package:lexe_bot/credits.dart' show appleRenews, planPayer, renews;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxColors, LxPalette, Space;
+import 'package:lexe_bot/style.dart' show Fonts, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show AppAlertDialog, PasswordField, Spinner, WholeWords;
+    show AppAlertDialog, PasswordField, Spinner, WholeWords, forGoodFilled;
 import 'package:lexe_bot/widget/payment.dart' show Callout, CreditButton;
 
 /// Opens the confirm screen that deletes the account.
@@ -253,11 +253,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
                 onPressed: working || this.password.text.isEmpty
                     ? null
                     : this.delete,
-                style: FilledButton.styleFrom(
-                  backgroundColor: p.error,
-                  foregroundColor: LxColors.grey1000,
-                  minimumSize: const Size(96, 44),
-                ),
+                style: forGoodFilled(p),
                 child: const Text("Delete account"),
               ),
             ],

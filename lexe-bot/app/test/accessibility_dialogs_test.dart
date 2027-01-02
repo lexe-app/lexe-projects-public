@@ -50,6 +50,7 @@ Future<void> _open(
   await tester.pumpWidget(
     MaterialApp(
       theme: LxTheme.light(),
+      darkTheme: LxTheme.dark(),
       home: Scaffold(
         body: Builder(
           builder: (buildContext) {

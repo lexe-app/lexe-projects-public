@@ -94,7 +94,7 @@ import 'package:lexe_bot/connectors.dart'
         updateLine;
 import 'package:lexe_bot/store.dart' show ClientStore, NewChatPicks;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         AddressText,
@@ -105,6 +105,7 @@ import 'package:lexe_bot/widget/components.dart'
         Spinner,
         WholeWords,
         fitsWords,
+        forGoodFilled,
         smallButtonOf,
         textWidths;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
@@ -1810,11 +1811,7 @@ Future<bool> _confirm(
         ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(true),
-          style: FilledButton.styleFrom(
-            backgroundColor: p.error,
-            foregroundColor: LxColors.grey1000,
-            minimumSize: const Size(96, 44),
-          ),
+          style: forGoodFilled(p),
           child: const Text("Disconnect"),
         ),
       ],

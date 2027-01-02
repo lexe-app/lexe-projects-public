@@ -17,7 +17,7 @@ import 'package:flutter/services.dart'
 import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/date_format.dart' show formatWaited;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxBreakpoints, LxColors, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/ghost.dart' show LxGhost;
 import 'package:lexe_bot/widget/notices.dart' show NoticeDialog, noticeSender;
 
@@ -278,10 +278,13 @@ Future<bool> confirmForGood(
   return confirmed ?? false;
 }
 
-/// The style of a dialog's button that does what can't be undone.
+/// The style of a dialog's button that does what can't be undone. Focus, a
+/// pointer and a press each tint the red, one over the other, so they tint it
+/// away from the label's color, for a label that stays readable.
 ButtonStyle forGoodFilled(LxPalette p) => FilledButton.styleFrom(
   backgroundColor: p.error,
-  foregroundColor: LxColors.grey1000,
+  foregroundColor: p.background,
+  overlayColor: p.foreground,
   minimumSize: const Size(96, 44),
 );
 

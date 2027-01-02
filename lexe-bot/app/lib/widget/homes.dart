@@ -40,7 +40,7 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show
         AppAlertDialog,
@@ -53,6 +53,7 @@ import 'package:lexe_bot/widget/components.dart'
         WordedField,
         cardTitleStyle,
         confirmForGood,
+        forGoodFilled,
         hintStyle,
         smallOutlined;
 
@@ -1110,11 +1111,7 @@ class _RemoveHomeDialogState extends State<_RemoveHomeDialog> {
                 onPressed: !working && confirmsName(this.typed.text, home)
                     ? () => this.remove(home)
                     : null,
-                style: FilledButton.styleFrom(
-                  backgroundColor: p.error,
-                  foregroundColor: LxColors.grey1000,
-                  minimumSize: const Size(96, 44),
-                ),
+                style: forGoodFilled(p),
                 child: working
                     ? const Row(
                         mainAxisSize: MainAxisSize.min,

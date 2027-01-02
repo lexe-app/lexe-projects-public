@@ -542,7 +542,7 @@ final class LxTheme {
       secondary: p.fgSecondary,
       onSecondary: p.background,
       error: p.error,
-      onError: LxColors.grey1000,
+      onError: p.background,
       surface: p.surface,
       onSurface: p.foreground,
       onSurfaceVariant: p.fgSecondary,
